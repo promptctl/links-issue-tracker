@@ -128,7 +128,7 @@ func run(args []string, out, progress io.Writer) error {
 	results := make([]result, 0, len(sizes))
 	var gate gateError
 	for _, sz := range sizes {
-		r, verdict, err := measureSize(bin, workDir, sz, env, gateLimits, runQuiet, progress, records)
+		r, verdict, err := measureSize(bin, workDir, sz, env, gateLimits, wallTimer, runQuiet, progress, records)
 		if err != nil {
 			return err
 		}
@@ -180,7 +180,7 @@ func limitsSink(path string) (io.Writer, func() error, error) {
 // reach progress sooner still, as they happen (measurePhase). The verdict it
 // returns is the one it logged, judged once, and it is what run exits on.
 // [LAW:one-source-of-truth]
-func measureSize(bin litBinary, workDir string, sz size, env []string, lim limits, run stepRunner, progress, records io.Writer) (result, gateError, error) {
+func measureSize(bin litBinary, workDir string, sz size, env []string, lim limits, arm timer, run stepRunner, progress, records io.Writer) (result, gateError, error) {
 	fmt.Fprintf(progress, "generating %s: %d store(s) ...\n", sz, len(sz.members()))
 	members, err := generate(bin, workDir, sz, env, run)
 	if err != nil {
@@ -198,7 +198,7 @@ func measureSize(bin litBinary, workDir string, sz size, env []string, lim limit
 		return result{}, gateError{}, err
 	}
 	fmt.Fprintf(progress, "measuring %s, %d repeats per probe ...\n", sz, repeats)
-	samples, err := measure(bin, store, lim, progress)
+	samples, err := measure(bin, store, lim, arm, progress)
 	if err != nil {
 		return result{}, gateError{}, err
 	}

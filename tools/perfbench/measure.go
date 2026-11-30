@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -91,7 +90,7 @@ func (killed) isOutcome()    {}
 // A kill is written to progress the moment it happens, because whatever stops
 // the run later, a hung compaction or a CI job timeout, must not take a
 // verdict already reached down with it.
-func measure(bin litBinary, store generatedStore, lim limits, progress io.Writer) ([]sample, error) {
+func measure(bin litBinary, store generatedStore, lim limits, arm timer, progress io.Writer) ([]sample, error) {
 	// Opened once for every invocation: handed an *os.File, exec passes the
 	// descriptor straight to the child, so a chatty command's stdout costs the
 	// child one write to the null device. An io.Discard writer instead would
@@ -105,7 +104,7 @@ func measure(bin litBinary, store generatedStore, lim limits, progress io.Writer
 
 	var samples []sample
 	for _, phase := range phasesOf(invocationsFor(probes, store), invocation.probeOf) {
-		measured, err := measurePhase(bin, store, phase, devnull, lim, progress)
+		measured, err := measurePhase(bin, store, phase, devnull, lim, arm, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -157,20 +156,19 @@ func (inv invocation) probeOf() probe { return inv.probe }
 // every probe and the first kill is simply what the outcome records; a probe
 // killed in its warm-up costs its repeats at the kill limit, which is what
 // keeps that limit a fraction of a CI job. [LAW:dataflow-not-control-flow]
-func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdout *os.File, lim limits, progress io.Writer) ([]sample, error) {
+func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdout *os.File, lim limits, arm timer, progress io.Writer) ([]sample, error) {
 	mins := make([]time.Duration, len(phase))
 	maxs := make([]time.Duration, len(phase))
 	kills := make([]*killed, len(phase))
 	for round := range repeats + 1 {
 		for i, inv := range phase {
-			elapsed, err := runProbe(bin, store, inv, stdout, lim)
-			if errors.Is(err, errKilled) {
+			elapsed, err := runProbe(bin, store, inv, stdout, lim, arm)
+			var kill *killedRun
+			if errors.As(err, &kill) {
 				if kills[i] == nil {
-					kills[i] = &killed{round: round, after: lim.kill()}
-					// err carries what the command wrote before the kill, the
-					// one clue to why it hung.
+					kills[i] = &killed{round: round, after: kill.after}
 					fmt.Fprintf(progress, "killed: store %s, probe %q, %s: %v; measuring on\n",
-						store, inv.probe.name, roundName(round), err)
+						store, inv.probe.name, roundName(round), kill)
 				}
 				continue
 			}
@@ -208,10 +206,30 @@ func roundName(round int) string {
 	return fmt.Sprintf("round %d", round)
 }
 
-// errKilled is the one way a probe run ends without a measurement and without
+// killedRun is the one way a probe run ends without a measurement and without
 // failing the run: it was still going at the kill limit. Every other error
-// from runProbe means the run cannot be trusted at all.
-var errKilled = errors.New("still running at the kill limit")
+// from runProbe means the run cannot be trusted at all. It carries the limit
+// the kill was armed at, which is the limit the outcome records, and what the
+// command wrote to stderr before the kill, the one clue to why it hung.
+// [LAW:one-source-of-truth]
+type killedRun struct {
+	after  time.Duration
+	stderr string
+}
+
+func (k *killedRun) Error() string {
+	return fmt.Sprintf("still running at the kill limit (%s): %s", k.after, k.stderr)
+}
+
+// timer arms a kill: it calls f once d has passed, and stop cancels a call
+// that has not started, reporting whether it did, as time.Timer's Stop does.
+// The composition root hands every run the wall clock's; a test hands one on
+// which d passes at the moment the test chooses, rather than whenever a loaded
+// machine gets there. [LAW:no-ambient-temporal-coupling]
+type timer func(d time.Duration, f func()) (stop func() bool)
+
+// wallTimer is the timer every real run arms its kills on.
+func wallTimer(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
 
 // runProbe times one invocation and returns its wall clock, or an error naming
 // what the command did instead of its job.
@@ -224,30 +242,34 @@ var errKilled = errors.New("still running at the kill limit")
 // a refused invocation, which returns an order of magnitude faster than a real
 // answer, set the minimum this tool reports. [LAW:no-silent-failure]
 //
-// The kill limit is counted on lim's clock from the moment the command starts,
-// and the limit the kill is armed with is the limit a kill reports.
-// [LAW:one-source-of-truth]
-func runProbe(bin litBinary, store generatedStore, inv invocation, stdout *os.File, lim limits) (time.Duration, error) {
-	ctx, kill := context.WithCancel(context.Background())
-	defer kill()
-	cmd := exec.CommandContext(ctx, bin.path, inv.args...)
+// The kill is armed on arm once the command has started, so there is always a
+// process for it to land on, and runProbe sends it itself rather than through
+// a context, so the verdict rests on two facts it owns: the kill fired, and
+// the process ended on a signal. A run that exits at 29.99s, or exits as the
+// kill fires, is a measurement. [LAW:no-ambient-temporal-coupling]
+func runProbe(bin litBinary, store generatedStore, inv invocation, stdout *os.File, lim limits, arm timer) (time.Duration, error) {
+	cmd := exec.Command(bin.path, inv.args...)
 	cmd.Dir = store.root
 	cmd.Env = store.env
 	cmd.Stdout = stdout
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = killGrace
-	limit := lim.kill()
-	stop := lim.clock(limit, kill)
-	defer stop()
 	start := time.Now()
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("could not start the binary: %w", err)
+	}
+	limit := lim.kill()
+	// Kill fails only on a process that has already exited, and Wait reports
+	// how it exited.
+	stop := arm(limit, func() { _ = cmd.Process.Kill() })
+	err := cmd.Wait()
 	elapsed := time.Since(start)
+	fired := !stop()
 
-	// Killed means the process ended on the kill's signal, not that the kill
-	// limit has passed by now: a run that exits at 29.99s is a measurement.
-	if ctx.Err() != nil && !cmd.ProcessState.Exited() {
-		return 0, fmt.Errorf("%w (%s): %s", errKilled, limit, strings.TrimSpace(stderr.String()))
+	var exit *exec.ExitError
+	if fired && errors.As(err, &exit) && !exit.Exited() {
+		return 0, &killedRun{after: limit, stderr: strings.TrimSpace(stderr.String())}
 	}
 	code, err := exitCode(err)
 	if err != nil {

@@ -87,7 +87,7 @@ func renderCeilingInputs(results []result, found []inputBreach) string {
 	for _, in := range ceilingInputs {
 		limits = append(limits, fmt.Sprintf("%s within %s", in.name, formatBytes(in.allowance)))
 	}
-	fmt.Fprintf(&b, "\nCEILING INPUTS: at the design size (%d rows), %s.\n", designstore.Rows, strings.Join(limits, ", "))
+	fmt.Fprintf(&b, "\nCEILING INPUTS: at the design size, %s: %s.\n", designSize, strings.Join(limits, ", "))
 	judged := false
 	for _, r := range results {
 		judged = judged || atDesignSize(r.size)

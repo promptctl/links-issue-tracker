@@ -228,30 +228,15 @@ const latencyBudget = time.Second
 // 11.3s, is still a measurement rather than a kill.
 const killFactor = 30
 
-// limits is the budget a probe is held to, through it the kill limit, and the
-// clock that limit is counted on. It travels as a value so a test can drive a
-// breach in milliseconds and a kill at the moment it chooses, rather than at
-// whatever moment a loaded machine happens to reach.
-// [LAW:no-ambient-temporal-coupling]
-type limits struct {
-	budget time.Duration
-	clock  afterFunc
-}
+// limits is the budget a probe is held to, and through it the kill limit. It
+// travels as a value so a test can drive a breach and a kill in milliseconds
+// instead of seconds.
+type limits struct{ budget time.Duration }
 
 func (l limits) kill() time.Duration { return killFactor * l.budget }
 
 // gateLimits are the limits every real run uses.
-var gateLimits = limits{budget: latencyBudget, clock: wallClock}
-
-// afterFunc is a clock as a kill uses one: it calls f once d has passed on
-// that clock, and the stop it returns cancels a call that has not happened yet.
-type afterFunc func(d time.Duration, f func()) (stop func())
-
-// wallClock is the clock every real run counts its kill limit on.
-func wallClock(d time.Duration, f func()) func() {
-	t := time.AfterFunc(d, f)
-	return func() { t.Stop() }
-}
+var gateLimits = limits{budget: latencyBudget}
 
 // killGrace is how long a killed command's output pipes are waited on before
 // they are closed. Without it a descendant that inherited stderr would hold
@@ -308,9 +293,10 @@ func (s size) members() []int {
 // open,in_progress,closed --columns id | wc -l` in each counted its rows. It is
 // "today" for both ten-times scale points, counted by one rule, so the store
 // and the fleet cannot be ten times of two different todays.
-// [LAW:one-source-of-truth] Most stores are small (median 35) and one is this
-// repository (1,074); that shape is what a fleet of stores costs, and ten
-// copies of the largest would not be the fleet being modelled.
+// [LAW:one-source-of-truth] Most stores are small (half hold 35 rows or
+// fewer) and one is this repository (1,074); that shape is what a fleet of
+// stores costs, and ten copies of the largest would not be the fleet being
+// modelled.
 var fleetCensus = []int{0, 3, 4, 7, 8, 11, 13, 16, 17, 22, 22, 28, 28, 32, 35, 38, 43, 66, 77, 81, 107, 119, 156, 157, 196, 221, 486, 568, 591, 1074}
 
 // scaleFactor is the ten in "ten times": the scale on both axes the budget is
