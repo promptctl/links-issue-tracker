@@ -9,6 +9,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 )
 
 // selecting is the listing of what text selects, read against the real clock.
@@ -29,7 +30,7 @@ func selecting(t testing.TB, text string) storage.Listing {
 // loop decides, and answers. The in-memory engine refuses a loop at the write,
 // so this is the one engine that can hold one.
 func TestASelectionReadingAStateRefusesAStoredLoop(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suiteenv.StallBound)
 	defer cancel()
 	st := openIssueStore(t, ctx)
 	loop := parentChain(t, ctx, st, "E", "F")
@@ -82,7 +83,7 @@ func selectedIDs(t *testing.T, ctx context.Context, st *Store, selection storage
 // reads it, so the selection admits it exactly where Selection.Admits admits
 // the issue hydration hands back.
 func TestARowArchivedAndDeletedIsSelectedAsDeleted(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suiteenv.StallBound)
 	defer cancel()
 	st := openIssueStore(t, ctx)
 	stamp := model.StampText(time.Now())
@@ -104,7 +105,7 @@ func TestARowArchivedAndDeletedIsSelectedAsDeleted(t *testing.T) {
 // model reads as no value (lifecycle.NewStatus), so a selection reads them as
 // none too, and answers as hydration does.
 func TestTheClosePayloadOfAnUnclosedRowIsNoValue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suiteenv.StallBound)
 	defer cancel()
 	st := openIssueStore(t, ctx)
 	stray := strayLeaf(t, ctx, st, "Reopened", "resolution = 'wontfix', closed_at = ?", model.StampText(time.Now().Add(-time.Hour)))
@@ -135,7 +136,7 @@ func TestTheClosePayloadOfAnUnclosedRowIsNoValue(t *testing.T) {
 // cannot hold, so the walk is held to the model here: it descends only
 // through containers.
 func TestAnEpicCountsALeafAsItselfWhateverIsFiledUnderIt(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suiteenv.StallBound)
 	defer cancel()
 	st := openIssueStore(t, ctx)
 	epic := parentChain(t, ctx, st, "Holder")[0]
@@ -171,7 +172,7 @@ func TestAnEpicCountsALeafAsItselfWhateverIsFiledUnderIt(t *testing.T) {
 // (lifecycle.NewStatus), though the schema's CHECK lets the cell stand. A
 // selection reads it as none too.
 func TestARedirectTargetBesideNoRedirectingResolutionIsNoValue(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), suiteenv.StallBound)
 	defer cancel()
 	st := openIssueStore(t, ctx)
 	target := parentChain(t, ctx, st, "Canonical")[0]

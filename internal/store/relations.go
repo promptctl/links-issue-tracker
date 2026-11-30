@@ -634,9 +634,6 @@ const blocksPrecedesQuery = `WITH RECURSIVE reach(id) AS (
 		SELECT ? UNION SELECT r.src_id FROM reach, ` + liveBlocksEdges + ` AND r.dst_id = reach.id
 	) SELECT COUNT(*) FROM reach WHERE id = ?`
 
-// epicParentPredicate keeps the parent edges whose parent is an epic.
-var epicParentPredicate = fmt.Sprintf("p.issue_type IN (%s)", quotedIssueTypeList(model.ContainerTypes()))
-
 // epicTreeAbove is the containment above ids: every edge to an epic that a climb
 // from one of them can take, with each child's type. That is all of the tree
 // storage.RejectBlocksWithinEpic reads about two endpoints, and a parent loop
@@ -649,7 +646,7 @@ func epicTreeAbove(ctx context.Context, q rowQueryer, ids ...model.ID) (storage.
 		if _, placed := tree[at]; placed {
 			continue
 		}
-		edges, err := queryParentEdges(ctx, q, "r.src_id = ? AND "+epicParentPredicate, at)
+		edges, err := queryParentEdges(ctx, q, "r.src_id = ? AND "+containerAt("p"), at)
 		if err != nil {
 			return nil, err
 		}
@@ -665,7 +662,7 @@ func epicTreeAbove(ctx context.Context, q rowQueryer, ids ...model.ID) (storage.
 // answers storage.RejectBlocksWithinEpic for any pair, so a check over many
 // edges asks the store once where epicTreeAbove asks it once per climb step.
 func loadEpicTree(ctx context.Context, q rowQueryer) (storage.EpicTree, error) {
-	edges, err := queryParentEdges(ctx, q, epicParentPredicate)
+	edges, err := queryParentEdges(ctx, q, containerAt("p"))
 	if err != nil {
 		return nil, err
 	}

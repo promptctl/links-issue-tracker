@@ -60,8 +60,10 @@ type IssueReader interface {
 	// SelectIssueIDs returns the ids of the issues the selection selects, id
 	// ascending: the selection alone, for a caller narrowing rows it already
 	// holds. It hands back no issue, so it refuses a parent loop only where
-	// the selector reads the status of an epic on or above one; a selector
-	// that reads no status answers over the loop.
+	// the selector reads a status: an atom on status is tested on every
+	// admitted row, epics on or above the loop among them, whatever other
+	// atoms narrow, so `type=task status=open` refuses too. A selector that
+	// reads no status answers over the loop.
 	SelectIssueIDs(ctx context.Context, selection Selection) ([]model.ID, error)
 
 	// ListTopics returns the distinct non-empty topics live issues carry,

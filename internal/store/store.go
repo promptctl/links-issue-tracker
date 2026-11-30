@@ -2168,9 +2168,13 @@ func (s *Store) ListAllEvents(ctx context.Context) ([]model.IssueEvent, error) {
 // that follows it on each row.
 const eventColumns = `e.id, e.issue_id, e.action, e.reason, e.actor, e.created_at, e.stream_id, e.workspace_id`
 
+// eventRowColumns is a row as queryEvents reads it: the event, then the
+// change row c joined to it, NULL for an event that changed no field.
+const eventRowColumns = eventColumns + `, c.field, c.from_value, c.to_value`
+
 // allEventsQuery selects every event, one row per change row each, and one
 // row of NULL change columns for an event that changed no field.
-const allEventsQuery = `SELECT ` + eventColumns + `, c.field, c.from_value, c.to_value
+const allEventsQuery = `SELECT ` + eventRowColumns + `
 	FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id`
 
 // issueEventsQuery selects one issue's events as allEventsQuery does, its id
@@ -2178,7 +2182,7 @@ const allEventsQuery = `SELECT ` + eventColumns + `, c.field, c.from_value, c.to
 // rows: unhinted, Dolt merge-joins the whole of both tables and filters
 // after, so one issue's history cost the store's size (4.6ms at 3,000 issues;
 // 0.2ms hinted).
-const issueEventsQuery = `SELECT /*+ LOOKUP_JOIN(e, c) */ ` + eventColumns + `, c.field, c.from_value, c.to_value
+const issueEventsQuery = `SELECT /*+ LOOKUP_JOIN(e, c) */ ` + eventRowColumns + `
 	FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id
 	WHERE e.issue_id = ?`
 

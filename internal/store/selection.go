@@ -592,7 +592,7 @@ func (s *Store) leafPhases(ctx context.Context) (fact, error) {
 		return fact{}, err
 	}
 	named, arg := newIDSet(leaves).rows("leaf")
-	events, err := s.queryEvents(ctx, `SELECT /*+ JOIN_ORDER(leaf, e, c) LOOKUP_JOIN(leaf, e) LOOKUP_JOIN(e, c) */ `+eventColumns+`, c.field, c.from_value, c.to_value
+	events, err := s.queryEvents(ctx, `SELECT /*+ JOIN_ORDER(leaf, e, c) LOOKUP_JOIN(leaf, e) LOOKUP_JOIN(e, c) */ `+eventRowColumns+`
 		FROM `+named+` JOIN issue_events e ON e.issue_id = leaf.id LEFT JOIN issue_event_changes c ON c.event_id = e.id`, arg)
 	if err != nil {
 		return fact{}, fmt.Errorf("read in-progress histories: %w", err)
