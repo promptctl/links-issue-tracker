@@ -160,7 +160,7 @@ func newPartition(issues []model.Issue, parentByChild map[model.ID]model.ID, par
 	// than the order a caller happened to read it in.
 	// [LAW:single-enforcer]
 	for lane := range placed.events {
-		slices.SortFunc(placed.events[lane], model.CompareEventRecency)
+		slices.SortFunc(placed.events[lane], model.EventOrdering)
 	}
 	return placed, nil
 }

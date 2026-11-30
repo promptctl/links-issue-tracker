@@ -32,37 +32,11 @@ type Purge struct {
 	PurgedBy       string    `json:"purged_by"`
 }
 
-// PurgeKey is a purge record's identity: the issue id and its birth instant
-// spelled in UTC RFC3339Nano, one spelling per instant, which is also what the
-// store's primary key holds. [LAW:one-source-of-truth] every union, delta and
-// primary key compares records through Key.
-type PurgeKey struct {
-	IssueID        ID
-	IssueCreatedAt string
-}
-
-// Key is the record's PurgeKey.
-func (p Purge) Key() PurgeKey {
-	return PurgeKey{IssueID: p.IssueID, IssueCreatedAt: p.IssueCreatedAt.UTC().Format(time.RFC3339Nano)}
-}
-
 // Names reports whether this record purged that ticket: the same id, born at
 // the same instant. Equal, not ==, since one instant may be spelled in two
 // offsets.
 func (p Purge) Names(issue Issue) bool {
 	return p.IssueID == issue.ID && p.IssueCreatedAt.Equal(issue.CreatedAt)
-}
-
-// UnionPurges combines purge sets into one, by issue id and then birth
-// ascending — the order every Export carries them in. A set only ever grows —
-// nothing un-purges — so the union of two stores' sets is the set both converge
-// on. Two stores that purged one ticket independently each hold a record of
-// it; the earlier purge is kept, the actor breaking a same-instant tie, so
-// every store keeps the same record whatever order the sets arrive in. It is
-// the purge declaration's union, whose tie never conflicts.
-func UnionPurges(sets ...[]Purge) []Purge {
-	out, _ := purges.union(sets...)
-	return out
 }
 
 // purgeOrder ranks two records of one ticket: earlier purge first, then actor.
@@ -104,13 +78,6 @@ func (r Registry) ApplyPurges(e Export, purges []Purge) Export {
 	out.Relations = keepRows(e.Relations, func(r Relation) bool { return kept(r.SrcID) && kept(r.DstID) })
 	out.Labels = keepRows(e.Labels, func(l Label) bool { return kept(l.IssueID) })
 	return out
-}
-
-// ApplyPurges is Registry.ApplyPurges under the declared registry, for a
-// caller that holds no registry of its own. A store's paths cut through the
-// registry the store carries.
-func (e Export) ApplyPurges(purges []Purge) Export {
-	return Declared().ApplyPurges(e, purges)
 }
 
 // keepRows filters a copy, so the export ApplyPurges was handed is untouched

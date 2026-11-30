@@ -126,7 +126,7 @@ type IssueWriter interface {
 	// be undone. Other issues are not edited — a mention of the id in their
 	// text, follows_up, or redirect target stays. The id is never minted
 	// again, and every merge drops the ticket from both sides
-	// (model.Export.ApplyPurges), so the purge reaches every store the record
+	// (model.Registry.ApplyPurges), so the purge reaches every store the record
 	// reaches. A missing id is NotFoundError, and a purge that would leave a
 	// ticket under the issue outside any epic is refused
 	// (RejectPurgeOfOccupiedContainer); a child epic becomes top-level.

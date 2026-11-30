@@ -39,7 +39,7 @@ func plantCollision(t *testing.T) (base, local, remote model.Export) {
 // committed.
 func TestThreeWayReportsIDCollisionInsteadOfFusing(t *testing.T) {
 	base, local, remote := plantCollision(t)
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 
 	if len(got.Collisions) != 1 {
 		t.Fatalf("collisions = %d, want 1; a collision reported as a merge is the fusion defect", len(got.Collisions))
@@ -100,7 +100,7 @@ func TestThreeWayReportsIDCollisionWithNoProseDivergence(t *testing.T) {
 	ours := twin(time.Date(2026, 8, 27, 9, 14, 2, 118_000_000, time.UTC))
 	theirs := twin(time.Date(2026, 8, 27, 16, 40, 55, 907_000_000, time.UTC))
 
-	got := ThreeWay(model.Export{},
+	got := ThreeWay(model.Declared(), model.Export{},
 		model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
 		model.Export{WorkspaceID: "wsB", Issues: []model.Issue{theirs}})
 
@@ -133,7 +133,7 @@ func TestClassifySharedRowsAcrossUnrelatedHistories(t *testing.T) {
 		t.Fatalf("one ticket replicated to two unrelated histories reported as a collision; the combine path merges every shared row with no base")
 	}
 
-	got := ThreeWay(model.Export{}, model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
+	got := ThreeWay(model.Declared(), model.Export{}, model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
 		model.Export{WorkspaceID: "wsB", Issues: []model.Issue{theirs}})
 	if len(got.Collisions) != 0 {
 		t.Fatalf("collisions = %#v, want none for a replicated row", got.Collisions)
@@ -261,7 +261,7 @@ func TestThreeWayDoesNotFuseCollidingChildRows(t *testing.T) {
 	local := side("wsA", 9, "Wire the release watchdog", "ours", "epic.a")
 	remote := side("wsB", 16, "Adaptive id length for large backlogs", "theirs", "epic.b")
 
-	got := ThreeWay(model.Export{WorkspaceID: "wsA", Issues: endpoints}, local, remote)
+	got := ThreeWay(model.Declared(), model.Export{WorkspaceID: "wsA", Issues: endpoints}, local, remote)
 	if len(got.Collisions) != 1 {
 		t.Fatalf("collisions = %d, want 1; this fixture's premise is a collided id", len(got.Collisions))
 	}

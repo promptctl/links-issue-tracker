@@ -38,8 +38,10 @@ func (s *Store) unrelatedInventory(ctx context.Context, localHead, remoteHead st
 		return nil, fmt.Errorf("read remote purge records: %w", err)
 	}
 	// [LAW:single-enforcer] "this record purged that ticket" is Purge.Names,
-	// the test every merge and restore applies.
-	records := model.UnionPurges(localPurges, remotePurges)
+	// the test every merge and restore applies. Which of two records of one
+	// ticket a union would keep does not change what either names, so both
+	// sides' records are read as they are.
+	records := slices.Concat(localPurges, remotePurges)
 	purged := map[model.ID]bool{}
 	for _, held := range []map[model.ID]model.Issue{local, remote} {
 		for id, issue := range held {

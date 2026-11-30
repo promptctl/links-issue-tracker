@@ -456,7 +456,7 @@ func TestRecordSyncCommandTraceNamesConflictingRecords(t *testing.T) {
 	runGit(t, repo, "init")
 	ws := workspacetest.Resolved(t, runEnv(t), repo)
 
-	refusal := storage.RecordConflictError{Conflicts: []model.Conflict{
+	refusal := model.RecordConflictError{Conflicts: []model.Conflict{
 		{Collection: "purges", Key: []string{"proj-a", "2026-11-30T12:00:00Z"}},
 		{Collection: "purges", Key: []string{"proj-b", "2026-11-30T12:01:00Z"}},
 	}}

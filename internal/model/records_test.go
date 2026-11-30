@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -186,7 +187,7 @@ func TestApplyPurgesCutsEveryOwnedCollection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Put() error = %v", err)
 			}
-			out := in.ApplyPurges([]model.Purge{{IssueID: gone.ID, IssueCreatedAt: gone.CreatedAt}})
+			out := model.Declared().ApplyPurges(in, []model.Purge{{IssueID: gone.ID, IssueCreatedAt: gone.CreatedAt}})
 			got := mustRows(t, c, out)
 			if !slices.EqualFunc(got, keptRows, func(a, b model.Row) bool { return reflect.DeepEqual(a, b) }) {
 				t.Fatalf("after the purge %s holds %d rows, want the %d of the kept issue", c.Name(), len(got), len(keptRows))
@@ -200,7 +201,7 @@ func TestApplyPurgesCutsEveryOwnedCollection(t *testing.T) {
 func TestStrictRulesConflictKeepAndLeave(t *testing.T) {
 	strict := recordstest.Strict()
 	purges := model.Purges()
-	example := recordstest.Examples[purges.Name()]
+	example := recordstest.For(t, purges)
 	held := example.Rows(model.Export{}, "p", "", 2)
 	variant := example.Variant(model.Export{}, "p", "")
 	others := example.Rows(model.Export{}, "q", "", 1)
@@ -217,9 +218,9 @@ func TestStrictRulesConflictKeepAndLeave(t *testing.T) {
 		}
 	})
 	t.Run("a take keeps the discarded side's rows", func(t *testing.T) {
-		got, conflicts := strict.Take(others, held)
-		if len(conflicts) != 0 {
-			t.Fatalf("conflicts = %v", conflicts)
+		got, err := strict.Take(others, held)
+		if err != nil {
+			t.Fatalf("Take() error = %v", err)
 		}
 		if len(got.Purges) != len(held.Purges)+len(others.Purges) {
 			t.Fatalf("take holds %d purge records, want %d", len(got.Purges), len(held.Purges)+len(others.Purges))
@@ -230,21 +231,63 @@ func TestStrictRulesConflictKeepAndLeave(t *testing.T) {
 		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"version":%d}`, purges.Since()-1)), &old); err != nil {
 			t.Fatal(err)
 		}
-		landed, kept, _ := strict.Restore(old, held)
+		landed, kept, err := strict.Restore(old, held)
+		if err != nil {
+			t.Fatalf("Restore() error = %v", err)
+		}
 		if !reflect.DeepEqual(landed.Purges, held.Purges) || len(kept) != 1 || kept[0].Name() != "purges" {
 			t.Fatalf("landed %v, kept %v; want the held records, kept [purges]", landed.Purges, kept)
 		}
-		landed, kept, _ = strict.Restore(others, held)
+		if landed, kept, err = strict.Restore(others, held); err != nil {
+			t.Fatalf("Restore() error = %v", err)
+		}
 		if !reflect.DeepEqual(landed.Purges, others.Purges) || len(kept) != 0 {
 			t.Fatalf("landed %v, kept %v; want the export's records, kept none", landed.Purges, kept)
 		}
 	})
-	t.Run("missing counts what the other side lacks and reports a conflict", func(t *testing.T) {
-		counts, conflicts := strict.Missing(held, variant)
-		if counts["purges"] != len(held.Purges)-1 || len(conflicts) != 1 {
-			t.Fatalf("missing = %v, conflicts = %v; want %d missing and one conflict", counts, conflicts, len(held.Purges)-1)
+	t.Run("a take and a count of what it carries refuse one key held with different content", func(t *testing.T) {
+		var refusal model.RecordConflictError
+		if _, err := strict.Take(variant, held); !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
+			t.Fatalf("Take() error = %v, want one record conflict", err)
+		}
+		if _, err := strict.Missing(held, variant); !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
+			t.Fatalf("Missing() error = %v, want one record conflict", err)
 		}
 	})
+}
+
+// What a take would carry is what the take itself lands beyond the side it
+// adopts: under the declared purges a key both sides hold counts when the
+// held record is the earlier, which the take keeps, and not when the adopted
+// side's is.
+func TestMissingCountsWhatTheTakeLands(t *testing.T) {
+	purges := model.Purges()
+	example := recordstest.For(t, purges)
+	held := example.Rows(model.Export{}, "p", "", 2)
+	earlier := example.Variant(model.Export{}, "p", "")
+	for _, tc := range []struct {
+		name        string
+		held, there model.Export
+		want        int
+	}{
+		{"the adopted side's record is the earlier", held, earlier, 1},
+		{"the held record is the earlier", earlier, held, 1},
+		{"the adopted side holds every key with the held content", earlier, earlier, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts, err := model.Declared().Missing(tc.held, tc.there)
+			if err != nil {
+				t.Fatalf("Missing() error = %v", err)
+			}
+			taken, err := model.Declared().Take(tc.there, tc.held)
+			if err != nil {
+				t.Fatalf("Take() error = %v", err)
+			}
+			if counts[purges.Name()] != tc.want {
+				t.Fatalf("missing = %d, want %d; the take lands %v over %v", counts[purges.Name()], tc.want, taken.Purges, tc.there.Purges)
+			}
+		})
+	}
 }
 
 func mustRows(t *testing.T, c model.Collection, e model.Export) []model.Row {

@@ -109,7 +109,7 @@ func TestALoopTwoClonesMergeIntoIsCutOnLanding(t *testing.T) {
 	base := model.Export{WorkspaceID: "wsA", Issues: issues}
 	local := model.Export{WorkspaceID: "wsA", Issues: issues, Relations: []model.Relation{under("a", "b")}}
 	remote := model.Export{WorkspaceID: "wsB", Issues: issues, Relations: []model.Relation{under("b", "a")}}
-	merged, ok := merge.ThreeWay(base, local, remote).Provisional()
+	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Provisional()
 	if !ok {
 		t.Fatal("ThreeWay() held no provisional export")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -416,7 +417,7 @@ func buildDeltaScenarioStates(t *testing.T, ctx context.Context) []deltaScenario
 	purged := model.Purge{IssueID: second.ID, IssueCreatedAt: second.CreatedAt, PurgedAt: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC), PurgedBy: "tester"}
 	states = append(states, deltaScenarioState{
 		name:   "issue purged",
-		export: prev.ApplyPurges(model.UnionPurges(prev.Purges, []model.Purge{purged})),
+		export: model.Declared().ApplyPurges(prev, append(slices.Clone(prev.Purges), purged)),
 	})
 
 	return states

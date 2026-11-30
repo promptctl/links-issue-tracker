@@ -29,8 +29,9 @@ type Example struct {
 // trimmed spelling would shorten.
 var At = time.Date(2026, 11, 30, 12, 0, 0, 120000000, time.UTC)
 
-// Examples is every declared collection's example, by collection name.
-var Examples = map[string]Example{
+// examples is every declared collection's example, by collection name, reached
+// through For.
+var examples = map[string]Example{
 	"comments": {
 		Rows: func(e model.Export, ns string, owner model.ID, n int) model.Export {
 			e.Comments = nil
@@ -88,9 +89,9 @@ var Examples = map[string]Example{
 // For is c's example; a collection with none fails the test.
 func For(t testing.TB, c model.Collection) Example {
 	t.Helper()
-	example, ok := Examples[c.Name()]
+	example, ok := examples[c.Name()]
 	if !ok {
-		t.Fatalf("record collection %s has no example in recordstest.Examples", c.Name())
+		t.Fatalf("record collection %s has no example in recordstest", c.Name())
 	}
 	return example
 }
@@ -109,8 +110,8 @@ func Filled(t testing.TB, e model.Export, ns string, owner model.ID, n int) mode
 func Check(t testing.TB) {
 	t.Helper()
 	for _, c := range model.Declared().All() {
-		if _, ok := Examples[c.Name()]; !ok {
-			t.Errorf("record collection %s has no example in recordstest.Examples", c.Name())
+		if _, ok := examples[c.Name()]; !ok {
+			t.Errorf("record collection %s has no example in recordstest", c.Name())
 		}
 	}
 }

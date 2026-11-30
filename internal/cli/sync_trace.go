@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
-	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/trace"
@@ -126,7 +126,7 @@ func recordSyncCommandTrace(stderr io.Writer, env environ.Env, ws workspace.Info
 // records the two sides hold with different content, each such record named
 // by collection and key under record_conflicts, so the trace alone finds them.
 func withRecordConflicts(metadata map[string]string, err error) map[string]string {
-	var refusal storage.RecordConflictError
+	var refusal model.RecordConflictError
 	if !errors.As(err, &refusal) {
 		return metadata
 	}

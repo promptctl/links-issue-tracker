@@ -105,6 +105,9 @@ var (
 	// persisting. [LAW:one-source-of-truth]
 	reasonMergeConflict         = commandReason{"merge_conflict", ExitConflict}
 	reasonOwnerApprovalRequired = commandReason{"owner_approval_required", ExitConflict}
+	// Records two sides hold under one key with different content, which a
+	// sync, take or restore refuses to settle by keeping either side's row.
+	reasonRecordConflict        = commandReason{"record_conflict", ExitConflict}
 	reasonRestoreWouldOverwrite = commandReason{"restore_would_overwrite", ExitConflict}
 	reasonSyncDivergence        = commandReason{"sync_divergence", ExitConflict}
 	// A change a later write stands in the way of: an undo putting back a slot
@@ -190,6 +193,13 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 	var writeConflict storage.ConflictError
 	if errors.As(err, &writeConflict) {
 		return reasonWriteConflict
+	}
+	// Deterministic for the two sides as they stand: a retry meets the same
+	// pair of rows, so it must not reach the default's retry advice.
+	// [LAW:one-type-per-behavior]
+	var recordConflict model.RecordConflictError
+	if errors.As(err, &recordConflict) {
+		return reasonRecordConflict
 	}
 	// A schema ahead of this binary: a workspace it refuses to open or cannot
 	// downgrade, or a remote it will not write below. Terminal for the binary
@@ -436,6 +446,8 @@ func commandErrorRemediation(reason commandReason) string {
 		// or a read-out file's), so a remediation line here would be a
 		// drifting copy of it. Emit none. [LAW:one-source-of-truth]
 		return ""
+	case reasonRecordConflict:
+		return "Do not retry unchanged — the two sides hold the records the message names with different content, nothing was written, and a retry meets the same pair."
 	case reasonRestoreWouldOverwrite:
 		return "Rerun with `--force` to restore anyway: the restore first takes a backup of the workspace it replaces, and `lit backup list` names it."
 	case reasonSyncDivergence:

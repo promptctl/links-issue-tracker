@@ -298,9 +298,9 @@ func TestReconcileRefusesAConflictingStoreWideRecord(t *testing.T) {
 
 func assertConflictsOnEveryStoreWideCollection(t *testing.T, err error) {
 	t.Helper()
-	var conflict storage.RecordConflictError
+	var conflict model.RecordConflictError
 	if !errors.As(err, &conflict) {
-		t.Fatalf("error = %v, want a storage.RecordConflictError", err)
+		t.Fatalf("error = %v, want a model.RecordConflictError", err)
 	}
 	for _, c := range model.Declared().StoreWide() {
 		if !strings.Contains(conflict.Error(), c.Name()) {

@@ -400,11 +400,7 @@ func (s *Store) restoreRecords(ctx context.Context, tx *sql.Tx, export model.Exp
 	if err != nil {
 		return model.Export{}, nil, err
 	}
-	restored, kept, conflicts := s.records.Restore(export, held)
-	if len(conflicts) > 0 {
-		return model.Export{}, nil, storage.RecordConflictError{Conflicts: conflicts}
-	}
-	return restored, kept, nil
+	return s.records.Restore(export, held)
 }
 
 // heldTicket is the identity and title of one ticket the store holds: what a
