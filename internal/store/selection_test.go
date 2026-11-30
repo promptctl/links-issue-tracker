@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
@@ -49,5 +50,81 @@ func TestASelectionReadingAStateRefusesAStoredLoop(t *testing.T) {
 	ids, err := st.SelectIssueIDs(ctx, selecting(t, "title=Outside").Selection)
 	if err != nil || len(ids) != 1 {
 		t.Errorf("SelectIssueIDs(title=Outside) = %v, %v; want the one issue, since no state is read", ids, err)
+	}
+}
+
+// strayLeaf is one task whose row the test then writes as no writer would,
+// the state a sync merge of two clones' cells can leave behind, which the
+// in-memory engine cannot hold.
+func strayLeaf(t *testing.T, ctx context.Context, st *Store, title, set string, args ...any) model.Issue {
+	t.Helper()
+	home := parentChain(t, ctx, st, title+" home")[0]
+	issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "stray", IssueType: "task", Placement: storage.RankBottom, ParentID: home.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue(%s) error = %v", title, err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET `+set+` WHERE id = ?`, append(args, issue.ID)...); err != nil {
+		t.Fatalf("write %s on %s: %v", set, issue.ID, err)
+	}
+	return issue
+}
+
+func selectedIDs(t *testing.T, ctx context.Context, st *Store, selection storage.Selection) []model.ID {
+	t.Helper()
+	ids, err := st.SelectIssueIDs(ctx, selection)
+	if err != nil {
+		t.Fatalf("SelectIssueIDs error = %v", err)
+	}
+	return ids
+}
+
+// A row with both retention stamps is deleted, as model.RetentionFromTimestamps
+// reads it, so the selection admits it exactly where Selection.Admits admits
+// the issue hydration hands back.
+func TestARowArchivedAndDeletedIsSelectedAsDeleted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openIssueStore(t, ctx)
+	stamp := model.StampText(time.Now())
+	both := strayLeaf(t, ctx, st, "Both", "archived_at = ?, deleted_at = ?", stamp, stamp)
+	hydrated, err := st.GetIssue(ctx, both.ID)
+	if err != nil {
+		t.Fatalf("GetIssue error = %v", err)
+	}
+	for _, universe := range []storage.Selection{{}, {IncludeArchived: true}, {IncludeDeleted: true}, {IncludeArchived: true, IncludeDeleted: true}} {
+		universe.Selector = selecting(t, "title=Both").Selector
+		got := selectedIDs(t, ctx, st, universe)
+		if want := universe.Admits(hydrated.Retention()); slices.Contains(got, both.ID) != want {
+			t.Errorf("SelectIssueIDs(archived %v, deleted %v) = %v; want the row selected: %v", universe.IncludeArchived, universe.IncludeDeleted, got, want)
+		}
+	}
+}
+
+// A close's time and resolution on a row that is not closed are cells the
+// model reads as no value (lifecycle.NewStatus), so a selection reads them as
+// none too, and answers as hydration does.
+func TestTheClosePayloadOfAnUnclosedRowIsNoValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openIssueStore(t, ctx)
+	stray := strayLeaf(t, ctx, st, "Reopened", "resolution = 'wontfix', closed_at = ?", model.StampText(time.Now().Add(-time.Hour)))
+	hydrated, err := st.GetIssue(ctx, stray.ID)
+	if err != nil {
+		t.Fatalf("GetIssue error = %v", err)
+	}
+	if hydrated.ResolutionValue() != nil || hydrated.ClosedAtValue() != nil {
+		t.Fatalf("hydrated open row has resolution %v, closed at %v; want neither", hydrated.ResolutionValue(), hydrated.ClosedAtValue())
+	}
+	for text, want := range map[string]bool{
+		"title=Reopened resolution=wontfix":  false,
+		"title=Reopened resolution":          false,
+		"title=Reopened !resolution":         true,
+		"title=Reopened closed_at<now":       false,
+		"title=Reopened !closed_at":          true,
+		"title=Reopened resolution!=wontfix": true,
+	} {
+		if got := selectedIDs(t, ctx, st, selecting(t, text).Selection); slices.Contains(got, stray.ID) != want {
+			t.Errorf("SelectIssueIDs(%q) = %v; want the row selected: %v", text, got, want)
+		}
 	}
 }

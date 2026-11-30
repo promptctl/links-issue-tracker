@@ -58,9 +58,10 @@ type IssueReader interface {
 	ListIssues(ctx context.Context, listing Listing) ([]model.Issue, error)
 
 	// SelectIssueIDs returns the ids of the issues the selection selects, id
-	// ascending, hydrating nothing: it is the selection alone, for a caller
-	// narrowing rows it already holds. It refuses a parent loop where
-	// ListIssues would for the same selector.
+	// ascending: the selection alone, for a caller narrowing rows it already
+	// holds. It hands back no issue, so it refuses a parent loop only where
+	// the selector reads the status of an epic on or above one; a selector
+	// that reads no status answers over the loop.
 	SelectIssueIDs(ctx context.Context, selection Selection) ([]model.ID, error)
 
 	// ListTopics returns the distinct non-empty topics live issues carry,

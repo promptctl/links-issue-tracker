@@ -45,9 +45,7 @@ func flagSelector(now time.Time, flags []flagAtom) (storage.Selector, error) {
 			return storage.Selector{}, err
 		}
 		groups := [][]string{values}
-		if f.op == selector.Present || f.op == selector.Absent {
-			groups = [][]string{nil}
-		} else if f.each {
+		if f.each {
 			groups = nil
 			for _, v := range values {
 				groups = append(groups, []string{v})
@@ -99,17 +97,17 @@ func presenceOf(present bool) selector.Op {
 	return selector.Absent
 }
 
-// activeByDefault is what a listing selects when it says nothing about the
-// state: the work still to do. A status atom says what it wants, and so does a
-// resolution atom, since only a closed issue has a resolution: either one
-// leaves the selector as written. [LAW:no-silent-failure] Without the
-// resolution rule, a closed-only selector would meet the default and answer
-// empty.
-func activeByDefault(sel storage.Selector) storage.Selector {
-	if sel.Starts(storage.IssueStatus.Field) || sel.Starts(storage.IssueResolution) {
-		return sel
+// listingScope is what a listing narrows to before its flags and query: the
+// work still to do, unless the listing says which work it wants. A --query
+// says the whole of what it selects, read as written, so a selector that
+// reaches closed issues through a path, a count or a field only closed issues
+// hold (parent/status=closed, closed_at>now-7d) is never emptied by a default
+// it cannot see; --status states the state outright. [LAW:no-silent-failure]
+func listingScope(saysWhich bool) storage.Selector {
+	if saysWhich {
+		return storage.Selector{}
 	}
-	return storage.And(storage.IssueStatus.Is(model.StateOpen, model.StateInProgress), sel)
+	return storage.Unfinished()
 }
 
 // requireParents refuses a listing under a parent it cannot list under: one no
@@ -140,31 +138,21 @@ func requireParents(ctx context.Context, st storage.IssueReader, selection stora
 			return storage.NotFoundError{Entity: "issue", ID: id}
 		}
 		if !selection.Admits(issue.Retention()) {
-			return model.ValidationError{Message: fmt.Sprintf("parent %s is %s; --%s lists under it", id, retentionWord(issue.Retention()), retentionFlag(issue.Retention()))}
+			name := model.RetentionName(issue.Retention())
+			return model.ValidationError{Message: fmt.Sprintf("parent %s is %s; --include-%s lists under it", id, name, name)}
 		}
 	}
 	return nil
 }
 
-func retentionWord(r model.Retention) string {
-	if _, ok := r.(model.Deleted); ok {
-		return "deleted"
-	}
-	return "archived"
-}
-
-func retentionFlag(r model.Retention) string {
-	return "include-" + retentionWord(r)
-}
-
 // parseLimit reads a listing cap where the value enters. Zero is the uncapped
-// default; a negative limit is always a typo, which every reader of `<= 0` as
-// uncapped would silently turn into everything. [LAW:no-silent-failure]
-func parseLimit(limit int) (int, error) {
+// default; a negative limit is a typo, refused here because no storage.Limit
+// can hold one. [LAW:parse-dont-validate]
+func parseLimit(limit int) (storage.Limit, error) {
 	if limit < 0 {
 		return 0, model.ValidationError{Message: fmt.Sprintf("limit must be non-negative, got %d", limit)}
 	}
-	return limit, nil
+	return storage.Limit(limit), nil
 }
 
 // listReference is the whole contract of --query on a listing: the selector
@@ -172,8 +160,8 @@ func parseLimit(limit int) (int, error) {
 func listReference() string {
 	return storage.SelectorReference() + `
 Archived and deleted issues exist for the selector only with --include-archived
-and --include-deleted, at every step of every path. Unless an atom reads the
-issue's own status or resolution, the listing selects open and in_progress
-issues.
+and --include-deleted, at every step of every path. Without --query or
+--status, the listing selects open and in_progress issues; a --query selects
+exactly the issues it says.
 `
 }

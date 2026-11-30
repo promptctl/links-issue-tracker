@@ -60,9 +60,13 @@ const (
 	Ge       Op = ">="
 )
 
-// comparisons are the operators that take values, longest spelling first so a
-// scanner reading them in this order never takes "<" for the start of "<=".
-var comparisons = []Op{Ne, Le, Ge, Eq, Contains, Lt, Gt}
+// comparisons are the operators that take values, in the order the reference
+// lists them. [LAW:one-source-of-truth]
+var comparisons = []Op{Eq, Ne, Contains, Lt, Le, Gt, Ge}
+
+// scanned is comparisons longest spelling first, so a scanner reading them in
+// this order never takes "<" for the start of "<=".
+var scanned = slices.SortedStableFunc(slices.Values(comparisons), func(x, y Op) int { return cmp.Compare(len(y), len(x)) })
 
 // orderings take exactly one value: "before one of these instants" is a
 // question nobody means.
@@ -94,6 +98,9 @@ var countRule = rule{name: "count", ops: []Op{Eq, Ne, Lt, Le, Gt, Ge}, says: "af
 
 func (k Kind) rule() rule { return rules[k] }
 
+// List reports whether a field of kind k holds a list, which a path can count.
+func (k Kind) List() bool { return k.rule().list }
+
 // Field is one readable field of a table. It is built by the constructor for
 // its kind, so a field whose values are rows always names their table and an
 // enum always lists its members.
@@ -108,7 +115,6 @@ type Field struct {
 
 func (f *Field) Name() string { return f.name }
 func (f *Field) Kind() Kind   { return f.kind }
-func (f *Field) Doc() string  { return f.doc }
 
 // Of is the table a Ref or Rows field's rows belong to.
 func (f *Field) Of() *Table { return f.of }
@@ -177,7 +183,14 @@ type Table struct {
 // Define gives it its fields once they do.
 func NewTable(name string) *Table { return &Table{name: name} }
 
-// Define gives t its key and fields, once.
+// countStep is the step that counts a list rather than reading a field, so no
+// field can be named it.
+const countStep = "count"
+
+// Define gives t its key and fields, once. A field the parser could never
+// reach, one named count or a second of one name, is the table's mistake:
+// the reference would list it and no selector could read it.
+// [LAW:no-silent-failure]
 func (t *Table) Define(key *Field, fields ...*Field) {
 	if t.fields != nil {
 		panic(fmt.Sprintf("selector: table %s is already defined", t.name))
@@ -185,10 +198,16 @@ func (t *Table) Define(key *Field, fields ...*Field) {
 	if key != nil && !slices.Contains(fields, key) {
 		panic(fmt.Sprintf("selector: table %s's key %s is not one of its fields", t.name, key.name))
 	}
+	seen := map[string]bool{countStep: true}
+	for _, f := range fields {
+		if seen[f.name] {
+			panic(fmt.Sprintf("selector: table %s cannot read a field named %s: the name is taken", t.name, f.name))
+		}
+		seen[f.name] = true
+	}
 	t.key, t.fields = key, fields
 }
 
-func (t *Table) Name() string     { return t.name }
 func (t *Table) Fields() []*Field { return t.fields }
 func (t *Table) field(name string) *Field {
 	for _, f := range t.fields {
@@ -212,7 +231,9 @@ type Selector struct {
 	atoms []Atom
 }
 
-func (s Selector) Atoms() []Atom { return s.atoms }
+// Atoms is a copy of the selector's atoms, so no caller can reorder or change
+// the selector it read them from.
+func (s Selector) Atoms() []Atom { return slices.Clone(s.atoms) }
 
 // And is the conjunction of every atom of parts, so adding a part can only
 // narrow what is selected.
@@ -222,14 +243,6 @@ func And(parts ...Selector) Selector {
 		atoms = append(atoms, part.atoms...)
 	}
 	return Selector{atoms: atoms}
-}
-
-// Starts reports whether an atom of s reads f directly from the row, rather
-// than through another field or from the anchor.
-func (s Selector) Starts(f *Field) bool {
-	return slices.ContainsFunc(s.atoms, func(a Atom) bool {
-		return !a.path.anchored && a.path.steps[0].field == f
-	})
 }
 
 // Reads reports whether s reads f anywhere: at any step of any atom's path,
@@ -261,10 +274,6 @@ type Path struct {
 
 func (p Path) Anchored() bool { return p.anchored }
 func (p Path) Steps() []Step  { return p.steps }
-
-// Counts reports whether the atom tests how many distinct values the path
-// reads rather than the values themselves.
-func (p Path) Counts() bool { return p.count }
 
 // Last is the field the path ends at, whose values the atom tests.
 func (p Path) Last() *Field { return p.steps[len(p.steps)-1].field }

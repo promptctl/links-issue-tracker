@@ -52,8 +52,9 @@ func ParseResolution(s string) (Resolution, error) {
 	return "", errors.New("resolution must be one of: duplicate, superseded, obsolete, wontfix")
 }
 
-// Resolutions lists every resolution. ParseResolution's admissible set and
-// every listing of the resolutions derive from it. [LAW:one-source-of-truth]
+// Resolutions lists every resolution. ParseResolution's admissible set derives
+// from it, and a test holds ParseResolution's refusal, a literal the docs
+// quote, to naming each one. [LAW:one-source-of-truth]
 func Resolutions() []Resolution {
 	return []Resolution{ResolutionDuplicate, ResolutionSuperseded, ResolutionObsolete, ResolutionWontfix}
 }

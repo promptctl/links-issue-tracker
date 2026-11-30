@@ -1692,6 +1692,8 @@ for the start of `<=` (`selector.go`).
 | `Texts` | `texts` | `path !path = != ~` | yes | texts |
 | `Records` | `records` | `path !path` | yes | records with nothing to compare |
 
+`Kind.List()` reads the `/count` column: a field of a kind that holds a list, which a path can count and which the SQL compiler reads through a join rather than off the row.
+
 `countRule` (`selector.go`) is what a path ending in `/count` admits:
 `= != < <= > >=` — a number has no presence and contains nothing. It compares
 how many **distinct** values the path reads.
@@ -1699,7 +1701,7 @@ how many **distinct** values the path reads.
 ## 9.2 Fields, tables, schema — `selector.go`
 
 - `Field` — unexported `name`, `kind`, `doc`, `parse`, `members`, `of`;
-  accessors `Name()`, `Kind()`, `Doc()`, `Of()` (the table a `Ref` or `Rows`
+  accessors `Name()`, `Kind()`, `Of()` (the table a `Ref` or `Rows`
   field's rows belong to). Built only by its kind's constructor, so a row field
   always names its table and an enum always lists its members:
   `TextField(name, doc, parse)`, `EnumField(name, doc, members, parse)`,
@@ -1713,8 +1715,10 @@ how many **distinct** values the path reads.
   name its own table (an issue's parent is an issue); `Define(key, fields...)`
   gives it its key and fields, once. A second `Define` panics
   `selector: table %s is already defined`; a non-nil key not among the fields
-  panics `selector: table %s's key %s is not one of its fields`. Accessors
-  `Name()`, `Fields()`.
+  panics `selector: table %s's key %s is not one of its fields`; a field named
+  `count`, the step that counts a list, or a second field of one name panics
+  `selector: table %s cannot read a field named %s: the name is taken`.
+  Accessor `Fields()`.
 - `Schema{Root, Anchor *Table}` — the table a selector's atoms read, and the
   table a path written with a leading `/` reads instead.
 
@@ -1724,15 +1728,11 @@ how many **distinct** values the path reads.
   every atom does, so the zero `Selector` holds for every row. `Atoms()`.
 - `And(parts ...Selector) Selector` — every part's atoms, concatenated, so
   adding a part can only narrow what is selected.
-- `(Selector).Starts(f)` — some atom's path is not anchored and its first step
-  reads `f`: `f` read from the row itself, not through another field or from
-  the anchor. Pinned by `TestStartsReadsOnlyTheRowsOwnField`, `selector_test.go`.
 - `(Selector).Reads(f)` — some step of some atom's path reads `f`, or the
   filter on some step `Reads` it, recursively. Pinned by
   `TestReadsSeesAFieldWhereverAPathReadsIt`, `selector_test.go`.
 - `Atom` — `Path()`, `Test()`.
-- `Path` — `Anchored()`, `Steps()`, `Counts()` (the atom tests how many
-  distinct values the path reads, not the values), `Last()` (the field whose
+- `Path` — `Anchored()`, `Steps()`, `Last()` (the field whose
   values the atom tests).
 - `Step` — `Field()`, `Where()`; a step whose values are rows keeps only the
   rows `Where` selects, and the zero `Where` keeps every row.

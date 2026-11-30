@@ -748,11 +748,19 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		if err != nil {
 			return err
 		}
+		saysWhich := visited["query"] || len(*status) > 0
 		selection := storage.Selection{
-			Selector:        activeByDefault(storage.And(flagged, queried)),
+			Selector:        storage.And(listingScope(saysWhich), flagged, queried),
 			IncludeArchived: *includeArchived,
 			IncludeDeleted:  *includeDeleted,
 		}
+		// What the listing asked for and which derived facts it reads: the
+		// selector alone decides whether the store reads every epic's
+		// progress or every in-progress history. [LAW:nothing-unseen]
+		telemetry.Set(ctx, "ls.query", *queryExpr)
+		telemetry.Set(ctx, "ls.unfinished_by_default", !saysWhich)
+		telemetry.Set(ctx, "ls.reads_status", selection.Selector.Reads(storage.IssueStatus.Field))
+		telemetry.Set(ctx, "ls.reads_phase", selection.Selector.Reads(storage.IssuePhase))
 		if err := requireParents(ctx, st, selection, model.IDsOf(parentNames)); err != nil {
 			return err
 		}
@@ -760,17 +768,15 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		if err != nil {
 			return fmt.Errorf("parse --limit: %w", err)
 		}
-		listing := storage.Listing{Selection: selection, Limit: limitValue}
-		if strings.TrimSpace(*sortExpr) != "" {
-			listing.Sort, err = storage.ParseSortSpecs(*sortExpr)
-			if err != nil {
-				return err
-			}
-		}
-		issues, err := st.ListIssues(ctx, listing)
+		sortSpecs, err := storage.ParseSortSpecs(*sortExpr)
 		if err != nil {
 			return err
 		}
+		issues, err := st.ListIssues(ctx, storage.Listing{Selection: selection, Sort: sortSpecs, Limit: limitValue})
+		if err != nil {
+			return err
+		}
+		telemetry.Count(ctx, "ls.listed", len(issues))
 		return render(ctx, inv.Stdout, st, policy, issues)
 	}}, at
 }
@@ -1018,7 +1024,7 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the store's
 	// default sort is it: tree order, so every epic's leaves arrive together at
 	// the epic's own place in the queue.
-	listFilter := storage.Listing{Selection: storage.Selection{Selector: storage.IssueStatus.Is(model.StateOpen, model.StateInProgress), IncludeArchived: false, IncludeDeleted: false}}
+	listFilter := storage.Listing{Selection: storage.Selection{Selector: storage.Unfinished(), IncludeArchived: false, IncludeDeleted: false}}
 	issues, err := st.ListIssues(ctx, listFilter)
 	if err != nil {
 		return workableGather{}, err

@@ -11,6 +11,16 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
+// literal is a value of a closed vocabulary the model owns, a relation type or
+// a state, as the SQL literal its stored spelling is, so the walk and the
+// compiler read the model's own names. [LAW:one-source-of-truth]
+func literal[T ~string](v T) string { return "'" + string(v) + "'" }
+
+var (
+	parentChildSQL = literal(model.RelParentChild)
+	relatedToSQL   = literal(model.RelRelatedTo)
+)
+
 // walkCTE is the one statement of which leaves an epic's state is read from,
 // as two CTEs a statement opens with: descent, every issue below an epic
 // through parent-child edges, and tally, each epic's leaves counted by state.
@@ -34,26 +44,29 @@ func walkCTE(seed string) string {
 		SELECT r.dst_id, r.src_id, CAST(CONCAT(',', r.dst_id, ',') AS CHAR(16000)), r.src_id = r.dst_id
 		FROM ` + seed + `
 		JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-		WHERE r.type = 'parent-child' AND ` + countsUnder + `
+		WHERE r.type = ` + parentChildSQL + ` AND ` + countsUnder + `
 		UNION ALL
 		SELECT d.root, r.src_id, CONCAT(d.path, d.node, ','), LOCATE(CONCAT(',', r.src_id, ','), CONCAT(d.path, d.node, ',')) > 0
 		FROM descent d
-		JOIN relations r ON r.dst_id = d.node AND r.type = 'parent-child'
+		JOIN relations r ON r.dst_id = d.node AND r.type = ` + parentChildSQL + `
 		JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
 		WHERE NOT d.looped AND ` + countsUnder + `
 	), tally (id, open, started, closed, loop_path) AS (
 		SELECT d.root,
-			COALESCE(SUM(CASE WHEN n.status = 'open' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN n.status = 'in_progress' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN n.status = 'closed' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN n.status = ` + literal(model.StateOpen) + ` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN n.status = ` + literal(model.StateInProgress) + ` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN n.status = ` + literal(model.StateClosed) + ` THEN 1 ELSE 0 END), 0),
 			MIN(CASE WHEN d.looped THEN CONCAT(d.path, d.node) END)
 		FROM descent d JOIN issues n ON n.id = d.node
 		GROUP BY d.root
 	) `
 }
 
-// countsUnder is the container rule for the edge from parent p to child c.
-const countsUnder = `(p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (c.archived_at IS NULL AND c.deleted_at IS NULL))`
+// countsUnder is the container rule for the edge from parent p to child c, as
+// the in-memory engine states it: a parent out of the flow counts every child,
+// a live one only its live children. "Live" is retainedAs's, the one decoding
+// of the retention stamps. [LAW:one-source-of-truth]
+var countsUnder = "(NOT (" + retainedAs(model.Live{}, "p") + ") OR (" + retainedAs(model.Live{}, "c") + "))"
 
 // everyEdge seeds the walk at every parent, for a statement that may read any
 // epic's state.

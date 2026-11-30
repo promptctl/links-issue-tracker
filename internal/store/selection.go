@@ -86,21 +86,37 @@ func (c *compiler) fresh(prefix string) string {
 	return fmt.Sprintf("%s%d", prefix, c.aliases)
 }
 
-// admits is the read's universe at alias a: an archived or deleted issue
-// exists for the read only when the selection includes it, at every issue a
-// path reaches as at the one listed.
+// retentions is every retention an issue can be in.
+var retentions = []model.Retention{model.Live{}, model.Archived{}, model.Deleted{}}
+
+// admits is the read's universe at alias a: the rows whose retention the
+// selection admits, at every issue a path reaches as at the one listed. Which
+// retentions it admits is Selection.Admits's to say; the SQL only decodes a
+// row's retention. [LAW:single-enforcer]
 func (c *compiler) admits(a string) frag {
-	parts := []string{}
-	if !c.selection.IncludeArchived {
-		parts = append(parts, a+".archived_at IS NULL")
+	var held []string
+	for _, r := range retentions {
+		if c.selection.Admits(r) {
+			held = append(held, "("+retainedAs(r, a)+")")
+		}
 	}
-	if !c.selection.IncludeDeleted {
-		parts = append(parts, a+".deleted_at IS NULL")
+	return sqlf("(" + strings.Join(held, " OR ") + ")")
+}
+
+// retainedAs is whether the row bound as a is retained as r, its timestamp
+// pair decoded as model.RetentionFromTimestamps decodes it: a deleted_at makes
+// the row deleted whatever its archived_at says. [LAW:one-source-of-truth]
+func retainedAs(r model.Retention, a string) string {
+	switch r.(type) {
+	case model.Live:
+		return a + ".deleted_at IS NULL AND " + a + ".archived_at IS NULL"
+	case model.Archived:
+		return a + ".deleted_at IS NULL AND " + a + ".archived_at IS NOT NULL"
+	case model.Deleted:
+		return a + ".deleted_at IS NOT NULL"
+	default:
+		panic(fmt.Sprintf("store: retention %T has no SQL", r))
 	}
-	if len(parts) == 0 {
-		return sqlf("TRUE")
-	}
-	return sqlf(strings.Join(parts, " AND "))
 }
 
 // conjunction is every atom holding, those reading the row's own values
@@ -111,10 +127,9 @@ func (c *compiler) conjunction(atoms []selector.Atom, a string) frag {
 	if len(atoms) == 0 {
 		return sqlf("TRUE")
 	}
-	ordered := slices.Clone(atoms)
-	slices.SortStableFunc(ordered, func(x, y selector.Atom) int { return cmp.Compare(atomCost(x), atomCost(y)) })
-	parts := make([]frag, 0, len(ordered))
-	for _, atom := range ordered {
+	slices.SortStableFunc(atoms, func(x, y selector.Atom) int { return cmp.Compare(atomCost(x), atomCost(y)) })
+	parts := make([]frag, 0, len(atoms))
+	for _, atom := range atoms {
 		parts = append(parts, c.atom(atom, a))
 	}
 	return joinFrags(" AND ", parts)
@@ -133,17 +148,7 @@ func atomCost(atom selector.Atom) int {
 // joining nothing.
 func ownValue(path selector.Path) bool {
 	last := path.Last()
-	return !path.Anchored() && len(path.Steps()) == 1 && last.Of() == nil && !listField(last)
-}
-
-// listField reports whether f's values are rows of a table of their own.
-func listField(f *selector.Field) bool {
-	switch f.Kind() {
-	case selector.Texts, selector.Records, selector.Rows:
-		return true
-	default:
-		return false
-	}
+	return !path.Anchored() && len(path.Steps()) == 1 && last.Of() == nil && !last.Kind().List()
 }
 
 // join is one table a path joins and the condition joining it.
@@ -366,35 +371,25 @@ func (c *compiler) reach(path selector.Path, from string) reach {
 func (c *compiler) rowJoins(f *selector.Field, from, to string) []join {
 	r := c.fresh("r")
 	issue := "issues " + to
+	if edge, ok := storage.EdgeOf(f); ok {
+		near, far := "src_id", "dst_id"
+		if edge.Inbound {
+			near, far = far, near
+		}
+		return []join{
+			{table: "relations " + r, on: sqlf(r + "." + near + " = " + from + ".id AND " + r + ".type = " + literal(edge.Type))},
+			{table: issue, on: sqlf(to + ".id = " + r + "." + far)},
+		}
+	}
 	switch f {
 	case storage.WorkspaceIssues:
 		return []join{{table: issue, on: sqlf("TRUE")}}
-	case storage.IssueParent.Field:
-		return []join{
-			{table: "relations " + r, on: sqlf(r + ".src_id = " + from + ".id AND " + r + ".type = 'parent-child'")},
-			{table: issue, on: sqlf(to + ".id = " + r + ".dst_id")},
-		}
-	case storage.IssueChildren:
-		return []join{
-			{table: "relations " + r, on: sqlf(r + ".dst_id = " + from + ".id AND " + r + ".type = 'parent-child'")},
-			{table: issue, on: sqlf(to + ".id = " + r + ".src_id")},
-		}
 	case storage.IssueSiblings:
 		up, parent := c.fresh("r"), c.fresh("i")
 		return []join{
-			{table: "relations " + up, on: sqlf(up + ".src_id = " + from + ".id AND " + up + ".type = 'parent-child'")},
+			{table: "relations " + up, on: sqlf(up + ".src_id = " + from + ".id AND " + up + ".type = " + parentChildSQL)},
 			{table: "issues " + parent, on: joinFrags(" AND ", []frag{sqlf(parent + ".id = " + up + ".dst_id"), c.admits(parent)})},
-			{table: "relations " + r, on: sqlf(r + ".dst_id = " + up + ".dst_id AND " + r + ".type = 'parent-child' AND " + r + ".src_id <> " + from + ".id")},
-			{table: issue, on: sqlf(to + ".id = " + r + ".src_id")},
-		}
-	case storage.IssueBlockedBy:
-		return []join{
-			{table: "relations " + r, on: sqlf(r + ".src_id = " + from + ".id AND " + r + ".type = 'blocked-by'")},
-			{table: issue, on: sqlf(to + ".id = " + r + ".dst_id")},
-		}
-	case storage.IssueBlocks:
-		return []join{
-			{table: "relations " + r, on: sqlf(r + ".dst_id = " + from + ".id AND " + r + ".type = 'blocked-by'")},
+			{table: "relations " + r, on: sqlf(r + ".dst_id = " + up + ".dst_id AND " + r + ".type = " + parentChildSQL + " AND " + r + ".src_id <> " + from + ".id")},
 			{table: issue, on: sqlf(to + ".id = " + r + ".src_id")},
 		}
 	case storage.IssueRelated:
@@ -407,7 +402,7 @@ func (c *compiler) rowJoins(f *selector.Field, from, to string) []join {
 	case storage.IssueFollowUps:
 		return []join{{table: issue, on: sqlf(to + ".follows_up = " + from + ".id")}}
 	case storage.IssueRedirectTarget:
-		return []join{{table: issue, on: sqlf(to + ".id = " + from + ".redirect_target")}}
+		return []join{{table: issue, on: closedPayload(from, "redirect_target").within(to+".id = ", "")}}
 	default:
 		panic(fmt.Sprintf("store: field %s has no SQL", f.Name()))
 	}
@@ -417,8 +412,8 @@ func (c *compiler) rowJoins(f *selector.Field, from, to string) []join {
 // relation is stored once in one direction and reads the same from both, and
 // a choice of the far end in the join (a CASE, or an OR of the two directions)
 // is one Dolt misreads.
-const relatedEnds = `(SELECT src_id AS near, dst_id AS far FROM relations WHERE type = 'related-to'
-	UNION ALL SELECT dst_id, src_id FROM relations WHERE type = 'related-to')`
+var relatedEnds = `(SELECT src_id AS near, dst_id AS far FROM relations WHERE type = ` + relatedToSQL + `
+	UNION ALL SELECT dst_id, src_id FROM relations WHERE type = ` + relatedToSQL + `)`
 
 // fieldValues is the expressions field f's values are, read from the issue
 // bound as a, and the table a list of them joins.
@@ -444,13 +439,13 @@ func (c *compiler) fieldValues(f *selector.Field, a string) ([]join, []frag) {
 		// the one its leaves derive.
 		return nil, []frag{c.derivedValue(f, c.facts.states, a).within("COALESCE("+a+".status, ", ")")}
 	case storage.IssueResolution:
-		return col("resolution")
+		return nil, []frag{closedPayload(a, "resolution")}
 	case storage.IssueCreatedAt:
 		return col("created_at")
 	case storage.IssueUpdatedAt:
 		return col("updated_at")
 	case storage.IssueClosedAt:
-		return col("closed_at")
+		return nil, []frag{closedPayload(a, "closed_at")}
 	case storage.IssueDescription:
 		return col("description")
 	case storage.IssuePrompt:
@@ -503,6 +498,16 @@ func (c *compiler) derivedValue(f *selector.Field, held fact, a string) frag {
 	return joinFrags(" ", parts)
 }
 
+// closedPayload is column of the issue bound as a where a closed leaf holds
+// it, and NULL elsewhere. A close's time, resolution and redirect target are
+// what a closed state carries; the model reads none of them off any other row
+// (lifecycle.NewStatus), so a stray cell a merge left on a reopened row is no
+// value here either. The redirect's pairing with a redirecting resolution is
+// the schema's CHECK. [LAW:one-source-of-truth]
+func closedPayload(a, column string) frag {
+	return sqlf("CASE WHEN "+a+".status = ? THEN "+a+"."+column+" END", string(model.StateClosed))
+}
+
 // priorityName is the priority of the issue bound as a by the name a selector
 // compares, from the one vocabulary model.Priorities states.
 func priorityName(a string) string {
@@ -548,12 +553,12 @@ func statesOf(progress map[model.ID]model.Progress) fact {
 	return fact{read: true, byValue: byState, otherwise: string(model.StateOpen)}
 }
 
-// leafPhases is the phase of every in-progress leaf, by model.PhaseFrom over
-// its history; no other issue has one. A leaf's stored status is its state,
-// so the leaves are the rows whose column says in_progress.
+// leafPhases is the phase of every leaf in model.PhasedState, by
+// model.PhaseFrom over its history; no other issue has one. A leaf's stored
+// status is its state, so the leaves are the rows whose column says it.
 func (s *Store) leafPhases(ctx context.Context) (fact, error) {
-	inProgress := string(model.StateInProgress)
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM issues WHERE status = ?`, inProgress)
+	phased := string(model.PhasedState)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM issues WHERE status = ?`, phased)
 	if err != nil {
 		return fact{}, fmt.Errorf("read in-progress leaves: %w", err)
 	}
@@ -572,7 +577,7 @@ func (s *Store) leafPhases(ctx context.Context) (fact, error) {
 	}
 	events, err := s.queryEvents(ctx, `SELECT `+eventColumns+`, c.field, c.from_value, c.to_value
 		FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id
-		WHERE e.issue_id IN (SELECT id FROM issues WHERE status = ?)`, inProgress)
+		WHERE e.issue_id IN (SELECT id FROM issues WHERE status = ?)`, phased)
 	if err != nil {
 		return fact{}, fmt.Errorf("read in-progress histories: %w", err)
 	}
@@ -646,5 +651,5 @@ func (s *Store) ListIssues(ctx context.Context, listing storage.Listing) ([]mode
 		return nil, err
 	}
 	slices.SortStableFunc(hydrated, ordering)
-	return capLimit(hydrated, listing.Limit), nil
+	return storage.Cut(hydrated, listing.Limit), nil
 }

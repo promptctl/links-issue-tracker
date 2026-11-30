@@ -60,3 +60,42 @@ func TestListClosedOnlyFilterIsNotSilentlyEmptied(t *testing.T) {
 		t.Fatalf("bare ls leaked the closed wontfix issue %q; the active-work default must still hide it; output:\n%s", wontfixBug.ID, bare)
 	}
 }
+
+// A --query selects exactly the issues it says, so a selector that reaches
+// closed issues through a path or a count lists them; the active-work default
+// narrows only a listing with neither --query nor --status.
+func TestAQuerySelectsExactlyTheIssuesItSays(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	finished := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("finished"), Lane: storage.SharedLane, IssueType: model.TypeEpic, Topic: "scope"})
+	closedLeaf := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("closed leaf"), Lane: storage.SharedLane, IssueType: model.TypeTask, Topic: "scope", ParentID: finished.ID})
+	unfinished := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("unfinished"), Lane: storage.SharedLane, IssueType: model.TypeEpic, Topic: "scope"})
+	openLeaf := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("open leaf"), Lane: storage.SharedLane, IssueType: model.TypeTask, Topic: "scope", ParentID: unfinished.ID})
+	if _, err := h.ap.Store.Apply(h.ctx, closedLeaf.ID, storage.Change{Action: model.Close{Outcome: model.Wontfix{}}, Actor: "tester", Reason: "done with it"}); err != nil {
+		t.Fatalf("Apply(close) error = %v", err)
+	}
+	cases := []struct {
+		args      []string
+		listed    []model.ID
+		notListed []model.ID
+	}{
+		{[]string{"--query", "parent/status=closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
+		{[]string{"--query", "type=epic children(status!=closed)/count=0"}, []model.ID{finished.ID}, []model.ID{unfinished.ID}},
+		{[]string{"--query", "closed_at<now+1d"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
+		{[]string{"--type", "task"}, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
+		{[]string{"--status", "closed", "--type", "task"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
+	}
+	for _, tc := range cases {
+		got := runLs(t, h.ap, tc.args...)
+		for _, id := range tc.listed {
+			if !strings.Contains(got, id.Raw()) {
+				t.Errorf("ls %v omitted %s; output:\n%s", tc.args, id, got)
+			}
+		}
+		for _, id := range tc.notListed {
+			if strings.Contains(got, id.Raw()) {
+				t.Errorf("ls %v listed %s; output:\n%s", tc.args, id, got)
+			}
+		}
+	}
+}

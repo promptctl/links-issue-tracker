@@ -51,7 +51,7 @@ func (e *Engine) listIssues(listing storage.Listing) ([]model.Issue, error) {
 	// result does not depend on the order this slice arrived in, and sorting it
 	// twice cannot produce two answers.
 	slices.SortStableFunc(selected, order)
-	return capLimit(selected, listing.Limit), nil
+	return storage.Cut(selected, listing.Limit), nil
 }
 
 // selected is every issue the selection selects, hydrated.
@@ -67,16 +67,6 @@ func (e *Engine) selected(selection storage.Selection) ([]model.Issue, error) {
 		}
 	}
 	return out, nil
-}
-
-// capLimit truncates the ordered result rather than sampling it, so a limited
-// listing is always the head of the unlimited one. A limit of zero is the
-// absence of a limit, not a limit of zero.
-func capLimit(issues []model.Issue, limit int) []model.Issue {
-	if limit <= 0 || len(issues) <= limit {
-		return issues
-	}
-	return issues[:limit]
 }
 
 // rankAncestry reads every framing edge in one pass, by the rule the frame
@@ -229,11 +219,13 @@ func (r reading) related(f *selector.Field, issue model.Issue) []model.ID {
 	}
 	src := func(rel model.Relation) model.ID { return rel.SrcID }
 	dst := func(rel model.Relation) model.ID { return rel.DstID }
+	if edge, ok := storage.EdgeOf(f); ok {
+		if edge.Inbound {
+			return edges(edge.Type, dst, src)
+		}
+		return edges(edge.Type, src, dst)
+	}
 	switch f {
-	case storage.IssueParent.Field:
-		return edges(model.RelParentChild, src, dst)
-	case storage.IssueChildren:
-		return edges(model.RelParentChild, dst, src)
 	case storage.IssueSiblings:
 		var out []model.ID
 		for _, parent := range r.rowsFrom(storage.IssueParent.Field, []model.Issue{issue}) {
@@ -244,10 +236,6 @@ func (r reading) related(f *selector.Field, issue model.Issue) []model.ID {
 			}
 		}
 		return out
-	case storage.IssueBlockedBy:
-		return edges(model.RelBlockedBy, src, dst)
-	case storage.IssueBlocks:
-		return edges(model.RelBlockedBy, dst, src)
 	case storage.IssueRelated:
 		return append(edges(model.RelRelatedTo, src, dst), edges(model.RelRelatedTo, dst, src)...)
 	case storage.IssueFollowsUp:

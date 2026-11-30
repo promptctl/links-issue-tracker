@@ -965,16 +965,6 @@ func scanIDColumn(rows *sql.Rows) ([]model.ID, error) {
 	return out, rows.Err()
 }
 
-// capLimit truncates issues to the first n entries. limit <= 0 means uncapped,
-// as storage.Listing.Limit states; the helper exists so the LIMIT semantic is
-// one expression at the boundary rather than a branch in the body.
-func capLimit(issues []model.Issue, limit int) []model.Issue {
-	if limit <= 0 || len(issues) <= limit {
-		return issues
-	}
-	return issues[:limit]
-}
-
 func (s *Store) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDetail, error) {
 	adjacency, err := s.GetIssueAdjacency(ctx, id)
 	if err != nil {
@@ -2445,8 +2435,8 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	if err != nil {
 		return issueRow{}, err
 	}
-	// Container rows store NULL status; hydrateIssues ignores StatusView for them
-	// and constructs the lifecycle via HydrateAllOf instead.
+	// Container rows store NULL status; hydration ignores StatusView for them
+	// and gives model.HydrateRow the progress the walk tallied instead.
 	// [LAW:single-enforcer] The decision "use StatusView vs derive from children"
 	// lives in hydrateIssues; here we just carry the row data as it appears.
 	issue.Assignee = assignee

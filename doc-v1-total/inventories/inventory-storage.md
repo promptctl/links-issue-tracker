@@ -404,9 +404,11 @@ A read names its issues with a selector, in the grammar of `internal/selector` (
 - `Selector{sel selector.Selector}` — a selection over `IssueTable`, minted only by parsing against `IssueSchema` or from the typed fields, so the port is never handed atoms over a table it does not hold. The zero `Selector` selects every issue (`internal/storage/issue_fields.go`).
   - `ParseSelector(text, now)` — `selector.Parse` against `IssueSchema`; `now` is the instant a stamp written from now is read against. `ParseAtom(now, path, op, values...)` — one atom given as its parts, read as the same atom in a selector's text would be. Both refuse with `model.ValidationError` (`internal/storage/issue_fields.go`; `internal/selector/parse.go`).
   - `And(parts...)` — the conjunction of every part's atoms, so adding a part only narrows (`internal/storage/issue_fields.go`; `internal/selector/selector.go`).
-  - `Atoms()`; `Starts(f)` — an atom reads `f` from the issue itself (unanchored, first step); `Reads(f)` — any step of any atom's path, or any filter on one, reads `f` (`internal/storage/issue_fields.go`; `internal/selector/selector.go`).
+  - `Atoms()`; `Reads(f)` — any step of any atom's path, or any filter on one, reads `f` (`internal/storage/issue_fields.go`; `internal/selector/selector.go`).
 - `Selection{Selector Selector; IncludeArchived, IncludeDeleted bool}` — the issues `Selector` selects among those that exist for the read. Archived and deleted issues exist only when included, **at every step of every path**: a deleted child is no child, a deleted parent no parent (`internal/storage/issue_fields.go`). `Admits(r model.Retention)` — `model.Archived` → `IncludeArchived`, `model.Deleted` → `IncludeDeleted`, otherwise true (`internal/storage/issue_fields.go`).
-- `Listing{Selection; Sort []SortSpec; Limit int}` — a selection read as issues, in `Sort`'s order, then cut to the first `Limit`; `Limit` 0 is no limit (`internal/storage/issue_fields.go`).
+- `Listing{Selection; Sort []SortSpec; Limit Limit}` — a selection read as issues, in `Sort`'s order, then `Cut` to `Limit`. `Limit` is a `uint`, so no limit is negative; 0 is no limit (`internal/storage/issue_fields.go`).
+- `Unfinished()` — `status=open,in_progress`, the work still to do, the one statement every reader of it uses: the `lit ls` default, the focus goals, the wait loops, and both engines' unfinished-blocker reads (`internal/storage/issue_fields.go`).
+- `EdgeOf(f) (Edge, bool)` — the directed relation a field reads: `parent` and `blocked_by` read `RelParentChild` and `RelBlockedBy` outbound (from the source to the destination), `children` and `blocks` read them `Inbound`. Both engines read these four fields by it (`internal/storage/issue_fields.go`).
 
 #### `ParseNames(refusal string, inputs ...string) ([]string, error)` (`internal/storage/names.go`)
 - Each input is a comma list and the inputs union, so a repeated flag widens one set; every fragment is trimmed (`internal/storage/names.go`).
@@ -819,7 +821,7 @@ Both lock the engine and read one `storage.Selection`; the listing's pipeline is
 2. `storage.IssueOrdering(listing.Sort, ancestry)` — built before selection, so an unknown sort field errors before any hydration (`internal/storage/memory/list.go`).
 3. `e.selected(listing.Selection)`.
 4. `slices.SortStableFunc(selected, order)` — the ordering is total (every comparison ends in a distinct id), so the result does not depend on arrival order.
-5. `capLimit(selected, listing.Limit)`.
+5. `storage.Cut(selected, listing.Limit)`.
 
 **`SelectIssueIDs`** — `e.selected(selection)`, the ids alone, `slices.Sort`ed: id ascending (`internal/storage/memory/list.go`).
 
@@ -843,7 +845,7 @@ Both lock the engine and read one `storage.Selection`; the listing's pipeline is
 
 **`rowsFrom(f, from)`** — `WorkspaceIssues` is the universe itself; any other field is `related(f, issue)` for each issue of `from`, kept only where the id is in `byID` — so a path never reaches an issue the selection does not admit (`internal/storage/memory/list.go`).
 
-**`related(f, issue)`** — the ids a field names, whether or not they exist for the read (`internal/storage/memory/list.go`):
+**`related(f, issue)`** — the ids a field names, whether or not they exist for the read (`internal/storage/memory/list.go`). `parent`, `children`, `blocked_by` and `blocks` are one arm over `storage.EdgeOf(f)`: an outbound edge read from `SrcID == issue` to its `DstID`, an inbound one back:
 | Field | Ids |
 |---|---|
 | `parent` | `RelParentChild` edges out (`SrcID == issue`), their `DstID` |
@@ -857,7 +859,7 @@ Both lock the engine and read one `storage.Selection`; the listing's pipeline is
 
 **`fieldValues(f, issue)`** — one value per scalar field off the hydrated issue (`Title.Raw()`, `Topic.Raw()`, `string(IssueType)`, `Priority.String()`, `Assignee.Raw()`, `Lane.Raw()`, `Description`, `Prompt`, `Plan`); `labels` is `model.RawTexts(issue.Labels)`; `status` is `issue.State()`, the **derived** state; `resolution` is `ResolutionValue()`, none when nil; `created_at`, `updated_at` and `closed_at` are `model.StampText` of the instant, `closed_at` none when `ClosedAtValue()` is nil; `text` is the five texts title, description, prompt, plan, topic; `phase` is `model.PhaseOf(issue, e.eventsFor(issue.ID))`, none when it reports no phase; `comments` and `plan_reviews` are the ids of the issue's comments and reviews. A field with no reading **panics** (`internal/storage/memory/list.go`).
 
-**`capLimit`** (`internal/storage/memory/list.go`) — `limit <= 0` or `len <= limit` → unchanged; else `issues[:limit]`. **A limit of zero is the absence of a limit, not a limit of zero**; truncation, never sampling, so a limited listing is always the head of the unlimited one.
+**`storage.Cut`** (`internal/storage/issue_fields.go`), the one cap rule both engines and the workable views apply — a `Limit` (`uint`, so no limit is negative) of 0 or `len <= limit` → unchanged; else `items[:limit]`. **A limit of zero is the absence of a limit, not a limit of zero**; truncation, never sampling, so a limited listing is always the head of the unlimited one.
 
 **`storage.IssueOrdering`** (`internal/storage/ordering.go`), called with the memory engine's rank ancestry (`internal/storage/memory/list.go`)
 - No specs → `[]SortSpec{{Field: "rank"}}` — the canonical ordering expressed as the spec list it stands for.

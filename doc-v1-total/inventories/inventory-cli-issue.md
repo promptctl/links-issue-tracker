@@ -635,7 +635,7 @@ a sort key.
 `in_progress` state wins first (even if also blocked); else not-ready → blocked;
 else ready.
 
-`applyLimit(issues, limit)` truncates when `limit > 0` (`ready_state.go`).
+`storage.Cut(issues, limit)` keeps the first `limit` rows, every row for a `limit` of 0 (`internal/storage/issue_fields.go`), the one cap rule both engines' listings also cut by.
 
 ---
 
@@ -796,8 +796,8 @@ which holds when the field is any of them (`internal/cli/selection.go`;
   operators it takes, every field of the issue and workspace tables with its
   kind and doc, and the examples — followed by "Archived and deleted issues
   exist for the selector only with --include-archived and --include-deleted, at
-  every step of every path. Unless an atom reads the issue's own status or
-  resolution, the listing selects open and in_progress issues."
+  every step of every path. Without --query or --status, the listing selects
+  open and in_progress issues; a --query selects exactly the issues it says."
   (`internal/cli/selection.go`; `internal/storage/issue_fields.go`,
   `internal/selector/describe.go`).
 - `--sort` help: "Sort fields, e.g. rank:asc,updated_at:desc" (`cli.go`).
@@ -873,12 +873,10 @@ conjunction, `storage.And(flagged, queried)`, so every flag and every query atom
 narrows: `--updated-after` later than `--updated-before`, or
 `--status open --query status=closed`, selects nothing.
 
-**Default active-work filter** (`activeByDefault`, `internal/cli/selection.go`):
-unless an atom reads `status` or `resolution` directly from the issue
-(`Selector.Starts`, so not through a path and not from the workspace), the
-selector gains `status=open,in_progress`. A resolution atom alone therefore
-reaches closed issues (`--query resolution=wontfix`), and `parent/status=closed`
-lists only active issues.
+**Default active-work filter** (`listingScope`, `internal/cli/selection.go`):
+without `--query` or `--status`, the selector gains `status=open,in_progress`.
+A `--query` selects exactly the issues it says, so `--query resolution=wontfix`,
+`parent/status=closed` and `closed_at>now-7d` reach closed issues.
 
 **Order of the work** (`cli.go`): `parseListFormat`; one `now`; the `--parent`
 ids; `flagSelector`; `storage.ParseSelector`; `requireParents`, which reads every
@@ -1894,8 +1892,8 @@ claim; this command claims nothing.
 - Filter: the positional is appended to the `--parent` ids (`cli.go`), so
   `lit children <id> [flags]` builds the filter `lit ls --parent <id> [flags]` builds
   and prints the same output. The `ls` defaults apply: the selector gains
-  `status=open,in_progress` unless an atom reads the issue's own status or
-  resolution (`activeByDefault`, `internal/cli/selection.go`), archived and deleted children are excluded unless
+  `status=open,in_progress` without `--query` or `--status`
+  (`listingScope`, `internal/cli/selection.go`), archived and deleted children are excluded unless
   `--include-archived`/`--include-deleted`, and the default columns are
   `id,state,topic,title`. A parent id naming no issue → `NotFoundError` → exit 4,
   and an archived or deleted parent the read does not admit → `model.ValidationError`

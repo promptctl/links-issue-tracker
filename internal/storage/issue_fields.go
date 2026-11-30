@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/issueid"
@@ -20,9 +21,11 @@ var WorkspaceTable = selector.NewTable("workspace")
 // IssueSchema is what a selection over issues is parsed against.
 var IssueSchema = selector.Schema{Root: IssueTable, Anchor: WorkspaceTable}
 
-// The fields of IssueTable. Each value an = or != compares with is parsed by
-// its field's own domain parser, so a value is compared in the one spelling
-// the store holds whichever surface it was typed at. [LAW:single-enforcer]
+// The fields of IssueTable. A field the domain spells canonically (a topic, an
+// assignee, a lane, a label, an enum's member) parses each value an = or !=
+// compares with by that domain's own parser, so the value is compared in the
+// one spelling the store holds whichever surface it was typed at; the other
+// texts, the id among them, compare as typed. [LAW:single-enforcer]
 var (
 	IssueID       = FieldOf[model.ID]{selector.TextField("id", "The issue's id.", nil)}
 	IssueTitle    = selector.TextField("title", "The title.", nil)
@@ -106,6 +109,38 @@ func (f FieldOf[T]) Is(values ...T) Selector {
 	return Selector{sel: selector.Is(f.Field, names(values)...)}
 }
 
+// Unfinished is the work still to do: the issues whose state is open or
+// in_progress. [LAW:one-source-of-truth]
+func Unfinished() Selector { return IssueStatus.Is(model.StateOpen, model.StateInProgress) }
+
+// Edge is a directed relation read from one of its ends. A relation runs from
+// its source to its destination: a blocked-by edge from the blocked issue to
+// its blocker, a parent-child edge from the child to its parent.
+type Edge struct {
+	Type model.RelationType
+	// Inbound reads the edge at its destination, reaching its sources; an
+	// outbound read starts at the source and reaches the destination.
+	Inbound bool
+}
+
+// EdgeOf is the directed relation f reads, and false for a field that reads
+// none. Each engine reads these fields by it, so which end of which relation a
+// field reads is stated once. [LAW:one-source-of-truth]
+func EdgeOf(f *selector.Field) (Edge, bool) {
+	switch f {
+	case IssueParent.Field:
+		return Edge{Type: model.RelParentChild}, true
+	case IssueChildren:
+		return Edge{Type: model.RelParentChild, Inbound: true}, true
+	case IssueBlockedBy:
+		return Edge{Type: model.RelBlockedBy}, true
+	case IssueBlocks:
+		return Edge{Type: model.RelBlockedBy, Inbound: true}, true
+	default:
+		return Edge{}, false
+	}
+}
+
 // LabelsOf is the labels field, typed for a program that names a label.
 type LabelsOf struct{ *selector.Field }
 
@@ -154,9 +189,6 @@ func And(parts ...Selector) Selector {
 // Atoms are the selector's atoms, every one of which must hold.
 func (s Selector) Atoms() []selector.Atom { return s.sel.Atoms() }
 
-// Starts reports whether an atom reads f from the issue itself.
-func (s Selector) Starts(f *selector.Field) bool { return s.sel.Starts(f) }
-
 // Reads reports whether the selector reads f anywhere, through any path.
 func (s Selector) Reads(f *selector.Field) bool { return s.sel.Reads(f) }
 
@@ -174,21 +206,37 @@ type Selection struct {
 // Admits reports whether an issue retained as r exists for the selection.
 func (s Selection) Admits(r model.Retention) bool {
 	switch r.(type) {
+	case model.Live:
+		return true
 	case model.Archived:
 		return s.IncludeArchived
 	case model.Deleted:
 		return s.IncludeDeleted
 	default:
-		return true
+		// [LAW:no-silent-failure] A retention no case names would otherwise be
+		// admitted to every listing unasked.
+		panic(fmt.Sprintf("storage: no admission rule for retention %T", r))
 	}
 }
 
-// Listing is a selection read as issues: in Sort's order, then cut to the
-// first Limit. A Limit of zero is no limit.
+// Listing is a selection read as issues: in Sort's order, then Cut to Limit.
 type Listing struct {
 	Selection
 	Sort  []SortSpec
-	Limit int
+	Limit Limit
+}
+
+// Limit is how many of a listing's issues are kept, the first in its order. Zero
+// is no limit, and no limit is negative.
+type Limit uint
+
+// Cut is the first limit of items, in their order: a limited listing is always
+// the head of the unlimited one, never a sample of it. [LAW:one-source-of-truth]
+func Cut[T any](items []T, limit Limit) []T {
+	if limit == 0 || uint(len(items)) <= uint(limit) {
+		return items
+	}
+	return items[:limit]
 }
 
 func names[T ~string](values []T) []string {

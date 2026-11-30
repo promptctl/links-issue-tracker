@@ -629,7 +629,7 @@ type focusGraphSource interface {
 // refetch; an empty seed set leaves behavior unchanged.
 // [LAW:one-source-of-truth] The memo is derived, never authoritative.
 func fetchFocusPathGoals(ctx context.Context, src focusGraphSource, seeds ...map[model.ID]storage.IssueRelations) (map[model.ID]model.ID, error) {
-	goals, err := src.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.And(storage.IssueStatus.Is(model.StateOpen, model.StateInProgress), storage.IssueLabels.Has(FocusLabel))}})
+	goals, err := src.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.And(storage.Unfinished(), storage.IssueLabels.Has(FocusLabel))}})
 	if err != nil {
 		return nil, err
 	}
@@ -1029,13 +1029,6 @@ func sortByPriority(issues []annotation.AnnotatedIssue) {
 	sort.SliceStable(issues, func(i, j int) bool {
 		return issues[i].Priority > issues[j].Priority
 	})
-}
-
-func applyLimit(issues []annotation.AnnotatedIssue, limit int) []annotation.AnnotatedIssue {
-	if limit <= 0 || len(issues) <= limit {
-		return issues
-	}
-	return issues[:limit]
 }
 
 // printNextSummary renders one workable leaf for `lit next` text output: the

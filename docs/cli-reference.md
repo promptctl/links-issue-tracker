@@ -378,8 +378,9 @@ Every filter flag is one atom of that selector: `--type bug,task` is
 `--updated-after T` is `updated_at>=T`. The flags and `--query` are one
 conjunction, so each narrows the listing. Archived and deleted issues exist for
 the selector only with `--include-archived` / `--include-deleted`, at every step
-of every path. Unless an atom reads the issue's own status or resolution, the
-listing selects open and in_progress issues.
+of every path. Without `--query` or `--status`, the listing selects open and
+in_progress issues; a `--query` selects exactly the issues it says, so
+`parent/status=closed` or `closed_at>now-7d` reaches closed issues.
 
 `--status`, `--type`, `--ids`, `--parent`, `--labels` and `--assignee` are sets: each
 takes a comma list, may be repeated, and a repeat adds to the set rather than

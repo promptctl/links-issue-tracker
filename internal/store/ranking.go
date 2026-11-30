@@ -1356,7 +1356,7 @@ type rowQueryer interface {
 // [LAW:one-source-of-truth] State classification rides the one status reading
 // here, the same predicate ready uses for its rank_inversion annotations.
 func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error) {
-	ids, err := s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.IssueStatus.Is(model.StateOpen, model.StateInProgress)})
+	ids, err := s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.Unfinished()})
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}

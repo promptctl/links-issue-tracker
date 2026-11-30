@@ -167,9 +167,11 @@ func (p *parser) atom(t *Table) (Atom, error) {
 }
 
 func (p *parser) op() (Op, bool) {
-	for _, op := range comparisons {
+	for _, op := range scanned {
 		if strings.HasPrefix(p.rest(), string(op)) {
-			p.pos += len(op)
+			for range utf8.RuneCountInString(string(op)) {
+				p.next()
+			}
 			return op, true
 		}
 	}
@@ -183,7 +185,7 @@ func (p *parser) name() string {
 		if r != '_' && !('a' <= r && r <= 'z') && !('0' <= r && r <= '9') {
 			break
 		}
-		p.pos++
+		p.next()
 	}
 	return p.src[start:p.pos]
 }
@@ -205,7 +207,7 @@ func (p *parser) path(t *Table) (Path, error) {
 			}
 			return Path{}, fmt.Errorf("expected a field name at %q", p.rest())
 		}
-		if len(path.steps) > 0 && name == "count" {
+		if len(path.steps) > 0 && name == countStep {
 			last := path.Last()
 			if !last.kind.rule().list {
 				return Path{}, fmt.Errorf("%s/count: count counts a list, and %s is one %s", path.text(), last.name, last.kind.rule().name)
@@ -244,7 +246,7 @@ func (p *parser) path(t *Table) (Path, error) {
 }
 
 func (p *parser) atOp() bool {
-	return slices.ContainsFunc(comparisons, func(op Op) bool { return strings.HasPrefix(p.rest(), string(op)) })
+	return slices.ContainsFunc(scanned, func(op Op) bool { return strings.HasPrefix(p.rest(), string(op)) })
 }
 
 func (p *parser) values() ([]string, error) {
@@ -323,9 +325,6 @@ func (p *parser) finish(path Path, op Op, values []string) (Atom, error) {
 	if slices.Contains(orderings, op) && len(values) > 1 {
 		return Atom{}, fmt.Errorf("%s%s takes one value, not %d", path.text(), op, len(values))
 	}
-	if slices.Contains(values, "") {
-		return Atom{}, fmt.Errorf("%s%s has an empty value; !%s is the path that reads nothing", path.text(), op, path.text())
-	}
 	if path.count {
 		counts := make([]int, 0, len(values))
 		for _, value := range values {
@@ -337,9 +336,15 @@ func (p *parser) finish(path Path, op Op, values []string) (Atom, error) {
 		}
 		return Atom{path: path, test: Count{Op: op, Values: counts}}, nil
 	}
+	// The empty text is no value, so a value empty as typed, or empty in the
+	// form the atom keeps once the field's own parser has trimmed it, is
+	// refused: no engine is handed one to read. [LAW:parse-dont-validate]
 	canonical := make([]string, 0, len(values))
 	for _, value := range values {
 		c, err := p.canonical(last, op, value)
+		if value == "" || (err == nil && c == "") {
+			return Atom{}, fmt.Errorf("%s%s has an empty value; !%s is the path that reads nothing", path.text(), op, path.text())
+		}
 		if err != nil {
 			return Atom{}, fmt.Errorf("%s%s%s: %v", path.text(), op, value, err)
 		}

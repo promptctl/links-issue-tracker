@@ -2,6 +2,8 @@ package selector
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -21,8 +23,8 @@ func Describe(schema Schema, examples []Example) string {
   path            the path reads a value
   !path           the path reads no value
   path OP v1,v2   some value the path reads satisfies OP with some value listed
-OP is one of = != ~ < <= > >=. != holds exactly where = does not, so it holds
-when the path reads nothing. ~ is contains, ignoring case. < <= > >= take one
+OP is one of ` + opList(comparisons) + `. != holds exactly where = does not, so it holds
+when the path reads nothing. ~ is contains, ignoring case. ` + opList(orderings) + ` take one
 value. A path is fields joined by /: a field whose values are rows reads on
 into their fields, takes (selector) to keep only the rows it selects, and a
 list ends in /count to compare how many distinct values it reads. A path that
@@ -33,7 +35,7 @@ now-6h, now+2d (units m h d w), read once when the command starts.
 
 Kinds:
 `)
-	for _, kind := range []Kind{Text, Enum, Stamp, Search, Ref, Rows, Texts, Records} {
+	for _, kind := range slices.Sorted(maps.Keys(rules)) {
 		writeKind(&b, kind.rule())
 	}
 	writeKind(&b, countRule)

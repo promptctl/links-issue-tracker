@@ -233,20 +233,6 @@ func TestIsReadsAsTheSameAtomInText(t *testing.T) {
 	}
 }
 
-func TestStartsReadsOnlyTheRowsOwnField(t *testing.T) {
-	schema, f := testSchema()
-	sel, err := Parse(schema, "owner/color=red /things(color=red)/count=1 name", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sel.Starts(f["color"]) {
-		t.Error("Starts(color) is true for a selector that reads color only through owner and the workspace")
-	}
-	if !sel.Starts(f["owner"]) || !sel.Starts(f["name"]) {
-		t.Error("Starts is false for a field an atom reads from the row")
-	}
-}
-
 func TestReadsSeesAFieldWhereverAPathReadsIt(t *testing.T) {
 	schema, f := testSchema()
 	for _, text := range []string{"color=red", "owner/color=red", "/things(color=red)/count=1", "owner(owner(color=blue))"} {
@@ -297,4 +283,37 @@ func FuzzParseNeverPanics(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) {
 		_, _ = Parse(schema, text, now)
 	})
+}
+
+// A value the field's own parser trims to nothing is no value, refused as the
+// empty value typed is, so no engine is handed the empty text to compare.
+func TestAValueItsFieldTrimsToNothingIsRefused(t *testing.T) {
+	things := NewTable("thing")
+	holder := TextField("holder", "who holds it", func(s string) (string, error) { return strings.TrimSpace(s), nil })
+	things.Define(holder, holder)
+	for _, text := range []string{`holder=" "`, `holder!=" "`, `holder=a," "`} {
+		_, err := Parse(Schema{Root: things}, text, now)
+		if err == nil || !strings.Contains(err.Error(), "empty value; !holder is the path that reads nothing") {
+			t.Errorf("Parse(%q) error = %v, want the empty-value refusal", text, err)
+		}
+	}
+}
+
+// A field no selector could read is the table's mistake, refused where the
+// table is defined rather than listed in the reference and never read.
+func TestDefineRefusesAFieldNoSelectorCouldRead(t *testing.T) {
+	for _, names := range [][]string{{"count"}, {"name", "name"}} {
+		t.Run(strings.Join(names, ","), func(t *testing.T) {
+			fields := make([]*Field, 0, len(names))
+			for _, name := range names {
+				fields = append(fields, TextField(name, "", nil))
+			}
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("Define(%v) did not refuse", names)
+				}
+			}()
+			NewTable("thing").Define(nil, fields...)
+		})
+	}
 }

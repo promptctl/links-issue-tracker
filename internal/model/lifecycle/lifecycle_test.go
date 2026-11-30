@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -295,7 +296,7 @@ func TestNewStatusRedirectTargetRequiresRedirectingResolution(t *testing.T) {
 }
 
 func TestParseResolutionRoundTrips(t *testing.T) {
-	for _, want := range []Resolution{ResolutionDuplicate, ResolutionSuperseded, ResolutionObsolete, ResolutionWontfix} {
+	for _, want := range Resolutions() {
 		got, err := ParseResolution(string(want))
 		if err != nil {
 			t.Fatalf("ParseResolution(%q) error = %v", want, err)
@@ -314,6 +315,19 @@ func TestParseResolutionRejectsInvalid(t *testing.T) {
 		if _, err := ParseResolution(input); err == nil {
 			t.Fatalf("ParseResolution(%q) = nil error, want rejection", input)
 		}
+	}
+}
+
+// The refusal is a literal the docs quote, so it is held here to the list it
+// states: every resolution, in Resolutions' order, and no other.
+func TestParseResolutionRefusalNamesEveryResolution(t *testing.T) {
+	_, err := ParseResolution("garbage")
+	names := make([]string, 0, len(Resolutions()))
+	for _, r := range Resolutions() {
+		names = append(names, string(r))
+	}
+	if want := "resolution must be one of: " + strings.Join(names, ", "); err == nil || err.Error() != want {
+		t.Fatalf("ParseResolution refusal = %v, want %q", err, want)
 	}
 }
 

@@ -31,7 +31,7 @@ import (
 // exist; they consume the values unconditionally.
 type workableKnobs struct {
 	filter  workableFilter
-	limit   int
+	limit   storage.Limit
 	columns []columnSpec
 	all     bool
 }
@@ -147,7 +147,9 @@ func workableLeaf(view workableView) appLeaf {
 	limit := optionalInt(fs, view.hasLimit, "limit", "Limit results")
 	columnsExpr := optionalString(fs, view.hasColumns, "columns", columnsFlagUsage())
 	return appLeaf{fs: fs, positionals: 0, usage: view.usage(), work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		filter, err := filterFlags.parse(time.Now())
+		// One instant for the whole command. [LAW:no-ambient-temporal-coupling]
+		now := time.Now()
+		filter, err := filterFlags.parse(now)
 		if err != nil {
 			return err
 		}
@@ -166,7 +168,7 @@ func workableLeaf(view workableView) appLeaf {
 		// so unpushed/unfetched drift is the first thing on screen rather than a
 		// diagnostic nobody runs. (`next` — next.go — prints the same warning at
 		// the same position, independently.)
-		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, time.Now()); err != nil {
+		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, now); err != nil {
 			return err
 		}
 		knobs := workableKnobs{
@@ -203,7 +205,7 @@ func workableLeaf(view workableView) appLeaf {
 		scoped, excluded := scope.partition(gathered.rows, gathered.details)
 		view.order(scoped, gathered.details, knobs)
 		kept := view.keep(scoped)
-		rows := applyLimit(kept, knobs.limit)
+		rows := storage.Cut(kept, knobs.limit)
 		// Built AFTER the trim it reports, not beside the partition: --limit cuts
 		// rows the scope kept, so a notice constructed two lines up could only ever
 		// describe half the gap between what was gathered and what is printed —
