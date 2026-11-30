@@ -111,6 +111,14 @@ git add readme.md
 git commit -qm seed
 fenced git push -q origin HEAD
 "$candidate" init --skip-hooks
+# A committed project config, applied below, so the store holds an apply. Both
+# binaries accept the setting, and a clone's init finds the apply already in
+# the store and writes none of its own, so the exports below stay comparable.
+mkdir -p .lit
+printf '[snapshot]\nretention_budget = 6\n' > .lit/config.toml
+git add .lit/config.toml
+git commit -qm config
+fenced git push -q origin HEAD
 
 first_word() { awk '{print $1; exit}'; }
 epic="$("$candidate" new --type epic --title epic --topic demo --by ci | first_word)"
@@ -132,6 +140,7 @@ digest="$("$candidate" show "$planned" | sed -n 's/.*digest \([0-9a-f]*\)).*/\1/
     "$candidate" done "$planned" --by ci
     "$candidate" close "$duplicate" --resolution duplicate --of "$open" --by ci
     "$candidate" purge "$purged" --yes --by ci
+    "$candidate" config apply --by ci
 } >/dev/null
 fenced "$candidate" sync push --set-upstream
 "$candidate" export > "$work/before.json"
