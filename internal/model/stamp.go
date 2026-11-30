@@ -24,8 +24,8 @@ const StampLayout = "2006-01-02T15:04:05.000000000Z"
 // call it. [LAW:single-enforcer]
 //
 // It lives here because every writer can import model and model imports
-// nothing above lifecycle: Purge.Key spells a stored key, and a home in a
-// package that imports model would invert that dependency.
+// nothing above lifecycle: a declared record key is spelled by it, and a home
+// in a package that imports model would invert that dependency.
 // [LAW:one-way-deps]
 func StampText(t time.Time) string {
 	return t.UTC().Format(StampLayout)

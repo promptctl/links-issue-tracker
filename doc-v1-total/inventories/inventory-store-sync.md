@@ -145,7 +145,7 @@ Callers, each before the commit-locked step that reads the result: `SyncSettleRe
 `forkPointBase(ctx, remote, branch, localHead, remoteHead) (storage.ReconcileBase, error)` (`fork_point.go`), called by `reconcileBase` when the heads share no commit:
 1. No recorded fork point for the branch → `{Source: none}`.
 2. `mergeBase(localHead, forkPoint)` sharing no commit → `{Source: none, ForkPoint}`.
-3. `unaccountedRows(base, localHead, remoteHead)`: `issuesAtCommit` and `eventTicketsAtCommit` (`SELECT id, issue_id FROM issue_events AS OF`, `sync_unrelated.go`) at the base and at the remote head, `purgesAtCommit` at all three; `countUnaccounted` counts each base ticket the remote holds no row for with the same id and `created_at`, and each base event of a base ticket whose id the remote lacks, leaving out those whose ticket a purge record names (`Purge.Names`); an event whose ticket the base does not hold is not counted. Errors `"read the fork point's tickets: %w"`, `"read the remote's tickets: %w"`, `"read the fork point's ticket events: %w"`, `"read the remote's ticket events: %w"`, `"read the purge records at %s: %w"`. Either count nonzero → `{Source: none, ForkPoint, UnaccountedTickets, UnaccountedEvents}`.
+3. `unaccountedRows(base, localHead, remoteHead)`: `issuesAtCommit` and `eventTicketsAtCommit` (`SELECT id, issue_id FROM issue_events AS OF`, `sync_unrelated.go`) at the base and at the remote head, `recordsAt(ctx, s.db, model.Purges(), commit)` at all three; `countUnaccounted` counts each base ticket the remote holds no row for with the same id and `created_at`, and each base event of a base ticket whose id the remote lacks, leaving out those whose ticket a purge record names (`Purge.Names`); an event whose ticket the base does not hold is not counted. Errors `"read the fork point's tickets: %w"`, `"read the remote's tickets: %w"`, `"read the fork point's ticket events: %w"`, `"read the remote's ticket events: %w"`, `"read the purge records at %s: %w"`. Either count nonzero → `{Source: none, ForkPoint, UnaccountedTickets, UnaccountedEvents}`.
 4. Otherwise `{Source: fork_point, Commit: base, ForkPoint}`.
 
 `ForkPointRecords()` and `ReconcileBases()` return copies of the store's `forkPoints` and `reconcileBases`, oldest first. Vocabulary (`internal/storage/fork_point.go`): `ForkPointRecord{Remote, Branch, Head string; Outcome ForkPointOutcome}` (`recorded`, `unchanged`, `kept`, `none`, `dropped`), `EventValue()` keys `fork_point.remote`, `fork_point.branch`, `fork_point.head`, `fork_point.outcome`; `ReconcileBase{Source ReconcileBaseSource; Commit, ForkPoint string; UnaccountedTickets, UnaccountedEvents int}` (`merge_base`, `fork_point`, `none`), `Found() (commit, ok)` (`ok` for `merge_base` and `fork_point` only, so a zero value has none), `EventValue()` keys `reconcile.base`, `reconcile.base_commit`, `reconcile.fork_point`, `reconcile.unaccounted_tickets`, `reconcile.unaccounted_events`. Tests: `fork_point_test.go`.
@@ -462,7 +462,7 @@ Fields (`sync_schema_guard.go`): `Remote`, `Branch`, `RemoteVersion int64`, `Bin
 - `combineCommitMessage = "reconcile: combine unrelated histories (union of both backlogs)"` (`sync_reconcile.go`)
 - `reconcileLiftCommitMessage = "reconcile: lift remote head to current schema"` (`sync_reconcile.go`)
 - `takeLocalCommitMessage = "reconcile: take local backlog over unrelated remote history"` (`/Users/bmf/code/links-issue-tracker/internal/store/sync_unrelated_take.go`)
-- `takeRemotePurgesCommitMessage = "reconcile: carry local purge records over the adopted remote history"` (`sync_unrelated_take.go`)
+- `takeRemoteCarryMessage(records, carried)` = `"reconcile: carry local " + plurals + " over the adopted remote history"`, the plurals of the store-wide collections carried joined by `" and "` — with purge records alone, "reconcile: carry local purge records over the adopted remote history" (`sync_unrelated_take.go`)
 
 ### 5.2 Unrelated-history handling value
 
@@ -586,7 +586,7 @@ Only ever run on a scratch branch.
 `mergeAndReplay(ctx, result, settle, guard, dataBranch, scratch, localHead, remoteHead, remoteSide, base, message, settledState)` (`sync_reconcile.go`):
 1. `ours, oursCut = exportAtCommit(scratch.read, localHead)`.
 2. `theirs = exportAtCommit(scratch.read, remoteHead)`; its cuts are discarded, because the spine's lift of the same commit makes and reports them.
-3. `merged = merge.ThreeWay(base, ours, theirs)`.
+3. `merged := merge.ThreeWay(s.records, base, ours, theirs)`; a `merged.Conflicts` entry → `model.RecordConflictError{Conflicts: merged.Conflicts}`, with nothing committed (`sync_reconcile.go`).
 4. `export, pending = settle(merged)`.
 5. **`len(pending) > 0`** → `result.State = SyncReconcileProsePending`, `result.Pending = pending`, **return with nothing committed**. The data branch is still at `localHead` (`sync_reconcile.go`).
 6. `chain = readFoldedChain(ctx, s.db, localHead, remoteSide...)`.
@@ -615,7 +615,7 @@ Errors: `"read folded chain of %s excluding %v: %w"`, `"scan folded chain commit
 
 `foldStepper{store, readBranch, chain, base, theirs}` (`sync_reconcile.go`):
 - `len()` = `len(chain)` (`sync_reconcile.go`).
-- `step(ctx, i)` (`sync_reconcile.go`): `at := exportAtCommit(readBranch, chain[i].hash)`, its cuts discarded; returns `replayStep{export: merge.ThreeWay(base, at, theirs).Provisional(), stamp: commitStamp{Message: c.message, Date: c.date, Author: c.author}}`. Every step reads its own commit including the newest — no special case for the last (`sync_reconcile.go`).
+- `step(ctx, i)` (`sync_reconcile.go`): `at := exportAtCommit(readBranch, chain[i].hash)`, its cuts discarded; `projected := merge.ThreeWay(f.store.records, f.base, at, f.theirs)`; a collision → `foldCollisionError`; `projected.Provisional()` not ok (a record conflict) → `fmt.Errorf("replay folded commit %s: %w", c.hash, model.RecordConflictError{Conflicts: projected.Conflicts})`; otherwise returns `replayStep{export: export, stamp: commitStamp{Message: c.message, Date: c.date, Author: c.author}}`. Every step reads its own commit including the newest — no special case for the last (`sync_reconcile.go`).
 
 ### 5.15 The spine writer
 
@@ -623,7 +623,7 @@ Errors: `"read folded chain of %s excluding %v: %w"`, `"scan folded chain commit
 
 `newSpineWriter(ctx, branch)` (`sync_reconcile.go`): `s.checkout(branch)` (error `"switch to reconcile spine branch %q: %w"`), then `s.Export(ctx)` to seed `landed` from a real read (error `"read reconcile spine base state: %w"`).
 
-`land(ctx, next, stamp) (storage.Landing, error)` (`sync_reconcile.go`): unconditional `s.checkout(w.branch)` first, then `landed, landing, err := landExport(next)` (`rank_collisions.go`: `storage.BreakParentCycles`, then `storage.HomeStranded`, then `separateRankCollisions`; `01-data-model.md`, `04-store-operations.md`), a separation error returned as is, then `replayDeltaOnScratch(diffExports(w.landed, landed), stamp)`; `w.landed = landed` **only on success**, and `landing` is returned. Every sync write lands here, so no landing commits a parent loop, a ticket outside an epic or a rank key two issues hold. Test evidence: `TestALandingThatCutsAMergedParentCycleStrandsNothing` (`internal/storage/rehome_test.go`); `TestSyncReconcileHomesAChildOfAnEpicPurgedOnTheOtherSide` (`rehome_test.go`); `TestSyncReconcileSeparatesTheKeyTwoReplicasMintedAlike` (`rank_collisions_test.go`).
+`land(ctx, next, stamp) (storage.Landing, error)` (`sync_reconcile.go`): unconditional `s.checkout(w.branch)` first, then `landed, landing, err := landExport(next)` (`rank_collisions.go`: `storage.BreakParentCycles`, then `storage.HomeStranded`, then `separateRankCollisions`; `01-data-model.md`, `04-store-operations.md`), a separation error returned as is, then `replayDeltaOnScratch(diffExports(w.store.records, w.landed, landed), stamp)` (a `diffExports` error returned as is); `w.landed = landed` **only on success**, and `landing` is returned. Every sync write lands here, so no landing commits a parent loop, a ticket outside an epic or a rank key two issues hold. Test evidence: `TestALandingThatCutsAMergedParentCycleStrandsNothing` (`internal/storage/rehome_test.go`); `TestSyncReconcileHomesAChildOfAnEpicPurgedOnTheOtherSide` (`rehome_test.go`); `TestSyncReconcileSeparatesTheKeyTwoReplicasMintedAlike` (`rank_collisions_test.go`).
 
 `replayDeltaOnScratch(ctx, delta, stamp)` (`sync_reconcile.go`): inside `withCommitLock` (re-entrant): one `attemptMutation` (`commit_lock.go`) whose body is `applyExportDelta(ctx, tx, delta)`. **A single attempt, deliberately without the self-rotating transient retry** — an inner retry would rotate a second time inside the outer retry's attempt, past the one rotation its budget is sized for (`sync_reconcile.go`). A transient failure bubbles to `replayUnderGuard`'s outer retry, the replay's one rotation, whose next attempt re-creates both scratch branches as its first op and rebuilds the whole spine from the fixed anchors. Error: `"begin %s tx: %w"`. Test evidence: `TestSyncReconcileCombineRecoversFromTransientFailureMidReplay` (`sync_unrelated_test.go`).
 
@@ -650,7 +650,7 @@ Invariant: the data branch is at its pre-reconcile head before step 12 and at th
 
 ### 5.17 Reconcile result vocabulary
 
-`SyncReconcileResult` at `/Users/bmf/code/links-issue-tracker/internal/storage/sync.go`: `State`, `Ahead`, `Behind`, `LocalHead`, `RemoteHead`, `BaseCommit`, `Pending []merge.ProsePending`, `Collisions []merge.Collision`, `Unrelated *UnrelatedInventory`, `Replayed int`, `CarriedPurges int`, the embedded `Landing` (`Rehomed []Rehomed`, `Rekeyed []Rekeyed`), `ProseRecorded int`.
+`SyncReconcileResult` at `/Users/bmf/code/links-issue-tracker/internal/storage/sync.go`: `State`, `Ahead`, `Behind`, `LocalHead`, `RemoteHead`, `BaseCommit`, `Pending []merge.ProsePending`, `Collisions []merge.Collision`, `Unrelated *UnrelatedInventory`, `Replayed int`, `Carried map[string]int`, the embedded `Landing` (`Rehomed []Rehomed`, `Rekeyed []Rekeyed`), `ProseRecorded int`.
 
 States and their string values (`storage/sync.go`):
 - `SyncReconcileNotDiverged = "not_diverged"`
@@ -663,9 +663,9 @@ States and their string values (`storage/sync.go`):
 
 `Replayed` counts folded commits that **actually landed** (read back off the spine), zero for non-mutating outcomes and for a fold whose every projection was already contained in the spine (`storage/sync.go`).
 
-`CarriedPurges` counts the local purge records a take-remote carried onto the remote head; nonzero means local is ahead of the remote by the commit carrying them, which the next push delivers; zero for every other outcome (`storage/sync.go`).
+`Carried` counts, by store-wide collection name, the local records a take-remote carried onto the remote head; a count above zero means local is ahead of the remote by the commit carrying them, which the next push delivers; nil for every other outcome (`storage/sync.go`).
 
-`Landing` names each parent edge the sync cut because it closed a loop, with the loop — cut by the lift of the local head (when its content lands), by the lift of the remote head, or by the settling landing (`storage.BreakParentCycles`) — each ticket it moved into an epic and the epic it now lives in (`storage.HomeStranded`), and each ticket it gave a new rank key, with the key it held and the key it holds now (`separateRankCollisions`); all empty when the backlog kept every rule and for every non-mutating outcome (`storage/sync.go`, `storage/landing.go`). `mergeAndReplay`, take-remote with carried purges and take-local set it from the landing.
+`Landing` names each parent edge the sync cut because it closed a loop, with the loop — cut by the lift of the local head (when its content lands), by the lift of the remote head, or by the settling landing (`storage.BreakParentCycles`) — each ticket it moved into an epic and the epic it now lives in (`storage.HomeStranded`), and each ticket it gave a new rank key, with the key it held and the key it holds now (`separateRankCollisions`); all empty when the backlog kept every rule and for every non-mutating outcome (`storage/sync.go`, `storage/landing.go`). `mergeAndReplay`, take-remote with carried records and take-local set it from the landing.
 
 Tests: `TestSyncReconcileLinearizesDivergenceAndFastForwardPushes` (`sync_reconcile_test.go`), `TestSyncReconcileHoldsProseDivergenceForAgent` (`sync_reconcile_test.go`), `TestSyncReconcileResolvedFinalizesWithAgentText` (`sync_reconcile_test.go`), `TestSyncReconcileHealsSchemaSkew` (`sync_reconcile_schema_skew_test.go`), `TestSyncReconcileCombineIsBoundedOnALargeFoldedChain` (`sync_reconcile_scale_test.go`), `TestSyncReconcileCombinePreservesFoldedProvenance` (`sync_unrelated_test.go`).
 
@@ -678,9 +678,9 @@ Tests: `TestSyncReconcileLinearizesDivergenceAndFastForwardPushes` (`sync_reconc
 `unrelatedInventory(ctx, localHead, remoteHead) (*storage.UnrelatedInventory, error)` (`sync_unrelated.go`):
 1. `issuesAtCommit(localHead)`; error `"read local issue inventory: %w"`.
 2. `issuesAtCommit(remoteHead)`; error `"read remote issue inventory: %w"`.
-3. `purgesAtCommit(localHead)`; error `"read local purge records: %w"`.
-4. `purgesAtCommit(remoteHead)`; error `"read remote purge records: %w"`.
-5. `records := model.UnionPurges(localPurges, remotePurges)`; an id at either head is purged when some record `Names` that head's issue (same id and `created_at`).
+3. `recordsAt(ctx, s.db, model.Purges(), localHead)`; error `"read local purge records: %w"`.
+4. `recordsAt(ctx, s.db, model.Purges(), remoteHead)`; error `"read remote purge records: %w"`.
+5. `records := slices.Concat(localPurges, remotePurges)` — no union, since which of two records of one ticket a union keeps does not change what either names; an id at either head is purged when some record `Names` that head's issue (same id and `created_at`).
 6. Returns `{OnlyLocal: setDifference(localIDs, remoteIDs), OnlyRemote: setDifference(remoteIDs, localIDs), OnBoth: setIntersection(localIDs, remoteIDs), Purged: <the purged ids, sorted>}`, where `localIDs`/`remoteIDs` are each head's ids less the purged ones (`sync_unrelated.go`).
 
 `queryAsOf(ctx, db, commitHash, queryFormat, scan)` (`sync_unrelated.go`) — the one AS OF reader; `queryFormat` carries one `%s` for the hash:
@@ -691,7 +691,7 @@ Tests: `TestSyncReconcileLinearizesDivergenceAndFastForwardPushes` (`sync_reconc
 
 `issuesAtCommit(ctx, db, commitHash) (map[string]model.Issue, error)` (`sync_unrelated.go`): `SELECT id, created_at FROM issues AS OF '%s'` through `queryAsOf`; each issue carries only `ID` and `CreatedAt` (`created_at` through `scanTime`), keyed by id.
 
-`purgesAtCommit(ctx, db, commitHash) ([]model.Purge, error)` (`sync_unrelated.go`): `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges AS OF '%s'` through `queryAsOf`, each row decoded by `scanPurge` (`purge.go`).
+`recordsAt(ctx, db, c, commitHash)` (`records_sql.go`) is one declared collection's rows at a commit: `selectStoredAt` reads each of its tables, `SELECT <declared columns> FROM <table> AS OF '%s' ORDER BY <key>`, through `queryAsOf`, and the declaration decodes them (`c.DecodeAll`); for purges, `model.Purges()`.
 
 Pure `AS OF` reads: no branch moves, no schema lift — preserving the detection's no-write guarantee (`sync_unrelated.go`).
 
@@ -727,8 +727,8 @@ Test `TestSyncResolveUnrelatedOwnerApprovalBindsForkAndSide` (`sync_unrelated_te
 ### 6.4 `applyUnrelatedTake` dispatch
 
 `applyUnrelatedTake` (`sync_unrelated_take.go`):
-- `storage.TakeRemote` → `carry := s.purgesMissingAt(ctx, plan.remoteHead)` (error returned as is). When `len(carry) > 0` → `s.replayUnderGuard(ctx, remote, branch, plan.remoteHead, takeRemoteCarryingPurges)` — the **full** envelope including the schema-ahead refusal, so a binary older than the remote head's schema that holds a purge the remote lacks is refused — and, on success, `result.CarriedPurges = len(carry)`. Otherwise its **own** snapshot guard (`newSnapshotGuard(..., formatReconcileSnapshotLabel(time.Now()))`), tracking ref `remotes/<remote>/<branch>`, then `retryTransientGCContention(takeRemoteHead)`. **No scratch envelope, no schema-ahead refusal** on that path (`sync_unrelated_take.go`).
-- `storage.TakeLocal` → `s.replayUnderGuard(ctx, remote, branch, plan.remoteHead, takeLocalOntoRemoteHead)` — the **full** envelope including the schema-ahead refusal (`sync_unrelated_take.go`).
+- `storage.TakeRemote` → `carried := s.recordsMissingAt(ctx, plan.remoteHead)` (error returned as is). When any count in `carried` is above zero → `s.replayUnderGuard(ctx, remote, branch, plan, …)` running `takeRemoteCarrying(…, takeRemoteCarryMessage(s.records, carried))` — the **full** envelope including the schema-ahead refusal, so a binary older than the remote head's schema that holds a purge the remote lacks is refused — and, on success, `result.Carried = carried`. Otherwise its **own** snapshot guard (`newSnapshotGuard(..., formatReconcileSnapshotLabel(time.Now()))`), tracking ref `remotes/<remote>/<branch>`, then `retryTransientGCContention(takeRemoteHead)`. **No scratch envelope, no schema-ahead refusal** on that path (`sync_unrelated_take.go`).
+- `storage.TakeLocal` → `s.replayUnderGuard(ctx, remote, branch, plan, takeLocalOntoRemoteHead)` — the **full** envelope including the schema-ahead refusal (`sync_unrelated_take.go`).
 - default → `"resolve unrelated histories: unhandled side %q"` (`sync_unrelated_take.go`). The combine resolution never reaches this dispatch; it lives on the reconcile boundary.
 
 ### 6.5 `takeRemoteHead`
@@ -740,14 +740,14 @@ Test `TestSyncResolveUnrelatedOwnerApprovalBindsForkAndSide` (`sync_unrelated_te
 4. `result.State = SyncReconcileTookRemote`.
 Idempotent under retry (cached snapshot, fixed ref). The session's working set is left at the adopted head's own schema; the next `Open` lifts it. Tests `TestSyncResolveUnrelatedTakeRemote` (`sync_unrelated_test.go`), `TestSyncResolveUnrelatedTakeRemoteAdoptsAPrePurgeRemote` "nothing to carry" (`sync_unrelated_purge_test.go`).
 
-`takeRemoteCarryingPurges(ctx, result, guard, dataBranch, scratch, localHead, remoteHead)` (`sync_unrelated_take.go`), inside `runOnScratch`:
-1. `local = exportAtCommit(scratch.read, localHead)`; `theirs = exportAtCommit(scratch.read, remoteHead)` (each lifted to the current schema; both reads' cuts discarded, since only local's purge records land).
-2. `terminal = theirs.ApplyPurges(model.UnionPurges(theirs.Purges, local.Purges))`.
-3. `commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, takeRemotePurgesCommitMessage, terminal, foldStepper{store: s, readBranch: scratch.read, base: model.Export{}, theirs: theirs}, nil)` — an empty chain, so the spine is the lift commit (none on a current-schema head) and the marker.
+`takeRemoteCarrying(ctx, result, guard, dataBranch, scratch, localHead, remoteHead, message)` (`sync_unrelated_take.go`), inside `runOnScratch`:
+1. `local = exportAtCommit(scratch.read, localHead)`; `theirs = exportAtCommit(scratch.read, remoteHead)` (each lifted to the current schema; both reads' cuts discarded, since only local's store-wide records land).
+2. `terminal, err := s.records.Take(theirs, local)` — theirs with each store-wide collection's rows unioned with local's, settled by the collection's tie, cut by the purges that union holds; a conflict → `model.RecordConflictError` (`sync_unrelated_take.go`; `internal/model/records.go`).
+3. `commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, message, terminal, foldStepper{store: s, readBranch: scratch.read, base: model.Export{}, theirs: theirs}, nil)` — an empty chain, so the spine is the lift commit (none on a current-schema head) and the marker.
 4. `result.State = SyncReconcileTookRemote`; `result.Landing = landing.landing`.
 Tests `TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge`, `TestSyncResolveUnrelatedTakeRemoteAdoptsAPrePurgeRemote` "a purge to carry" (`sync_unrelated_purge_test.go`).
 
-`purgesMissingAt(ctx, commit)` (`sync_unrelated_take.go`): `listPurges(ctx, s.db)` (error returned as is), then `purgesAtCommit(ctx, s.db, commit)` (error → `"read the remote head's purge records: %w"`; a head with no `purges` table holds none); returns the local records whose `Key()` none of the commit's records has.
+`recordsMissingAt(ctx, commit) (map[string]int, error)` (`sync_unrelated_take.go`): `putRecords(ctx, s.db, s.records.StoreWide(), model.Export{})` (error returned as is), then `putRecordsAt(ctx, s.db, s.records.StoreWide(), commit, model.Export{})` (error → `"read the remote head's records: %w"`; a head with no `purges` table holds none), then `s.records.Missing(held, there)`: per store-wide collection, the count of records the take of the commit's records over local's would land that the commit does not hold as landed — a key the commit lacks, or one whose tie keeps local's record over the commit's — derived from the take's own union, so the count and the carry cannot disagree; a key the commit holds with different content that the collection's tie does not settle → `model.RecordConflictError`.
 
 ### 6.6 `takeLocalOntoRemoteHead`
 
@@ -756,7 +756,7 @@ Tests `TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge`, `TestSyncResolve
 2. `theirs = exportAtCommit(scratch.read, remoteHead)`, its cuts discarded.
 3. `chain = readFoldedChain(localHead, remoteHead)`.
 4. `stepper = foldStepper{base: model.Export{}, theirs: theirs...}` — the **same no-base union projection combine uses**, so mid-chain history stays a whole backlog (`sync_unrelated_take.go`).
-5. `commitReplayAndAdvance(guard, dataBranch, scratch, remoteHead, takeLocalCommitMessage, terminal, stepper, localCut)` with `terminal = local.ApplyPurges(model.UnionPurges(local.Purges, theirs.Purges))` — the terminal export is **local's content, not the union**, cut by both sides' purge records and carrying them, so the marker commit holds the remote's records and no row they name, and its diff is the discard of the remote-only issues (`sync_unrelated_take.go`).
+5. `commitReplayAndAdvance(guard, dataBranch, scratch, remoteHead, takeLocalCommitMessage, terminal, stepper, localCut)` with `terminal, err := s.records.Take(local, theirs)` — the terminal export is **local's content, not the union**, its store-wide records unioned with theirs, cut by both sides' purge records and carrying them, so the marker commit holds the remote's records and no row they name, and its diff is the discard of the remote-only issues (`sync_unrelated_take.go`).
 6. `result.State = SyncReconcileTookLocal`; `result.Replayed = landing.replayed`; `result.Landing = landing.landing`.
 
 Tests: `TestSyncResolveUnrelatedTakeLocal` (`sync_unrelated_test.go`), `TestSyncResolveUnrelatedTakeLocalPreservesFoldedProvenance` (`sync_unrelated_test.go`), `TestSyncResolveUnrelatedTakeLocalKeepsTheRemotesPurge` (`sync_unrelated_purge_test.go`).
@@ -774,51 +774,47 @@ Detection-only: `TestSyncReconcileDetectsUnrelatedHistories` (`sync_unrelated_te
 ### 7.1 Delta types
 
 `tableDelta[K comparable, R any]{remove []K; add []R}` (`export_delta.go`); `empty()` at `export_delta.go`.
-`exportDelta{issues, relations, comments, labels, events, purges, planReviews}` (`export_delta.go`), ordered so issues precede everything referencing them. `exportDelta.empty()` at `export_delta.go`.
+`exportDelta{issues, relations, labels, records []recordDelta}` (`export_delta.go`), ordered so issues precede everything referencing them; `recordDelta{shape model.TableShape; rows tableDelta[model.RowKey, model.Row]}` is one declared record collection's, one per collection in declaration order. `exportDelta.empty()` at `export_delta.go`.
 
 ### 7.2 `diffTable` — the per-table comparison rule
 
-`diffTable(live, wanted []R, key func(R) K, persisted func(R) any)` (`export_delta.go`):
+`diffTable(live, wanted []R, key func(R) K, same func(a, b R) bool)` (`export_delta.go`):
 1. Index `live` and `wanted` by key.
-2. For each row in `live` **in slice order**: queue its key for removal when the key is absent from `wanted` **or** `!reflect.DeepEqual(persisted(row), persisted(want))`.
-3. For each row in `wanted` **in slice order**: queue the row for addition when the key is absent from `live` **or** the persisted projections differ.
+2. For each row in `live` **in slice order**: queue its key for removal when the key is absent from `wanted` **or** `!same(row, want)`.
+3. For each row in `wanted` **in slice order**: queue the row for addition when the key is absent from `live` **or** `!same(have, row)`.
 A row whose value changed under a stable key appears in **both** lists — removed by key, then re-added — so no UPDATE statement exists (`export_delta.go`).
 Determinism: the input slices are walked, not the maps, so identical inputs produce an identical statement sequence (`export_delta.go`).
-`reflect.DeepEqual` makes the comparison total; its failure direction is a redundant rewrite, never a missed one (`export_delta.go`).
+For issues, relations and labels `same` is `sameProjection(persisted)`, whose `reflect.DeepEqual` makes the comparison total; its failure direction is a redundant rewrite, never a missed one (`export_delta.go`).
 
 ### 7.3 Projections
 
-- `wholeRow[R](row R) any { return row }` (`export_delta.go`) — used for relations, comments, labels, events, purges, and plan reviews. An event's `Changes` are part of its value, so an event whose changes differ is a changed row (`export_delta.go`).
+- `wholeRow[R](row R) any { return row }` (`export_delta.go`) — used for relations and labels.
+- comments, events, purges and plan reviews compare by `sameStored`: `model.Stored.Equal` over the cells the record's tables hold, nested rows included. An event's change rows are part of its stored form, so an event whose changes differ is a changed row (`export_delta.go`).
 - `issues` uses `issueRowValues(i)` because `model.Issue` is a hydrated view that also carries labels from another table and, for a container, a lifecycle derived from its children; comparing those made every label edit and every child status change look like an issue-row change (`export_delta.go`).
 
 ### 7.4 Keys
 
-- issues: `i.ID` (string) (`export_delta.go`)
+- issues: `i.ID` (`model.ID`) (`export_delta.go`)
 - relations: `relationKey{srcID, dstID, kind: r.Type}` (`export_delta.go`)
-- comments: `c.ID` (`export_delta.go`)
 - labels: `labelKey{issueID, name}` (`export_delta.go`)
-- events: `e.ID` (`export_delta.go`)
-- purges: `model.Purge.Key` = `model.PurgeKey{IssueID, IssueCreatedAt}`, the birth spelled in UTC RFC3339Nano (`export_delta.go`, `internal/model/purge.go`)
-- plan reviews: `r.ID` (`export_delta.go`)
-Primary-key types live in `/Users/bmf/code/links-issue-tracker/internal/store/row_deletes.go`, except `model.PurgeKey` in `internal/model/purge.go` (`export_delta.go`).
+- comments, events, purges, plan reviews: the row's stored key, `model.RowKey` — its main table's key columns' cells: the id, and for a purge record the issue id and the birth spelled by `model.StampText` (`export_delta.go`; `internal/model/stored.go`)
+Primary-key types live in `/Users/bmf/code/links-issue-tracker/internal/store/row_deletes.go`, except `model.RowKey` in `internal/model/stored.go` (`export_delta.go`).
 
 ### 7.5 Cascade rule
 
-`diffExports(prev, next)` (`export_delta.go`):
+`diffExports(records, prev, next)` (`export_delta.go`):
 1. The **issues** diff is computed first.
 2. `survivors = cascadeSurvivors(prev.Issues, issues.remove)` (`export_delta.go`, definition `export_delta.go`) — the complement of the removal list, read **off the issues diff** rather than recomputed.
 3. Each child table's `live` input is `prev`'s rows **filtered to post-cascade survivors**:
    - relations: kept when `survivors[r.SrcID] && survivors[r.DstID]` — a relation cascades away if **either** endpoint does (`export_delta.go`)
-   - comments: `survivors[c.IssueID]` (`export_delta.go`)
    - labels: `survivors[l.IssueID]` (`export_delta.go`)
-   - events: `survivors[e.IssueID]` (`export_delta.go`)
-   - plan reviews: `survivors[r.IssueID]` (`export_delta.go`)
+   - comments, events, plan reviews: `records.Cut(prev, survivors)` keeps each owned record whose issue survives (`export_delta.go`; `internal/model/records.go`)
 The schema fact this rests on: every child table is `ON DELETE CASCADE` from issues (and `issue_event_changes` from `issue_events`) (`export_delta.go`).
-4. Purge records reference no issue row, so nothing cascades into them: `diffTable(prev.Purges, next.Purges, …)` runs unfiltered (`export_delta.go`).
+4. Purge records reference no issue row, so nothing cascades into them: the purge declaration is store-wide, the cut leaves it, and its rows diff against `prev`'s unfiltered (`export_delta.go`).
 
 ### 7.6 Application order
 
-`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) applies, in this exact order: issues, relations, comments, labels, events, purges, plan reviews (`export_delta.go`), each via `applyTableDelta` (`export_delta.go`) which performs **all removals before all additions** for that table (`export_delta.go`). Row counts from deletions are deliberately ignored (`export_delta.go`).
+`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) applies, in this exact order: issues, relations, labels, then each record collection in declaration order, comments, events, purges, plan reviews, through `deleteStored` and `insertStored` (`export_delta.go`; `records_sql.go`), each via `applyTableDelta` (`export_delta.go`) which performs **all removals before all additions** for that table (`export_delta.go`). Row counts from deletions are deliberately ignored (`export_delta.go`).
 
 ---
 
@@ -1145,7 +1141,7 @@ Files: `/Users/bmf/code/links-issue-tracker/internal/merge/merge.go`, `collision
 
 ### 11.1 Signatures
 
-merge.go: `MergeResult struct{ export model.Export; Pending []ProsePending; Collisions []Collision }` (merge.go; `Collision` is declared at collision.go); `(MergeResult) Settled() (model.Export, bool)`, ok only when `Pending` and `Collisions` are both empty (merge.go); `(MergeResult) Provisional() (model.Export, bool)`, ok only when `Collisions` is empty (merge.go); `side uint8`; `issueScope map[string]side` with `admits`; `sidedRows[T any]`; `bothSidesOf[T any]`; `ThreeWay(base model.Export, local model.Export, remote model.Export) MergeResult` (merge.go); `mapIssues`; `optionalIssuePtr`; `unionIssueIDs`; `issueChanged`; `issueEqual`; `issueProjection` struct; `issueProjectionFrom`; `mergeRelations`; `enforceSingleParent`; `mergeRecords`; `mergeLabels`.
+merge.go: `MergeResult struct{ export model.Export; Pending []ProsePending; Collisions []Collision; Conflicts []model.Conflict }` (merge.go; `Collision` is declared at collision.go); `(MergeResult) Settled() (model.Export, bool)`, ok only when `Pending`, `Collisions` and `Conflicts` are all empty (merge.go); `(MergeResult) Provisional() (model.Export, bool)`, ok only when `Collisions` and `Conflicts` are both empty (merge.go); `side uint8`; `issueScope map[string]side` with `admits`; `sidedRows[T any]`; `bothSidesOf[T any]`; `ThreeWay(records model.Registry, base model.Export, local model.Export, remote model.Export) MergeResult` (merge.go); `mapIssues`; `optionalIssuePtr`; `unionIssueIDs`; `issueChanged`; `issueEqual`; `issueProjection` struct; `issueProjectionFrom`; `mergeMembers`; `mergeRelations`; `enforceSingleParent`; `mergeOwned`; `mergeLabels`.
 
 collision.go: `Collision{IssueID string; Ours model.Issue; Theirs model.Issue}` with JSON tags `issue_id/ours/theirs`; `SameEntity{base *model.Issue; ours, theirs model.Issue; oursWS, theirsWS string}` — every field unexported, so outside the package `Classify` is the only way to obtain one; `Classify(base *model.Issue, ours, theirs model.Issue, oursWS, theirsWS string) (SameEntity, *Collision)`; `ancestorOf(base *model.Issue, ours model.Issue) *model.Issue`; `SortCollisions(collisions []Collision) []Collision`.
 
@@ -1155,7 +1151,7 @@ resolve_prose.go: `type Fingerprint string`; `fingerprintBytes = 6`; `(ProsePend
 
 ### 11.2 `ThreeWay` — export-level algorithm
 
-0. `purges := model.UnionPurges(base.Purges, local.Purges, remote.Purges)`, then `base, local, remote = base.ApplyPurges(purges), local.ApplyPurges(purges), remote.ApplyPurges(purges)` — before any row is compared, so a purged ticket (an issue some record `Names`: same id and `created_at`) and every row belonging to it are absent from all three sides and no branch below can keep it; an issue under a purged id with a different `created_at` is kept (merge.go; `UnionPurges`/`ApplyPurges` in `internal/model/purge.go`). Test `TestThreeWayAPurgeOutranksAConcurrentEdit` (`purge_test.go`): local purged/remote edited, remote purged/local edited, and no common ancestor all yield only the unpurged issue (with its edit), no relation, comment, or label of the purged one, and the purge record carried in the merged export. Test `TestThreeWayKeepsAnotherTicketUnderAPurgedID` (`purge_test.go`): with no base, one side holding a record of `x` and the other a ticket `x` born at another instant, the merge keeps that ticket and its comment beside the record.
+0. `conflicts := records.MergeStoreWide(&merged, base, local, remote)` — each store-wide collection's rows unioned across the three sides by stored key, a key the sides hold with different content settled by the collection's tie (the purge declaration's `Earliest`: the earlier purge, then the actor) or, under a `Conflicting` tie, reported in `Conflicts` — then `base, local, remote = records.ApplyPurges(base, merged.Purges), records.ApplyPurges(local, merged.Purges), records.ApplyPurges(remote, merged.Purges)` — before any row is compared, so a purged ticket (an issue some record `Names`: same id and `created_at`) and every row belonging to it are absent from all three sides and no branch below can keep it; an issue under a purged id with a different `created_at` is kept (merge.go; `Registry.MergeStoreWide` in `internal/model/records.go`, `Registry.ApplyPurges` in `internal/model/purge.go`). Test `TestThreeWayAPurgeOutranksAConcurrentEdit` (`purge_test.go`): local purged/remote edited, remote purged/local edited, and no common ancestor all yield only the unpurged issue (with its edit), no relation, comment, or label of the purged one, and the purge record carried in the merged export. Test `TestThreeWayKeepsAnotherTicketUnderAPurgedID` (`purge_test.go`): with no base, one side holding a record of `x` and the other a ticket `x` born at another instant, the merge keeps that ticket and its comment beside the record.
 1. Three id→issue maps from `base.Issues`, `local.Issues`, `remote.Issues`; a duplicate id within one export lets the **last row in slice order** win (merge.go).
 2. Candidate id set = union of all three, **sorted ascending** (merge.go).
 3. Per id, a copied `*model.Issue` per side, `nil` when absent (merge.go).
@@ -1209,26 +1205,27 @@ Tests: `merge_test.go` (nil vs empty `Labels` compare equal, so JSON round-trip 
 - `Version = model.ExportVersion` (merge.go).
 - `WorkspaceID = local.WorkspaceID` — remote's is discarded (merge.go).
 - `ExportedAt = local.ExportedAt` — remote's is discarded (merge.go).
-- `Relations = mergeRelations(scope, local.Relations, remote.Relations)` — **base not passed** (merge.go).
-- `Comments = mergeRecords(scope, local.Comments, remote.Comments, <id, issue id of a comment>)` — base not passed (merge.go).
-- `Labels = mergeLabels(scope, base.Labels, local.Labels, remote.Labels)` — the only three-way side-table (merge.go).
-- `Events = mergeRecords(scope, local.Events, remote.Events, <id, issue id of an event>)` — base not passed (merge.go).
-- `Purges = purges` — the union computed in step 0 of §11.2, sorted by issue id, then birth (merge.go).
-- `PlanReviews = mergeRecords(scope, local.PlanReviews, remote.PlanReviews, <id, issue id of a review>)` — base not passed (merge.go). Test `plan_test.go`: reviews held by base and both sides, plus one only local and one only remote, merge to all three ids once each, sorted by id.
+- `Relations = mergeRelations(scope, base.Relations, local.Relations, remote.Relations)` (merge.go).
+- `Labels = mergeLabels(scope, base.Labels, local.Labels, remote.Labels)` (merge.go).
+- `Purges` — the union `MergeStoreWide` computed in step 0 of §11.2, sorted by issue id, then birth (merge.go).
+- `Comments`, `Events`, `PlanReviews` — `mergeOwned(records, scope, base, local, remote, merged)`: each owned collection's rows by the membership rule, keyed by owning issue and stored key, each side admitted by the scope for the owning issue (merge.go). Test `plan_test.go`: reviews held by base and both sides, plus one only local and one only remote, merge to all three ids once each, in id order (they share one instant).
+- `Conflicts = conflicts` — the store-wide keys step 0 could not settle (merge.go).
 
-`Settled()` returns `(export, len(Pending)==0 && len(Collisions)==0)` (merge.go); `Provisional()` returns `(export, len(Collisions)==0)` (merge.go). Both return the export value alongside `ok`, including when `ok` is false. The export field is unexported, so those two methods are the only access. Tests `resolve_test.go` (pending prose → `Settled()` `ok=false`; a clean merge → `ok=true`) and `collision_test.go` (a collision → `Settled()` and `Provisional()` both `ok=false`).
+`Settled()` returns `(export, len(Pending)==0 && len(Collisions)==0 && len(Conflicts)==0)` (merge.go); `Provisional()` returns `(export, len(Collisions)==0 && len(Conflicts)==0)` (merge.go). Both return the export value alongside `ok`, including when `ok` is false. The export field is unexported, so those two methods are the only access. Tests `resolve_test.go` (pending prose → `Settled()` `ok=false`; a clean merge → `ok=true`) and `collision_test.go` (a collision → `Settled()` and `Provisional()` both `ok=false`).
 
 ### 11.5 Side-table rules
 
-**Relations** (`mergeRelations`, merge.go): key is the triple `{Src, Dst, Type}` (merge.go). Iterates `bothSidesOf(locals, remotes)` — locals first, then remotes (merge.go) — writing into `merged[key]`, so on an identical key the **remote row wins** its `CreatedAt`/`CreatedBy` (merge.go). Referential filter: a row is dropped unless `scope` admits **both** `SrcID` and `DstID` from the side the row was read from (merge.go), so a relation touching a collided id survives only from the local side. Then `enforceSingleParent` (merge.go), then sort by `SrcID`, `DstID`, `Type` (merge.go). `Type` values: `"blocked-by"`, `"parent-child"`, `"related-to"` (`/Users/bmf/code/links-issue-tracker/internal/model/relation_type.go`). `blocked-by` and `related-to` are purely additive — test `resolve_test.go` asserts a local `blocked-by` edge and a remote `related-to` edge both survive (2 relations).
+**Membership rule** (`mergeMembers`, merge.go), shared by relations, labels and every owned record collection, each supplying its key and the scope question: candidate keys are base ∪ local ∪ remote; a key no single side admits has no row; a side that does not admit a key presents the base's presence for it, so the admitting side decides alone; membership is `twoTier(true, inBase, inLocal, inRemote, presentOr)` — the base always supplied, so an empty base makes every present row an add; a surviving key keeps the row the admitting sides supplied, read in `bothSidesOf` order — locals, then remotes — so on a key both hold the **remote row wins**; a key only in base contributes nothing (merge.go).
+
+**Relations** (`mergeRelations`, merge.go): key is the triple `{Src, Dst, Type}`; a side counts for a key only when `scope` admits **both** `SrcID` and `DstID` from it, so a relation touching a collided id is decided by the local side, and one whose endpoints are held by different sides has no row (merge.go). Then `enforceSingleParent` (merge.go), then sort by `SrcID`, `DstID`, `Type` (merge.go). `Type` values: `"blocked-by"`, `"parent-child"`, `"related-to"` (`/Users/bmf/code/links-issue-tracker/internal/model/relation_type.go`). `blocked-by` and `related-to` are purely additive — test `resolve_test.go` asserts a local `blocked-by` edge and a remote `related-to` edge both survive (2 relations).
 
 **Single parent** (`enforceSingleParent`, merge.go): non-`parent-child` relations pass straight through (merge.go). Parent-child edges are keyed by `SrcID` (the child); the child keeps exactly one edge — the one with the **lexicographically greatest `DstID`** (`!seen || relation.DstID > existing.DstID`) (merge.go). Order-independent. The survivors are appended (merge.go); the caller sorts. Test `resolve_test.go`.
 
 **Parent loops**: the merge applies no acyclicity rule. Two sides that each moved a different ticket under the other (local `a→b`, remote `b→a`) are two children each keeping its one edge, so the merged export holds both — a loop. The landing every merged export goes through cuts it (`storage.BreakParentCycles`, called first by `landExport`; see `land` above). A loop already stored in a commit the sync reads is cut earlier, by that commit's lift (`cutParentLoops`, 5.12). Test: `TestALoopTwoClonesMergeIntoIsCutOnLanding` (`internal/storage/parent_cycle_test.go`: `ThreeWay(...).Provisional()` holds both edges; `BreakParentCycles` keeps `a→b` and returns `Unlooped{IssueID: "b", Parent: "a", Cycle: [a b]}`).
 
-**Comments, events and plan reviews** (`mergeRecords[R]`, merge.go): one generic two-way union over `bothSidesOf(locals, remotes)` for the append-only tables, keyed by the row's own id (`Comment.ID`, `IssueEvent.ID`, `PlanReview.ID`), so when both sides carry one id the **remote row wins** (merge.go); a row is dropped unless `scope` admits its `IssueID` from the side it was read from (merge.go); sorted by id (merge.go). Tests `resolve_test.go`, `plan_test.go`.
+**Comments, events and plan reviews** (`mergeOwned`, merge.go): every owned collection of the registry, read through `OwnedCollection.Held` and written back through `Set` (`internal/model/records.go`), goes through `mergeMembers` — the presence rule labels use — keyed by owning issue and stored key (its id), so a record one side deleted since the base stays deleted, and when both sides carry one id the **remote row wins** (merge.go); a side's row counts only when the `scope` admits the owning issue from that side (merge.go); sorted in each declaration's order (`model.CommentOrdering`, `model.EventOrdering`, `model.PlanReviewOrdering`: the `created_at` instant, then id). Tests `resolve_test.go`, `plan_test.go`.
 
-**Labels table** (`mergeLabels`, merge.go) — the only three-way side-table. Key `{IssueID, Name}` (merge.go). Local rows are kept only when `scope` admits their `IssueID` from `fromLocal`, remote rows only from `fromRemote`; base rows are not filtered (merge.go). `baseSet`/`localSet`/`remoteSet` are computed from the base rows and the filtered side rows (merge.go). Metadata rows: filtered locals first then filtered remotes, so **remote wins ties** on `CreatedAt`/`CreatedBy` (merge.go). Candidate keys = base ∪ local ∪ remote (merge.go); dropped unless `scope.admits(IssueID, bothSides)`, which holds for every id in the scope (merge.go). Membership: `twoTier(true, inBase, inLocal, inRemote, presentOr)` — `hasBase` **hardcoded `true`**, so an empty base makes every present label an add (merge.go). A key passing the membership test but with no row in `rows` (i.e. only in base) contributes nothing (merge.go). Sorted by `IssueID`, `Name` (merge.go). Test `resolve_test.go`: base `[a,b]`, local `[a]`, remote `[a,b]` → merged table is `[a]`; `b` is not resurrected.
+**Labels table** (`mergeLabels`, merge.go): key `{IssueID, Name}`; a side counts for a key only when `scope` admits its `IssueID` from it (merge.go). Sorted by `IssueID`, `Name` (merge.go). Test `resolve_test.go`: base `[a,b]`, local `[a]`, remote `[a,b]` → merged table is `[a]`; `b` is not resurrected.
 
 Test `collision_test.go` pins the side filter on all four side-tables: for a collided id, only the local side's relation, comment, label and event survive, and none of the local rows is dropped.
 

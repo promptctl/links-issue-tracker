@@ -88,32 +88,6 @@ func IssueOrdering(specs []SortSpec, ancestry RankAncestry) (func(a, b model.Iss
 	}, nil
 }
 
-// EventOrdering is the single comparison [IssueReader.ListAllEvents] and
-// [IssueReader.ListEvents] promise to order history by: oldest first by the
-// INSTANT a stamp denotes, ties broken by event id ascending.
-//
-// It lives here for the same reason [IssueOrdering] does — the rule is the
-// contract's own, so an engine implementing it privately is one rule keeping
-// two homes, and two homes drift silently: an engine that orders a timestamp
-// by the text it stores answers by that text's spelling. A spelling that trims
-// trailing zeros, as time.RFC3339Nano does, lets the earlier of two instants
-// render as the shorter string and sort after the later one — the engines then
-// answer the same question differently, which the differential oracle reads as
-// divergence rather than as the defect it is. [LAW:one-source-of-truth]
-//
-// Comparing instants is what the rule means; the encoding an engine happens to
-// store is not the contract's business, and no engine gets to substitute it.
-func EventOrdering(a, b model.IssueEvent) int {
-	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-}
-
-// PlanReviewOrdering is the order [IssueReader.GetIssueDetail] and an export
-// carry plan reviews in: EventOrdering's rule, for the same reason — oldest
-// first by the instant, ties by id.
-func PlanReviewOrdering(a, b model.PlanReview) int {
-	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-}
-
 // RelationOrdering is the order an export, [IssueReader.GetIssueDetail] and
 // [RelationStore.ListRelationsForIssue] carry relations in: oldest first by the
 // instant, ties by the edge's identity — source, target, type — since a
@@ -129,11 +103,4 @@ func RelationOrdering(a, b model.Relation) int {
 		cmp.Compare(a.DstID, b.DstID),
 		cmp.Compare(string(a.Type), string(b.Type)),
 	)
-}
-
-// CommentOrdering is the order an export and [IssueReader.GetIssueDetail]
-// carry comments in: EventOrdering's rule — oldest first by the instant, ties
-// by id.
-func CommentOrdering(a, b model.Comment) int {
-	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 }

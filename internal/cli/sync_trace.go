@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/trace"
@@ -108,6 +110,7 @@ func recordSyncCommandTrace(stderr io.Writer, env environ.Env, ws workspace.Info
 		status = "error"
 		decision = "error"
 		reason = err.Error()
+		metadata = withRecordConflicts(metadata, err)
 	}
 	recordSyncTraceLogged(stderr, env, ws, syncTraceRecord{
 		Command:   command,
@@ -117,6 +120,23 @@ func recordSyncCommandTrace(stderr io.Writer, env environ.Env, ws workspace.Info
 		BuildNote: resolveBuildStatusNote(time.Now()),
 		Metadata:  metadata,
 	})
+}
+
+// withRecordConflicts is metadata with, when err is a sync's refusal to settle
+// records the two sides hold with different content, each such record named
+// by collection and key under record_conflicts, so the trace alone finds them.
+func withRecordConflicts(metadata map[string]string, err error) map[string]string {
+	var refusal model.RecordConflictError
+	if !errors.As(err, &refusal) {
+		return metadata
+	}
+	named := make([]string, len(refusal.Conflicts))
+	for i, conflict := range refusal.Conflicts {
+		named[i] = conflict.String()
+	}
+	out := map[string]string{"record_conflicts": strings.Join(named, "; ")}
+	maps.Copy(out, metadata)
+	return out
 }
 
 // engineOpenContentionError marks a failure as a store acquisition starved by

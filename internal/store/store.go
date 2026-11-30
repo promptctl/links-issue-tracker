@@ -186,6 +186,11 @@ type Store struct {
 	// conformance suite state a time-ordering rule at all.
 	// [LAW:effects-at-boundaries]
 	clock storage.Clock
+	// records is the record collections the store holds. Every path that
+	// copies, merges, compares or restores the whole store iterates it, so
+	// none keeps a list of them. A command's store holds model.Declared(); a
+	// test restates one collection's rules to prove the paths forward them.
+	records model.Registry
 	// stamps turns a clock reading into the instant a write stamps, held past
 	// the history the write was planned against, and counts each hold.
 	stamps storage.StampTally
@@ -433,8 +438,8 @@ func openInitialized(ctx context.Context, env environ.Env, stderr io.Writer, dol
 // other openers — RebuildCandidate opens a recovery workspace, adopt probes
 // one, the upgrade path reads a workspace's schema, OpenLocationForRead reaches
 // foreign stores, and the rest of the sync verbs — read, or replay a dump
-// through insertEventTx, which preserves the producer's attribution instead of
-// stamping. A mutating operation added to any of those paths would NOT be
+// through the events declaration's encode, which preserves the producer's
+// attribution instead of stamping. A mutating operation added to any of those paths would NOT be
 // attributed by anything here, and would need to answer that question for itself.
 func (s *Store) AttributeTo(streamToken string) {
 	s.attribution = model.NewAttribution(streamToken, s.workspaceID)
@@ -626,6 +631,7 @@ func openStoreConnection(ctx context.Context, env environ.Env, stderr io.Writer,
 		hold:                hold,
 		sizeCeiling:         storeSizeCeiling,
 		clock:               storage.SystemClock,
+		records:             model.Declared(),
 		// Both facts about the commit lock, drawn side by side from the one
 		// root, so neither is ever recovered by inverting the other.
 		// [LAW:one-source-of-truth]
@@ -1285,7 +1291,7 @@ func (s *Store) applyFieldsTx(ctx context.Context, tx *sql.Tx, w fieldWrite, at 
 	if err := writeLabelsTx(ctx, tx, issue.ID, w.priorLabels, model.RawTexts(issue.Labels), w.actor, at); err != nil {
 		return err
 	}
-	return insertEventTx(ctx, tx, event)
+	return insertRecord(ctx, tx, model.Events(), event)
 }
 
 // [LAW:dataflow-not-control-flow] Apply is the single execution path for issue-record changes.
@@ -1458,10 +1464,7 @@ func (s *Store) AddComment(ctx context.Context, in storage.AddCommentInput) (mod
 	now := s.clock.Now()
 	comment := model.Comment{ID: model.ID("cmt-" + uuid.NewString()), IssueID: in.IssueID, Body: body, CreatedAt: now, CreatedBy: model.Text(storage.Actor(in.CreatedBy))}
 	if err := s.withMutation(ctx, "add comment", func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)`, comment.ID, comment.IssueID, comment.Body, model.StampText(comment.CreatedAt), comment.CreatedBy); err != nil {
-			return fmt.Errorf("insert comment: %w", err)
-		}
-		return nil
+		return insertRecord(ctx, tx, model.Comments(), comment)
 	}); err != nil {
 		return model.Comment{}, model.Issue{}, err
 	}
@@ -1477,7 +1480,8 @@ func (s *Store) DeleteComment(ctx context.Context, commentID model.ID) (model.Co
 	// [LAW:single-enforcer] Existence is verified by the SELECT inside the same mutation that deletes,
 	// so the row proven present is the row removed — no TOCTOU gap, no separate guard.
 	if err := s.withMutation(ctx, "delete comment", func(ctx context.Context, tx *sql.Tx) error {
-		found, err := queryComments(ctx, tx, `comments WHERE id = ?`, id)
+		comments := model.Comments()
+		found, err := selectStored(ctx, tx, comments.Shape(), `WHERE id = ?`, id)
 		if err != nil {
 			return fmt.Errorf("read comment: %w", err)
 		}
@@ -1486,12 +1490,12 @@ func (s *Store) DeleteComment(ctx context.Context, commentID model.ID) (model.Co
 			// so callers detect not-found via errors.As instead of string-matching the message.
 			return storage.NotFoundError{Entity: "comment", ID: id}
 		}
-		deleted = found[0]
-		// [LAW:single-enforcer] one comments DELETE, shared with the replay's delta.
-		if _, err := deleteCommentTx(ctx, tx, id); err != nil {
+		if deleted, err = comments.Decode(found[0]); err != nil {
 			return err
 		}
-		return nil
+		// [LAW:single-enforcer] one record DELETE, shared with the replay's delta.
+		_, err = deleteStored(ctx, tx, comments.Shape().Main, comments.Shape().Main.KeyOf(found[0].Cells))
+		return err
 	}); err != nil {
 		return model.Comment{}, err
 	}
@@ -1569,7 +1573,7 @@ func (w phaseWrite) applyTx(ctx context.Context, s *Store, tx *sql.Tx) error {
 		model.StampText(w.post.UpdatedAt), w.post.ID); err != nil {
 		return fmt.Errorf("update issue for phase move: %w", err)
 	}
-	return insertEventTx(ctx, tx, w.event)
+	return insertRecord(ctx, tx, model.Events(), w.event)
 }
 
 // planPhaseMove plans the move against the issue's history through
@@ -1663,7 +1667,7 @@ func (s *Store) applyTransitionTx(ctx context.Context, tx *sql.Tx, w transitionW
 		post.StatusValue(), post.AssigneeValue().Raw(), model.StampText(post.UpdatedAt), nullableTime(post.ClosedAtValue()), nullableResolution(post.ResolutionValue()), nullableStringPtr(post.RedirectTargetValue()), post.ID); err != nil {
 		return fmt.Errorf("update issue status: %w", err)
 	}
-	return insertEventTx(ctx, tx, w.event)
+	return insertRecord(ctx, tx, model.Events(), w.event)
 }
 
 // retentionWrite is a fully-planned retention transition, the retention-axis
@@ -1718,7 +1722,7 @@ func (w retentionWrite) applyTx(ctx context.Context, s *Store, tx *sql.Tx) error
 		model.StampText(w.post.UpdatedAt), archivedAt, deletedAt, w.post.ID); err != nil {
 		return fmt.Errorf("update issue retention: %w", err)
 	}
-	return insertEventTx(ctx, tx, w.event)
+	return insertRecord(ctx, tx, model.Events(), w.event)
 }
 
 // currentRetentionTx reads the live retention state of issueID inside tx, for
@@ -1937,10 +1941,11 @@ func (s *Store) newEvent(issueID model.ID, action, reason, actor string, at stam
 }
 
 // recordEvent writes a mutation's history: the event newEvent mints for it,
-// through insertEventTx, the one writer of issue_events rows. [LAW:single-enforcer]
+// through insertRecord, so it is encoded by the events declaration as every
+// issue_events row is, a restore's and a replay's included. [LAW:single-enforcer]
 // Every mutation site computes its field-change diff and routes through here.
 func (s *Store) recordEvent(ctx context.Context, tx *sql.Tx, issueID model.ID, action, reason, actor string, at stamp.Instant, changes []model.FieldChange) error {
-	return insertEventTx(ctx, tx, s.newEvent(issueID, action, reason, actor, at, changes))
+	return insertRecord(ctx, tx, model.Events(), s.newEvent(issueID, action, reason, actor, at, changes))
 }
 
 // stampEdit is how an edit lands: the event recording the fields it moved, and
@@ -1951,38 +1956,9 @@ func (s *Store) stampEdit(issue model.Issue, at stamp.Instant, reason, actor str
 	return issue.Stamped(at), s.newEvent(issue.ID, "", reason, actor, at, changes)
 }
 
+// listComments is issueID's comments, in model.CommentOrdering.
 func (s *Store) listComments(ctx context.Context, issueID model.ID) ([]model.Comment, error) {
-	return queryComments(ctx, s.db, `comments WHERE issue_id = ?`, issueID)
-}
-
-// queryComments reads the comments that from — the FROM clause onward —
-// selects, in storage.CommentOrdering. The order is taken in Go, not in SQL, so
-// the contract's rule is the one both engines sort by. The column list
-// lives here beside the Scan that reads it by position, so no caller can name
-// the columns in an order the Scan does not expect.
-func queryComments(ctx context.Context, q rowQueryer, from string, args ...any) ([]model.Comment, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, issue_id, body, created_at, created_by FROM `+from, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list comments: %w", err)
-	}
-	defer rows.Close()
-	out := []model.Comment{}
-	for rows.Next() {
-		var c model.Comment
-		var createdAt string
-		if err := rows.Scan(&c.ID, &c.IssueID, &c.Body, &createdAt, &c.CreatedBy); err != nil {
-			return nil, err
-		}
-		if c.CreatedAt, err = scanTime(createdAt); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(out, storage.CommentOrdering)
-	return out, nil
+	return recordsWhere(ctx, s.db, model.Comments(), `WHERE issue_id = ?`, issueID)
 }
 
 // laneFamilyEvents is the statement selecting columns from the events of
@@ -2025,7 +2001,7 @@ func filedUnderEvents(columns string) string {
 // laneFamilyHistory reads the lane family's history as bare events: an instant
 // and an attribution, no Changes, which is what claims.Family asks of them.
 func (s *Store) laneFamilyHistory(ctx context.Context, issueID model.ID) ([]model.IssueEvent, error) {
-	selection, args, err := s.laneFamilyEvents(ctx, eventColumns+`, NULL AS field, NULL AS from_value, NULL AS to_value`, issueID)
+	selection, args, err := s.laneFamilyEvents(ctx, eventColumns+`, `+noChangeColumns, issueID)
 	if err != nil {
 		return nil, err
 	}
@@ -2151,129 +2127,120 @@ func (s *Store) ListEvents(ctx context.Context, issueID model.ID) ([]model.Issue
 	return events, nil
 }
 
-// ListAllEvents reads the whole issue history, oldest first. Export uses it to
-// serialize the history; claim derivation uses it because a claim is a reading
-// of the history and there is no narrower slice that answers the question — the
-// establishing event that decides a lane's holder can be arbitrarily old, so a
-// recency cutoff would silently drop exactly the claims it was meant to speed up.
+// ListAllEvents reads the whole issue history, oldest first. Claim derivation
+// uses it because a claim is a reading of the history and there is no narrower
+// slice that answers the question — the establishing event that decides a
+// lane's holder can be arbitrarily old, so a recency cutoff would silently drop
+// exactly the claims it was meant to speed up.
 func (s *Store) ListAllEvents(ctx context.Context) ([]model.IssueEvent, error) {
-	events, err := s.queryEvents(ctx, allEventsQuery)
+	events, err := recordsWhere(ctx, s.db, model.Events(), "")
 	if err != nil {
 		return nil, fmt.Errorf("list all issue events: %w", err)
 	}
 	return events, nil
 }
 
+// eventShape and changeShape are the events declaration's tables: the event's
+// own, and the one table nested under it, the event's field changes. The
+// reads below join the two, so they read one nested table; a declaration that
+// nested a second would be read by none of them, and this refuses it before
+// any read runs. [LAW:no-silent-failure]
+var eventShape, changeShape = eventTables()
+
+func eventTables() (model.Shape, model.Shape) {
+	shape := model.Events().Shape()
+	if len(shape.Nested) != 1 {
+		panic(fmt.Sprintf("the event reads join an event to one nested table; the events declaration nests %d", len(shape.Nested)))
+	}
+	return shape.Main, shape.Nested[0]
+}
+
 // eventColumns is an event as queryEvents reads it, before the change row
-// that follows it on each row.
-const eventColumns = `e.id, e.issue_id, e.action, e.reason, e.actor, e.created_at, e.stream_id, e.workspace_id`
+// that follows it on each row: the declaration's columns, from e.
+var eventColumns = qualifiedColumns("e", eventShape)
 
 // eventRowColumns is a row as queryEvents reads it: the event, then the
 // change row c joined to it, NULL for an event that changed no field.
-const eventRowColumns = eventColumns + `, c.field, c.from_value, c.to_value`
+var eventRowColumns = eventColumns + ", " + qualifiedColumns("c", changeShape)
 
-// allEventsQuery selects every event, one row per change row each, and one
-// row of NULL change columns for an event that changed no field.
-const allEventsQuery = `SELECT ` + eventRowColumns + `
-	FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id`
+// noChangeColumns stands in for the change row in a read of events alone.
+var noChangeColumns = nullColumns(changeShape)
 
-// issueEventsQuery selects one issue's events as allEventsQuery does, its id
+// eventsJoin is the FROM clause joining each event e to its change rows c.
+var eventsJoin = eventShape.Table + ` e LEFT JOIN ` + changeShape.Table + ` c ON c.` + changeShape.Parent + ` = e.` + eventShape.Key[0]
+
+// issueEventsQuery selects one issue's events, one row per change row each and
+// one row of NULL change columns for an event that changed no field, its id
 // the one placeholder. The lookup hint is what makes it read the issue's
 // rows: unhinted, Dolt merge-joins the whole of both tables and filters
 // after, so one issue's history cost the store's size (4.6ms at 3,000 issues;
 // 0.2ms hinted).
-const issueEventsQuery = `SELECT /*+ LOOKUP_JOIN(e, c) */ ` + eventRowColumns + `
-	FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id
-	WHERE e.issue_id = ?`
+var issueEventsQuery = `SELECT /*+ LOOKUP_JOIN(e, c) */ ` + eventRowColumns + ` FROM ` + eventsJoin + ` WHERE e.issue_id = ?`
+
+// eventRowOrder sorts queryEvents' rows by the event's key and then the
+// change's, naming the result's columns rather than e's and c's, so it orders
+// a UNION as a whole rather than binding to its last branch.
+var eventRowOrder = " ORDER BY " + strings.Join(append(slices.Clone(eventShape.Key), slices.DeleteFunc(slices.Clone(changeShape.Key), func(column string) bool { return column == changeShape.Parent })...), ", ")
+
+func qualifiedColumns(alias string, table model.Shape) string {
+	names := table.ColumnNames()
+	for i, name := range names {
+		names[i] = alias + "." + name
+	}
+	return strings.Join(names, ", ")
+}
+
+func nullColumns(table model.Shape) string {
+	names := table.ColumnNames()
+	for i, name := range names {
+		names[i] = "NULL AS " + name
+	}
+	return strings.Join(names, ", ")
+}
 
 // queryEvents runs selection, one of the event statements above or a UNION
-// ALL of them, and collapses the per-change rows back
-// into IssueEvent.Changes slices. [LAW:dataflow-not-control-flow]
+// ALL of them, and decodes its rows through the events declaration: each
+// event once, with its change rows nested under it. [LAW:one-source-of-truth]
+// the declaration's codec is the one reading of an event's columns.
 func (s *Store) queryEvents(ctx context.Context, selection string, args ...any) ([]model.IssueEvent, error) {
-	q := selection
-	// field is in the sort because this is the one place event reads are made
-	// deterministic. The export delta compares whole model.IssueEvent values,
-	// Changes slice included, so two reads of an event nothing touched have to
-	// come back identical or the delta deletes and reinserts it to express no
-	// change at all. A join promises no order among the rows sharing an event_id,
-	// and issue_event_changes' PRIMARY KEY (event_id, field) is what makes field a
-	// TOTAL order over them rather than merely a tighter one. Enforcing it here
-	// rather than in the comparison is deliberate: every consumer of this read
-	// gets the guarantee, and none of them grows its own. [LAW:single-enforcer]
-	//
-	// id groups an event's change rows together for the collapse below. It is
-	// NOT the event order the contract asks for. The events are ordered after
-	// hydration instead, by the contract's own comparison, where they are instants.
-	// The sort names the result's columns, not e's and c's, so it orders a
-	// UNION as a whole rather than binding to its last branch.
-	q += " ORDER BY id ASC, field ASC"
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	// The change key is in the sort because this is the one place event reads
+	// are made deterministic. The export delta compares an event's stored
+	// rows, its change rows included, so two reads of an event nothing touched
+	// have to come back identical or the delta deletes and reinserts it to
+	// express no change at all. A join promises no order among the rows
+	// sharing an event, and the change table's primary key is what makes it a
+	// TOTAL order over them. Enforcing it here rather than in the comparison
+	// is deliberate: every consumer of this read gets the guarantee, and none
+	// of them grows its own. [LAW:single-enforcer] The event order the
+	// contract asks for is the declaration's, taken after decoding.
+	rows, err := s.db.QueryContext(ctx, selection+eventRowOrder, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	// Ordered list of events; idx maps event ID to its position in out so each
-	// change row can be appended to the right event without a second query.
-	out := []model.IssueEvent{}
-	idx := map[model.ID]int{}
+	width := len(eventShape.Columns)
+	var events, changes []model.Cells
+	seen := map[model.RowKey]bool{}
 	for rows.Next() {
-		var evtID, evtIssueID model.ID
-		var evtReason, evtActor, evtCreatedAt string
-		var action, evtStream, evtWorkspace, cField, cFrom, cTo sql.NullString
-		if err := rows.Scan(&evtID, &evtIssueID, &action, &evtReason, &evtActor, &evtCreatedAt, &evtStream, &evtWorkspace, &cField, &cFrom, &cTo); err != nil {
+		cells, err := scanCells(rows, width+len(changeShape.Columns))
+		if err != nil {
 			return nil, err
 		}
-		i, seen := idx[evtID]
-		if !seen {
-			t, err := scanTime(evtCreatedAt)
-			if err != nil {
-				return nil, err
-			}
-			event := model.IssueEvent{
-				ID:        evtID,
-				IssueID:   evtIssueID,
-				Reason:    model.Text(evtReason),
-				Actor:     model.Text(evtActor),
-				CreatedAt: t,
-				// Routed through NewAttribution so history that predates the
-				// feature — and any row a foreign writer left half-filled —
-				// arrives as the zero pair rather than as a token with no
-				// workspace to scope it. NullString's zero String is "", which
-				// is the same absence the constructor already collapses.
-				Attribution: model.NewAttribution(evtStream.String, evtWorkspace.String),
-				Changes:     []model.FieldChange{},
-			}
-			if action.Valid {
-				event.Action = action.String
-			}
-			i = len(out)
-			idx[evtID] = i
-			out = append(out, event)
+		event, change := cells[:width:width], cells[width:]
+		if key := eventShape.KeyOf(event); !seen[key] {
+			seen[key] = true
+			events = append(events, event)
 		}
-		if cField.Valid {
-			change := model.FieldChange{Field: cField.String}
-			if cFrom.Valid {
-				change.From = cFrom.String
-			}
-			if cTo.Valid {
-				change.To = cTo.String
-			}
-			out[i].Changes = append(out[i].Changes, change)
+		if changeShape.ParentOf(change) != "" {
+			changes = append(changes, change)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// The contract's history order, applied to hydrated values rather than to
-	// the column, so the rule is written once and the memory engine, which holds
-	// real instants and no text, sorts by it too.
-	//
-	// [LAW:one-source-of-truth] The comparison is the contract's, not this
-	// engine's: storage.EventOrdering is what the memory engine sorts by too,
-	// so the rule cannot be edited into disagreement. The sort is stable,
-	// so the id grouping above survives it untouched.
-	slices.SortStableFunc(out, storage.EventOrdering)
-	return out, nil
+	// A join reads no change row without its event, so none is an orphan.
+	stored, _ := groupStored(model.Events().Shape(), events, [][]model.Cells{changes})
+	return model.Events().DecodeAll(stored)
 }
 
 type issueScanner interface{ Scan(dest ...any) error }

@@ -320,9 +320,9 @@ func TestReportTakeOutcomeNamesPurgedAndCarried(t *testing.T) {
 	ws := workspacetest.New(t, runEnv(t))
 	var out strings.Builder
 	if err := reportTakeOutcome(testStderr(t), runEnv(t), &out, ws, "lit sync reconcile take remote", remoteName(t, "origin"), "master", storage.SyncReconcileResult{
-		State:         storage.SyncReconcileTookRemote,
-		Unrelated:     &storage.UnrelatedInventory{OnlyLocal: []model.ID{"proj-localA"}, Purged: []model.ID{"proj-purged"}},
-		CarriedPurges: 2,
+		State:     storage.SyncReconcileTookRemote,
+		Unrelated: &storage.UnrelatedInventory{OnlyLocal: []model.ID{"proj-localA"}, Purged: []model.ID{"proj-purged"}},
+		Carried:   map[string]int{"purges": 2},
 	}); err != nil {
 		t.Fatalf("reportTakeOutcome: %v", err)
 	}

@@ -433,7 +433,7 @@ func removeIssueLocally(t *testing.T, ctx context.Context, root, workspace strin
 // HEAD-level classification cannot see. B files its own `<epic>.1`, then hard-removes
 // it in a later local commit, so local head no longer holds the id while the folded
 // commit under it still does — and the remote carries a DIFFERENT ticket under that
-// same id. merge.ThreeWay(base, ours@localHead, theirs) therefore sees a clean
+// same id. merge.ThreeWay(model.Declared(), base, ours@localHead, theirs) therefore sees a clean
 // remote-only add and raises nothing; the pair meets Classify for the first and only
 // time inside the fold replay.
 //

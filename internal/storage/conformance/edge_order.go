@@ -90,7 +90,7 @@ func relationsAndCommentsAreTotallyOrdered(t *testing.T, ctx context.Context, st
 }
 
 // assertRelationsOrdered and assertCommentsOrdered check each key on its own,
-// deliberately not through storage.RelationOrdering or CommentOrdering: those
+// deliberately not through storage.RelationOrdering or model.CommentOrdering: those
 // are what both engines sort by, so a check against them could not fail on a
 // change to the rule itself. [LAW:behavior-not-structure]
 func assertRelationsOrdered(t *testing.T, read string, rels []model.Relation) {

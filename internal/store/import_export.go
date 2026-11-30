@@ -14,6 +14,8 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
+// Export is the whole store: issues, relations and labels read by hand, then
+// every record collection the store declares, so none can be left out.
 func (s *Store) Export(ctx context.Context) (model.Export, error) {
 	issues, err := s.ListIssues(ctx, storage.Listing{Selection: storage.Selection{IncludeArchived: true, IncludeDeleted: true}})
 	if err != nil {
@@ -23,30 +25,15 @@ func (s *Store) Export(ctx context.Context) (model.Export, error) {
 	if err != nil {
 		return model.Export{}, err
 	}
-	comments, err := queryComments(ctx, s.db, `comments`)
-	if err != nil {
-		return model.Export{}, err
-	}
 	labels, err := s.listAllLabels(ctx)
-	if err != nil {
-		return model.Export{}, err
-	}
-	events, err := s.ListAllEvents(ctx)
-	if err != nil {
-		return model.Export{}, err
-	}
-	purges, err := listPurges(ctx, s.db)
-	if err != nil {
-		return model.Export{}, err
-	}
-	planReviews, err := queryPlanReviews(ctx, s.db, "")
 	if err != nil {
 		return model.Export{}, err
 	}
 	// hydrateIssues guarantees every Issue it returns is fully hydrated
 	// (post-condition in store.go), so Export does not re-check. Issue.MarshalJSON
 	// remains the boundary that rejects partial values from any other source.
-	return model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Comments: comments, Labels: labels, Events: events, Purges: purges, PlanReviews: planReviews}, nil
+	export := model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Labels: labels}
+	return putRecords(ctx, s.db, s.records.All(), export)
 }
 
 // auditLogTables are the tables whose orphan rows Doctor reports as the
@@ -373,8 +360,8 @@ ORDER BY 1, 3`)
 // leaves with no parent — and every rank key orders one issue. What it removed
 // is read in the same transaction as the clear, so a write that landed after
 // the caller's last read is counted with the rest.
-// [LAW:single-enforcer] the cut is ApplyPurges and the rest is landExport, the
-// same a sync landing applies.
+// [LAW:single-enforcer] the records are restoreRecords' and the rest is
+// landExport, the same a sync landing applies.
 func (s *Store) ReplaceFromExport(ctx context.Context, export model.Export) (storage.Replacement, error) {
 	var replacement storage.Replacement
 	err := s.withStampedMutation(ctx, commitStamp{Message: "replace from export"}, func(ctx context.Context, tx *sql.Tx) error {
@@ -382,23 +369,38 @@ func (s *Store) ReplaceFromExport(ctx context.Context, export model.Export) (sto
 		if err != nil {
 			return err
 		}
-		cut, err := cutByHeldPurges(ctx, tx, export)
+		restored, kept, err := s.restoreRecords(ctx, tx, export)
 		if err != nil {
 			return err
 		}
-		landed, landing, err := landExport(cut)
+		landed, landing, err := landExport(restored)
 		if err != nil {
 			return err
 		}
 		// Assigned on every attempt, so a retried mutation reports the changes
 		// of the attempt that committed.
-		replacement = storage.Replacement{Removed: removedBy(held, landed), Landing: landing}
-		return writeWholeExportTx(ctx, tx, landed)
+		replacement = storage.Replacement{Removed: removedBy(held, landed), Landing: landing, Kept: kept}
+		return writeWholeExportTx(ctx, tx, s.records, landed)
 	})
 	if err != nil {
 		return storage.Replacement{}, err
 	}
 	return replacement, nil
+}
+
+// restoreRecords is export as a whole-store write lands it over the store-wide
+// rows the store holds: each store-wide collection follows its restore rule,
+// so a restore never un-purges, and the purges landed cut every row they name.
+// kept names the collections export predates, whose rows the store kept. A
+// key held with different content that a collection's tie does not settle
+// refuses the write. [LAW:single-enforcer] the rules are the registry's, the
+// same a merge and a take follow.
+func (s *Store) restoreRecords(ctx context.Context, tx *sql.Tx, export model.Export) (model.Export, []model.Collection, error) {
+	held, err := putRecords(ctx, tx, s.records.StoreWide(), model.Export{})
+	if err != nil {
+		return model.Export{}, nil, err
+	}
+	return s.records.Restore(export, held)
 }
 
 // heldTicket is the identity and title of one ticket the store holds: what a
@@ -454,28 +456,17 @@ func removedBy(held []heldTicket, landed model.Export) []storage.Removed {
 // recovery candidate. A rebuild is trusted only when it conserves its source —
 // the verify gate counts its rows and compares its ids against the dump's — so
 // it must not add the edges and the epic a restore's homing would; a ticket the
-// source held outside an epic is left there for `lit doctor` to name.
+// source held outside an epic is left there for `lit doctor` to name. It keeps
+// no collection: a rebuild's export is assembled in memory, so it carries
+// every one.
 func (s *Store) rebuildFromExport(ctx context.Context, export model.Export, stamp commitStamp) error {
 	return s.withStampedMutation(ctx, stamp, func(ctx context.Context, tx *sql.Tx) error {
-		cut, err := cutByHeldPurges(ctx, tx, export)
+		restored, _, err := s.restoreRecords(ctx, tx, export)
 		if err != nil {
 			return err
 		}
-		return writeWholeExportTx(ctx, tx, cut)
+		return writeWholeExportTx(ctx, tx, s.records, restored)
 	})
-}
-
-// cutByHeldPurges returns export with the store's own purge records folded
-// into its own and every row they name removed, so a backup taken before a
-// purge lands without the purged ticket and the record survives the rewrite. A
-// write never un-purges. [LAW:single-enforcer] the cut is ApplyPurges, the same
-// one the merge makes.
-func cutByHeldPurges(ctx context.Context, tx *sql.Tx, export model.Export) (model.Export, error) {
-	held, err := listPurges(ctx, tx)
-	if err != nil {
-		return model.Export{}, err
-	}
-	return export.ApplyPurges(model.UnionPurges(held, export.Purges)), nil
 }
 
 // writeWholeExportTx clears the live tables and rewrites them from an export
@@ -487,22 +478,34 @@ func cutByHeldPurges(ctx context.Context, tx *sql.Tx, export model.Export) (mode
 // clear makes the live state provably empty, and the transition from empty to
 // export is a delta with nothing to remove and everything to add. The whole-row
 // INSERTs therefore still live in exactly one place each, shared with the
-// reconcile's incremental replay — sole ownership of the restore-and-replay
-// path, not of the tables: CreateIssue, AddComment and AddLabel keep their own
-// creation-time statements with their own narrower column lists.
-// [LAW:single-enforcer] [LAW:one-source-of-truth]
+// reconcile's incremental replay. [LAW:single-enforcer] [LAW:one-source-of-truth]
 //
-// The clear must not name issue_events or issue_event_changes: both cascade
-// from issues (ON DELETE CASCADE), so clearing issues already removes them, and
-// re-listing them here would be a second, drift-prone statement of a fact the
-// schema owns.
-func writeWholeExportTx(ctx context.Context, tx *sql.Tx, export model.Export) error {
-	for _, table := range []string{"labels", "comments", "relations", "issues", "purges"} {
+// The clear names every record table except the audit log's: those cascade
+// from issues, and a history row whose issue is gone is the orphan history
+// Doctor reports and a rebuild must reproduce, so the cascade alone clears
+// them. Every other record table is cleared by name, so a row whose issue is
+// gone cannot outlive the restore. Children are cleared before the tables
+// they reference.
+func writeWholeExportTx(ctx context.Context, tx *sql.Tx, records model.Registry, export model.Export) error {
+	var tables []string
+	for _, c := range records.All() {
+		shape := c.Shape()
+		for _, table := range append(slices.Clone(shape.Nested), shape.Main) {
+			if !slices.Contains(auditLogTables, table.Table) {
+				tables = append(tables, table.Table)
+			}
+		}
+	}
+	for _, table := range append(tables, "labels", "relations", "issues") {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			return fmt.Errorf("clear %s: %w", table, err)
 		}
 	}
-	return applyExportDelta(ctx, tx, diffExports(model.Export{}, export))
+	delta, err := diffExports(records, model.Export{}, export)
+	if err != nil {
+		return err
+	}
+	return applyExportDelta(ctx, tx, delta)
 }
 
 // insertIssueStmt is the restore/replay INSERT, kept beside issueRowValues so
@@ -574,69 +577,10 @@ func insertIssueTx(ctx context.Context, tx *sql.Tx, issue model.Issue) error {
 	return nil
 }
 
-func insertCommentTx(ctx context.Context, tx *sql.Tx, comment model.Comment) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)`,
-		comment.ID, comment.IssueID, comment.Body, model.StampText(comment.CreatedAt), comment.CreatedBy); err != nil {
-		return fmt.Errorf("restore comment %s: %w", comment.ID, err)
-	}
-	return nil
-}
-
 func insertLabelTx(ctx context.Context, tx *sql.Tx, label model.Label) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO labels(issue_id, label, created_at, created_by) VALUES (?, ?, ?, ?)`,
 		label.IssueID, label.Name, model.StampText(label.CreatedAt), label.CreatedBy); err != nil {
 		return fmt.Errorf("insert label %s:%s: %w", label.IssueID, label.Name, err)
-	}
-	return nil
-}
-
-// insertEventTx writes an event together with its field changes: the nested
-// rows are part of the event's value, so they land and leave with it (their
-// table cascades from issue_events). It is the one writer of those tables —
-// a live mutation's event, a reconcile's settled export and a restored dump
-// all land here — so a change row naming no field is refused for each of them
-// alike. [LAW:single-enforcer]
-//
-// The event's attribution is written exactly as the event carries it: newEvent
-// stamped a live event from the store, and a restored one keeps what the dump
-// carried — the
-// checkout performing the restore never substitutes its own. Attribution is
-// historical fact about who produced the work, so re-stamping here would
-// rewrite history into a claim for whoever happened to run the restore, and
-// preserving it is also what makes an export/import round trip lossless.
-//
-// Writing it verbatim is safe against a corrupted or hand-edited dump because
-// model.Attribution.UnmarshalJSON already collapsed any half pair to the absent
-// one on the way in. Re-checking here would be a second enforcer of that
-// invariant, free to drift from the first and covering only this one consumer.
-// [LAW:single-enforcer]
-func insertEventTx(ctx context.Context, tx *sql.Tx, event model.IssueEvent) error {
-	var actionArg any
-	if event.Action != "" {
-		actionArg = event.Action
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO issue_events(id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		event.ID, event.IssueID, actionArg, event.Reason, event.Actor, model.StampText(event.CreatedAt),
-		nullableString(event.Attribution.Stream().Raw()), nullableString(event.Attribution.Workspace())); err != nil {
-		return fmt.Errorf("insert issue event %s: %w", event.ID, err)
-	}
-	for _, change := range event.Changes {
-		if strings.TrimSpace(change.Field) == "" {
-			return fmt.Errorf("issue event %s: field name cannot be empty", event.ID)
-		}
-		// Every change passes here, a live mutation's (already spelled by
-		// model.TimestampChange) and a restored export's alike. An export an
-		// older release wrote spells its timestamp values the trimmed way, and
-		// this is where they are respelled, or refused if no instant.
-		// [LAW:single-enforcer]
-		change, err := change.Stamped()
-		if err != nil {
-			return fmt.Errorf("issue event %s: %w", event.ID, err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_event_changes(event_id, field, from_value, to_value) VALUES (?, ?, ?, ?)`,
-			event.ID, change.Field, nullableString(change.From), nullableString(change.To)); err != nil {
-			return fmt.Errorf("insert issue event change %s.%s: %w", event.ID, change.Field, err)
-		}
 	}
 	return nil
 }

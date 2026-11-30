@@ -11,6 +11,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
@@ -24,6 +25,36 @@ func TestWriteRemovedAndReplacementMetadataStateAZero(t *testing.T) {
 	replacementMetadata(metadata, storage.Replacement{})
 	if metadata["removed"] != "0" || metadata["rehomed"] != "0" {
 		t.Errorf("metadata = %v, want removed=0 and rehomed=0: a committed replace's zero is recorded, not omitted", metadata)
+	}
+}
+
+// A restore that kept the workspace's rows of a collection the file predates
+// says so on its output and its trace, and one that kept none states the
+// empty set.
+func TestRestoreReportsWhatItKept(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	kept := storage.Replacement{Kept: []model.Collection{model.Purges()}}
+	if err := writeReplacement(&out, kept, "/backups/x.json"); err != nil {
+		t.Fatalf("writeReplacement: %v", err)
+	}
+	if want := "kept the workspace's purge records: the file predates them\n"; out.String() != want {
+		t.Errorf("writeReplacement printed %q, want %q", out.String(), want)
+	}
+	metadata := map[string]string{}
+	replacementMetadata(metadata, kept)
+	if metadata["kept"] != "purges" {
+		t.Errorf("metadata kept = %q, want purges", metadata["kept"])
+	}
+
+	var none bytes.Buffer
+	if err := writeReplacement(&none, storage.Replacement{}, "/backups/x.json"); err != nil || none.Len() != 0 {
+		t.Errorf("writeReplacement(nothing kept) printed %q (%v), want nothing", none.String(), err)
+	}
+	metadata = map[string]string{}
+	replacementMetadata(metadata, storage.Replacement{})
+	if value, ok := metadata["kept"]; !ok || value != "" {
+		t.Errorf("metadata kept = %q (recorded %v), want the empty set recorded", value, ok)
 	}
 }
 

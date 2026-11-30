@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -84,12 +85,15 @@ func TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge(t *testing.T) {
 	}
 	assertIDSet(t, "purged", res.Unrelated.Purged, []model.ID{sharedID})
 	assertIDSet(t, "only-remote (kept)", res.Unrelated.OnlyRemote, nil)
-	if res.CarriedPurges != 1 {
-		t.Errorf("CarriedPurges = %d, want 1", res.CarriedPurges)
+	if res.Carried["purges"] != 1 {
+		t.Errorf("Carried[purges] = %d, want 1", res.Carried["purges"])
 	}
 	assertLocalIssueIDs(t, ctx, syncB, nil)
 	assertPurged(t, ctx, syncB, sharedID)
 	assertWorkingSetClean(t, ctx, syncB)
+	if marker := "reconcile: carry local purge records over the adopted remote history"; !slices.Contains(commitMessages(t, ctx, syncB), marker) {
+		t.Errorf("history %q holds no commit %q", commitMessages(t, ctx, syncB), marker)
+	}
 	fresh, err := syncB.SyncFreshness(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncFreshness(B): %v", err)
@@ -219,8 +223,8 @@ func TestSyncResolveUnrelatedTakeRemoteAdoptsAPrePurgeRemote(t *testing.T) {
 			if res.State != storage.SyncReconcileTookRemote {
 				t.Fatalf("state = %q, want %q", res.State, storage.SyncReconcileTookRemote)
 			}
-			if want := map[bool]int{false: 0, true: 1}[tc.purge]; res.CarriedPurges != want {
-				t.Errorf("CarriedPurges = %d, want %d", res.CarriedPurges, want)
+			if want := map[bool]int{false: 0, true: 1}[tc.purge]; res.Carried["purges"] != want {
+				t.Errorf("Carried[purges] = %d, want %d", res.Carried["purges"], want)
 			}
 			assertScratchBranchCleanedUp(t, ctx, syncB)
 			fresh, err := syncB.SyncFreshness(ctx, remoteName(t, "origin"), "master")

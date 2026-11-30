@@ -13,13 +13,15 @@ type Landing struct {
 	Rekeyed  []Rekeyed  `json:"rekeyed,omitempty"`
 }
 
-// Replacement is what a restore's replace did: the tickets it removed, and
-// what landing the export under the store's rules changed. Both are read inside
-// the replace's own transaction, so they describe the rows it cleared, not a
-// read taken before it.
+// Replacement is what a restore's replace did: the tickets it removed, what
+// landing the export under the store's rules changed, and the record
+// collections it left as the store held them because the export predates them.
+// All are read inside the replace's own transaction, so they describe the rows
+// it cleared, not a read taken before it.
 type Replacement struct {
 	Removed []Removed
 	Landing Landing
+	Kept    []model.Collection
 }
 
 // Removed is a ticket the store held that the export, as it landed, does not.
