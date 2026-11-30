@@ -27,11 +27,12 @@ type flagAtom struct {
 	given  bool
 }
 
-// flagSelector reads the filter flags as one selector, every atom built
-// through the parsing and refusals the same atom in --query gets, so a flag
-// and the atom it stands for cannot select two different things. A blank
-// occurrence is refused rather than dropped: a dropped value would widen or
-// unfilter the listing while it keeps the shape of a real answer.
+// flagSelector reads the filter flags as one selector. Each value is trimmed,
+// as every flag value is, then built through the parsing and refusals the same
+// value gets in --query, so a flag selects what its atom selects with that
+// value. A blank occurrence is refused rather than dropped: a dropped value
+// would widen or unfilter the listing while it keeps the shape of a real
+// answer.
 // [LAW:single-enforcer] [LAW:no-silent-failure]
 func flagSelector(now time.Time, flags []flagAtom) (storage.Selector, error) {
 	var parts []storage.Selector

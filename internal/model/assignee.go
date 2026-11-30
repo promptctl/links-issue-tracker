@@ -7,7 +7,7 @@ import (
 
 // NormalizeAssignee returns an assignee's canonical form: trimmed, with empty
 // meaning unassigned. A comma is refused because every assignee filter
-// (--assignee and the assignee: query term) reads it as the separator between
+// (--assignee and an assignee= value list) reads it as the separator between
 // names, so a ticket assigned "Doe, J" could be written but never selected.
 // A line break is refused too, by the rule a title and a lane are written
 // under: an assignee prints on one row. Anything else a row cannot carry is

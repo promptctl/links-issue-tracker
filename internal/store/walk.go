@@ -29,7 +29,9 @@ var (
 //
 // An edge counts under the container rule: a live parent counts only its live
 // children, and a parent out of the flow counts every child, so an archived
-// epic keeps the state it left with.
+// epic keeps the state it left with. The walk descends only through a
+// container: a leaf counts as itself (model.ProgressOf), whatever a stored
+// edge files under it.
 //
 // A parent loop gives an epic no state to derive. The walk carries the path it
 // came down, stops where a child is already on it, and marks that row looped,
@@ -44,13 +46,13 @@ func walkCTE(seed string) string {
 		SELECT r.dst_id, r.src_id, CAST(CONCAT(',', r.dst_id, ',') AS CHAR(16000)), r.src_id = r.dst_id
 		FROM ` + seed + `
 		JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-		WHERE r.type = ` + parentChildSQL + ` AND ` + countsUnder + `
+		WHERE r.type = ` + parentChildSQL + ` AND ` + containerAt("p") + ` AND ` + countsUnder + `
 		UNION ALL
 		SELECT d.root, r.src_id, CONCAT(d.path, d.node, ','), LOCATE(CONCAT(',', r.src_id, ','), CONCAT(d.path, d.node, ',')) > 0
 		FROM descent d
 		JOIN relations r ON r.dst_id = d.node AND r.type = ` + parentChildSQL + `
 		JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-		WHERE NOT d.looped AND ` + countsUnder + `
+		WHERE NOT d.looped AND ` + containerAt("p") + ` AND ` + countsUnder + `
 	), tally (id, open, started, closed, loop_path) AS (
 		SELECT d.root,
 			COALESCE(SUM(CASE WHEN n.status = ` + literal(model.StateOpen) + ` THEN 1 ELSE 0 END), 0),
@@ -67,6 +69,12 @@ func walkCTE(seed string) string {
 // a live one only its live children. "Live" is retainedAs's, the one decoding
 // of the retention stamps. [LAW:one-source-of-truth]
 var countsUnder = "(NOT (" + retainedAs(model.Live{}, "p") + ") OR (" + retainedAs(model.Live{}, "c") + "))"
+
+// containerAt is whether the issue bound as a is a container, by the model's
+// container types.
+func containerAt(a string) string {
+	return fmt.Sprintf("%s.issue_type IN (%s)", a, quotedIssueTypeList(model.ContainerTypes()))
+}
 
 // everyEdge seeds the walk at every parent, for a statement that may read any
 // epic's state.
@@ -106,11 +114,8 @@ func (s *Store) admittedProgress(ctx context.Context, selection storage.Selectio
 	admits := (&compiler{selection: selection}).admits("i")
 	return s.tallies(ctx, walkCTE(everyEdge)+`SELECT i.id, COALESCE(t.open, 0), COALESCE(t.started, 0), COALESCE(t.closed, 0), t.loop_path
 		FROM issues i LEFT JOIN tally t ON t.id = i.id
-		WHERE `+admittedContainer+` AND `+admits.sql, admits.args...)
+		WHERE `+containerAt("i")+` AND `+admits.sql, admits.args...)
 }
-
-// admittedContainer is whether i is an epic, by the model's container types.
-var admittedContainer = fmt.Sprintf("i.issue_type IN (%s)", quotedIssueTypeList(model.ContainerTypes()))
 
 // tallies runs a statement over the walk's tally, columns id, open, started,
 // closed and loop_path, as each epic's progress. A tallied loop refuses.

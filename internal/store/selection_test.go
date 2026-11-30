@@ -129,6 +129,43 @@ func TestTheClosePayloadOfAnUnclosedRowIsNoValue(t *testing.T) {
 	}
 }
 
+// A leaf counts in its epic's progress as itself, as the model counts it
+// (model.ProgressOf), whatever a stored edge files under it. Only a restore
+// or an older lit leaves an issue under a leaf, which the in-memory engine
+// cannot hold, so the walk is held to the model here: it descends only
+// through containers.
+func TestAnEpicCountsALeafAsItselfWhateverIsFiledUnderIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openIssueStore(t, ctx)
+	epic := parentChain(t, ctx, st, "Holder")[0]
+	create := func(title string) model.Issue {
+		t.Helper()
+		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "hier", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
+		if err != nil {
+			t.Fatalf("CreateIssue(%s) error = %v", title, err)
+		}
+		return issue
+	}
+	leaf, under := create("Finished"), create("Filed under")
+	if _, err := st.Apply(ctx, leaf.ID, storage.Change{Action: model.Done{}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply(done) error = %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE relations SET dst_id = ? WHERE src_id = ? AND type = 'parent-child'`, leaf.ID, under.ID); err != nil {
+		t.Fatalf("file %s under %s: %v", under.ID, leaf.ID, err)
+	}
+	hydrated, err := st.GetIssue(ctx, epic.ID)
+	if err != nil {
+		t.Fatalf("GetIssue error = %v", err)
+	}
+	if got := hydrated.Progress(); got.Total != 1 || got.Closed != 1 {
+		t.Fatalf("epic progress = %+v; want its one leaf, closed", got)
+	}
+	if got := selectedIDs(t, ctx, st, selecting(t, "title=Holder status=closed").Selection); !slices.Contains(got, epic.ID) {
+		t.Errorf("SelectIssueIDs(title=Holder status=closed) = %v; want the epic, whose one leaf is closed", got)
+	}
+}
+
 // A redirect target is what a closed duplicate or superseded issue points to;
 // beside no resolution that redirects, the model reads none
 // (lifecycle.NewStatus), though the schema's CHECK lets the cell stand. A

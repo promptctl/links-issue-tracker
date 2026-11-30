@@ -500,13 +500,13 @@ WITH RECURSIVE descent (root, node, path, looped) AS (
     SELECT r.dst_id, r.src_id, CAST(CONCAT(',', r.dst_id, ',') AS CHAR(16000)), r.src_id = r.dst_id
     FROM <seed>
     JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-    WHERE r.type = 'parent-child' AND <countsUnder>
+    WHERE r.type = 'parent-child' AND <containerAt(p)> AND <countsUnder>
     UNION ALL
     SELECT d.root, r.src_id, CONCAT(d.path, d.node, ','), LOCATE(CONCAT(',', r.src_id, ','), CONCAT(d.path, d.node, ',')) > 0
     FROM descent d
     JOIN relations r ON r.dst_id = d.node AND r.type = 'parent-child'
     JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-    WHERE NOT d.looped AND <countsUnder>
+    WHERE NOT d.looped AND <containerAt(p)> AND <countsUnder>
 ), tally (id, open, started, closed, loop_path) AS (
     SELECT d.root,
         COALESCE(SUM(CASE WHEN n.status = 'open' THEN 1 ELSE 0 END), 0),
@@ -517,7 +517,7 @@ WITH RECURSIVE descent (root, node, path, looped) AS (
     GROUP BY d.root
 )
 ```
-- `descent` is every issue below an epic; an epic's column status is NULL, so `tally` counts only leaves (`walk.go`).
+- `descent` is every issue below an epic reached through containers only: `containerAt(a)` is `a.issue_type IN (<model.ContainerTypes()>)`, so a leaf counts as itself (`model.ProgressOf`) whatever a stored edge files under it. A nested epic's column status is NULL, so `tally` counts only leaves (`walk.go`).
 - `countsUnder` is the container rule for the edge from parent `p` to child `c`: `(NOT (<p live>) OR (<c live>))`, "live" being `retainedAs(model.Live{}, a)`, the one SQL decoding of the retention stamps the listing's `admits` also reads — a live parent counts only its live children, a parent out of the flow every child, so an archived epic keeps the state it left with (`walk.go`).
 - The walk carries the path it came down; a child already on it marks its row `looped`, which the recursion does not descend from, so a parent loop ends the walk rather than running it forever. `tally.loop_path` spells one loop below each epic that reaches one (`walk.go`).
 - `loopFrom(spelled)` (`walk.go`) names that loop: the last id of the spelled path is the repeating issue, and the loop is the stretch of the path from its first place to the end, reversed, so nearest first and each the child of the next — `storage.ParentCycleError{Cycle: loop}`.
@@ -627,7 +627,7 @@ Any other field panics `store: field %s has no SQL`.
 `derivedValue(f, fact, a)` (`selection.go`): a fact the statement did not read panics `store: a selection compiled <field> without reading it`; with no values, `NULL`; otherwise `CASE WHEN a.id IN <inList of ids> THEN ? … END`, values in sorted order, every other issue reading no value. An epic always has a value: `admittedProgress` gives every admitted epic a progress, and no path reaches an epic outside the universe.
 
 `derivedFacts(ctx, selection)` (`selection.go`) reads only what the selector reads anywhere, at any step or in any filter (`Selector.Reads`): the status field → `admittedProgress(ctx, selection)`, kept as `facts.progress`, and `statesOf(progress)`; the phase field → `leafPhases(ctx)`. A selection that reads no state therefore answers over a loop it never reads.
-- `admittedProgress` (`walk.go`): `walkCTE(relations r)` over every edge, then `SELECT i.id, COALESCE(t.open, 0), COALESCE(t.started, 0), COALESCE(t.closed, 0), t.loop_path FROM issues i LEFT JOIN tally t ON t.id = i.id WHERE <i is a container type> AND <admits(i)>` through `tallies`, so every admitted epic has a progress, none for one with no leaves, and a looped admitted epic refuses. `statesOf` (`selection.go`) gives each epic `model.Progress.State()` (`internal/model/lifecycle/all_of.go`) — the rule the in-memory engine derives, not a second statement of it; `otherwise` is `open`.
+- `admittedProgress` (`walk.go`): `walkCTE(relations r)` over every edge, then `SELECT i.id, COALESCE(t.open, 0), COALESCE(t.started, 0), COALESCE(t.closed, 0), t.loop_path FROM issues i LEFT JOIN tally t ON t.id = i.id WHERE <containerAt(i)> AND <admits(i)>` through `tallies`, so every admitted epic has a progress, none for one with no leaves, and a looped admitted epic refuses. `statesOf` (`selection.go`) gives each epic `model.Progress.State()` (`internal/model/lifecycle/all_of.go`) — the rule the in-memory engine derives, not a second statement of it; `otherwise` is `open`.
 - `leafPhases` (`selection.go`): `SELECT id FROM issues WHERE status = ?` bound `in_progress`, failure → `"read in-progress leaves: %w"`; then those leaves' events with their changes, seeded from their ids, `SELECT /*+ JOIN_ORDER(leaf, e, c) LOOKUP_JOIN(leaf, e) LOOKUP_JOIN(e, c) */ … FROM <idSet leaf> JOIN issue_events e ON e.issue_id = leaf.id LEFT JOIN issue_event_changes c ON c.event_id = e.id`, so each event is read by `idx_issue_events_issue_created` and each change by its event rather than both tables merge-joined whole, failure → `"read in-progress histories: %w"`; each leaf's phase is `model.PhaseFrom(history)` (`internal/model/phase.go`), and every other issue has none.
 
 Evidence: epic state is selected by its leaves, not the NULL `i.status` column, across open/mixed/closed epic shapes (`TestListIssuesStatusFilterUsesDerivedEpicState`, `store_test.go`); one selector of ten atoms — `status=open type=task assignee=bmf text~renderer text~"draw prep" id=<a>,<b> labels=renderer comments updated_at>=now-1h updated_at<=now+1h` — selects the one issue (`TestStoreListIssuesSupportsAdvancedFilters`, `store_test.go`); archived issues are absent from the default listing and present with `IncludeArchived` (`store_test.go`). The selector cases both engines answer alike are in `internal/storage/conformance/selector.go`.
@@ -3024,7 +3024,7 @@ Smoothing is invoked from `RankToTop`, `RankToBottom`, `RankSet` (over each key 
 
 `rowQueryer` interface with just `QueryContext` so the same loaders run on `*sql.DB` and `*sql.Tx` — `internal/store/ranking.go`.
 
-`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.IssueStatus.Is(model.StateOpen, model.StateInProgress)})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are outside that selection's universe; an epic's state is the one its leaves derive (`walkCTE`, `internal/store/walk.go`), never its NULL column.
+`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.Unfinished()})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are outside that selection's universe; an epic's state is the one its leaves derive (`walkCTE`, `internal/store/walk.go`), never its NULL column.
 
 `loadRankOrder(ctx, q)` — `internal/store/ranking.go`: `SELECT id, item_rank FROM issues WHERE deleted_at IS NULL`, then `slices.SortFunc(order, compareRankedIssues)`; errors `fmt.Errorf("query rank order: %w", err)`, `fmt.Errorf("scan rank order: %w", err)`, `fmt.Errorf("rank order rows: %w", err)`. Every non-deleted issue, closed and archived ones included — the set the rank verbs place among — in key order.
 
