@@ -319,17 +319,16 @@ type toldTimer struct {
 	armed []time.Duration
 }
 
-func (k *toldTimer) arm(d time.Duration, f func()) func() bool {
+func (k *toldTimer) arm(d time.Duration, f func()) func() {
 	k.armed = append(k.armed, d)
 	line, err := k.told.ReadString('\n')
 	if err != nil {
 		k.t.Fatalf("reading what a run told its timer: %v", err)
 	}
-	if line != "waiting\n" {
-		return func() bool { return true }
+	if line == "waiting\n" {
+		f()
 	}
-	f()
-	return func() bool { return false }
+	return func() {}
 }
 
 // A probe that outlives the kill limit is a verdict, not a crash: it is
