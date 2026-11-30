@@ -796,8 +796,10 @@ which holds when the field is any of them (`internal/cli/selection.go`;
   operators it takes, every field of the issue and workspace tables with its
   kind and doc, and the examples — followed by "Archived and deleted issues
   exist for the selector only with --include-archived and --include-deleted, at
-  every step of every path. Without --query or --status, the listing selects
-  open and in_progress issues; a --query selects exactly the issues it says."
+  every step of every path. A listing that states no selector (no --query atom,
+  no filter flag, no parent) selects the work still to do,
+  status=open,in_progress; one that states any selects exactly the issues it
+  says, so every atom it adds only narrows."
   (`internal/cli/selection.go`; `internal/storage/issue_fields.go`,
   `internal/selector/describe.go`).
 - `--sort` help: "Sort fields, e.g. rank:asc,updated_at:desc" (`cli.go`).
@@ -851,7 +853,7 @@ which holds when the field is any of them (`internal/cli/selection.go`;
   form its field compares in by the field's own parser — `model.ParseState`,
   `model.ParseIssueType`, `model.ParsePriorityName`, `model.ParseResolution`,
   `model.ParsePhase`, `model.NormalizeLabel`, `model.NormalizeAssignee`,
-  `issueid.NormalizeTopicForCreate`, `storage.ParseLane`; a row field's value is
+  `issueid.NormalizeSlug`, `storage.ParseLane`; a row field's value is
   its table's key, `id`, as typed — and a `~` value is lowercased
   (`parse.go`, `issue_fields.go`).
 - A stamp is `now`, `now-N`/`now+N` with a unit of `m`, `h`, `d` or `w`, or an
@@ -873,10 +875,12 @@ conjunction, `storage.And(flagged, queried)`, so every flag and every query atom
 narrows: `--updated-after` later than `--updated-before`, or
 `--status open --query status=closed`, selects nothing.
 
-**Default active-work filter** (`listingScope`, `internal/cli/selection.go`):
-without `--query` or `--status`, the selector gains `status=open,in_progress`.
-A `--query` selects exactly the issues it says, so `--query resolution=wontfix`,
-`parent/status=closed` and `closed_at>now-7d` reach closed issues.
+**Default active-work selection** (`listingScope`, `internal/cli/selection.go`):
+a listing that states no atom (no `--query` atom, no filter flag, no parent)
+runs `status=open,in_progress`. One that states any runs exactly what it states,
+so `--type bug` lists closed bugs as `--query type=bug` does, `--query
+resolution=wontfix`, `parent/status=closed` and `closed_at>now-7d` reach closed
+issues, and an atom added to a stated selector only narrows.
 
 **Order of the work** (`cli.go`): `parseListFormat`; one `now`; the `--parent`
 ids; `flagSelector`; `storage.ParseSelector`; `requireParents`, which reads every
@@ -1443,11 +1447,11 @@ line for `done` and `close`, each group omitted when empty:
 - Refusal: any positional argument → `UsageError{view.usage()}` (`workable.go`).
   `usage()` builds `"usage: lit backlog [--type ...] [--status ...] [--labels ...] [--assignee <user>] [--all] [--limit N] [--columns ...]"`
   (`workable.go`).
-- `--status` is one state: blank-after-trim is no narrowing, and otherwise
-  `model.ParseState` must read it and it must not be `closed`; `closed` (or any
-  unparseable state) →
+- `--status` is one state, read only when the flag is given: `model.ParseState`
+  must read it and it must not be `closed`; `closed`, a blank, or any
+  unparseable state →
   `model.ValidationError{"invalid --status \"<x>\" (valid: open, in_progress)"}` → exit 3
-  (`parseWorkableStatus`, `workable.go`). A legal one is the atom `status=<state>`.
+  (`workableStatus`, `workable.go`). A legal one is the atom `status=<state>`.
 - `workableFilterFlags.parse` builds the filter's selector with `flagSelector`
   over the four flags, each the atom it stands for in `lit ls`, so a bad member
   of `--type`, `--assignee` or `--labels` (unknown type, blank slot) →
@@ -1891,9 +1895,9 @@ claim; this command claims nothing.
   (`pathflag.go`).
 - Filter: the positional is appended to the `--parent` ids (`cli.go`), so
   `lit children <id> [flags]` builds the filter `lit ls --parent <id> [flags]` builds
-  and prints the same output. The `ls` defaults apply: the selector gains
-  `status=open,in_progress` without `--query` or `--status`
-  (`listingScope`, `internal/cli/selection.go`), archived and deleted children are excluded unless
+  and prints the same output. The parent is a stated atom, so the listing
+  selects every child the selector says, closed ones included
+  (`listingScope`, `internal/cli/selection.go`); archived and deleted children are excluded unless
   `--include-archived`/`--include-deleted`, and the default columns are
   `id,state,topic,title`. A parent id naming no issue → `NotFoundError` → exit 4,
   and an archived or deleted parent the read does not admit → `model.ValidationError`

@@ -187,8 +187,9 @@ func TestListSetFlagsRejectABadMemberLoudly(t *testing.T) {
 // Every set-filter refusal, in either spelling, is a validation refusal
 // (exit 3) naming what failed. Each repeats on every retry, so none may exit
 // as a generic failure and draw retry-and-doctor advice, and a flag and its
-// atom must not fail differently for one malformed request. The field:value
-// spelling of a retired grammar is refused with the grammar this one reads.
+// atom must not fail differently for one malformed request. A query with no
+// operator, as status:open is, is refused with the path OP value form an atom
+// takes.
 func TestListSetFilterRefusalsAreValidationErrors(t *testing.T) {
 	t.Parallel()
 	h, _, _, _ := setFlagFixture(t)

@@ -283,7 +283,7 @@ On error it returns the zero value **and** the error — it reports what it prov
 
 `standingOf` (`internal/claims/derive.go`) runs the legs in dependency order **1, 4, 2, 3** (`internal/claims/derive.go`):
 
-**Leg 1 — the lane is unfinished.** `if !slices.ContainsFunc(members, model.Issue.InPlay) { return Unclaimed{} }` (`internal/claims/derive.go`). `Issue.InPlay()` = `!lifecycle.Frozen(i.Retention()) && i.State() != model.StateClosed` (`internal/model/model.go`) — so archived and deleted issues are out of play as well as closed ones. Pinned by `TestPredicateGrid`'s "leg 1 dropped" cases: an all-closed lane and a lane whose sole open ticket is archived both read `Unclaimed` (`internal/claims/claims_test.go`).
+**Leg 1 — the lane is unfinished.** `if !slices.ContainsFunc(members, model.Issue.InPlay) { return Unclaimed{} }` (`internal/claims/derive.go`). `Issue.InPlay()` = `!lifecycle.Frozen(i.Retention()) && Unfinished(i.State())`, `Unfinished` being every state but closed (`internal/model/model.go`) — so archived and deleted issues are out of play as well as closed ones. Pinned by `TestPredicateGrid`'s "leg 1 dropped" cases: an all-closed lane and a lane whose sole open ticket is archived both read `Unclaimed` (`internal/claims/claims_test.go`).
 
 **Leg 4 — the holder is live as far as this machine can tell.** Applied as a *filter* over events, before leg 2:
 ```go

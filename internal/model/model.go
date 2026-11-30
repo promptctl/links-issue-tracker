@@ -77,6 +77,7 @@ var (
 	Retain                  = lifecycle.Retain
 	Frozen                  = lifecycle.Frozen
 	RetentionName           = lifecycle.RetentionName
+	Retentions              = lifecycle.Retentions
 )
 
 // [LAW:one-type-per-behavior] Issues and epics are one record type; lifecycle
@@ -179,8 +180,14 @@ func (i Issue) Progress() Progress {
 // would eventually disagree about whether a lane was finished, which is a claim
 // on work that is over. [LAW:one-source-of-truth]
 func (i Issue) InPlay() bool {
-	return !lifecycle.Frozen(i.Retention()) && i.State() != StateClosed
+	return !lifecycle.Frozen(i.Retention()) && Unfinished(i.State())
 }
+
+// Unfinished reports whether s is a state of work still to do: every state but
+// closed. InPlay reads a live issue's state by it, and a selection of the work
+// still to do lists the states it names, so the two cannot disagree about a
+// state. [LAW:one-source-of-truth]
+func Unfinished(s State) bool { return s != StateClosed }
 
 // LaneID names a lane: the declared unit of serialization, and therefore the
 // unit a checkout can hold (design-docs/work-claims.md). Lane membership is only

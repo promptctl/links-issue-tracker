@@ -28,6 +28,10 @@ type selectorWorkspace struct {
 	xray, yankee, zulu, romeo                                 model.ID
 }
 
+// longDescription is longer than a VARCHAR holds, so a value is compared whole
+// however long it is and however many values its atom lists.
+var longDescription = strings.Repeat("x", 20000)
+
 func buildSelectorWorkspace(t *testing.T, ctx context.Context, st storage.Store, clk *clock) selectorWorkspace {
 	t.Helper()
 	// Every write is stamped by the case's clock, so the one write stamped
@@ -76,7 +80,7 @@ func buildSelectorWorkspace(t *testing.T, ctx context.Context, st storage.Store,
 	w.gamma = leaf("Gamma closing", w.home)
 	w.delta = leaf("Delta deep", w.nested)
 	w.echo = leaf("Echo plan", w.nested)
-	w.follow = create(storage.CreateIssueInput{Title: storage.MustParseTitle("Follow on"), ParentID: w.away, FollowsUp: w.alpha})
+	w.follow = create(storage.CreateIssueInput{Title: storage.MustParseTitle("Follow on"), ParentID: w.away, FollowsUp: w.alpha, Description: longDescription})
 	w.dup = leaf("Dup copy", w.away)
 	w.hotel = leaf("Hotel done", w.done)
 	w.papa = leaf("Papa kept", w.shelved)
@@ -189,6 +193,8 @@ func aSelectorReadsEveryKindAlike(t *testing.T, ctx context.Context, st storage.
 		{`description~"100%"`, []model.ID{w.alpha}},
 		{`description~"0%"`, []model.ID{w.alpha}},
 		{"description~cpu_time", []model.ID{w.alpha}},
+		{"description=" + longDescription, []model.ID{w.follow}},
+		{"description=" + longDescription + ",other", []model.ID{w.follow}},
 		{"topic=parser", []model.ID{w.beta}},
 		{"topic~rend", []model.ID{w.alpha}},
 		{"assignee=ada,grace", []model.ID{w.alpha, w.beta, w.delta, w.echo}},
@@ -217,6 +223,8 @@ func aSelectorReadsEveryKindAlike(t *testing.T, ctx context.Context, st storage.
 
 		{"updated_at>=now", []model.ID{w.beta}},
 		{"updated_at<now", w.except(w.beta)},
+		{"updated_at<=now", w.live()},
+		{"updated_at>now", nil},
 		{"created_at<=now-1h", nil},
 		{"created_at>now-1d", w.live()},
 		{"closed_at", []model.ID{w.gamma, w.dup, w.hotel, w.papa}},

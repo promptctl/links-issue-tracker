@@ -569,7 +569,9 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
   Both fail loud on an unhydrated issue rather than returning a zero value
   (`model.go`).
 - `InPlay() bool` — `model.go`: `!lifecycle.Frozen(Retention()) &&
-  State() != StateClosed` — the single definition of "unfinished". Pinned by
+  Unfinished(State())` — the single definition of "unfinished". `Unfinished(s State)
+  bool` (`model.go`) is every state but closed; `storage.Unfinished()` lists the
+  states it admits, so the listing default and `InPlay` read one rule. Pinned by
   `TestInPlayIsTheOneUnfinishedRule`, `lane_test.go`.
 - `Capabilities() Capabilities` — `model.go`: a container returns the
   empty `Capabilities{}` **without** requiring hydration; a leaf routes through

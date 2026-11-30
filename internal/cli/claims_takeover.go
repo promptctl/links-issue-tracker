@@ -87,7 +87,7 @@ func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 		return func(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action) (model.Action, afterApply, error) {
 			checkouts := func() (checkoutFacts, error) {
 				if gathered == nil {
-					facts, err := gatherCheckouts(inv.Env, inv.Stdout, ap)
+					facts, err := gatherCheckouts(inv.Env, inv.Stdout, ap, time.Now())
 					if err != nil {
 						return checkoutFacts{}, err
 					}

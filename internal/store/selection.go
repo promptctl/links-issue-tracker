@@ -65,13 +65,12 @@ type derived struct {
 	progress map[model.ID]model.Progress
 }
 
-// fact is one derived field's values: the issues that hold each value, and
-// what every other issue holds. read is whether the statement read it, since
-// one is read only for a selector that names its field.
+// fact is one derived field's values: the issues that hold each value, every
+// other issue holding none. read is whether the statement read it, since one
+// is read only for a selector that names its field.
 type fact struct {
-	read      bool
-	byValue   map[string][]model.ID
-	otherwise string
+	read    bool
+	byValue map[string][]model.ID
 }
 
 // compileSelection is the predicate over i that selection selects: the issues
@@ -86,16 +85,13 @@ func (c *compiler) fresh(prefix string) string {
 	return fmt.Sprintf("%s%d", prefix, c.aliases)
 }
 
-// retentions is every retention an issue can be in.
-var retentions = []model.Retention{model.Live{}, model.Archived{}, model.Deleted{}}
-
 // admits is the read's universe at alias a: the rows whose retention the
 // selection admits, at every issue a path reaches as at the one listed. Which
 // retentions it admits is Selection.Admits's to say; the SQL only decodes a
 // row's retention. [LAW:single-enforcer]
 func (c *compiler) admits(a string) frag {
 	var held []string
-	for _, r := range retentions {
+	for _, r := range model.Retentions() {
 		if c.selection.Admits(r) {
 			held = append(held, "("+retainedAs(r, a)+")")
 		}
@@ -326,7 +322,9 @@ func countMatch(count frag, test selector.Count) frag {
 // inList is whether v is one of values. One value is one index range. A list
 // binds as one JSON array read through JSON_TABLE, because the planner turns
 // each value of a literal list into an index range and merges the ranges
-// pairwise (idset.go).
+// pairwise (idset.go). Its column is LONGTEXT, which no value outgrows: under a
+// bounded VARCHAR, Dolt reads a longer value as matching nothing, and raises
+// no error.
 func inList(v frag, values []string) frag {
 	if len(values) == 1 {
 		return joinFrags(" ", []frag{v, sqlf("= ?", values[0])})
@@ -335,7 +333,7 @@ func inList(v frag, values []string) frag {
 	if err != nil {
 		panic("store: marshal a value list: " + err.Error())
 	}
-	return memberOf(v, sqlf("SELECT j.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v VARCHAR(16383) PATH '$')) j", string(encoded)))
+	return memberOf(v, sqlf("SELECT j.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v LONGTEXT PATH '$')) j", string(encoded)))
 }
 
 // likeEscaper makes a fragment's % and _ mean themselves, as a contains test
@@ -402,7 +400,7 @@ func (c *compiler) rowJoins(f *selector.Field, from, to string) []join {
 	case storage.IssueFollowUps:
 		return []join{{table: issue, on: sqlf(to + ".follows_up = " + from + ".id")}}
 	case storage.IssueRedirectTarget:
-		return []join{{table: issue, on: closedPayload(from, "redirect_target").within(to+".id = ", "")}}
+		return []join{{table: issue, on: redirectTarget(from).within(to+".id = ", "")}}
 	default:
 		panic(fmt.Sprintf("store: field %s has no SQL", f.Name()))
 	}
@@ -478,12 +476,8 @@ func (c *compiler) derivedValue(f *selector.Field, held fact, a string) frag {
 	if !held.read {
 		panic("store: a selection compiled " + f.Name() + " without reading it")
 	}
-	otherwise := sqlf("NULL")
-	if held.otherwise != "" {
-		otherwise = sqlf("?", held.otherwise)
-	}
 	if len(held.byValue) == 0 {
-		return otherwise
+		return sqlf("NULL")
 	}
 	parts := []frag{sqlf("CASE")}
 	for _, value := range slices.Sorted(maps.Keys(held.byValue)) {
@@ -494,19 +488,38 @@ func (c *compiler) derivedValue(f *selector.Field, held fact, a string) frag {
 		}
 		parts = append(parts, sqlf("WHEN"), inList(sqlf(a+".id"), names), sqlf("THEN ?", value))
 	}
-	parts = append(parts, sqlf("ELSE"), otherwise, sqlf("END"))
+	parts = append(parts, sqlf("END"))
 	return joinFrags(" ", parts)
 }
 
 // closedPayload is column of the issue bound as a where a closed leaf holds
-// it, and NULL elsewhere. A close's time, resolution and redirect target are
-// what a closed state carries; the model reads none of them off any other row
-// (lifecycle.NewStatus), so a stray cell a merge left on a reopened row is no
-// value here either. The redirect's pairing with a redirecting resolution is
-// the schema's CHECK. [LAW:one-source-of-truth]
+// it, and NULL elsewhere. A close's time and resolution are what a closed state
+// carries; the model reads neither off any other row (lifecycle.NewStatus), so
+// a stray cell a merge left on a reopened row is no value here either.
+// [LAW:one-source-of-truth]
 func closedPayload(a, column string) frag {
 	return sqlf("CASE WHEN "+a+".status = ? THEN "+a+"."+column+" END", string(model.StateClosed))
 }
+
+// redirectTarget is the redirect target of the issue bound as a where a closed
+// leaf holds one beside a resolution that redirects, and NULL elsewhere, as
+// lifecycle.NewStatus reads it. The schema's CHECK does not hold the pairing:
+// it passes a target beside no resolution at all. [LAW:one-source-of-truth]
+func redirectTarget(a string) frag {
+	return sqlf("CASE WHEN "+a+".status = ? AND "+a+".resolution IN ("+strings.Join(redirecting, ", ")+") THEN "+a+".redirect_target END", string(model.StateClosed))
+}
+
+// redirecting is the resolutions a redirect target goes with, by the model's
+// own predicate.
+var redirecting = func() []string {
+	var out []string
+	for _, r := range model.Resolutions() {
+		if r.RedirectsToCanonical() {
+			out = append(out, literal(r))
+		}
+	}
+	return out
+}()
 
 // priorityName is the priority of the issue bound as a by the name a selector
 // compares, from the one vocabulary model.Priorities states.
@@ -550,7 +563,7 @@ func statesOf(progress map[model.ID]model.Progress) fact {
 		state := string(p.State())
 		byState[state] = append(byState[state], id)
 	}
-	return fact{read: true, byValue: byState, otherwise: string(model.StateOpen)}
+	return fact{read: true, byValue: byState}
 }
 
 // leafPhases is the phase of every leaf in model.PhasedState, by

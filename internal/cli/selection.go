@@ -97,17 +97,17 @@ func presenceOf(present bool) selector.Op {
 	return selector.Absent
 }
 
-// listingScope is what a listing narrows to before its flags and query: the
-// work still to do, unless the listing says which work it wants. A --query
-// says the whole of what it selects, read as written, so a selector that
-// reaches closed issues through a path, a count or a field only closed issues
-// hold (parent/status=closed, closed_at>now-7d) is never emptied by a default
-// it cannot see; --status states the state outright. [LAW:no-silent-failure]
-func listingScope(saysWhich bool) storage.Selector {
-	if saysWhich {
-		return storage.Selector{}
+// listingScope is the selector a listing runs: the one it states, through
+// --query, its filter flags and its parents, read as written; or, when it
+// states no atom at all, the work still to do. The default is what an empty
+// selection means rather than an atom added beside a stated one, so a flag and
+// the atom it stands for select alike, and once a listing states anything
+// every atom it adds only narrows. [LAW:no-mode-explosion]
+func listingScope(stated storage.Selector) storage.Selector {
+	if len(stated.Atoms()) == 0 {
+		return storage.Unfinished()
 	}
-	return storage.Unfinished()
+	return stated
 }
 
 // requireParents refuses a listing under a parent it cannot list under: one no
@@ -160,8 +160,9 @@ func parseLimit(limit int) (storage.Limit, error) {
 func listReference() string {
 	return storage.SelectorReference() + `
 Archived and deleted issues exist for the selector only with --include-archived
-and --include-deleted, at every step of every path. Without --query or
---status, the listing selects open and in_progress issues; a --query selects
-exactly the issues it says.
+and --include-deleted, at every step of every path. A listing that states no
+selector (no --query atom, no filter flag, no parent) selects the work still to
+do, status=open,in_progress; one that states any selects exactly the issues it
+says, so every atom it adds only narrows.
 `
 }

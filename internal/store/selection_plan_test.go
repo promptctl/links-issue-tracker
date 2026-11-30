@@ -110,6 +110,19 @@ func TestEverySubqueryOfASelectionRunsOnce(t *testing.T) {
 		"/issues(type=bug)",
 		"!/issues(type=bug)",
 		"/issues(status=closed)/count=0",
+		"!phase",
+		"phase!=plan",
+		"resolution=wontfix",
+		"closed_at<now",
+		"updated_at>=now-1d",
+		"text~port",
+		"comments",
+		"!comments",
+		"plan_reviews/count>0",
+		"follows_up",
+		"follow_ups",
+		"redirect_target",
+		"redirect_target=" + string(epic),
 	} {
 		if plan := selectionPlan(t, ctx, st, text); perRow.MatchString(plan) {
 			t.Errorf("%q plans a step that runs again for every row (%q):\n%s", text, perRow.FindString(plan), plan)

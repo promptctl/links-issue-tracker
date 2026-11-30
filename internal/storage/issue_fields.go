@@ -29,7 +29,7 @@ var IssueSchema = selector.Schema{Root: IssueTable, Anchor: WorkspaceTable}
 var (
 	IssueID       = FieldOf[model.ID]{selector.TextField("id", "The issue's id.", nil)}
 	IssueTitle    = selector.TextField("title", "The title.", nil)
-	IssueTopic    = selector.TextField("topic", "The topic the id was minted under.", issueid.NormalizeTopicForCreate)
+	IssueTopic    = selector.TextField("topic", "The topic the id was minted under.", func(s string) (string, error) { return issueid.NormalizeSlug(s), nil })
 	IssueType     = FieldOf[model.IssueType]{selector.EnumField("type", "The issue type.", names(model.IssueTypes()), canonical(model.ParseIssueType))}
 	IssuePriority = selector.EnumField("priority", "The priority.", priorityNames(), func(s string) (string, error) {
 		p, err := model.ParsePriorityName(s)
@@ -109,9 +109,17 @@ func (f FieldOf[T]) Is(values ...T) Selector {
 	return Selector{sel: selector.Is(f.Field, names(values)...)}
 }
 
-// Unfinished is the work still to do: the issues whose state is open or
-// in_progress. [LAW:one-source-of-truth]
-func Unfinished() Selector { return IssueStatus.Is(model.StateOpen, model.StateInProgress) }
+// Unfinished is the work still to do: the issues in a state model.Unfinished
+// names, the rule Issue.InPlay reads a state by. [LAW:one-source-of-truth]
+func Unfinished() Selector {
+	var states []model.State
+	for _, s := range model.States() {
+		if model.Unfinished(s) {
+			states = append(states, s)
+		}
+	}
+	return IssueStatus.Is(states...)
+}
 
 // Edge is a directed relation read from one of its ends. A relation runs from
 // its source to its destination: a blocked-by edge from the blocked issue to

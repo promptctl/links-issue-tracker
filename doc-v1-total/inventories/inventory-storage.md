@@ -375,7 +375,7 @@ A read names its issues with a selector, in the grammar of `internal/selector` (
 |---|---|---|
 | `id` | text | the id, as typed |
 | `title` | text | as typed |
-| `topic` | text | `issueid.NormalizeTopicForCreate` |
+| `topic` | text | `issueid.NormalizeSlug`, the spelling the store holds, with no minting length rule, so a restored topic of any length is named |
 | `type` | enum | `model.ParseIssueType`, members `model.IssueTypes()` |
 | `priority` | enum | `model.ParsePriorityName`, compared by its name |
 | `assignee` | text | `model.NormalizeAssignee`; absent when nobody holds the issue |
@@ -407,7 +407,7 @@ A read names its issues with a selector, in the grammar of `internal/selector` (
   - `Atoms()`; `Reads(f)` — any step of any atom's path, or any filter on one, reads `f` (`internal/storage/issue_fields.go`; `internal/selector/selector.go`).
 - `Selection{Selector Selector; IncludeArchived, IncludeDeleted bool}` — the issues `Selector` selects among those that exist for the read. Archived and deleted issues exist only when included, **at every step of every path**: a deleted child is no child, a deleted parent no parent (`internal/storage/issue_fields.go`). `Admits(r model.Retention)` — `model.Archived` → `IncludeArchived`, `model.Deleted` → `IncludeDeleted`, otherwise true (`internal/storage/issue_fields.go`).
 - `Listing{Selection; Sort []SortSpec; Limit Limit}` — a selection read as issues, in `Sort`'s order, then `Cut` to `Limit`. `Limit` is a `uint`, so no limit is negative; 0 is no limit (`internal/storage/issue_fields.go`).
-- `Unfinished()` — `status=open,in_progress`, the work still to do, the one statement every reader of it uses: the `lit ls` default, the focus goals, the wait loops, and both engines' unfinished-blocker reads (`internal/storage/issue_fields.go`).
+- `Unfinished()` — `status=open,in_progress`, the states of `model.States()` that `model.Unfinished` admits: the work still to do, the one statement every reader of it uses: the `lit ls` default, the focus goals, the wait loops, and both engines' unfinished-blocker reads (`internal/storage/issue_fields.go`).
 - `EdgeOf(f) (Edge, bool)` — the directed relation a field reads: `parent` and `blocked_by` read `RelParentChild` and `RelBlockedBy` outbound (from the source to the destination), `children` and `blocks` read them `Inbound`. Both engines read these four fields by it (`internal/storage/issue_fields.go`).
 
 #### `ParseNames(refusal string, inputs ...string) ([]string, error)` (`internal/storage/names.go`)

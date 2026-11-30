@@ -184,7 +184,7 @@ func workableLeaf(view workableView) appLeaf {
 		// The view's workload, as `lit next` records its own: what a duration
 		// on this event was spent over. [LAW:one-source-of-truth] one key shape.
 		telemetry.Count(ctx, view.name+".rows_gathered", len(gathered.rows))
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, now)
 		if err != nil {
 			return err
 		}
@@ -241,21 +241,17 @@ func workableLeaf(view workableView) appLeaf {
 	}}
 }
 
-// parseWorkableStatus is the strict trust boundary for --status: blank means
-// "no narrowing", and only the states a workable row can hold are legal.
-// Closed is rejected rather than accepted-and-empty — a filter whose result is
-// empty by construction is a question the user didn't mean to ask.
-// [LAW:no-silent-failure] lenient DefaultOpen coercion stays at ingestion
-// boundaries (store/import); the CLI flag fails loudly instead.
-func parseWorkableStatus(raw string) (model.State, error) {
-	if strings.TrimSpace(raw) == "" {
-		return "", nil
+// workableStatus refuses a --status no workable row can hold: closed, which
+// would select nothing by construction, a question the user didn't mean to ask,
+// and anything that names no state, a blank included. The status atom itself is
+// the selector's, built from the same value. [LAW:no-silent-failure] lenient
+// DefaultOpen coercion stays at ingestion boundaries (store/import); the CLI
+// flag fails loudly instead.
+func workableStatus(raw string) error {
+	if state, err := model.ParseState(raw); err != nil || state == model.StateClosed {
+		return model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: open, in_progress)", raw)}
 	}
-	state, err := model.ParseState(raw)
-	if err != nil || state == model.StateClosed {
-		return "", model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: open, in_progress)", raw)}
-	}
-	return state, nil
+	return nil
 }
 
 // workableFilterFlags is the narrowing surface `lit backlog` and `lit next`
@@ -263,6 +259,7 @@ func parseWorkableStatus(raw string) (model.State, error) {
 // gather with. [LAW:single-enforcer] Two copies of this block are how the
 // commands could come to disagree about what `--type bug --type task` means.
 type workableFilterFlags struct {
+	fs        *cobraFlagSet
 	assignee  *[]string
 	issueType *[]string
 	status    *string
@@ -274,6 +271,7 @@ type workableFilterFlags struct {
 // first. [LAW:no-silent-failure]
 func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 	return workableFilterFlags{
+		fs:        fs,
 		assignee:  fs.StringArray("assignee", assigneeFlagUsage),
 		issueType: fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices()),
 		status:    fs.String("status", "", "Filter by status: open|in_progress"),
@@ -285,12 +283,14 @@ func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 // it stands for in `lit ls`, so a type or label the listing refuses is refused
 // here too, with the same exit code.
 func (f workableFilterFlags) parse(now time.Time) (workableFilter, error) {
-	status, err := parseWorkableStatus(*f.status)
-	if err != nil {
-		return workableFilter{}, err
+	statuses := occurrence(f.fs.Changed("status"), *f.status)
+	for _, raw := range statuses {
+		if err := workableStatus(raw); err != nil {
+			return workableFilter{}, err
+		}
 	}
 	sel, err := flagSelector(now, []flagAtom{
-		{flag: "status", path: storage.IssueStatus.Name(), op: selector.Eq, values: toSlice(string(status))},
+		{flag: "status", path: storage.IssueStatus.Name(), op: selector.Eq, values: statuses},
 		{flag: "type", path: storage.IssueType.Name(), op: selector.Eq, values: *f.issueType, split: true},
 		{flag: "assignee", path: storage.IssueAssignee.Name(), op: selector.Eq, values: *f.assignee, split: true},
 		{flag: "labels", path: storage.IssueLabels.Name(), op: selector.Eq, values: *f.labels, split: true, each: true},

@@ -748,9 +748,9 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		if err != nil {
 			return err
 		}
-		saysWhich := visited["query"] || len(*status) > 0
+		stated := storage.And(flagged, queried)
 		selection := storage.Selection{
-			Selector:        storage.And(listingScope(saysWhich), flagged, queried),
+			Selector:        listingScope(stated),
 			IncludeArchived: *includeArchived,
 			IncludeDeleted:  *includeDeleted,
 		}
@@ -758,7 +758,11 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		// selector alone decides whether the store reads every epic's
 		// progress or every in-progress history. [LAW:nothing-unseen]
 		telemetry.Set(ctx, "ls.query", *queryExpr)
-		telemetry.Set(ctx, "ls.unfinished_by_default", !saysWhich)
+		telemetry.Set(ctx, "ls.positionals", len(positional))
+		telemetry.Set(ctx, "ls.atoms", len(stated.Atoms()))
+		telemetry.Set(ctx, "ls.unfinished_by_default", len(stated.Atoms()) == 0)
+		telemetry.Set(ctx, "ls.include_archived", selection.IncludeArchived)
+		telemetry.Set(ctx, "ls.include_deleted", selection.IncludeDeleted)
 		telemetry.Set(ctx, "ls.reads_status", selection.Selector.Reads(storage.IssueStatus.Field))
 		telemetry.Set(ctx, "ls.reads_phase", selection.Selector.Reads(storage.IssuePhase))
 		if err := requireParents(ctx, st, selection, model.IDsOf(parentNames)); err != nil {
@@ -1177,6 +1181,8 @@ func orphanedLeaf() appLeaf {
 				orphaned = append(orphaned, entry)
 			}
 		}
+		telemetry.Count(ctx, "orphaned.in_progress", len(issues))
+		telemetry.Count(ctx, "orphaned.listed", len(orphaned))
 		// Sort oldest-first so the most stale work surfaces at the top —
 		// the row most likely to need reclamation. Same UpdatedAt the
 		// annotator keyed off, so order matches staleness directly.

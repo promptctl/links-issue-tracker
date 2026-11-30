@@ -61,10 +61,11 @@ func TestListClosedOnlyFilterIsNotSilentlyEmptied(t *testing.T) {
 	}
 }
 
-// A --query selects exactly the issues it says, so a selector that reaches
-// closed issues through a path or a count lists them; the active-work default
-// narrows only a listing with neither --query nor --status.
-func TestAQuerySelectsExactlyTheIssuesItSays(t *testing.T) {
+// A listing that states a selector selects exactly the issues it says, so a
+// selector that reaches closed issues through a path or a count lists them, a
+// flag lists what its atom does, and an atom added to a stated selector only
+// narrows. The active-work default is what a listing stating no atom means.
+func TestAStatedSelectorSelectsExactlyTheIssuesItSays(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	finished := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("finished"), Lane: storage.SharedLane, IssueType: model.TypeEpic, Topic: "scope"})
@@ -82,7 +83,11 @@ func TestAQuerySelectsExactlyTheIssuesItSays(t *testing.T) {
 		{[]string{"--query", "parent/status=closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
 		{[]string{"--query", "type=epic children(status!=closed)/count=0"}, []model.ID{finished.ID}, []model.ID{unfinished.ID}},
 		{[]string{"--query", "closed_at<now+1d"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
-		{[]string{"--type", "task"}, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
+		{[]string{"--type", "task"}, []model.ID{openLeaf.ID, closedLeaf.ID}, nil},
+		{[]string{"--query", "type=task"}, []model.ID{openLeaf.ID, closedLeaf.ID}, nil},
+		{[]string{"--type", "task", "--query", "parent/status=closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
+		{nil, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
+		{[]string{"--query", ""}, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
 		{[]string{"--status", "closed", "--type", "task"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
 	}
 	for _, tc := range cases {

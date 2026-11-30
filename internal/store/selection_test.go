@@ -128,3 +128,31 @@ func TestTheClosePayloadOfAnUnclosedRowIsNoValue(t *testing.T) {
 		}
 	}
 }
+
+// A redirect target is what a closed duplicate or superseded issue points to;
+// beside no resolution that redirects, the model reads none
+// (lifecycle.NewStatus), though the schema's CHECK lets the cell stand. A
+// selection reads it as none too.
+func TestARedirectTargetBesideNoRedirectingResolutionIsNoValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openIssueStore(t, ctx)
+	target := parentChain(t, ctx, st, "Canonical")[0]
+	stray := strayLeaf(t, ctx, st, "Pointing", "status = 'closed', closed_at = ?, resolution = NULL, redirect_target = ?", model.StampText(time.Now()), target.ID)
+	hydrated, err := st.GetIssue(ctx, stray.ID)
+	if err != nil {
+		t.Fatalf("GetIssue error = %v", err)
+	}
+	if hydrated.RedirectTargetValue() != nil {
+		t.Fatalf("hydrated row has redirect target %v; want none beside no resolution", *hydrated.RedirectTargetValue())
+	}
+	for text, want := range map[string]bool{
+		"title=Pointing redirect_target":                    false,
+		"title=Pointing redirect_target=" + target.ID.Raw(): false,
+		"title=Pointing !redirect_target":                   true,
+	} {
+		if got := selectedIDs(t, ctx, st, selecting(t, text).Selection); slices.Contains(got, stray.ID) != want {
+			t.Errorf("SelectIssueIDs(%q) = %v; want the row selected: %v", text, got, want)
+		}
+	}
+}
