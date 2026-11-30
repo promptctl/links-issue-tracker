@@ -166,16 +166,35 @@ type TargetKey string
 
 type collection string
 
+// The collections the lifeboat names by hand: issues, relations and labels,
+// which are not record collections, and the event tables the legacy
+// issue_history fan-out writes (issueHistoryMapping). Every other collection
+// is a declared record collection's, named by its shape.
 const (
 	collIssues       collection = "issues"
 	collRelations    collection = "relations"
-	collComments     collection = "comments"
 	collLabels       collection = "labels"
 	collEvents       collection = "events"
 	collEventChanges collection = "event_changes"
-	collPurges       collection = "purges"
-	collPlanReviews  collection = "plan_reviews"
 )
+
+// lifeboatRecords is the record collections the lifeboat maps, assembles and
+// counts. It reads their shapes, the contract an operator's mapping names, and
+// no store's registry restates a shape: a restatement changes a collection's
+// rules alone. So the lifeboat, which runs before any store is open, reads the
+// declared registry.
+var lifeboatRecords = model.Declared()
+
+// recordTables is every table of every declared record collection: each main
+// table, then the tables nested under it.
+func recordTables() []model.Shape {
+	var tables []model.Shape
+	for _, c := range lifeboatRecords.All() {
+		tables = append(tables, c.Shape().Main)
+		tables = append(tables, c.Shape().Nested...)
+	}
+	return tables
+}
 
 type targetField struct {
 	coll  collection
@@ -202,8 +221,13 @@ type targetField struct {
 // consults this set and the applier dispatches on it, so neither invents its own
 // idea of "what a field is".
 //
-// event_changes.event_id is the one join-only target: the applier consumes it to
-// nest a change under its event; it is not a model.FieldChange field.
+// A record collection's targets are derived from its declared columns: a
+// target per column, named by the column's field, with the timestamp
+// transform for an instant column and identity otherwise, optional when the
+// column stores the empty text as NULL, and admitting the legacy transforms
+// legacyTransforms names. A nested table's parent column is a join-only
+// target: the applier consumes event_changes.event_id to nest a change under
+// its event; it is not a model.FieldChange field.
 var targetRegistry = buildTargetRegistry()
 
 // knownCollections is the closed set of collections any emitter may target,
@@ -247,26 +271,22 @@ func buildTargetRegistry() map[TargetKey]targetField {
 	add(collIssues, TransformLegacyStatus, required, "status")
 	add(collRelations, TransformIdentity, required, "src_id", "dst_id", "type", "created_by")
 	add(collRelations, TransformTimestamp, required, "created_at")
-	add(collComments, TransformIdentity, required, "id", "issue_id", "body", "created_by")
-	add(collComments, TransformTimestamp, required, "created_at")
 	add(collLabels, TransformIdentity, required, "issue_id", "name", "created_by")
 	add(collLabels, TransformTimestamp, required, "created_at")
-	add(collEvents, TransformIdentity, required, "id", "issue_id")
-	addMulti(collEvents, TransformIdentity, []Transform{TransformEventAction}, optional, "action")
-	addMulti(collEvents, TransformIdentity, []Transform{TransformEventReason}, required, "reason")
-	addMulti(collEvents, TransformIdentity, []Transform{TransformEventActor}, required, "actor")
-	add(collEvents, TransformTimestamp, required, "created_at")
-	// Optional because every event recorded before the attribution feature has
-	// neither half, and a dump of such a workspace must stay a recognizable
-	// shape rather than forcing the operator mapper.
-	add(collEvents, TransformIdentity, optional, "stream", "workspace")
-	add(collEventChanges, TransformIdentity, required, "event_id", "field")
-	addMulti(collEventChanges, TransformIdentity, []Transform{TransformLegacyStatus}, optional, "from")
-	addMulti(collEventChanges, TransformIdentity, []Transform{TransformLegacyStatus}, optional, "to")
-	add(collPurges, TransformIdentity, required, "issue_id", "purged_by")
-	add(collPurges, TransformTimestamp, required, "issue_created_at", "purged_at")
-	add(collPlanReviews, TransformIdentity, required, "id", "issue_id", "plan_digest", "verdict", "laws", "created_by")
-	add(collPlanReviews, TransformTimestamp, required, "created_at")
+	for _, table := range recordTables() {
+		for _, column := range table.Columns {
+			canonical := TransformIdentity
+			if column.Kind == model.InstantColumn {
+				canonical = TransformTimestamp
+			}
+			addMulti(collection(table.Collection), canonical, legacyTransforms[TargetKey(table.Collection+"."+column.Field)], column.Kind == model.NullableTextColumn, column.Field)
+		}
+	}
+	for key := range legacyTransforms {
+		if _, ok := reg[key]; !ok {
+			panic(fmt.Sprintf("legacyTransforms names %s, which no declared record column is", key))
+		}
+	}
 	return reg
 }
 
@@ -588,19 +608,16 @@ func cellsDiffer(a, b any) bool {
 }
 
 // assembleExport turns the collected per-collection records into the typed domain
-// structs of a model.Export. event_changes records are nested under their events
-// by event_id.
+// structs of a model.Export. A declared record collection's records become its
+// stored rows, field by declared column, with each nested record grafted onto
+// the main record its parent field names, and are decoded by the declaration.
 func assembleExport(workspaceID string, records map[collection][]map[string]any) (model.Export, error) {
 	export := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: workspaceID,
 		Issues:      []model.Issue{},
 		Relations:   []model.Relation{},
-		Comments:    []model.Comment{},
 		Labels:      []model.Label{},
-		Events:      []model.IssueEvent{},
-		Purges:      []model.Purge{},
-		PlanReviews: []model.PlanReview{},
 	}
 	for _, rec := range records[collIssues] {
 		issue, err := buildIssue(rec)
@@ -618,15 +635,6 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 			CreatedBy: model.Text(cellString(rec["created_by"])),
 		})
 	}
-	for _, rec := range records[collComments] {
-		export.Comments = append(export.Comments, model.Comment{
-			ID:        model.ID(cellString(rec["id"])),
-			IssueID:   model.ID(cellString(rec["issue_id"])),
-			Body:      cellString(rec["body"]),
-			CreatedAt: cellTime(rec["created_at"]),
-			CreatedBy: model.Text(cellString(rec["created_by"])),
-		})
-	}
 	for _, rec := range records[collLabels] {
 		export.Labels = append(export.Labels, model.Label{
 			IssueID:   model.ID(cellString(rec["issue_id"])),
@@ -635,61 +643,43 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 			CreatedBy: model.Text(cellString(rec["created_by"])),
 		})
 	}
-
-	// Build events, then graft change rows onto them by event_id. Index by id so
-	// the nesting is a lookup, not a scan per change.
-	events := make([]model.IssueEvent, 0, len(records[collEvents]))
-	byID := map[model.ID]int{}
-	for _, rec := range records[collEvents] {
-		ev := model.IssueEvent{
-			ID:        model.ID(cellString(rec["id"])),
-			IssueID:   model.ID(cellString(rec["issue_id"])),
-			Action:    cellString(rec["action"]),
-			Reason:    model.Text(cellString(rec["reason"])),
-			Actor:     model.Text(cellString(rec["actor"])),
-			CreatedAt: cellTime(rec["created_at"]),
-			// A recovered dump carries whatever attribution the events had —
-			// including none, for anything older than the feature — and never
-			// acquires the recovering checkout's own.
-			Attribution: model.NewAttribution(cellString(rec["stream"]), cellString(rec["workspace"])),
-			Changes:     []model.FieldChange{},
+	for _, c := range lifeboatRecords.All() {
+		shape := c.Shape()
+		nested := make([][]model.Cells, len(shape.Nested))
+		for i, table := range shape.Nested {
+			nested[i] = recordCells(table, records[collection(table.Collection)])
 		}
-		byID[ev.ID] = len(events)
-		events = append(events, ev)
-	}
-	for _, rec := range records[collEventChanges] {
-		eventID := model.ID(cellString(rec["event_id"]))
-		idx, ok := byID[eventID]
-		if !ok {
-			return model.Export{}, fmt.Errorf("event change references unknown event_id %q", eventID)
+		stored, orphans := groupStored(shape, recordCells(shape.Main, records[collection(shape.Main.Collection)]), nested)
+		if len(orphans) > 0 {
+			orphan := orphans[0]
+			return model.Export{}, fmt.Errorf("%s row references unknown %s %q", orphan.table.Table, orphan.table.Parent, orphan.table.ParentOf(orphan.cells))
 		}
-		events[idx].Changes = append(events[idx].Changes, model.FieldChange{
-			Field: cellString(rec["field"]),
-			From:  cellString(rec["from"]),
-			To:    cellString(rec["to"]),
-		})
-	}
-	export.Events = events
-	for _, rec := range records[collPurges] {
-		export.Purges = append(export.Purges, model.Purge{
-			IssueID:        model.ID(cellString(rec["issue_id"])),
-			IssueCreatedAt: cellTime(rec["issue_created_at"]),
-			PurgedAt:       cellTime(rec["purged_at"]),
-			PurgedBy:       cellString(rec["purged_by"]),
-		})
-	}
-	for _, rec := range records[collPlanReviews] {
-		export.PlanReviews = append(export.PlanReviews, model.PlanReview{
-			ID:         model.ID(cellString(rec["id"])),
-			IssueID:    model.ID(cellString(rec["issue_id"])),
-			PlanDigest: model.PlanDigest(cellString(rec["plan_digest"])),
-			Verdict:    model.PlanVerdict(cellString(rec["verdict"])),
-			Laws:       splitLaws(cellString(rec["laws"])),
-			CreatedAt:  cellTime(rec["created_at"]),
-			CreatedBy:  model.Text(cellString(rec["created_by"])),
-		})
+		var err error
+		if export, err = c.Put(export, stored); err != nil {
+			return model.Export{}, err
+		}
 	}
 	return export, nil
+}
+
+// recordCells is each mapped record of one declared table as its stored row:
+// an instant column holds the instant the timestamp fold parsed, every other
+// column the record's text, a missing or NULL field the empty text, as the
+// write path reads them.
+func recordCells(table model.Shape, records []map[string]any) []model.Cells {
+	out := make([]model.Cells, len(records))
+	for i, rec := range records {
+		cells := make(model.Cells, len(table.Columns))
+		for j, column := range table.Columns {
+			if column.Kind == model.InstantColumn {
+				cells[j] = model.InstantCell(cellTime(rec[column.Field]))
+				continue
+			}
+			cells[j] = model.TextCell(cellString(rec[column.Field]))
+		}
+		out[i] = cells
+	}
+	return out
 }
 
 // buildIssue assembles one hydrated model.Issue from its mapped record. The

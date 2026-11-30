@@ -84,8 +84,8 @@ func TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge(t *testing.T) {
 	}
 	assertIDSet(t, "purged", res.Unrelated.Purged, []model.ID{sharedID})
 	assertIDSet(t, "only-remote (kept)", res.Unrelated.OnlyRemote, nil)
-	if res.CarriedPurges != 1 {
-		t.Errorf("CarriedPurges = %d, want 1", res.CarriedPurges)
+	if res.Carried["purges"] != 1 {
+		t.Errorf("Carried[purges] = %d, want 1", res.Carried["purges"])
 	}
 	assertLocalIssueIDs(t, ctx, syncB, nil)
 	assertPurged(t, ctx, syncB, sharedID)
@@ -219,8 +219,8 @@ func TestSyncResolveUnrelatedTakeRemoteAdoptsAPrePurgeRemote(t *testing.T) {
 			if res.State != storage.SyncReconcileTookRemote {
 				t.Fatalf("state = %q, want %q", res.State, storage.SyncReconcileTookRemote)
 			}
-			if want := map[bool]int{false: 0, true: 1}[tc.purge]; res.CarriedPurges != want {
-				t.Errorf("CarriedPurges = %d, want %d", res.CarriedPurges, want)
+			if want := map[bool]int{false: 0, true: 1}[tc.purge]; res.Carried["purges"] != want {
+				t.Errorf("Carried[purges] = %d, want %d", res.Carried["purges"], want)
 			}
 			assertScratchBranchCleanedUp(t, ctx, syncB)
 			fresh, err := syncB.SyncFreshness(ctx, remoteName(t, "origin"), "master")

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -231,7 +230,7 @@ func (e *Engine) mintID(prefix, topic, title, description, creator string, creat
 	// the purged one.
 	minted, err := issueid.Mint(namespace, content, population, func(candidate string) (bool, error) {
 		_, live := e.issues[model.ID(candidate)]
-		purged := slices.ContainsFunc(e.purges, func(p model.Purge) bool { return p.IssueID.Raw() == candidate })
+		purged := slices.ContainsFunc(*model.Purges().In(e.rows), func(p model.Purge) bool { return p.IssueID.Raw() == candidate })
 		return live || purged, nil
 	})
 	return model.ID(minted), err
@@ -308,7 +307,7 @@ func (e *Engine) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDe
 		followUps = append(followUps, hydrated)
 	}
 	e.rankAncestry(pos).Sort(followUps)
-	return adjacency.Detail(e.commentsFor(id), e.eventsFor(id), e.planReviewsFor(id), followUps), nil
+	return adjacency.Detail(model.Comments().Of(e.rows, id), e.eventsFor(id), model.PlanReviews().Of(e.rows, id), followUps), nil
 }
 
 func (e *Engine) GetIssueAdjacency(ctx context.Context, id model.ID) (storage.IssueAdjacency, error) {
@@ -421,11 +420,10 @@ func (e *Engine) ListAllEvents(ctx context.Context) ([]model.IssueEvent, error) 
 	return e.allEvents(), nil
 }
 
-// allEvents is the whole history in the contract's order, for callers already
-// holding e.mu. Map iteration order does not reach the result: sortEvents
-// imposes a total order, since no two events share an id.
+// allEvents is the whole history in model.EventOrdering, for callers already
+// holding e.mu.
 func (e *Engine) allEvents() []model.IssueEvent {
-	return sortEvents(cloneEvents(slices.Concat(slices.Collect(maps.Values(e.events))...)))
+	return model.Events().All(e.rows)
 }
 
 // ListEvents is eventsFor behind the lock, for callers outside the engine.
@@ -434,15 +432,6 @@ func (e *Engine) ListEvents(ctx context.Context, issueID model.ID) ([]model.Issu
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.eventsFor(issueID), nil
-}
-
-// sortEvents imposes the contract's total order. It is the one place this
-// engine orders history, so ListAllEvents and a single issue's history cannot
-// drift, and the order it imposes is [storage.EventOrdering] rather than a
-// second spelling of the same rule. [LAW:single-enforcer]
-func sortEvents(events []model.IssueEvent) []model.IssueEvent {
-	slices.SortStableFunc(events, storage.EventOrdering)
-	return events
 }
 
 // ListIssueIdentities reads every record's id and topic, retention ignored.
@@ -466,6 +455,9 @@ func (e *Engine) LocalIssueCount(ctx context.Context) (int64, error) {
 	return int64(len(e.issues)), nil
 }
 
+// eventsFor is one issue's history in model.EventOrdering, a copy a caller
+// can keep: the declaration orders every read of history, so ListAllEvents
+// and a single issue's cannot drift. [LAW:single-enforcer]
 func (e *Engine) eventsFor(issueID model.ID) []model.IssueEvent {
-	return sortEvents(cloneEvents(e.events[issueID]))
+	return model.Events().Of(e.rows, issueID)
 }

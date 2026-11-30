@@ -188,84 +188,85 @@ func issueHistoryFanOut(table RawTable) (TableMapping, bool) {
 // here — it is the target field's canonical transform, read from the registry —
 // so this table is purely the source-name → domain-field correspondence.
 //
+// A declared record table's columns correspond by declaration: each column's
+// SQL name maps onto its collection's field. The hand-written entries are the
+// tables that are not record collections, and the aliases history left.
+//
 // issue_history is NOT here: it is not a simple one-row-one-record table, so its
 // shape lives in issueHistoryMapping.
-var knownSourceColumns = map[string]map[string]TargetKey{
-	"issues": {
-		"id":              "issues.id",
-		"title":           "issues.title",
-		"description":     "issues.description",
-		"agent_prompt":    "issues.prompt", // v1 name
-		"prompt":          "issues.prompt", // pre-goose, pre-rename
-		"status":          "issues.status",
-		"priority":        "issues.priority",
-		"issue_type":      "issues.issue_type",
-		"topic":           "issues.topic",
-		"assignee":        "issues.assignee",
-		"created_at":      "issues.created_at",
-		"updated_at":      "issues.updated_at",
-		"closed_at":       "issues.closed_at",
-		"resolution":      "issues.resolution",
-		"redirect_target": "issues.redirect_target",
-		"follows_up":      "issues.follows_up",
-		"archived_at":     "issues.archived_at",
-		"deleted_at":      "issues.deleted_at",
-		"item_rank":       "issues.rank", // v1 name
-		"lane":            "issues.lane",
-		"work_plan":       "issues.plan",
-	},
-	"relations": {
-		"src_id":     "relations.src_id",
-		"dst_id":     "relations.dst_id",
-		"type":       "relations.type",
-		"created_at": "relations.created_at",
-		"created_by": "relations.created_by",
-	},
-	"comments": {
-		"id":         "comments.id",
-		"issue_id":   "comments.issue_id",
-		"body":       "comments.body",
-		"created_at": "comments.created_at",
-		"created_by": "comments.created_by",
-	},
-	"labels": {
-		"issue_id":   "labels.issue_id",
-		"label":      "labels.name",
-		"created_at": "labels.created_at",
-		"created_by": "labels.created_by",
-	},
+var knownSourceColumns = buildKnownSourceColumns()
+
+func buildKnownSourceColumns() map[string]map[string]TargetKey {
+	out := map[string]map[string]TargetKey{
+		"issues": {
+			"id":              "issues.id",
+			"title":           "issues.title",
+			"description":     "issues.description",
+			"agent_prompt":    "issues.prompt", // v1 name
+			"prompt":          "issues.prompt", // pre-goose, pre-rename
+			"status":          "issues.status",
+			"priority":        "issues.priority",
+			"issue_type":      "issues.issue_type",
+			"topic":           "issues.topic",
+			"assignee":        "issues.assignee",
+			"created_at":      "issues.created_at",
+			"updated_at":      "issues.updated_at",
+			"closed_at":       "issues.closed_at",
+			"resolution":      "issues.resolution",
+			"redirect_target": "issues.redirect_target",
+			"follows_up":      "issues.follows_up",
+			"archived_at":     "issues.archived_at",
+			"deleted_at":      "issues.deleted_at",
+			"item_rank":       "issues.rank", // v1 name
+			"lane":            "issues.lane",
+			"work_plan":       "issues.plan",
+		},
+		"relations": {
+			"src_id":     "relations.src_id",
+			"dst_id":     "relations.dst_id",
+			"type":       "relations.type",
+			"created_at": "relations.created_at",
+			"created_by": "relations.created_by",
+		},
+		"labels": {
+			"issue_id":   "labels.issue_id",
+			"label":      "labels.name",
+			"created_at": "labels.created_at",
+			"created_by": "labels.created_by",
+		},
+	}
+	for _, table := range recordTables() {
+		columns := map[string]TargetKey{}
+		for _, column := range table.Columns {
+			columns[column.Name] = TargetKey(table.Collection + "." + column.Field)
+		}
+		out[table.Table] = columns
+	}
+	for table, aliases := range sourceAliases {
+		for column, target := range aliases {
+			out[table][column] = target
+		}
+	}
+	return out
+}
+
+// sourceAliases are a declared record table's columns under the names an
+// older schema gave them.
+var sourceAliases = map[string]map[string]TargetKey{
 	"issue_events": {
-		"id":           "events.id",
-		"issue_id":     "events.issue_id",
-		"action":       "events.action",
-		"reason":       "events.reason",
-		"actor":        "events.actor", // v1 name
-		"assignee":     "events.actor", // pre-goose, pre-rename
-		"created_at":   "events.created_at",
-		"stream_id":    "events.stream",
-		"workspace_id": "events.workspace",
+		"assignee": "events.actor", // pre-goose, pre-rename of actor
 	},
-	"issue_event_changes": {
-		"event_id":   "event_changes.event_id",
-		"field":      "event_changes.field",
-		"from_value": "event_changes.from",
-		"to_value":   "event_changes.to",
-	},
-	"purges": {
-		"issue_id":         "purges.issue_id",
-		"issue_created_at": "purges.issue_created_at",
-		"purged_at":        "purges.purged_at",
-		"purged_by":        "purges.purged_by",
-	},
-	"plan_reviews": {
-		"id":          "plan_reviews.id",
-		"issue_id":    "plan_reviews.issue_id",
-		"plan_digest": "plan_reviews.plan_digest",
-		"verdict":     "plan_reviews.verdict",
-		"laws":        "plan_reviews.laws",
-		"created_at":  "plan_reviews.created_at",
-		"created_by":  "plan_reviews.created_by",
-	},
+}
+
+// legacyTransforms are the transforms a declared record target admits beyond
+// its canonical one: the canonicalizations the legacy issue_history fan-out
+// needs, which a canonical source had applied already.
+var legacyTransforms = map[TargetKey][]Transform{
+	"events.action":      {TransformEventAction},
+	"events.reason":      {TransformEventReason},
+	"events.actor":       {TransformEventActor},
+	"event_changes.from": {TransformLegacyStatus},
+	"event_changes.to":   {TransformLegacyStatus},
 }
 
 // bookkeepingTables are the tables a dump carries that have no domain

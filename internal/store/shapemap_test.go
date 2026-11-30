@@ -184,7 +184,7 @@ func TestDeterministicMapDeclinesThinNonIssuesTable(t *testing.T) {
 	// [LAW:single-enforcer]
 	partial := ShapeMapping{Tables: []TableMapping{
 		fullIssuesMapping(dump.Tables[0]),
-		{Table: "comments", Emitters: []Emitter{{Collection: collComments, When: Always{}, Fields: map[string]FieldSource{
+		{Table: "comments", Emitters: []Emitter{{Collection: "comments", When: Always{}, Fields: map[string]FieldSource{
 			"issue_id": FromColumn{Column: "issue_id", Transform: TransformIdentity},
 		}}}},
 	}}

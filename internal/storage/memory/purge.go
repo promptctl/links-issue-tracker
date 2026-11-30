@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -23,18 +22,21 @@ func (e *Engine) Purge(ctx context.Context, in storage.PurgeInput) (storage.Purg
 	if err := storage.RejectPurgeOfOccupiedContainer(id, e.detachedChildren(id)); err != nil {
 		return storage.PurgeResult{}, err
 	}
-	var result storage.PurgeResult
-	e.comments, result.Comments = removeWhere(e.comments, func(c model.Comment) bool { return c.IssueID == id })
-	e.planReviews, result.PlanReviews = removeWhere(e.planReviews, func(r model.PlanReview) bool { return r.IssueID == id })
+	result := storage.PurgeResult{
+		Comments:    len(model.Comments().In(e.rows)[id]),
+		Events:      len(model.Events().In(e.rows)[id]),
+		PlanReviews: len(model.PlanReviews().In(e.rows)[id]),
+	}
+	// Every owned record collection's rows of the issue go with it.
+	e.records.CutSet(e.rows, func(issue model.ID) bool { return issue != id })
 	result.Relations = e.dropRelations(func(r model.Relation) bool { return r.SrcID == id || r.DstID == id })
-	result.Events = len(e.events[id])
-	delete(e.events, id)
 	result.Labels = len(e.labels[id])
 	delete(e.labels, id)
 	e.detach(id)
 	result.Purge = model.Purge{IssueID: id, IssueCreatedAt: e.issues[id].createdAt, PurgedAt: e.clock.Now(), PurgedBy: in.Actor}
 	delete(e.issues, id)
-	e.purges = append(e.purges, result.Purge)
+	purges := model.Purges().In(e.rows)
+	*purges = append(*purges, result.Purge)
 	return result, nil
 }
 
@@ -49,18 +51,4 @@ func (e *Engine) detachedChildren(parentID model.ID) []storage.DetachedChild {
 		out = append(out, storage.DetachedChild{ID: rel.SrcID, Type: e.issues[rel.SrcID].issueType, ParentsLeft: e.parentsLeftWithout(rel.SrcID, parentID)})
 	}
 	return out
-}
-
-// removeWhere drops the rows match selects and reports how many it dropped.
-func removeWhere[R any](rows []R, match func(R) bool) ([]R, int) {
-	before := len(rows)
-	rows = slices.DeleteFunc(rows, match)
-	return rows, before - len(rows)
-}
-
-// purgeList is the purge records in the order Export carries them in, which
-// model.UnionPurges owns; each ticket holds one record, so the union only
-// sorts. [LAW:one-source-of-truth]
-func (e *Engine) purgeList() []model.Purge {
-	return model.UnionPurges(e.purges)
 }

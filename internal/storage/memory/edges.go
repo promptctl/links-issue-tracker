@@ -39,7 +39,7 @@ func (e *Engine) AddComment(ctx context.Context, in storage.AddCommentInput) (mo
 		CreatedAt: e.clock.Now(),
 		CreatedBy: model.Text(storage.Actor(in.CreatedBy)),
 	}
-	e.comments = append(e.comments, comment)
+	model.Comments().Add(e.rows, comment)
 	return comment, issue, nil
 }
 
@@ -53,30 +53,15 @@ func (e *Engine) DeleteComment(ctx context.Context, commentID model.ID) (model.C
 	if id == "" {
 		return model.Comment{}, model.ValidationError{Message: "comment id is required"}
 	}
-	index := slices.IndexFunc(e.comments, func(c model.Comment) bool { return c.ID == id })
-	if index < 0 {
-		return model.Comment{}, storage.NotFoundError{Entity: "comment", ID: id}
-	}
-	deleted := e.comments[index]
-	e.comments = slices.Delete(e.comments, index, index+1)
-	return deleted, nil
-}
-
-func (e *Engine) commentsFor(issueID model.ID) []model.Comment {
-	return e.commentsWhere(func(c model.Comment) bool { return c.IssueID == issueID })
-}
-
-// commentsWhere is every read of the comment table that returns comments: the
-// comments keep keeps, in storage.CommentOrdering.
-func (e *Engine) commentsWhere(keep func(model.Comment) bool) []model.Comment {
-	out := []model.Comment{}
-	for _, comment := range e.comments {
-		if keep(comment) {
-			out = append(out, comment)
+	runs := model.Comments().In(e.rows)
+	for issue, run := range runs {
+		if index := slices.IndexFunc(run, func(c model.Comment) bool { return c.ID == id }); index >= 0 {
+			deleted := run[index]
+			runs[issue] = slices.Delete(run, index, index+1)
+			return deleted, nil
 		}
 	}
-	slices.SortFunc(out, storage.CommentOrdering)
-	return out
+	return model.Comment{}, storage.NotFoundError{Entity: "comment", ID: id}
 }
 
 // --- labels ---------------------------------------------------------------
@@ -397,7 +382,8 @@ func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Famil
 		return claims.Family{}, err
 	}
 	storage.SortSiblings(issues)
-	return claims.Family{Issues: issues, ParentByChild: parents, ParentTypes: parentTypes, Events: sortEvents(events)}, nil
+	slices.SortFunc(events, model.EventOrdering)
+	return claims.Family{Issues: issues, ParentByChild: parents, ParentTypes: parentTypes, Events: events}, nil
 }
 
 func (e *Engine) SetParent(ctx context.Context, in storage.SetParentInput) (model.Relation, error) {
@@ -532,6 +518,13 @@ func (e *Engine) dropRelations(matches func(model.Relation) bool) int {
 	var dropped int
 	e.relations, dropped = removeWhere(e.relations, matches)
 	return dropped
+}
+
+// removeWhere drops the rows match selects and reports how many it dropped.
+func removeWhere[R any](rows []R, match func(R) bool) ([]R, int) {
+	before := len(rows)
+	rows = slices.DeleteFunc(rows, match)
+	return rows, before - len(rows)
 }
 
 // parentsLeftWithout counts childID's parent-child edges other than the one to

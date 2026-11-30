@@ -58,27 +58,10 @@ func (p Purge) Names(issue Issue) bool {
 // nothing un-purges — so the union of two stores' sets is the set both converge
 // on. Two stores that purged one ticket independently each hold a record of
 // it; the earlier purge is kept, the actor breaking a same-instant tie, so
-// every store keeps the same record whatever order the sets arrive in.
+// every store keeps the same record whatever order the sets arrive in. It is
+// the purge declaration's union, whose tie never conflicts.
 func UnionPurges(sets ...[]Purge) []Purge {
-	byTicket := map[PurgeKey]Purge{}
-	for _, set := range sets {
-		for _, p := range set {
-			held, ok := byTicket[p.Key()]
-			if !ok || purgeOrder(p, held) < 0 {
-				byTicket[p.Key()] = p
-			}
-		}
-	}
-	out := make([]Purge, 0, len(byTicket))
-	for _, p := range byTicket {
-		out = append(out, p)
-	}
-	slices.SortFunc(out, func(a, b Purge) int {
-		if c := strings.Compare(a.IssueID.Raw(), b.IssueID.Raw()); c != 0 {
-			return c
-		}
-		return a.IssueCreatedAt.Compare(b.IssueCreatedAt)
-	})
+	out, _ := purges.union(sets...)
 	return out
 }
 
@@ -92,17 +75,18 @@ func purgeOrder(a, b Purge) int {
 
 // ApplyPurges returns the export with purges as its purge set and no row that
 // belongs to a purged issue: the issue itself, every relation with a purged
-// endpoint, and the purged issues' comments, labels and history. An issue is
-// purged when a record Names it; a different ticket under a purged id stays.
-// Rows of other issues stay byte-for-byte, so an id another ticket mentions in
-// its text, its follows_up, or its redirect target keeps the mention.
+// endpoint, its labels, and every owned record collection's rows of it. An
+// issue is purged when a record Names it; a different ticket under a purged id
+// stays. Rows of other issues stay byte-for-byte, so an id another ticket
+// mentions in its text, its follows_up, or its redirect target keeps the
+// mention.
 //
 // It is the one place "a purged id holds no rows" is applied to an export.
 // The merge applies it to all three sides before comparing anything, and a
 // restore applies it with the store's own purges folded in, so neither a
 // concurrent edit nor an old backup can bring a purged ticket back.
 // [LAW:single-enforcer]
-func (e Export) ApplyPurges(purges []Purge) Export {
+func (r Registry) ApplyPurges(e Export, purges []Purge) Export {
 	recordsOf := make(map[ID][]Purge, len(purges))
 	for _, p := range purges {
 		recordsOf[p.IssueID] = append(recordsOf[p.IssueID], p)
@@ -114,15 +98,19 @@ func (e Export) ApplyPurges(purges []Purge) Export {
 		purged[issue.ID] = slices.ContainsFunc(recordsOf[issue.ID], func(p Purge) bool { return p.Names(issue) })
 	}
 	kept := func(id ID) bool { return !purged[id] }
-	out := e
+	out := r.Cut(e, kept)
 	out.Purges = purges
 	out.Issues = keepRows(e.Issues, func(i Issue) bool { return kept(i.ID) })
 	out.Relations = keepRows(e.Relations, func(r Relation) bool { return kept(r.SrcID) && kept(r.DstID) })
-	out.Comments = keepRows(e.Comments, func(c Comment) bool { return kept(c.IssueID) })
 	out.Labels = keepRows(e.Labels, func(l Label) bool { return kept(l.IssueID) })
-	out.Events = keepRows(e.Events, func(ev IssueEvent) bool { return kept(ev.IssueID) })
-	out.PlanReviews = keepRows(e.PlanReviews, func(r PlanReview) bool { return kept(r.IssueID) })
 	return out
+}
+
+// ApplyPurges is Registry.ApplyPurges under the declared registry, for a
+// caller that holds no registry of its own. A store's paths cut through the
+// registry the store carries.
+func (e Export) ApplyPurges(purges []Purge) Export {
+	return Declared().ApplyPurges(e, purges)
 }
 
 // keepRows filters a copy, so the export ApplyPurges was handed is untouched

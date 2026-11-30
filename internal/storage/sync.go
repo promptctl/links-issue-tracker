@@ -763,10 +763,11 @@ type SyncReconcileResult struct {
 	// landed). It is read back off the spine after the replay, so it reports what
 	// actually landed, not what was attempted. [FRAMING:representation]
 	Replayed int
-	// CarriedPurges counts the local purge records a take-remote carried onto the
-	// remote head. Nonzero means local is ahead of the remote by the commit that
-	// carries them, and the next push delivers them; zero for every other outcome.
-	CarriedPurges int
+	// Carried counts, by store-wide collection name, the local records a
+	// take-remote carried onto the remote head. A count above zero means local
+	// is ahead of the remote by the commit that carries them, and the next push
+	// delivers them; nil for every other outcome.
+	Carried map[string]int
 	// Landing names what the settled backlog had to change on the way in: each
 	// ticket it held outside an epic and the epic it now lives in (a purge on one
 	// side can drop the epic a ticket on the other side was just filed under),

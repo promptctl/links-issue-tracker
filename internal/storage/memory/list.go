@@ -309,16 +309,14 @@ func (r reading) fieldValues(f *selector.Field, issue model.Issue) []string {
 		return nil
 	case storage.IssueComments:
 		var ids []string
-		for _, comment := range r.e.commentsFor(issue.ID) {
+		for _, comment := range model.Comments().Of(r.e.rows, issue.ID) {
 			ids = append(ids, string(comment.ID))
 		}
 		return ids
 	case storage.IssuePlanReviews:
 		var ids []string
-		for _, review := range r.e.planReviews {
-			if review.IssueID == issue.ID {
-				ids = append(ids, string(review.ID))
-			}
+		for _, review := range model.PlanReviews().Of(r.e.rows, issue.ID) {
+			ids = append(ids, string(review.ID))
 		}
 		return ids
 	default:

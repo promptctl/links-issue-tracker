@@ -26,7 +26,7 @@ type IssueReader interface {
 	// Callers that need only the edges for many issues use GetRelationsByIDs
 	// instead, and one that needs the neighbours of one uses GetIssueAdjacency.
 	// Its relations come in [RelationOrdering] and its comments in
-	// [CommentOrdering].
+	// [model.CommentOrdering].
 	GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDetail, error)
 
 	// GetIssueAdjacency returns what GetIssueDetail holds that the issue's own
