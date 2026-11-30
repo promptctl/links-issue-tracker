@@ -198,7 +198,7 @@ func measureSize(bin litBinary, workDir string, sz size, env []string, lim limit
 		return result{}, gateError{}, err
 	}
 	fmt.Fprintf(progress, "measuring %s, %d repeats per probe ...\n", sz, repeats)
-	samples, err := measure(bin, store, lim, arm, progress)
+	samples, err := measure(bin, store, lim.kill(), arm, progress)
 	if err != nil {
 		return result{}, gateError{}, err
 	}

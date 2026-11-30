@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -94,14 +92,14 @@ func TestRunProbeRefusesAnUndeclaredExitCode(t *testing.T) {
 	bin, _ := fakeLit(t, 6)
 	store := fakeStore(t)
 	probeUnderTest := resolve(t, probe{name: "next", argv: fixed("next"), okCodes: exits(0)}, store)
-	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits, wallTimer)
+	ran, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits.kill(), wallTimer)
 	if err == nil {
-		t.Fatalf("runProbe accepted exit 6 for a probe declaring only {0}, returning %s; "+
-			"a failed invocation must not become a measurement", elapsed)
+		t.Fatalf("runProbe accepted exit 6 for a probe declaring only {0}, returning %+v; "+
+			"a failed invocation must not become a measurement", ran)
 	}
-	if elapsed != 0 {
-		t.Errorf("runProbe returned a duration (%s) alongside its error; a refused "+
-			"invocation has no timing to report", elapsed)
+	if ran != (probeRun{}) {
+		t.Errorf("runProbe returned a run (%+v) alongside its error; a refused "+
+			"invocation has no timing to report", ran)
 	}
 	for _, want := range []string{"exited 6", "[0]", "stderr detail"} {
 		if !strings.Contains(err.Error(), want) {
@@ -118,12 +116,12 @@ func TestRunProbeAcceptsADeclaredNonZeroExitCode(t *testing.T) {
 	bin, _ := fakeLit(t, 6)
 	store := fakeStore(t)
 	probeUnderTest := resolve(t, probe{name: "next", argv: fixed("next"), okCodes: exits(0, 6)}, store)
-	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits, wallTimer)
+	ran, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits.kill(), wallTimer)
 	if err != nil {
 		t.Fatalf("runProbe(exit 6, okCodes {0,6}) error = %v, want a sample", err)
 	}
-	if elapsed <= 0 {
-		t.Errorf("runProbe returned %s, want a positive wall clock", elapsed)
+	if ran.elapsed <= 0 {
+		t.Errorf("runProbe returned %s, want a positive wall clock", ran.elapsed)
 	}
 }
 
@@ -147,11 +145,11 @@ func TestRunProbeJudgesTheExitAgainstTheStoreSize(t *testing.T) {
 		t.Fatal("no probe named next")
 	}
 	empty := generatedStore{root: t.TempDir()}
-	if _, err := runProbe(bin, empty, resolve(t, next, empty), devNull(t), gateLimits, wallTimer); err != nil {
+	if _, err := runProbe(bin, empty, resolve(t, next, empty), devNull(t), gateLimits.kill(), wallTimer); err != nil {
 		t.Errorf("exit 6 on the empty store is the honest answer, got error: %v", err)
 	}
 	populated := generatedStore{root: t.TempDir(), ids: make([]string, 590)}
-	if _, err := runProbe(bin, populated, resolve(t, next, populated), devNull(t), gateLimits, wallTimer); err == nil {
+	if _, err := runProbe(bin, populated, resolve(t, next, populated), devNull(t), gateLimits.kill(), wallTimer); err == nil {
 		t.Error("exit 6 on a 590-row store, where every row is open, was accepted as a measurement")
 	}
 }
@@ -166,7 +164,7 @@ func TestRunProbeRunsLitUnderTheStoresEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	configHome := filepath.Join(dir, "config-home")
 	store := generatedStore{root: dir, env: hermeticEnv(os.Environ(), configHome, filepath.Join(dir, "state-home"))}
-	if _, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits, wallTimer); err != nil {
+	if _, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits.kill(), wallTimer); err != nil {
 		t.Fatalf("runProbe error = %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "seen"))
@@ -178,72 +176,14 @@ func TestRunProbeRunsLitUnderTheStoresEnvironment(t *testing.T) {
 	}
 }
 
-// The wall clock kills: a run still going at the kill limit ends as a kill at
-// that limit, and not before it. The fake never ends on its own and nothing it
-// writes is asserted, so where in its start the kill lands cannot change the
-// verdict, and a kill armed at the limit cannot land early, so the lower bound
-// holds however loaded the machine.
-func TestRunProbeKillsARunStillGoingAtTheKillLimit(t *testing.T) {
-	bin := scriptLit(t, "#!/bin/sh\nexec sleep 30\n")
-	store := fakeStore(t)
-	lim := limits{budget: 5 * time.Millisecond}
-	start := time.Now()
-	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), lim, wallTimer)
-	took := time.Since(start)
-	var kill *killedRun
-	if !errors.As(err, &kill) {
-		t.Fatalf("runProbe error = %v, want a killed run", err)
-	}
-	if kill.after != lim.kill() {
-		t.Errorf("the kill records the limit %s, want the kill limit %s", kill.after, lim.kill())
-	}
-	if took < lim.kill() {
-		t.Errorf("the run was killed %s in, before the kill limit %s", took, lim.kill())
-	}
-}
-
-// A kill that fires the moment it is armed still lands on the run: the kill is
-// armed only once the command has started, so whatever the timer, there is a
-// process for it to kill.
-func TestRunProbeKillsARunWhoseKillFiresAtOnce(t *testing.T) {
-	bin := scriptLit(t, "#!/bin/sh\nexec sleep 30\n")
-	store := fakeStore(t)
-	atOnce := func(d time.Duration, f func()) func() bool {
-		f()
-		return func() bool { return false }
-	}
-	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits, atOnce)
-	var kill *killedRun
-	if !errors.As(err, &kill) {
-		t.Fatalf("runProbe error = %v, want a killed run", err)
-	}
-}
-
-// A run that exits as its kill fires is a measurement: a kill counts only when
-// the process ended on its signal. The timer here fires as the run is reaped,
-// after the fake has already exited 0.
-func TestRunProbeMeasuresARunThatExitsAsItsKillFires(t *testing.T) {
-	bin, _ := fakeLit(t, 0)
-	store := fakeStore(t)
-	asItEnds := func(d time.Duration, f func()) func() bool {
-		return func() bool {
-			f()
-			return false
-		}
-	}
-	if _, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits, asItEnds); err != nil {
-		t.Fatalf("runProbe error = %v, want a measurement: the run exited 0 before the kill landed", err)
-	}
-}
-
 func TestRunProbeReportsAMissingBinaryAsAHarnessFailure(t *testing.T) {
 	bin := litBinary{path: filepath.Join(t.TempDir(), "absent")}
 	store := fakeStore(t)
-	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits, wallTimer)
+	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits.kill(), wallTimer)
 	if err == nil {
 		t.Fatal("runProbe with a nonexistent binary returned no error")
 	}
-	if !strings.Contains(err.Error(), "could not start the binary") {
+	if !strings.Contains(err.Error(), "could not start") {
 		t.Errorf("error %q does not distinguish a harness failure from lit exiting nonzero", err)
 	}
 }
@@ -259,7 +199,7 @@ func TestRunProbeReportsAMissingBinaryAsAHarnessFailure(t *testing.T) {
 func TestMeasureRunsEveryReadBeforeAnyWrite(t *testing.T) {
 	bin, log := fakeLit(t, 0)
 	store := fakeStore(t)
-	samples, err := measure(bin, store, gateLimits, wallTimer, io.Discard)
+	samples, err := measure(bin, store, gateLimits.kill(), wallTimer, io.Discard)
 	if err != nil {
 		t.Fatalf("measure() error = %v", err)
 	}
@@ -323,7 +263,7 @@ func TestMeasureDoesNotRecordTheWarmUp(t *testing.T) {
 	bin := scriptLit(t, "#!/bin/sh\nif [ ! -e warmed ]; then touch warmed; sleep 0.3; fi\nexit 0\n")
 	store := fakeStore(t)
 	only := []invocation{resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store)}
-	samples, err := measurePhase(bin, store, only, devNull(t), gateLimits, wallTimer, io.Discard)
+	samples, err := measurePhase(bin, store, only, devNull(t), gateLimits.kill(), wallTimer, io.Discard)
 	if err != nil {
 		t.Fatalf("measurePhase error = %v", err)
 	}
@@ -337,7 +277,7 @@ func TestMeasureDoesNotRecordTheWarmUp(t *testing.T) {
 // would misdescribe what it measured.
 func TestMeasureReturnsReadSamplesFirst(t *testing.T) {
 	bin, _ := fakeLit(t, 0)
-	samples, err := measure(bin, fakeStore(t), gateLimits, wallTimer, io.Discard)
+	samples, err := measure(bin, fakeStore(t), gateLimits.kill(), wallTimer, io.Discard)
 	if err != nil {
 		t.Fatalf("measure() error = %v", err)
 	}
@@ -358,75 +298,8 @@ func TestMeasureReturnsReadSamplesFirst(t *testing.T) {
 // while a column silently lost an entry is worse than no table.
 func TestMeasureFailsTheRunWhenAnyProbeFails(t *testing.T) {
 	bin, _ := fakeLit(t, 3)
-	if _, err := measure(bin, fakeStore(t), gateLimits, wallTimer, io.Discard); err == nil {
+	if _, err := measure(bin, fakeStore(t), gateLimits.kill(), wallTimer, io.Discard); err == nil {
 		t.Fatal("measure() with a binary exiting 3 returned no error")
-	}
-}
-
-// waitingTimer is a timer on which every armed d passes when the probe says it
-// is waiting, by writing a line to the stdout it was handed, and at no other
-// moment: a kill armed on it cannot land before whatever the probe wrote ahead
-// of that line, however slowly the probe started. A line is the probe asking
-// for its kill, so a probe that writes one must not end on its own. armed is
-// every d armed on it, in order. [LAW:no-ambient-temporal-coupling]
-type waitingTimer struct {
-	waiting chan struct{}
-	armed   []time.Duration
-}
-
-// newWaitingTimer returns the timer and the stdout its probes must be handed.
-func newWaitingTimer(t *testing.T) (*waitingTimer, *os.File) {
-	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
-	}
-	c := &waitingTimer{waiting: make(chan struct{})}
-	done := t.Context().Done()
-	read := make(chan struct{})
-	go func() {
-		defer close(read)
-		lines := bufio.NewScanner(r)
-		for lines.Scan() {
-			select {
-			case c.waiting <- struct{}{}:
-			case <-done:
-				return
-			}
-		}
-		if err := lines.Err(); err != nil {
-			t.Errorf("reading the probes' stdout: %v; no later line can fire a kill", err)
-		}
-	}()
-	// The reader ends on the write end's EOF and is waited for, so a read
-	// error it reports lands while the test can still fail.
-	t.Cleanup(func() {
-		w.Close()
-		<-read
-		r.Close()
-	})
-	return c, w
-}
-
-// arm arms one run's kill. Its stop waits for the arming to end, so no arming
-// outlives its run: runs are sequential, and a line reaches only the run armed
-// when it arrives, which is the run that wrote it.
-func (c *waitingTimer) arm(d time.Duration, f func()) func() bool {
-	c.armed = append(c.armed, d)
-	stopped := make(chan struct{})
-	fired := make(chan bool)
-	go func() {
-		select {
-		case <-c.waiting:
-			f()
-			fired <- true
-		case <-stopped:
-			fired <- false
-		}
-	}()
-	return func() bool {
-		close(stopped)
-		return !<-fired
 	}
 }
 
@@ -434,43 +307,43 @@ func (c *waitingTimer) arm(d time.Duration, f func()) func() bool {
 // recorded as killed, the kill reaches progress when it happens, and the phase
 // goes on to measure every other probe. Before this, one hung command ended
 // the run and named only itself, so a regression slowing two commands showed
-// one of them. The fake hangs on `backlog` only; `exec` replaces the shell so
-// the kill reaches the sleeping process rather than orphaning it.
+// one of them.
 //
-// The kill comes from the fake's own line, written after its stderr, so the
-// kill line's stderr is there however slowly the fake starts. Its first run
-// starts slower than the kill limit on purpose: a kill counted on the wall
-// clock would land before the stderr line and fail this test on every run,
-// rather than pass at idle and flake under load.
+// The fake's backlog writes its stderr and then ends on SIGKILL, and the timer
+// fires as each run ends, so the kill lands after the stderr line however
+// slowly the fake starts. Its first run starts slower than the kill limit on
+// purpose: a kill counted on the wall clock would land before the stderr line
+// and fail this test on every run, rather than pass at idle and flake under
+// load. That the harness's own kill lands on a running command is shown in
+// kill_test.go.
 func TestAKilledProbeIsRecordedAndTheRunContinues(t *testing.T) {
-	waiting, stdout := newWaitingTimer(t)
-	lim := limits{budget: 5 * time.Millisecond}
+	var kills endTimer
+	limit := limits{budget: 5 * time.Millisecond}.kill()
 	bin := scriptLit(t, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = backlog ]; then
   if [ ! -e started ]; then touch started; sleep %.3f; fi
   echo 'waiting on lock' >&2
-  echo waiting
-  exec sleep 30
+  kill -KILL $$
 fi
 exit 0
-`, (2*lim.kill()).Seconds()))
+`, (2*limit).Seconds()))
 	store := fakeStore(t)
 	phase := []invocation{
 		resolve(t, probe{name: "backlog", argv: fixed("backlog"), okCodes: exits(0)}, store),
 		resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store),
 	}
 	var progress strings.Builder
-	samples, err := measurePhase(bin, store, phase, stdout, lim, waiting.arm, &progress)
+	samples, err := measurePhase(bin, store, phase, devNull(t), limit, kills.arm, &progress)
 	if err != nil {
 		t.Fatalf("measurePhase error = %v; a kill must not end the run", err)
 	}
-	for _, d := range waiting.armed {
-		if d != lim.kill() {
-			t.Errorf("a kill was armed at %s, want the kill limit %s", d, lim.kill())
+	for _, d := range kills.armed {
+		if d != limit {
+			t.Errorf("a kill was armed at %s, want the kill limit %s", d, limit)
 		}
 	}
-	if got, want := samples[0].outcome, (killed{round: 0, after: lim.kill()}); got != want {
-		t.Errorf("backlog outcome = %#v, want %#v: killed in its warm-up, once its line reached the timer", got, want)
+	if got, want := samples[0].outcome, (killed{round: 0, after: limit}); got != want {
+		t.Errorf("backlog outcome = %#v, want %#v: killed in its warm-up", got, want)
 	}
 	if _, ok := samples[1].outcome.(completed); !ok {
 		t.Errorf("ls outcome = %#v, want completed: the kill of another probe stopped it being measured", samples[1].outcome)
@@ -478,7 +351,7 @@ exit 0
 	if got := strings.Count(progress.String(), "killed: "); got != 1 {
 		t.Errorf("progress names %d kills, want 1 (the first kill of backlog, as it happened):\n%s", got, progress.String())
 	}
-	for _, want := range []string{`"backlog"`, "warm-up", lim.kill().String(), "waiting on lock"} {
+	for _, want := range []string{`"backlog"`, "warm-up", limit.String(), "waiting on lock"} {
 		if !strings.Contains(progress.String(), want) {
 			t.Errorf("kill line does not mention %q:\n%s", want, progress.String())
 		}
@@ -541,14 +414,5 @@ exit 0
 	_, _, err := measureSize(bin, dir, size{name: "one", rows: 1}, env, limits{budget: time.Minute}, wallTimer, runQuiet, &progress, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "grew the compacted store by 0 bytes") {
 		t.Fatalf("measureSize error = %v, want the history that did not grow", err)
-	}
-}
-
-func TestExitCodeSeparatesChildStatusFromHarnessFailure(t *testing.T) {
-	if code, err := exitCode(nil); code != 0 || err != nil {
-		t.Errorf("exitCode(nil) = (%d, %v), want (0, nil)", code, err)
-	}
-	if _, err := exitCode(os.ErrNotExist); err == nil {
-		t.Error("exitCode(non-exit error) returned no error; a binary that could not run is not a measurement")
 	}
 }

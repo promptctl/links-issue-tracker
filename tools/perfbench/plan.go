@@ -238,11 +238,6 @@ func (l limits) kill() time.Duration { return killFactor * l.budget }
 // gateLimits are the limits every real run uses.
 var gateLimits = limits{budget: latencyBudget}
 
-// killGrace is how long a killed command's output pipes are waited on before
-// they are closed. Without it a descendant that inherited stderr would hold
-// the wait open past the kill, and the kill would bound nothing.
-const killGrace = 5 * time.Second
-
 // size is one scale point to generate and measure: the store every per-store
 // figure describes, and the stores generated beside it. rows is the measured
 // store's TOTAL row count, epics included, and it is not the same as its
