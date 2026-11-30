@@ -695,7 +695,7 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 // buildIssue assembles one hydrated model.Issue from its mapped record. The
 // status/assignee/closed_at fields fold into the lifecycle through the same
 // model.HydrateRow boundary every write path uses: a leaf carries its status
-// value, a container (status NULL) hydrates as an empty AllOf — its derived state
+// value, a container (status NULL) hydrates with no leaves tallied — its derived state
 // is recomputed from restored parent-child relations and never written, so empty
 // members lose nothing durable. [LAW:single-enforcer]
 func buildIssue(rec map[string]any) (model.Issue, error) {
@@ -733,7 +733,7 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 			view.RedirectTarget = &raw
 		}
 	}
-	return model.HydrateRow(issue, view, nil)
+	return model.HydrateRow(issue, view, model.Progress{})
 }
 
 // applyTransform converts one source cell. [LAW:types-are-the-program] Each

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
@@ -22,6 +21,7 @@ import (
 	"github.com/dolthub/dolt/go/store/nbs"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 )
 
 // gitRemote is a bare git repository a checkout syncs with as a git remote,
@@ -350,7 +350,7 @@ func TestAPushThatReadTheRemoteBeforeItsGCLandsAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = source.Close() }()
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, suiteenv.StallBound)
 	defer cancel()
 	if err := view.PullChunks(bounded, t.TempDir(), source, []hash.Hash{bravoHead}, nil, nil); err != nil {
 		t.Fatalf("bravo's push through the view it read before the GC: %v", err)

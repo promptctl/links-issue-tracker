@@ -270,7 +270,7 @@ func TestBacklogNoticeReportsTheLimitTrimNotJustTheScope(t *testing.T) {
 }
 
 // The trim count names the --limit narrowing and no other. It is measured
-// across applyLimit alone, not across the whole keep→limit stretch, because the
+// across the --limit cut alone, not across the whole keep→limit stretch, because the
 // sentence it feeds names --limit as the cause: a count spanning both would
 // report a view's own keep() drops as a trim the reader never asked for and
 // cannot undo by dropping the flag.

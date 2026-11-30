@@ -38,12 +38,12 @@ type claimContext struct {
 // gatherClaimContext is the one place `next` and `backlog` each read claim
 // evidence and local liveness — the store/filesystem boundary claim-aware
 // rendering and routing both sit behind. [LAW:effects-at-boundaries]
-func gatherClaimContext(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App) (claimContext, error) {
+func gatherClaimContext(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App, now time.Time) (claimContext, error) {
 	evidence, err := readEvidence(ctx, ap)
 	if err != nil {
 		return claimContext{}, err
 	}
-	checkouts, err := gatherCheckouts(env, stdout, ap)
+	checkouts, err := gatherCheckouts(env, stdout, ap, now)
 	if err != nil {
 		return claimContext{}, err
 	}
@@ -62,7 +62,7 @@ type checkoutFacts struct {
 
 // gatherCheckouts reads those facts, the half of a claim's reading that a read
 // of one lane and a read of the backlog share.
-func gatherCheckouts(env environ.Env, stdout io.Writer, ap *app.App) (checkoutFacts, error) {
+func gatherCheckouts(env environ.Env, stdout io.Writer, ap *app.App, now time.Time) (checkoutFacts, error) {
 	cfg, err := config.Load(env, ap.Workspace.Project)
 	if err != nil {
 		return checkoutFacts{}, err
@@ -86,7 +86,7 @@ func gatherCheckouts(env environ.Env, stdout io.Writer, ap *app.App) (checkoutFa
 		addresses = addressesByAttribution(ap.Workspace.WorkspaceID, checkouts)
 	}
 
-	fresh := claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}
+	fresh := claims.Freshness{Now: now, Window: cfg.Claims.FreshnessWindow}
 	return checkoutFacts{fresh: fresh, local: local, addresses: addresses}, nil
 }
 
@@ -101,7 +101,7 @@ func readEvidence(ctx context.Context, ap *app.App) (claims.Evidence, error) {
 	// events. The zero-value filter excludes both, so with it a repository
 	// holding even one deleted issue that ever carried an event would make
 	// NewEvidence fail outright on every `next` and `backlog` invocation.
-	allIssues, err := ap.Store.ListIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})
+	allIssues, err := ap.Store.ListIssues(ctx, storage.Listing{Selection: storage.Selection{IncludeArchived: true, IncludeDeleted: true}})
 	if err != nil {
 		return claims.Evidence{}, err
 	}

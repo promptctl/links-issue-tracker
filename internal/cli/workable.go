@@ -11,7 +11,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/model"
-	"github.com/promptctl/links-issue-tracker/internal/query"
+	"github.com/promptctl/links-issue-tracker/internal/selector"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workflows"
@@ -31,7 +31,7 @@ import (
 // exist; they consume the values unconditionally.
 type workableKnobs struct {
 	filter  workableFilter
-	limit   int
+	limit   storage.Limit
 	columns []columnSpec
 	all     bool
 }
@@ -147,7 +147,9 @@ func workableLeaf(view workableView) appLeaf {
 	limit := optionalInt(fs, view.hasLimit, "limit", "Limit results")
 	columnsExpr := optionalString(fs, view.hasColumns, "columns", columnsFlagUsage())
 	return appLeaf{fs: fs, positionals: 0, usage: view.usage(), work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		filter, err := filterFlags.parse()
+		// One instant for the whole command. [LAW:no-ambient-temporal-coupling]
+		now := time.Now()
+		filter, err := filterFlags.parse(now)
 		if err != nil {
 			return err
 		}
@@ -158,7 +160,7 @@ func workableLeaf(view workableView) appLeaf {
 		if err != nil {
 			return err
 		}
-		limitValue, err := query.ParseLimit(*limit)
+		limitValue, err := parseLimit(*limit)
 		if err != nil {
 			return fmt.Errorf("parse --limit: %w", err)
 		}
@@ -166,7 +168,7 @@ func workableLeaf(view workableView) appLeaf {
 		// so unpushed/unfetched drift is the first thing on screen rather than a
 		// diagnostic nobody runs. (`next` — next.go — prints the same warning at
 		// the same position, independently.)
-		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, time.Now()); err != nil {
+		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, now); err != nil {
 			return err
 		}
 		knobs := workableKnobs{
@@ -182,7 +184,7 @@ func workableLeaf(view workableView) appLeaf {
 		// The view's workload, as `lit next` records its own: what a duration
 		// on this event was spent over. [LAW:one-source-of-truth] one key shape.
 		telemetry.Count(ctx, view.name+".rows_gathered", len(gathered.rows))
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, now)
 		if err != nil {
 			return err
 		}
@@ -203,7 +205,7 @@ func workableLeaf(view workableView) appLeaf {
 		scoped, excluded := scope.partition(gathered.rows, gathered.details)
 		view.order(scoped, gathered.details, knobs)
 		kept := view.keep(scoped)
-		rows := applyLimit(kept, knobs.limit)
+		rows := storage.Cut(kept, knobs.limit)
 		// Built AFTER the trim it reports, not beside the partition: --limit cuts
 		// rows the scope kept, so a notice constructed two lines up could only ever
 		// describe half the gap between what was gathered and what is printed —
@@ -239,21 +241,17 @@ func workableLeaf(view workableView) appLeaf {
 	}}
 }
 
-// parseWorkableStatus is the strict trust boundary for --status: blank means
-// "no narrowing", and only the states a workable row can hold are legal.
-// Closed is rejected rather than accepted-and-empty — a filter whose result is
-// empty by construction is a question the user didn't mean to ask.
-// [LAW:no-silent-failure] lenient DefaultOpen coercion stays at ingestion
-// boundaries (store/import); the CLI flag fails loudly instead.
-func parseWorkableStatus(raw string) (model.State, error) {
-	if strings.TrimSpace(raw) == "" {
-		return "", nil
+// workableStatus refuses a --status no workable row can hold: closed, which
+// would select nothing by construction, a question the user didn't mean to ask,
+// and anything that names no state, a blank included. The status atom itself is
+// the selector's, built from the same value. [LAW:no-silent-failure] lenient
+// DefaultOpen coercion stays at ingestion boundaries (store/import); the CLI
+// flag fails loudly instead.
+func workableStatus(raw string) error {
+	if state, err := model.ParseState(raw); err != nil || state == model.StateClosed {
+		return model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: open, in_progress)", raw)}
 	}
-	state, err := model.ParseState(raw)
-	if err != nil || state == model.StateClosed {
-		return "", model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: open, in_progress)", raw)}
-	}
-	return state, nil
+	return nil
 }
 
 // workableFilterFlags is the narrowing surface `lit backlog` and `lit next`
@@ -261,17 +259,19 @@ func parseWorkableStatus(raw string) (model.State, error) {
 // gather with. [LAW:single-enforcer] Two copies of this block are how the
 // commands could come to disagree about what `--type bug --type task` means.
 type workableFilterFlags struct {
+	fs        *cobraFlagSet
 	assignee  *[]string
 	issueType *[]string
 	status    *string
 	labels    *[]string
 }
 
-// registerWorkableFilter declares the filter flags. The set-valued flags are StringArrays because the filter fields they feed
-// are sets: a second occurrence widens the set rather than replacing the first.
-// [LAW:no-silent-failure]
+// registerWorkableFilter declares the filter flags. The set-valued ones are
+// StringArrays, so a second occurrence widens the set rather than replacing the
+// first. [LAW:no-silent-failure]
 func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 	return workableFilterFlags{
+		fs:        fs,
 		assignee:  fs.StringArray("assignee", assigneeFlagUsage),
 		issueType: fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices()),
 		status:    fs.String("status", "", "Filter by status: open|in_progress"),
@@ -279,27 +279,23 @@ func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 	}
 }
 
-// parse turns the flag occurrences into the filter, through the same set
-// parsers `lit ls` uses, so a type or label the listing refuses is refused here
-// too, with the same exit code.
-func (f workableFilterFlags) parse() (workableFilter, error) {
-	status, err := parseWorkableStatus(*f.status)
-	if err != nil {
-		return workableFilter{}, err
+// parse reads the flag occurrences as the filter's selector, each flag the atom
+// it stands for in `lit ls`, so a type or label the listing refuses is refused
+// here too, with the same exit code.
+func (f workableFilterFlags) parse(now time.Time) (workableFilter, error) {
+	statuses := occurrence(f.fs.Changed("status"), *f.status)
+	for _, raw := range statuses {
+		if err := workableStatus(raw); err != nil {
+			return workableFilter{}, err
+		}
 	}
-	issueTypes, err := parseIssueTypeSet(*f.issueType)
-	if err != nil {
-		return workableFilter{}, err
-	}
-	assignees, err := parseAssigneeSet(*f.assignee)
-	if err != nil {
-		return workableFilter{}, err
-	}
-	labels, err := parseLabelSet(*f.labels)
-	if err != nil {
-		return workableFilter{}, err
-	}
-	return workableFilter{Assignees: assignees, IssueTypes: issueTypes, Status: status, Labels: labels}, nil
+	sel, err := flagSelector(now, []flagAtom{
+		{flag: "status", path: storage.IssueStatus.Name(), op: selector.Eq, values: statuses},
+		{flag: "type", path: storage.IssueType.Name(), op: selector.Eq, values: *f.issueType, split: true},
+		{flag: "assignee", path: storage.IssueAssignee.Name(), op: selector.Eq, values: *f.assignee, split: true},
+		{flag: "labels", path: storage.IssueLabels.Name(), op: selector.Eq, values: *f.labels, split: true, each: true},
+	})
+	return workableFilter{selector: sel}, err
 }
 
 // optionalString registers the flag only when the view exposes it; an

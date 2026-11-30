@@ -34,17 +34,19 @@ func nextLeaf() appLeaf {
 	// [LAW:one-source-of-truth] one name for one idea across both surfaces.
 	all := fs.Bool("all", false, "Ignore the focus scope and route over the whole queue")
 	return appLeaf{fs: fs, positionals: 0, usage: nextUsage, work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		filter, err := filterFlags.parse()
+		// One instant for the whole command. [LAW:no-ambient-temporal-coupling]
+		now := time.Now()
+		filter, err := filterFlags.parse(now)
 		if err != nil {
 			return err
 		}
-		asked, err := filter.criteria()
+		asked, err := filter.selected(ctx, ap.Store)
 		if err != nil {
 			return err
 		}
 		// [LAW:single-enforcer] Same staleness warning, same position, as every
 		// other ordinary read command.
-		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, time.Now()); err != nil {
+		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, now); err != nil {
 			return err
 		}
 		// The whole queue, not the filtered one: routing applies the filter to
@@ -53,7 +55,7 @@ func nextLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, now)
 		if err != nil {
 			return err
 		}
