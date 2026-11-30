@@ -740,13 +740,13 @@ func (f foldStepper) step(ctx context.Context, i int) (replayStep, error) {
 	// mergeAndReplay's refusal classified ours@localHead; a row a folded commit
 	// still held and localHead no longer does reaches Classify only here, so the
 	// step refuses rather than landing a fused row in committed history.
-	projected := merge.ThreeWayOver(f.store.records, f.base, at, f.theirs)
+	projected := merge.ThreeWay(f.store.records, f.base, at, f.theirs)
 	if len(projected.Collisions) > 0 {
 		return replayStep{}, foldCollisionError{commit: c.hash, collisions: projected.Collisions}
 	}
 	export, ok := projected.Provisional()
 	if !ok {
-		return replayStep{}, fmt.Errorf("replay folded commit %s: %w", c.hash, storage.RecordConflictError{Conflicts: projected.Conflicts})
+		return replayStep{}, fmt.Errorf("replay folded commit %s: %w", c.hash, model.RecordConflictError{Conflicts: projected.Conflicts})
 	}
 	return replayStep{
 		export: export,
@@ -883,7 +883,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		return err
 	}
 
-	merged := merge.ThreeWayOver(s.records, base, ours, theirs)
+	merged := merge.ThreeWay(s.records, base, ours, theirs)
 	if len(merged.Collisions) > 0 {
 		// An id names a different ticket on each side. This is checked ahead of the
 		// prose hold because it is not the same KIND of thing: held prose is one
@@ -903,7 +903,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		// declaration whose tie settles none: no settle policy may keep one
 		// side's row, so nothing is written and the data branch stays at
 		// localHead. [LAW:no-silent-failure]
-		return storage.RecordConflictError{Conflicts: merged.Conflicts}
+		return model.RecordConflictError{Conflicts: merged.Conflicts}
 	}
 	settled, err := settle(merged)
 	if err != nil {

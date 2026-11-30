@@ -2,8 +2,8 @@ package model
 
 import (
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 )
 
 // A record collection is a collection of rows written once and never edited:
@@ -189,11 +189,7 @@ func (r records[R]) Decode(s Stored) (R, error) {
 		return row, fmt.Errorf("%s: %w", r.spec.Noun, err)
 	}
 	for i, n := range r.nested {
-		var nested []Cells
-		if i < len(s.Nested) {
-			nested = s.Nested[i]
-		}
-		if row, err = n.attach(row, &r.shape.Nested[i], nested); err != nil {
+		if row, err = n.attach(row, &r.shape.Nested[i], s.Nested[i]); err != nil {
 			return row, fmt.Errorf("%s: %w", r.spec.Noun, err)
 		}
 	}
@@ -266,15 +262,6 @@ func (r records[R]) sorted(rows []R) []R {
 	return out
 }
 
-// heldIn is what set holds of the collection, as the shape its kind keeps.
-func heldIn[T any](set RecordSet, name string) T {
-	rows, ok := set.rows[name].(T)
-	if !ok {
-		panic(fmt.Sprintf("record set holds no %s: it was built by a registry that does not declare them", name))
-	}
-	return rows
-}
-
 // OwnedRecords is a record collection every row of which belongs to one issue:
 // a purge of the issue removes them, a merge keeps them only for an issue it
 // keeps, and they cascade with the issue's row.
@@ -287,10 +274,11 @@ type OwnedRecords[R Record[R]] struct {
 // row belongs to, and nested are the tables nested under its main table.
 //
 // The rules an owned collection follows are its arm's, not choices: a merge
-// keeps every row both sides hold of the issues it keeps, the remote's on a
-// shared key; a take keeps the chosen side's; a restore lands the export's,
-// and an export that predates the collection lands none, as the issues the
-// rows belong to are replaced with it.
+// keeps a row by its presence on each side against the base, as it keeps a
+// label, so a row one side deleted stays deleted; a take keeps the chosen
+// side's; a restore lands the export's, and an export that predates the
+// collection lands none, as the issues the rows belong to are replaced with
+// it.
 func OwnedByIssue[R Record[R]](spec RecordSpec[R], issue func(R) ID, nested ...Nest[R]) OwnedRecords[R] {
 	return OwnedRecords[R]{records: newRecords(spec, nested), issue: issue}
 }
@@ -298,82 +286,40 @@ func OwnedByIssue[R Record[R]](spec RecordSpec[R], issue func(R) ID, nested ...N
 // Owner is the issue a row belongs to.
 func (o OwnedRecords[R]) Owner(row R) ID { return o.issue(row) }
 
-// In is the collection's rows in a RecordSet, each issue's run under its id
-// in the order it was written, for an engine that holds them there: one
-// issue's rows are a lookup, not a scan of the whole store's.
-func (o OwnedRecords[R]) In(set RecordSet) map[ID][]R {
-	return heldIn[map[ID][]R](set, o.spec.Name)
+func (o OwnedRecords[R]) collection() {}
+
+func (o OwnedRecords[R]) cut(e *Export, kept func(ID) bool) {
+	*o.spec.Field(e) = slices.DeleteFunc(slices.Clone(o.rowsOf(*e)), func(row R) bool { return !kept(o.issue(row)) })
 }
 
-// Add files row in set under the issue it belongs to.
-func (o OwnedRecords[R]) Add(set RecordSet, row R) {
-	runs := o.In(set)
-	runs[o.issue(row)] = append(runs[o.issue(row)], row)
+// OwnedRow is one row of an owned collection as a merge decides it: its
+// stored key, the issue it belongs to, and the row itself, which only its
+// collection reads back.
+type OwnedRow struct {
+	Key   RowKey
+	Owner ID
+	row   any
 }
 
-// Of is a copy of one issue's rows in set, in the collection's order.
-func (o OwnedRecords[R]) Of(set RecordSet, issue ID) []R {
-	return o.sorted(o.In(set)[issue])
-}
-
-// All is a copy of every row in set, in the collection's order.
-func (o OwnedRecords[R]) All(set RecordSet) []R {
-	return o.sorted(slices.Concat(slices.Collect(maps.Values(o.In(set)))...))
-}
-
-func (o OwnedRecords[R]) newRows() any { return map[ID][]R{} }
-
-func (o OwnedRecords[R]) cloneRows(rows any) any {
-	src := rows.(map[ID][]R)
-	out := make(map[ID][]R, len(src))
-	for id, run := range src {
-		out[id] = cloned(run)
+// Held is the collection's rows in e, as a merge reads them.
+func (o OwnedRecords[R]) Held(e Export) []OwnedRow {
+	rows := o.rowsOf(e)
+	out := make([]OwnedRow, len(rows))
+	for i, row := range rows {
+		out[i] = OwnedRow{Key: o.key(row), Owner: o.issue(row), row: row}
 	}
 	return out
 }
 
-func (o OwnedRecords[R]) exportRows(rows any, e *Export) {
-	*o.spec.Field(e) = o.sorted(slices.Concat(slices.Collect(maps.Values(rows.(map[ID][]R)))...))
-}
-
-func (o OwnedRecords[R]) collection() {}
-
-func (o OwnedRecords[R]) cut(e *Export, kept func(ID) bool) {
-	rows := o.rowsOf(*e)
-	if rows == nil {
-		return
+// Set is e holding exactly rows as the collection, in its order. Each row is
+// one Held read of this collection.
+func (o OwnedRecords[R]) Set(e Export, rows []OwnedRow) Export {
+	typed := make([]R, len(rows))
+	for i, row := range rows {
+		typed[i] = row.row.(R)
 	}
-	*o.spec.Field(e) = slices.DeleteFunc(slices.Clone(rows), func(row R) bool { return !kept(o.issue(row)) })
-}
-
-func (o OwnedRecords[R]) cutRows(rows any, kept func(ID) bool) {
-	maps.DeleteFunc(rows.(map[ID][]R), func(issue ID, _ []R) bool { return !kept(issue) })
-}
-
-// merge keeps every row a side admits, once by key, a later side's on a shared
-// key. [LAW:one-type-per-behavior]
-func (o OwnedRecords[R]) merge(into *Export, sides []Side) {
-	byKey := map[RowKey]R{}
-	for _, side := range sides {
-		for _, row := range o.rowsOf(side.Rows) {
-			if side.Admits(o.issue(row)) {
-				byKey[o.key(row)] = row
-			}
-		}
-	}
-	rows := make([]R, 0, len(byKey))
-	for _, row := range byKey {
-		rows = append(rows, row)
-	}
-	o.set(into, rows)
-}
-
-func (o OwnedRecords[R]) take(into *Export, chosen Export) {
-	o.set(into, o.rowsOf(chosen))
-}
-
-func (o OwnedRecords[R]) restore(into *Export, incoming Export) {
-	o.set(into, o.rowsOf(incoming))
+	o.set(&e, typed)
+	return e
 }
 
 // StoreWideRecords is a record collection no issue owns: nothing cascades into
@@ -390,23 +336,6 @@ type StoreWideRecords[R Record[R]] struct {
 // export does with the store's rows.
 func StoreWide[R Record[R]](spec RecordSpec[R], tie Tie[R], restore RestoreRule) StoreWideRecords[R] {
 	return StoreWideRecords[R]{records: newRecords(spec, nil), tie: tie, restore: restore}
-}
-
-// In is the collection's rows in a RecordSet, in the order they were written,
-// for an engine that holds them there.
-func (s StoreWideRecords[R]) In(set RecordSet) *[]R {
-	return heldIn[*[]R](set, s.spec.Name)
-}
-
-func (s StoreWideRecords[R]) newRows() any { return &[]R{} }
-
-func (s StoreWideRecords[R]) cloneRows(rows any) any {
-	out := cloned(*rows.(*[]R))
-	return &out
-}
-
-func (s StoreWideRecords[R]) exportRows(rows any, e *Export) {
-	*s.spec.Field(e) = s.sorted(*rows.(*[]R))
 }
 
 // Restated is this declaration under other rules: the same collection, rows
@@ -434,8 +363,9 @@ func Earliest[R any](cmp func(a, b R) int) Tie[R] {
 	}}
 }
 
-// Conflicting keeps neither: one key held with different content is a
-// conflict, reported, never settled by silently keeping one side's row.
+// Conflicting settles nothing: one key held with different content is a
+// conflict, which refuses the merge, take or restore rather than keep either
+// side's row.
 func Conflicting[R any]() Tie[R] {
 	return Tie[R]{pick: func(a, _ R) (R, bool) { return a, false }}
 }
@@ -462,6 +392,33 @@ type Conflict struct {
 }
 
 func (c Conflict) String() string { return fmt.Sprintf("%s %v", c.Collection, c.Key) }
+
+// RecordConflictError is a merge, take or restore refused because two sides
+// hold one store-wide record — the same key — with different content, under a
+// declaration whose tie settles no such pair. Nothing is written: no side's
+// row is kept over the other's silently. Each conflict names the collection
+// and the key. [LAW:no-silent-failure]
+type RecordConflictError struct {
+	Conflicts []Conflict
+}
+
+func (e RecordConflictError) Error() string {
+	names := make([]string, len(e.Conflicts))
+	for i, conflict := range e.Conflicts {
+		names[i] = conflict.String()
+	}
+	return fmt.Sprintf("refusing to settle %d record(s) held with different content on the two sides: %s", len(e.Conflicts), strings.Join(names, "; "))
+}
+
+// refusal is the error conflicts refuse a write with, nil for none: the one
+// place a list of conflicts becomes the error every caller must handle before
+// it can use what was computed beside it. [LAW:parse-dont-validate]
+func refusal(conflicts []Conflict) error {
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return RecordConflictError{Conflicts: conflicts}
+}
 
 // union is every row the sets hold, once by key: rows with equal stored cells
 // are one row, and a key held with different content is settled by the tie or
@@ -536,26 +493,21 @@ func (s StoreWideRecords[R]) restoreRows(into *Export, incoming, held Export) (b
 	panic(fmt.Sprintf("%s declares no restore rule", s.spec.Name))
 }
 
-// missing counts the rows held whose key there lacks: what a take that adopts
-// there would lose. A key there holds with different content is not missing;
-// under a Conflicting tie it is a conflict.
+// missing counts the rows a take adopting there lands beyond there's own: a
+// row held whose key there lacks, or one the tie keeps over there's row of the
+// key. [LAW:single-enforcer] it is the take's own union compared with there,
+// so what a take would carry and what it carries are one decision.
 func (s StoreWideRecords[R]) missing(held, there Export) (int, []Conflict) {
-	thereByKey := map[RowKey]R{}
+	var taken Export
+	conflicts := s.take(&taken, there, held)
+	holds := map[RowKey]Cells{}
 	for _, row := range s.rowsOf(there) {
-		thereByKey[s.key(row)] = row
+		holds[s.key(row)] = s.cells(row)
 	}
 	count := 0
-	var conflicts []Conflict
-	for _, row := range s.rowsOf(held) {
-		k := s.key(row)
-		other, ok := thereByKey[k]
-		switch {
-		case !ok:
+	for _, row := range s.rowsOf(taken) {
+		if cells, ok := holds[s.key(row)]; !ok || !slices.Equal(cells, s.cells(row)) {
 			count++
-		case !slices.Equal(s.cells(row), s.cells(other)):
-			if _, settled := s.tie.pick(row, other); !settled {
-				conflicts = append(conflicts, Conflict{Collection: s.spec.Name, Key: k.Parts()})
-			}
 		}
 	}
 	return count, conflicts
@@ -578,13 +530,15 @@ type Collection interface {
 	collection()
 }
 
-type ownedCollection interface {
+// OwnedCollection is a declared collection whose rows belong to issues, as a
+// merge reads and sets them: the merge decides each row's presence by the
+// same rule as a membership's, so the rule has one home, the merge's.
+type OwnedCollection interface {
 	Collection
+	Held(Export) []OwnedRow
+	Set(Export, []OwnedRow) Export
 	cut(*Export, func(ID) bool)
 	cutRows(any, func(ID) bool)
-	merge(*Export, []Side)
-	take(*Export, Export)
-	restore(*Export, Export)
 }
 
 type storeWideCollection interface {
@@ -595,18 +549,12 @@ type storeWideCollection interface {
 	missing(Export, Export) (int, []Conflict)
 }
 
-// Side is one side of a merge: its rows, and which issues' rows it may give.
-type Side struct {
-	Rows   Export
-	Admits func(issue ID) bool
-}
-
 // Registry is the declared record collections. Every whole-store path
 // iterates it, so a collection declared here reaches all of them with no edit
 // of their own.
 type Registry struct {
 	all       []Collection
-	owned     []ownedCollection
+	owned     []OwnedCollection
 	storeWide []storeWideCollection
 }
 
@@ -624,7 +572,7 @@ func NewRegistry(collections ...Collection) Registry {
 		}
 		r.all = append(r.all, c)
 		switch c := c.(type) {
-		case ownedCollection:
+		case OwnedCollection:
 			r.owned = append(r.owned, c)
 		case storeWideCollection:
 			r.storeWide = append(r.storeWide, c)
@@ -636,13 +584,7 @@ func NewRegistry(collections ...Collection) Registry {
 // All is every declared collection; Owned and StoreWide are each arm's.
 func (r Registry) All() []Collection { return slices.Clone(r.all) }
 
-func (r Registry) Owned() []Collection {
-	out := make([]Collection, len(r.owned))
-	for i, c := range r.owned {
-		out[i] = c
-	}
-	return out
-}
+func (r Registry) Owned() []OwnedCollection { return slices.Clone(r.owned) }
 
 func (r Registry) StoreWide() []Collection {
 	out := make([]Collection, len(r.storeWide))
@@ -673,39 +615,28 @@ func (r Registry) MergeStoreWide(into *Export, sides ...Export) []Conflict {
 	return conflicts
 }
 
-// MergeOwned sets every owned collection of into to the rows the sides admit,
-// a later side's on a shared key.
-func (r Registry) MergeOwned(into *Export, sides ...Side) {
-	for _, c := range r.owned {
-		c.merge(into, sides)
-	}
-}
-
 // Take is chosen with every store-wide collection's rows unioned with
 // discarded's, cut by the purges that union holds: a take adopts one side's
-// history and keeps what the other side recorded store-wide.
-func (r Registry) Take(chosen, discarded Export) (Export, []Conflict) {
+// history, owned rows included, and keeps what the other side recorded
+// store-wide. A key the two hold with different content that a tie does not
+// settle refuses it.
+func (r Registry) Take(chosen, discarded Export) (Export, error) {
 	out := chosen
 	var conflicts []Conflict
-	for _, c := range r.owned {
-		c.take(&out, chosen)
-	}
 	for _, c := range r.storeWide {
 		conflicts = append(conflicts, c.take(&out, chosen, discarded)...)
 	}
-	return r.ApplyPurges(out, out.Purges), conflicts
+	return r.ApplyPurges(out, out.Purges), refusal(conflicts)
 }
 
 // Restore is what a whole-store write of incoming lands, given the store-wide
-// rows held: each owned collection's rows are incoming's; each store-wide
-// collection's follow its restore rule. Then the purges landed cut it, so an
-// old export cannot bring back a ticket the store purged. kept names the
-// collections incoming does not carry whose held rows were left as they are.
-func (r Registry) Restore(incoming, held Export) (landed Export, kept []Collection, conflicts []Conflict) {
+// rows held: the owned rows are incoming's, and each store-wide collection's
+// follow its restore rule. Then the purges landed cut it, so an old export
+// cannot bring back a ticket the store purged. kept names the collections
+// incoming does not carry whose held rows were left as they are.
+func (r Registry) Restore(incoming, held Export) (landed Export, kept []Collection, err error) {
 	landed = incoming
-	for _, c := range r.owned {
-		c.restore(&landed, incoming)
-	}
+	var conflicts []Conflict
 	for _, c := range r.storeWide {
 		left, cs := c.restoreRows(&landed, incoming, held)
 		if left {
@@ -713,12 +644,12 @@ func (r Registry) Restore(incoming, held Export) (landed Export, kept []Collecti
 		}
 		conflicts = append(conflicts, cs...)
 	}
-	return r.ApplyPurges(landed, landed.Purges), kept, conflicts
+	return r.ApplyPurges(landed, landed.Purges), kept, refusal(conflicts)
 }
 
-// Missing counts, per store-wide collection, the rows held whose key there
-// lacks: what adopting there would lose unless carried.
-func (r Registry) Missing(held, there Export) (map[string]int, []Conflict) {
+// Missing counts, per store-wide collection, the rows a take adopting there
+// lands beyond there's own: what adopting there would lose unless carried.
+func (r Registry) Missing(held, there Export) (map[string]int, error) {
 	counts := map[string]int{}
 	var conflicts []Conflict
 	for _, c := range r.storeWide {
@@ -726,45 +657,5 @@ func (r Registry) Missing(held, there Export) (map[string]int, []Conflict) {
 		counts[c.Name()] = n
 		conflicts = append(conflicts, cs...)
 	}
-	return counts, conflicts
-}
-
-// RecordSet holds a store's record rows, for an engine that keeps them in
-// memory: each owned collection's rows by the issue they belong to, each
-// store-wide collection's in one run, reached through its declaration's In.
-type RecordSet struct {
-	rows map[string]any
-}
-
-// NewSet is a set holding no rows of each declared collection.
-func (r Registry) NewSet() RecordSet {
-	set := RecordSet{rows: map[string]any{}}
-	for _, c := range r.all {
-		set.rows[c.Name()] = c.newRows()
-	}
-	return set
-}
-
-// CloneSet is a copy of set sharing no row with it.
-func (r Registry) CloneSet(set RecordSet) RecordSet {
-	out := RecordSet{rows: map[string]any{}}
-	for _, c := range r.all {
-		out.rows[c.Name()] = c.cloneRows(set.rows[c.Name()])
-	}
-	return out
-}
-
-// CutSet removes every owned row of an issue kept refuses.
-func (r Registry) CutSet(set RecordSet, kept func(ID) bool) {
-	for _, c := range r.owned {
-		c.cutRows(set.rows[c.Name()], kept)
-	}
-}
-
-// ExportSet sets every declared collection of e to a copy of set's rows, in
-// the collection's order.
-func (r Registry) ExportSet(set RecordSet, e *Export) {
-	for _, c := range r.all {
-		c.exportRows(set.rows[c.Name()], e)
-	}
+	return counts, refusal(conflicts)
 }

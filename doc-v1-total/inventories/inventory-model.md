@@ -798,27 +798,23 @@ the Go field name when the tag name is empty. Pinned by
 - `(Purge).Names(issue Issue) bool` — `purge.go`: `p.IssueID == issue.ID &&
   p.IssueCreatedAt.Equal(issue.CreatedAt)` — the same id, born at the same
   instant (`Equal`, so one instant in two offsets matches).
-- `PurgeKey` — `purge.go`: `IssueID, IssueCreatedAt string` — a record's
-  identity, the birth spelled once per instant, and what the store's primary
-  key holds.
-- `(Purge).Key() PurgeKey` — `purge.go`: `IssueID` and
-  `StampText(IssueCreatedAt)`, so one instant in two
-  offsets is one key. Pinned by `TestPurgeKeyIsOneSpellingPerInstant`
-  (`purge_test.go`), which also holds `UnionPurges` of the two spellings to one
+- The purge declaration's key (`Purges()`, `record_collections.go`) is
+  `IssueID` and `StampText(IssueCreatedAt)` — a record's identity, the birth
+  spelled once per instant, and what the store's primary key holds; one instant
+  in two offsets is one key. Pinned by `TestPurgeKeyIsOneSpellingPerInstant`
+  (`purge_test.go`), which also holds the union of the two spellings to one
   record.
-- `UnionPurges(sets ...[]Purge) []Purge` — `purge.go`: the purge
-  declaration's union (`records.go`), one record per ticket, keyed by its
-  stored key — `IssueID` and `StampText(IssueCreatedAt)`, the fields of
-  `Key()` — sorted by `IssueID` ascending, then `IssueCreatedAt` ascending. Between two records of one ticket
-  the one ranked first by `purgeOrder` is kept: earlier `PurgedAt`
-  (`time.Time.Compare`), then lesser `PurgedBy` (`strings.Compare`); on a full
-  tie the record seen first is kept. Pinned by
-  `TestUnionPurgesKeepsTheEarliestRecordOfEachTicket` (`purge_test.go`), which
+- `purgeOrder(a, b Purge) int` — `purge.go`: the purge declaration's tie
+  (`Earliest(purgeOrder)`), which settles two records of one ticket: earlier
+  `PurgedAt` (`time.Time.Compare`), then lesser `PurgedBy`
+  (`strings.Compare`). A union is sorted by `IssueID` ascending, then
+  `IssueCreatedAt` ascending. Pinned by
+  `TestPurgeUnionKeepsTheEarliestRecordOfEachTicket` (`purge_test.go`), which
   also holds two records of one id with different births as two records,
   ordered by birth.
 - `(Registry).ApplyPurges(e Export, purges []Purge) Export` — `purge.go`:
   returns a copy with `Purges = purges` and with every row of a purged issue
-  filtered out; `(Export).ApplyPurges(purges)` is it under `Declared()`. An
+  filtered out. An
   issue of the export is purged when some record with its id `Names` it; an
   issue under a purged id with a different `CreatedAt` is kept. Filtered:
   issues by `ID`, relations whose `SrcID` or `DstID` is purged, labels by

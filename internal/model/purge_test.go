@@ -24,7 +24,7 @@ func TestApplyPurgesDropsEveryRowOfAPurgedIssueAndNothingElse(t *testing.T) {
 	}
 	purges := []Purge{{IssueID: "gone", IssueCreatedAt: now, PurgedAt: now, PurgedBy: "grace"}}
 
-	out := in.ApplyPurges(purges)
+	out := Declared().ApplyPurges(in, purges)
 
 	if len(out.Issues) != 1 || out.Issues[0].ID != "kept" || out.Issues[0].FollowsUp != "gone" {
 		t.Errorf("issues = %+v, want kept alone with its follows_up intact", out.Issues)
@@ -57,45 +57,47 @@ func TestApplyPurgesLeavesAnotherTicketUnderAPurgedID(t *testing.T) {
 		Issues:   []Issue{{ID: "x", CreatedAt: born.Add(time.Second)}},
 		Comments: []Comment{{ID: "c", IssueID: "x"}},
 	}
-	if out := stranger.ApplyPurges(purges); len(out.Issues) != 1 || len(out.Comments) != 1 {
+	if out := Declared().ApplyPurges(stranger, purges); len(out.Issues) != 1 || len(out.Comments) != 1 {
 		t.Errorf("ApplyPurges cut a different ticket under the purged id: %+v", out)
 	}
 	replica := Export{Issues: []Issue{{ID: "x", CreatedAt: born.In(time.FixedZone("east", 3600))}}}
-	if out := replica.ApplyPurges(purges); len(out.Issues) != 0 {
+	if out := Declared().ApplyPurges(replica, purges); len(out.Issues) != 0 {
 		t.Errorf("ApplyPurges kept the purged ticket spelled in another offset: %+v", out.Issues)
 	}
 }
 
-// TestUnionPurgesKeepsTheEarliestRecordOfEachTicket pins convergence: two
+// TestPurgeUnionKeepsTheEarliestRecordOfEachTicket pins convergence: two
 // stores that purged one ticket independently, read in either order, keep one
 // record — the earlier one, the actor breaking a tie. Two tickets under one id
 // are two records, ordered by birth.
-func TestUnionPurgesKeepsTheEarliestRecordOfEachTicket(t *testing.T) {
+func TestPurgeUnionKeepsTheEarliestRecordOfEachTicket(t *testing.T) {
 	early := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
 	a := []Purge{{IssueID: "z", PurgedAt: late, PurgedBy: "ada"}, {IssueID: "x", IssueCreatedAt: late, PurgedAt: early, PurgedBy: "zed"}}
 	b := []Purge{{IssueID: "z", PurgedAt: early, PurgedBy: "grace"}, {IssueID: "x", IssueCreatedAt: late, PurgedAt: early, PurgedBy: "ada"}, {IssueID: "x", IssueCreatedAt: early, PurgedAt: late, PurgedBy: "bo"}}
 	want := []Purge{{IssueID: "x", IssueCreatedAt: early, PurgedAt: late, PurgedBy: "bo"}, {IssueID: "x", IssueCreatedAt: late, PurgedAt: early, PurgedBy: "ada"}, {IssueID: "z", PurgedAt: early, PurgedBy: "grace"}}
 
-	for _, got := range [][]Purge{UnionPurges(a, b), UnionPurges(b, a)} {
-		if !slices.Equal(got, want) {
-			t.Errorf("UnionPurges = %+v, want %+v", got, want)
+	for _, sets := range [][][]Purge{{a, b}, {b, a}} {
+		got, conflicts := Purges().union(sets...)
+		if !slices.Equal(got, want) || len(conflicts) != 0 {
+			t.Errorf("purge union = %+v (conflicts %v), want %+v and none", got, conflicts, want)
 		}
 	}
 }
 
-// TestPurgeKeyIsOneSpellingPerInstant pins the identity every union, delta and
-// primary key compares by: one instant spelled in two offsets is one key, in
+// TestPurgeKeyIsOneSpellingPerInstant pins the declared key every union, delta
+// and primary key compares by: one instant spelled in two offsets is one key, in
 // UTC, so two stores holding the same record in different spellings converge on
 // one row instead of trading it back and forth.
 func TestPurgeKeyIsOneSpellingPerInstant(t *testing.T) {
 	born := time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)
 	utc := Purge{IssueID: "x", IssueCreatedAt: born, PurgedAt: born, PurgedBy: "ada"}
 	east := Purge{IssueID: "x", IssueCreatedAt: born.In(time.FixedZone("east", 3600)), PurgedAt: born, PurgedBy: "ada"}
-	if utc.Key() != east.Key() || utc.Key().IssueCreatedAt != "2026-10-13T00:00:00.000000000Z" {
-		t.Errorf("keys = %+v and %+v, want one UTC key", utc.Key(), east.Key())
+	key := Purges().key
+	if key(utc) != key(east) || !slices.Equal(key(utc).Parts(), []string{"x", "2026-10-13T00:00:00.000000000Z"}) {
+		t.Errorf("keys = %v and %v, want one UTC key", key(utc).Parts(), key(east).Parts())
 	}
-	if got := UnionPurges([]Purge{east}, []Purge{utc}); len(got) != 1 {
-		t.Errorf("UnionPurges = %+v, want one record for one instant", got)
+	if got, _ := Purges().union([]Purge{east}, []Purge{utc}); len(got) != 1 {
+		t.Errorf("purge union = %+v, want one record for one instant", got)
 	}
 }

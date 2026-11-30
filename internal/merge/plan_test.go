@@ -25,7 +25,7 @@ func TestThreeWayHoldsAConcurrentPlanAndKeepsEveryPlanReview(t *testing.T) {
 	local.Issues[0].Plan = "drop the retry"
 	remote.Issues[0].Plan = "bound the retry"
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 {
 		t.Fatalf("pending = %#v, want the plan held", result.Pending)
 	}

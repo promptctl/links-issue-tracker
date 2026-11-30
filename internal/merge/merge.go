@@ -93,14 +93,10 @@ func bothSidesOf[T any](locals, remotes []T) []sidedRows[T] {
 	return []sidedRows[T]{{from: fromLocal, rows: locals}, {from: fromRemote, rows: remotes}}
 }
 
-// ThreeWay is ThreeWayOver the declared record collections.
-func ThreeWay(base model.Export, local model.Export, remote model.Export) MergeResult {
-	return ThreeWayOver(model.Declared(), base, local, remote)
-}
-
-// ThreeWayOver merges local and remote from their base, carrying the record
-// collections records declares.
-func ThreeWayOver(records model.Registry, base model.Export, local model.Export, remote model.Export) MergeResult {
+// ThreeWay merges local and remote from their base, carrying the record
+// collections records declares: a store passes the registry it holds, so the
+// rules it merges by are the ones it restores and takes by.
+func ThreeWay(records model.Registry, base model.Export, local model.Export, remote model.Export) MergeResult {
 	merged := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: local.WorkspaceID,
@@ -200,12 +196,7 @@ func ThreeWayOver(records model.Registry, base model.Export, local model.Export,
 	merged.Issues = mergedIssues
 	merged.Relations = mergeRelations(scope, base.Relations, local.Relations, remote.Relations)
 	merged.Labels = mergeLabels(scope, base.Labels, local.Labels, remote.Labels)
-	// Every owned record of an issue the merge kept, once by key, the remote's
-	// on a shared key: locals first, so a remote row is the tie-winner.
-	records.MergeOwned(&merged,
-		model.Side{Rows: local, Admits: func(id model.ID) bool { return scope.admits(id, fromLocal) }},
-		model.Side{Rows: remote, Admits: func(id model.ID) bool { return scope.admits(id, fromRemote) }},
-	)
+	merged = mergeOwned(records, scope, base, local, remote, merged)
 	return MergeResult{export: merged, Pending: pending, Collisions: SortCollisions(collisions), Conflicts: conflicts}
 }
 
@@ -313,9 +304,9 @@ func issueProjectionFrom(issue model.Issue) issueProjection {
 // it: it presents base's presence, so the admitting side decides alone and a
 // side filtered out of scope is not read as having removed anything. The row
 // kept for a surviving key comes from the admitting sides, in bothSidesOf order.
-// [LAW:one-type-per-behavior] [LAW:single-enforcer] relations and labels are both
-// membership tables and share this one rule; each supplies only its key and the
-// scope question for it.
+// [LAW:one-type-per-behavior] [LAW:single-enforcer] relations, labels and every
+// owned record collection are tables whose rows only exist or do not, and share
+// this one rule; each supplies only its key and the scope question for it.
 func mergeMembers[K comparable, R any](admits func(K, side) bool, keyOf func(R) K, base, locals, remotes []R) []R {
 	byKey := func(rows []R) map[K]R {
 		out := make(map[K]R, len(rows))
@@ -415,6 +406,28 @@ func enforceSingleParent(relations []model.Relation) []model.Relation {
 		out = append(out, relation)
 	}
 	return out
+}
+
+// mergeOwned sets every owned record collection of merged by the membership
+// rule: a record is written once and never edited, so like a label it has no
+// value to reconcile, only presence, and a record one side deleted since the
+// base (a removed comment) stays deleted rather than coming back from the side
+// that merely kept it. A key both sides hold keeps the remote's row.
+// [LAW:one-type-per-behavior] [LAW:single-enforcer] one presence rule for every
+// table whose rows only exist or do not.
+func mergeOwned(records model.Registry, scope issueScope, base, local, remote, merged model.Export) model.Export {
+	type key struct {
+		owner model.ID
+		row   model.RowKey
+	}
+	for _, c := range records.Owned() {
+		merged = c.Set(merged, mergeMembers(
+			func(k key, from side) bool { return scope.admits(k.owner, from) },
+			func(r model.OwnedRow) key { return key{owner: r.Owner, row: r.Key} },
+			c.Held(base), c.Held(local), c.Held(remote),
+		))
+	}
+	return merged
 }
 
 // mergeLabels converges the authoritative label table: per (issue, name) the

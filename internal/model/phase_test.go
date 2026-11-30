@@ -233,7 +233,7 @@ func TestStampNext(t *testing.T) {
 				}
 				for _, event := range seen {
 					written := IssueEvent{ID: "e0", CreatedAt: got}
-					if CompareEventRecency(written, event) <= 0 {
+					if EventOrdering(written, event) <= 0 {
 						t.Errorf("the written event sorts at or before %s, which it was written against", event.ID)
 					}
 				}

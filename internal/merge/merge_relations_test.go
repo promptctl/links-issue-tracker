@@ -20,7 +20,7 @@ func mergedEdges(t *testing.T, base, local, remote []model.Relation) []string {
 	export := func(ws string, relations []model.Relation) model.Export {
 		return model.Export{WorkspaceID: ws, Issues: issues, Relations: relations}
 	}
-	got := ThreeWay(export("wsA", base), export("wsA", local), export("wsB", remote))
+	got := ThreeWay(model.Declared(), export("wsA", base), export("wsA", local), export("wsB", remote))
 	out := []string{}
 	for _, relation := range provisional(t, got).Relations {
 		out = append(out, relation.SrcID.Raw()+">"+relation.DstID.Raw()+":"+string(relation.Type))
@@ -149,7 +149,7 @@ func collided(t *testing.T) collidedFixture {
 // which only ours describes.
 func TestThreeWayCollisionDoesNotReadTheFilteredSideAsRemovingChildRows(t *testing.T) {
 	f := collided(t)
-	got := ThreeWay(f.base, f.local, f.remote)
+	got := ThreeWay(model.Declared(), f.base, f.local, f.remote)
 	if len(got.Collisions) != 1 {
 		t.Fatalf("collisions = %d, want 1; this fixture's premise is a collided id", len(got.Collisions))
 	}
@@ -184,7 +184,7 @@ func TestThreeWayEditedIssueKeepsItsChildRowsWhenTheOtherSideDroppedIt(t *testin
 
 	for name, sides := range map[string][2]model.Export{"local dropped": {dropped, kept}, "remote dropped": {kept, dropped}} {
 		t.Run(name, func(t *testing.T) {
-			export := provisional(t, ThreeWay(base, sides[0], sides[1]))
+			export := provisional(t, ThreeWay(model.Declared(), base, sides[0], sides[1]))
 			if len(export.Issues) != 2 || len(export.Relations) != 2 || len(export.Labels) != 1 {
 				t.Fatalf("issues=%d relations=%d labels=%d, want the edited ticket with its 2 relations and 1 label", len(export.Issues), len(export.Relations), len(export.Labels))
 			}
@@ -207,7 +207,7 @@ func TestThreeWayRelationBetweenTicketsHeldByDifferentSidesHasNoDescriber(t *tes
 	local := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{editedX}}
 	remote := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{editedY}}
 
-	export := provisional(t, ThreeWay(base, local, remote))
+	export := provisional(t, ThreeWay(model.Declared(), base, local, remote))
 	if len(export.Issues) != 2 || len(export.Relations) != 0 {
 		t.Fatalf("issues=%d relations=%+v, want both tickets and no edge", len(export.Issues), export.Relations)
 	}

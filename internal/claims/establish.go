@@ -65,7 +65,7 @@ func Establishes(name model.ActionName) bool {
 
 // LatestEstablisher returns the newest event among events that takes or
 // transfers a lane, and reports whether there was one. "Newest" is
-// model.CompareEventRecency, the one order lit means by later.
+// model.EventOrdering, the one order lit means by later.
 //
 // It scans for the maximum rather than walking a sorted slice backwards, so it
 // answers the same for a lane's ordered run as for a caller holding an issue's
@@ -76,7 +76,7 @@ func LatestEstablisher(events []model.IssueEvent) (model.IssueEvent, bool) {
 	var latest model.IssueEvent
 	found := false
 	for _, event := range events {
-		if establishes(event) && (!found || model.CompareEventRecency(latest, event) < 0) {
+		if establishes(event) && (!found || model.EventOrdering(latest, event) < 0) {
 			latest, found = event, true
 		}
 	}

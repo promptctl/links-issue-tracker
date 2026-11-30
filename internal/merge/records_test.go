@@ -49,7 +49,7 @@ func TestThreeWayCarriesEveryRecordCollection(t *testing.T) {
 				}
 				return rows
 			})
-			result := ThreeWay(base, local, remote)
+			result := ThreeWay(model.Declared(), base, local, remote)
 			merged, ok := result.Settled()
 			if !ok {
 				t.Fatalf("merge did not settle: %+v", result)
@@ -58,6 +58,40 @@ func TestThreeWayCarriesEveryRecordCollection(t *testing.T) {
 				t.Fatalf("collection %q: merge holds %d row(s) %v, want %d %v", c.Name(), len(got), got, len(want), want)
 			}
 		})
+	}
+}
+
+// A record of a kept ticket that one side deleted since the base — a removed
+// comment — stays deleted, whichever side deleted it: the side that merely
+// kept it does not bring it back.
+func TestThreeWayKeepsAnOwnedRecordDeletedOnOneSideDeleted(t *testing.T) {
+	for _, c := range model.Declared().Owned() {
+		for _, deleter := range []string{"local", "remote"} {
+			t.Run(c.Name()+"/"+deleter, func(t *testing.T) {
+				example := recordstest.For(t, c)
+				var deleted model.RowKey
+				base, local, remote := recordsSides(t, func(e model.Export, side string) model.Export {
+					rows := example.Rows(e, "base", "owner-1", 2)
+					stored := storedRows(t, c, rows)
+					deleted = c.Shape().Main.KeyOf(stored[0].Cells)
+					if side != deleter {
+						return rows
+					}
+					out, err := c.Put(e, stored[1:])
+					if err != nil {
+						t.Fatalf("Put() error = %v", err)
+					}
+					return out
+				})
+				merged, ok := ThreeWay(model.Declared(), base, local, remote).Settled()
+				if !ok {
+					t.Fatal("merge did not settle")
+				}
+				if got := keysOf(t, c, merged); slices.Contains(got, deleted) || len(got) != 1 {
+					t.Fatalf("collection %q: merge holds %v, want the one row %s did not delete", c.Name(), got, deleter)
+				}
+			})
+		}
 	}
 }
 
@@ -88,7 +122,7 @@ func TestThreeWaySettlesASharedKeyByTheDeclaredRule(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWay(base, local, remote)
+			result := ThreeWay(model.Declared(), base, local, remote)
 			if len(result.Conflicts) != 0 {
 				t.Fatalf("collection %q: conflicts %v under its declared tie", c.Name(), result.Conflicts)
 			}
@@ -124,7 +158,7 @@ func TestConflictsWithholdTheExport(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWayOver(strict, base, local, remote)
+			result := ThreeWay(strict, base, local, remote)
 			want := []model.Conflict{{Collection: c.Name(), Key: storedKeys(t, c, local)[0].Parts()}}
 			if !reflect.DeepEqual(result.Conflicts, want) {
 				t.Fatalf("conflicts = %v, want %v", result.Conflicts, want)
@@ -166,5 +200,5 @@ func storedKeys(t *testing.T, c model.Collection, e model.Export) []model.RowKey
 }
 
 func isOwned(c model.Collection) bool {
-	return slices.ContainsFunc(model.Declared().Owned(), func(o model.Collection) bool { return o.Name() == c.Name() })
+	return slices.ContainsFunc(model.Declared().Owned(), func(o model.OwnedCollection) bool { return o.Name() == c.Name() })
 }

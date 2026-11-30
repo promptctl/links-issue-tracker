@@ -209,7 +209,7 @@ func TestHomeStrandedNeverReoccupiesAPurgedUnfiledEpic(t *testing.T) {
 	if want := []storage.Rehomed{{IssueID: "acme-core-bb22", Epic: acmeUnfiledNext}}; !reflect.DeepEqual(rehomed, want) {
 		t.Errorf("rehomed = %+v, want %+v", rehomed, want)
 	}
-	cut := out.ApplyPurges(out.Purges)
+	cut := model.Declared().ApplyPurges(out, out.Purges)
 	assertContained(t, cut)
 	issueOf(t, cut, acmeUnfiledNext)
 }
@@ -346,7 +346,7 @@ func TestALandingThatCutsAMergedParentCycleStrandsNothing(t *testing.T) {
 	local, remote := base, base
 	local.Relations = []model.Relation{under("acme-core-x0a", "acme-core-y0a")}
 	remote.Relations = []model.Relation{under("acme-core-y0a", "acme-core-x0a")}
-	merged, ok := merge.ThreeWay(base, local, remote).Settled()
+	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}
@@ -375,7 +375,7 @@ func TestAMergeThatRetypesAParentHomesItsChild(t *testing.T) {
 		Issues:    []model.Issue{baseEpic, leaf(t, "acme-core-e01.1", "M")},
 		Relations: []model.Relation{under("acme-core-e01.1", "acme-core-e01")},
 	}
-	merged, ok := merge.ThreeWay(base, local, remote).Settled()
+	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}
@@ -402,7 +402,7 @@ func TestAMergeThatPurgesAParentHomesItsChild(t *testing.T) {
 		Issues:    []model.Issue{epic("acme-core-e01"), epic("acme-core-e02"), leaf(t, "acme-core-e01.1", "M")},
 		Relations: []model.Relation{under("acme-core-e01.1", "acme-core-e01")},
 	}
-	merged, ok := merge.ThreeWay(base, local, remote).Settled()
+	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}

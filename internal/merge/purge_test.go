@@ -39,7 +39,7 @@ func TestThreeWayAPurgeOutranksAConcurrentEdit(t *testing.T) {
 		{"no common ancestor", model.Export{}, edited, purged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			merged := provisional(t, ThreeWay(tc.base, tc.local, tc.remote))
+			merged := provisional(t, ThreeWay(model.Declared(), tc.base, tc.local, tc.remote))
 			if len(merged.Issues) != 1 || merged.Issues[0].ID != "kept" || merged.Issues[0].Title != "kept, edited" {
 				t.Errorf("merged issues = %+v, want only kept, with its edit", merged.Issues)
 			}
@@ -68,7 +68,7 @@ func TestThreeWayKeepsAnotherTicketUnderAPurgedID(t *testing.T) {
 		Comments: []model.Comment{{ID: "c1", IssueID: "x", Body: "its own", CreatedAt: born}},
 	}
 
-	merged := provisional(t, ThreeWay(model.Export{}, purged, holding))
+	merged := provisional(t, ThreeWay(model.Declared(), model.Export{}, purged, holding))
 	if len(merged.Issues) != 1 || merged.Issues[0].Title != "unrelated" || len(merged.Comments) != 1 {
 		t.Errorf("merged issues = %+v comments = %+v, want the unrelated ticket and its comment kept", merged.Issues, merged.Comments)
 	}

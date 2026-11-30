@@ -88,7 +88,7 @@ func aPurgeRemovesTheIssueAndEverythingItOwns(t *testing.T, ctx context.Context,
 	}
 	// Every other issue's row is exactly what it was: the purge edits no text
 	// and no column of another ticket, so the mentions stay.
-	assertSameRows(t, before.ApplyPurges([]model.Purge{want}), after)
+	assertSameRows(t, model.Declared().ApplyPurges(before, []model.Purge{want}), after)
 	if got := mustGet(t, ctx, st, followUp.ID).FollowsUp; got != doomed.ID {
 		t.Errorf("follow-up FollowsUp = %q, want the purged id %q kept", got, doomed.ID)
 	}

@@ -1,7 +1,6 @@
 package model
 
 import (
-	"cmp"
 	"fmt"
 	"time"
 
@@ -35,15 +34,6 @@ var (
 // PhaseField is the change-row field a phase move records, on an event whose
 // action is ActionPhase.
 const PhaseField = "phase"
-
-// CompareEventRecency is the total order over events lit means by "newer":
-// when it happened, then by id to break a tie — arbitrary, but total and
-// stable, which is what a predicate reading "the latest" needs. Claims and
-// phases both read the latest of an issue's events, and one order keeps them
-// agreeing about which event that is. [LAW:single-enforcer]
-func CompareEventRecency(a, b IssueEvent) int {
-	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-}
 
 // NewestInstant is the latest instant in events, whichever order they arrive
 // in, and the zero time for none.
@@ -81,7 +71,7 @@ func PhaseFrom(events []IssueEvent) Phase {
 	found := false
 	for _, event := range events {
 		set, ok := phaseSetBy(event)
-		if ok && (!found || CompareEventRecency(latest, event) < 0) {
+		if ok && (!found || EventOrdering(latest, event) < 0) {
 			latest, phase, found = event, set, true
 		}
 	}

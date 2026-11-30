@@ -287,7 +287,7 @@ func (s *Store) takeRemoteCarrying(ctx context.Context, result *storage.SyncReco
 		if err != nil {
 			return err
 		}
-		terminal, err := s.take(theirs, local)
+		terminal, err := s.records.Take(theirs, local)
 		if err != nil {
 			return err
 		}
@@ -302,10 +302,11 @@ func (s *Store) takeRemoteCarrying(ctx context.Context, result *storage.SyncReco
 	})
 }
 
-// recordsMissingAt counts, per store-wide collection, local's records that
-// commit does not hold, read AS OF the commit so no branch moves: what
-// adopting it would lose unless carried. A key it holds with different
-// content that the collection's tie does not settle refuses the take.
+// recordsMissingAt counts, per store-wide collection, the local records a
+// take adopting commit would land beyond commit's own, read AS OF the commit
+// so no branch moves: what adopting it would lose unless carried. A key it
+// holds with different content that the collection's tie does not settle
+// refuses the take.
 func (s *Store) recordsMissingAt(ctx context.Context, commit string) (map[string]int, error) {
 	held, err := putRecords(ctx, s.db, s.records.StoreWide(), model.Export{})
 	if err != nil {
@@ -315,22 +316,7 @@ func (s *Store) recordsMissingAt(ctx context.Context, commit string) (map[string
 	if err != nil {
 		return nil, fmt.Errorf("read the remote head's records: %w", err)
 	}
-	carried, conflicts := s.records.Missing(held, there)
-	if len(conflicts) > 0 {
-		return nil, storage.RecordConflictError{Conflicts: conflicts}
-	}
-	return carried, nil
-}
-
-// take is chosen with the store-wide records discarded holds carried onto it,
-// cut by every purge the two hold: a take adopts one side's backlog and keeps
-// what the other recorded store-wide.
-func (s *Store) take(chosen, discarded model.Export) (model.Export, error) {
-	terminal, conflicts := s.records.Take(chosen, discarded)
-	if len(conflicts) > 0 {
-		return model.Export{}, storage.RecordConflictError{Conflicts: conflicts}
-	}
-	return terminal, nil
+	return s.records.Missing(held, there)
 }
 
 // takeLocalOntoRemoteHead replays the local backlog forward onto the remote head, so
@@ -368,7 +354,7 @@ func (s *Store) takeLocalOntoRemoteHead(ctx context.Context, result *storage.Syn
 		// name.
 		// [LAW:dataflow-not-control-flow]
 		stepper := foldStepper{store: s, readBranch: scratch.read, chain: chain, base: model.Export{}, theirs: theirs}
-		terminal, err := s.take(local, theirs)
+		terminal, err := s.records.Take(local, theirs)
 		if err != nil {
 			return err
 		}

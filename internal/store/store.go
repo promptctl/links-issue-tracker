@@ -1941,7 +1941,8 @@ func (s *Store) newEvent(issueID model.ID, action, reason, actor string, at stam
 }
 
 // recordEvent writes a mutation's history: the event newEvent mints for it,
-// through insertRecord, the one writer of issue_events rows. [LAW:single-enforcer]
+// through insertRecord, so it is encoded by the events declaration as every
+// issue_events row is, a restore's and a replay's included. [LAW:single-enforcer]
 // Every mutation site computes its field-change diff and routes through here.
 func (s *Store) recordEvent(ctx context.Context, tx *sql.Tx, issueID model.ID, action, reason, actor string, at stamp.Instant, changes []model.FieldChange) error {
 	return insertRecord(ctx, tx, model.Events(), s.newEvent(issueID, action, reason, actor, at, changes))
@@ -2126,11 +2127,11 @@ func (s *Store) ListEvents(ctx context.Context, issueID model.ID) ([]model.Issue
 	return events, nil
 }
 
-// ListAllEvents reads the whole issue history, oldest first. Export uses it to
-// serialize the history; claim derivation uses it because a claim is a reading
-// of the history and there is no narrower slice that answers the question — the
-// establishing event that decides a lane's holder can be arbitrarily old, so a
-// recency cutoff would silently drop exactly the claims it was meant to speed up.
+// ListAllEvents reads the whole issue history, oldest first. Claim derivation
+// uses it because a claim is a reading of the history and there is no narrower
+// slice that answers the question — the establishing event that decides a
+// lane's holder can be arbitrarily old, so a recency cutoff would silently drop
+// exactly the claims it was meant to speed up.
 func (s *Store) ListAllEvents(ctx context.Context) ([]model.IssueEvent, error) {
 	events, err := recordsWhere(ctx, s.db, model.Events(), "")
 	if err != nil {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -90,6 +91,9 @@ func TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge(t *testing.T) {
 	assertLocalIssueIDs(t, ctx, syncB, nil)
 	assertPurged(t, ctx, syncB, sharedID)
 	assertWorkingSetClean(t, ctx, syncB)
+	if marker := "reconcile: carry local purge records over the adopted remote history"; !slices.Contains(commitMessages(t, ctx, syncB), marker) {
+		t.Errorf("history %q holds no commit %q", commitMessages(t, ctx, syncB), marker)
+	}
 	fresh, err := syncB.SyncFreshness(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncFreshness(B): %v", err)

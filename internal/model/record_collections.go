@@ -207,13 +207,17 @@ func splitLaws(column string) []Law {
 	return laws
 }
 
-// EventOrdering is the order history is read and exported in, by every
-// engine: oldest first by the INSTANT a stamp denotes, ties broken by event id
-// ascending. It is the declaration's order, so an engine sorting history some
-// other way is a second home for the rule. Comparing instants is what the rule
-// means: a spelling that trims trailing zeros lets the earlier of two instants
-// render as the shorter string and sort after the later one, so no engine
-// orders by the text it stores. [LAW:one-source-of-truth]
+// EventOrdering is the total order over events lit means by "newer", and the
+// order history is read and exported in, by every engine: oldest first by the
+// INSTANT a stamp denotes, ties broken by event id ascending — arbitrary, but
+// total and stable, which is what a predicate reading "the latest" needs.
+// Claims and phases both read the latest of an issue's events, and the
+// declaration orders history by it, so all three agree about which event that
+// is; an engine sorting history some other way is a second home for the rule.
+// Comparing instants is what the rule means: a spelling that trims trailing
+// zeros lets the earlier of two instants render as the shorter string and sort
+// after the later one, so no engine orders by the text it stores.
+// [LAW:one-source-of-truth] [LAW:single-enforcer]
 func EventOrdering(a, b IssueEvent) int {
 	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 }
