@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -254,21 +255,23 @@ func TestMeasureRunsEveryReadBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// The warm-up is not a sample. A probe whose every invocation is slow but
-// whose warm-up is the slowest must report the max of its RECORDED rounds, or
-// the max the report tells a reader to take as a contention signal carries the
-// cold start it exists to exclude. The fake sleeps on its first invocation
-// only, so the cold cost is on the warm-up and nowhere else.
+// The warm-up is not a sample. Its time reaches neither the min nor the max,
+// or the max the report tells a reader to take as a contention signal carries
+// the cold start it exists to exclude. The test reads the min, because a sleep
+// bounds a run's time from below however loaded the machine, and never from
+// above: the fake sleeps on every invocation but its first, so every recorded
+// run takes at least the nap, and only a recorded warm-up can take less.
 func TestMeasureDoesNotRecordTheWarmUp(t *testing.T) {
-	bin := scriptLit(t, "#!/bin/sh\nif [ ! -e warmed ]; then touch warmed; sleep 0.3; fi\nexit 0\n")
+	const nap = 300 * time.Millisecond
+	bin := scriptLit(t, fmt.Sprintf("#!/bin/sh\nif [ -e warmed ]; then sleep %.3f; fi\ntouch warmed\n", nap.Seconds()))
 	store := fakeStore(t)
 	only := []invocation{resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store)}
 	samples, err := measurePhase(bin, store, only, devNull(t), gateLimits.kill(), wallTimer, io.Discard)
 	if err != nil {
 		t.Fatalf("measurePhase error = %v", err)
 	}
-	if got := samples[0].outcome.(completed).max; got >= 300*time.Millisecond {
-		t.Errorf("recorded max is %s; the 300ms cold invocation was recorded rather than discarded as the warm-up", got)
+	if got := samples[0].outcome.(completed).min; got < nap {
+		t.Errorf("recorded min is %s, under the %s nap every recorded run takes: the warm-up, which does not nap, was recorded", got, nap)
 	}
 }
 
@@ -303,29 +306,63 @@ func TestMeasureFailsTheRunWhenAnyProbeFails(t *testing.T) {
 	}
 }
 
+// toldTimer fires a run's kill when the run tells it to. Every run of a fake
+// armed on it writes one line to the stdout it was handed: "waiting" once it
+// has written all it should be killed after, and anything else when it will
+// end on its own. arm reads that line before the run is waited on, so a
+// waiting run is killed alive, at the moment the fake chose rather than one a
+// loaded machine reaches. armed is every d armed on it, in order.
+// [LAW:no-ambient-temporal-coupling]
+type toldTimer struct {
+	t     *testing.T
+	told  *bufio.Reader
+	armed []time.Duration
+}
+
+func (k *toldTimer) arm(d time.Duration, f func()) func() bool {
+	k.armed = append(k.armed, d)
+	line, err := k.told.ReadString('\n')
+	if err != nil {
+		k.t.Fatalf("reading what a run told its timer: %v", err)
+	}
+	if line != "waiting\n" {
+		return func() bool { return true }
+	}
+	f()
+	return func() bool { return false }
+}
+
 // A probe that outlives the kill limit is a verdict, not a crash: it is
 // recorded as killed, the kill reaches progress when it happens, and the phase
 // goes on to measure every other probe. Before this, one hung command ended
 // the run and named only itself, so a regression slowing two commands showed
 // one of them.
 //
-// The fake's backlog writes its stderr and then ends on SIGKILL, and the timer
-// fires as each run ends, so the kill lands after the stderr line however
-// slowly the fake starts. Its first run starts slower than the kill limit on
-// purpose: a kill counted on the wall clock would land before the stderr line
-// and fail this test on every run, rather than pass at idle and flake under
-// load. That the harness's own kill lands on a running command is shown in
-// kill_test.go.
+// The fake's backlog writes its stderr, tells the timer it is waiting, and
+// hangs until perfbench's kill ends it, so the kill lands on a live command
+// after the stderr line however slowly the fake starts. Its first run starts
+// slower than the kill limit on purpose: a kill counted on the wall clock
+// would land before the stderr line and fail this test on every run, rather
+// than pass at idle and flake under load.
 func TestAKilledProbeIsRecordedAndTheRunContinues(t *testing.T) {
-	var kills endTimer
+	told, stdout, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		told.Close()
+		stdout.Close()
+	})
+	kills := toldTimer{t: t, told: bufio.NewReader(told)}
 	limit := limits{budget: 5 * time.Millisecond}.kill()
 	bin := scriptLit(t, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = backlog ]; then
   if [ ! -e started ]; then touch started; sleep %.3f; fi
   echo 'waiting on lock' >&2
-  kill -KILL $$
+  echo waiting
+  exec sleep 30
 fi
-exit 0
+echo done
 `, (2*limit).Seconds()))
 	store := fakeStore(t)
 	phase := []invocation{
@@ -333,7 +370,7 @@ exit 0
 		resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store),
 	}
 	var progress strings.Builder
-	samples, err := measurePhase(bin, store, phase, devNull(t), limit, kills.arm, &progress)
+	samples, err := measurePhase(bin, store, phase, stdout, limit, kills.arm, &progress)
 	if err != nil {
 		t.Fatalf("measurePhase error = %v; a kill must not end the run", err)
 	}

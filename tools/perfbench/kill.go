@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
@@ -44,37 +45,42 @@ func (killedAt) isEnding() {}
 //
 // The kill is armed once the command has started, so there is always a
 // process for it to land on, and is sent here rather than through a context,
-// so the verdict rests on two facts this function owns: the kill fired, and
-// the process ended on a signal. A command that exits as its kill fires
-// exited. Every other end is an error rather than an ending: the command
-// could not start, waiting on it failed, the kill did not land, or a signal
-// the kill did not send ended it. [LAW:no-silent-failure]
+// so the verdict rests on two facts this function holds: its kill reached the
+// process before Wait reaped it, and the process ended on SIGKILL. A kill
+// that comes after the reap reaches nothing, and one that reaches a process
+// already dying of its own signal ends nothing, so neither is a kill. A
+// command that exits as its kill fires exited. Every other end is an error
+// rather than an ending: the command could not start, waiting on it failed,
+// the kill could not be sent, or a signal the kill did not send ended it.
+// [LAW:no-silent-failure]
 func runUnderLimit(cmd *exec.Cmd, limit time.Duration, arm timer) (ending, error) {
 	cmd.WaitDelay = killGrace
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("could not start: %w", err)
 	}
-	landed := make(chan error, 1)
-	stop := arm(limit, func() { landed <- cmd.Process.Kill() })
-	err := cmd.Wait()
+	sent := make(chan error, 1)
+	stop := arm(limit, func() { sent <- cmd.Process.Kill() })
+	waited := cmd.Wait()
 	fired := !stop()
 	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		return nil, fmt.Errorf("waiting on it: %w", err)
+	if waited != nil && !errors.As(waited, &exit) {
+		return nil, fmt.Errorf("waiting on it: %w", waited)
 	}
-	// A kill that fired has its result once Kill returns. Kill fails only on
-	// a process that has already exited, which Wait reports; any other
-	// failure is a kill that never landed.
+	// A kill that fired has its result once Kill returns: nil when it reached
+	// the process, os.ErrProcessDone when Wait had reaped it first.
+	landed := false
 	if fired {
-		if err := <-landed; err != nil && !errors.Is(err, os.ErrProcessDone) {
+		err := <-sent
+		if err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return nil, fmt.Errorf("not killed at its limit %s: %w", limit, err)
 		}
+		landed = err == nil
 	}
 	state := cmd.ProcessState
 	switch {
 	case state.Exited():
 		return exited{code: state.ExitCode()}, nil
-	case fired:
+	case landed && state.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL:
 		return killedAt{limit: limit}, nil
 	default:
 		return nil, fmt.Errorf("ended on a signal its kill did not send (%s)", state)

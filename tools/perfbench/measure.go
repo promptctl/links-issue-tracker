@@ -156,8 +156,7 @@ func (inv invocation) probeOf() probe { return inv.probe }
 // killed in its warm-up costs its repeats at the kill limit, which is what
 // keeps that limit a fraction of a CI job. [LAW:dataflow-not-control-flow]
 func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdout *os.File, limit time.Duration, arm timer, progress io.Writer) ([]sample, error) {
-	mins := make([]time.Duration, len(phase))
-	maxs := make([]time.Duration, len(phase))
+	times := make([][]time.Duration, len(phase))
 	kills := make([]*killed, len(phase))
 	for round := range repeats + 1 {
 		for i, inv := range phase {
@@ -179,21 +178,20 @@ func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdou
 				// Round 0 is the warm-up and is never recorded: its cold cost
 				// (page cache, dynamic linking, a never-written store's first
 				// write) would land on the max the report reads as contention.
-				if round == 0 {
-					continue
+				if round > 0 {
+					times[i] = append(times[i], ran.elapsed)
 				}
-				if round == 1 || ran.elapsed < mins[i] {
-					mins[i] = ran.elapsed
-				}
-				maxs[i] = max(maxs[i], ran.elapsed)
+			default:
+				panic(fmt.Sprintf("measurePhase: unknown ending %T", end))
 			}
 		}
 	}
 	samples := make([]sample, len(phase))
 	for i, inv := range phase {
-		samples[i] = sample{probe: inv.probe, outcome: completed{min: mins[i], max: maxs[i]}}
 		if kills[i] != nil {
-			samples[i].outcome = *kills[i]
+			samples[i] = sample{probe: inv.probe, outcome: *kills[i]}
+		} else {
+			samples[i] = sample{probe: inv.probe, outcome: completed{min: slices.Min(times[i]), max: slices.Max(times[i])}}
 		}
 	}
 	return samples, nil

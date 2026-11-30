@@ -96,7 +96,7 @@ func TestRenderCeilingInputsStatesTheVerdict(t *testing.T) {
 		{"over", []result{over}, "OVER  store design"},
 	} {
 		got := renderCeilingInputs(c.results, inputBreaches(c.results[len(c.results)-1]))
-		if !strings.Contains(got, c.want) || !strings.Contains(got, "CEILING INPUTS: at the design size") {
+		if !strings.Contains(got, c.want) || !strings.Contains(got, "CEILING INPUTS: at "+designSize.String()) {
 			t.Errorf("%s: section omits %q:\n%s", c.name, c.want, got)
 		}
 	}

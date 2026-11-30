@@ -510,6 +510,8 @@ func runQuiet(dir string, env []string, st step) ([]byte, error) {
 		if end.code != 0 {
 			return nil, fmt.Errorf("%s (in %s): exit status %d\n%s", strings.Join(st.argv, " "), dir, end.code, streams(stdout.Bytes(), stderr.Bytes()))
 		}
+	default:
+		panic(fmt.Sprintf("runQuiet: unknown ending %T", end))
 	}
 	return stdout.Bytes(), nil
 }

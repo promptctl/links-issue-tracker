@@ -1,21 +1,18 @@
 package main
 
 import (
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
-// endTimer is a timer whose kill fires as the run ends, whenever that is: its
-// stop calls f and reports that f fired. Under it a run counts as killed
-// exactly when it ends on a signal, at a moment the fake chooses rather than
-// one a loaded machine reaches. armed is every d armed on it, in order.
-// [LAW:no-ambient-temporal-coupling]
-type endTimer struct{ armed []time.Duration }
-
-func (e *endTimer) arm(d time.Duration, f func()) func() bool {
-	e.armed = append(e.armed, d)
+// lateTimer is a timer whose kill fires a moment too late, as a wall clock's
+// can: its stop calls f, once the command has ended and been waited on, so
+// the kill reaches nothing. [LAW:no-ambient-temporal-coupling]
+func lateTimer(_ time.Duration, f func()) func() bool {
 	return func() bool {
 		f()
 		return false
@@ -62,16 +59,58 @@ func TestAKillThatFiresAtOnceLandsOnTheStartedCommand(t *testing.T) {
 }
 
 // A command that exits as its kill fires exited, with its own code, even a
-// nonzero one a probe declares: a kill counts only when the process ended on
-// its signal.
+// nonzero one a probe declares: the kill came too late to end it.
 func TestACommandThatExitsAsItsKillFiresExited(t *testing.T) {
-	var asItEnds endTimer
-	end, err := runUnderLimit(exec.Command("sh", "-c", "exit 6"), time.Second, asItEnds.arm)
+	end, err := runUnderLimit(exec.Command("sh", "-c", "exit 6"), time.Second, lateTimer)
 	if err != nil {
 		t.Fatalf("runUnderLimit error = %v, want an exit", err)
 	}
 	if end != (exited{code: 6}) {
 		t.Errorf("ending = %#v, want exited 6", end)
+	}
+}
+
+// A command ended by a SIGKILL its kill did not send is an error, even when
+// its kill fires: that kill came after the command was waited on, so it ended
+// nothing, and a kill is perfbench's verdict only when perfbench's kill is
+// what ended the command.
+func TestACommandKilledByAnotherAsItsKillFiresIsAnError(t *testing.T) {
+	end, err := runUnderLimit(exec.Command("sh", "-c", "kill -KILL $$"), time.Second, lateTimer)
+	if err == nil {
+		t.Fatalf("runUnderLimit returned %#v, want an error: its kill reached nothing", end)
+	}
+	if !strings.Contains(err.Error(), "signal: killed") {
+		t.Errorf("error %q does not name the signal that ended the command", err)
+	}
+}
+
+// A command that dies of its own signal as its kill reaches it, before it is
+// waited on, is an error naming that signal: the kill reached a process that
+// was already dying, so it ended nothing.
+func TestACommandThatCrashesAsItsKillReachesItIsAnError(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cmd := exec.Command("sh", "-c", "kill -SEGV $$")
+	cmd.Stdout = w
+	// Once the timer closes the test's write end, the command holds the only
+	// one, so the read ends when the command dies, before it is waited on.
+	onceDead := func(_ time.Duration, f func()) func() bool {
+		w.Close()
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			t.Errorf("waiting for the command to die: %v", err)
+		}
+		f()
+		return func() bool { return false }
+	}
+	end, err := runUnderLimit(cmd, time.Second, onceDead)
+	if err == nil {
+		t.Fatalf("runUnderLimit returned %#v, want an error: a crash is not a kill", end)
+	}
+	if !strings.Contains(err.Error(), "segmentation fault") {
+		t.Errorf("error %q does not name the signal that ended the command", err)
 	}
 }
 
