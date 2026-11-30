@@ -740,10 +740,13 @@ func (f foldStepper) step(ctx context.Context, i int) (replayStep, error) {
 	// mergeAndReplay's refusal classified ours@localHead; a row a folded commit
 	// still held and localHead no longer does reaches Classify only here, so the
 	// step refuses rather than landing a fused row in committed history.
-	projected := merge.ThreeWay(f.base, at, f.theirs)
+	projected := merge.ThreeWayOver(f.store.records, f.base, at, f.theirs)
+	if len(projected.Collisions) > 0 {
+		return replayStep{}, foldCollisionError{commit: c.hash, collisions: projected.Collisions}
+	}
 	export, ok := projected.Provisional()
 	if !ok {
-		return replayStep{}, foldCollisionError{commit: c.hash, collisions: projected.Collisions}
+		return replayStep{}, fmt.Errorf("replay folded commit %s: %w", c.hash, storage.RecordConflictError{Conflicts: projected.Conflicts})
 	}
 	return replayStep{
 		export: export,
@@ -861,7 +864,11 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 	if err != nil {
 		return storage.Landing{}, err
 	}
-	if err := w.store.replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp, meta); err != nil {
+	delta, err := diffExports(w.store.records, w.landed, landed)
+	if err != nil {
+		return storage.Landing{}, err
+	}
+	if err := w.store.replayDeltaOnScratch(ctx, delta, stamp, meta); err != nil {
 		return storage.Landing{}, err
 	}
 	w.landed = landed
@@ -917,7 +924,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		return err
 	}
 
-	merged := merge.ThreeWay(base, ours, theirs)
+	merged := merge.ThreeWayOver(s.records, base, ours, theirs)
 	if len(merged.Collisions) > 0 {
 		// An id names a different ticket on each side. This is checked ahead of the
 		// prose hold because it is not the same KIND of thing: held prose is one
@@ -931,6 +938,13 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		// merge rather than returning a well-formed row that means nothing.
 		holdForCollisions(result, merged.Collisions)
 		return nil
+	}
+	if len(merged.Conflicts) > 0 {
+		// A record both sides hold with different content, under a
+		// declaration whose tie settles none: no settle policy may keep one
+		// side's row, so nothing is written and the data branch stays at
+		// localHead. [LAW:no-silent-failure]
+		return storage.RecordConflictError{Conflicts: merged.Conflicts}
 	}
 	settled, err := settle(merged)
 	if err != nil {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -64,3 +65,20 @@ func (e RelationAbsentError) Error() string {
 
 // Satisfied is always true: no edge is the state the removal asked for.
 func (RelationAbsentError) Satisfied() bool { return true }
+
+// RecordConflictError is a write refused because two sides hold one
+// store-wide record — the same key — with different content, under a
+// declaration whose tie settles no such pair. Nothing was written: no side's
+// row is kept over the other's silently. Each conflict names the collection
+// and the key. [LAW:no-silent-failure]
+type RecordConflictError struct {
+	Conflicts []model.Conflict
+}
+
+func (e RecordConflictError) Error() string {
+	names := make([]string, len(e.Conflicts))
+	for i, conflict := range e.Conflicts {
+		names[i] = conflict.String()
+	}
+	return fmt.Sprintf("refusing to settle %d record(s) held with different content on the two sides: %s", len(e.Conflicts), strings.Join(names, "; "))
+}

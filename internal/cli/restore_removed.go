@@ -6,11 +6,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// replacementMetadata records what a committed replace removed and changed,
-// each count 0 included. [LAW:nothing-unseen]
+// replacementMetadata records what a committed replace removed, kept and
+// changed, each count 0 included. [LAW:nothing-unseen]
 func replacementMetadata(metadata map[string]string, replacement storage.Replacement) {
 	ids := make([]string, len(replacement.Removed))
 	for i, ticket := range replacement.Removed {
@@ -18,16 +19,36 @@ func replacementMetadata(metadata map[string]string, replacement storage.Replace
 	}
 	metadata["removed"] = strconv.Itoa(len(replacement.Removed))
 	metadata["removed_ids"] = strings.Join(ids, ", ")
+	kept := make([]string, len(replacement.Kept))
+	for i, c := range replacement.Kept {
+		kept[i] = c.Name()
+	}
+	metadata["kept"] = strings.Join(kept, ", ")
 	landingMetadata(metadata, replacement.Landing)
 }
 
-// writeReplacement reports what a committed replace removed, then what it
-// changed to land the backup.
+// writeReplacement reports what a committed replace removed, what it kept of
+// the workspace's, then what it changed to land the backup.
 func writeReplacement(w io.Writer, replacement storage.Replacement, snapshot string) error {
 	if err := writeRemoved(w, replacement.Removed, snapshot); err != nil {
 		return err
 	}
+	if err := writeKept(w, replacement.Kept); err != nil {
+		return err
+	}
 	return writeLanding(w, "the backup", replacement.Landing)
+}
+
+// writeKept names each collection the file predates, whose rows the
+// workspace held a restore kept as they were rather than replaced. It prints
+// nothing when the file carries every collection.
+func writeKept(w io.Writer, kept []model.Collection) error {
+	for _, c := range kept {
+		if _, err := fmt.Fprintf(w, "kept the workspace's %s: the file predates them\n", c.Plural()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeRemoved names each ticket a restore removed, the pre-restore backup

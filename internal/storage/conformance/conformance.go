@@ -1255,7 +1255,7 @@ func sameIssueInOrder(all []model.IssueEvent, issueID model.ID) []model.IssueEve
 			mine = append(mine, event)
 		}
 	}
-	slices.SortFunc(mine, storage.EventOrdering)
+	slices.SortFunc(mine, model.EventOrdering)
 	return mine
 }
 
@@ -1683,7 +1683,7 @@ func eventsAreTotallyOrdered(t *testing.T, ctx context.Context, st storage.Store
 		t.Fatalf("got %d events, want at least the six creates plus six changes", len(events))
 	}
 	// Each key is asserted on its own rather than through one comparator, and
-	// deliberately not through [storage.EventOrdering]: that is what both
+	// deliberately not through [model.EventOrdering]: that is what both
 	// engines sort by, so a case checking their output against it could not
 	// fail on a change to the rule itself — reverse it and engines and oracle
 	// reverse together. [LAW:behavior-not-structure]

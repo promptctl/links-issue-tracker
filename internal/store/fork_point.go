@@ -323,7 +323,7 @@ func (s *Store) unaccountedRows(ctx context.Context, base, localHead, remoteHead
 	}
 	var purges []model.Purge
 	for _, commit := range []string{base, localHead, remoteHead} {
-		held, err := purgesAtCommit(ctx, s.db, commit)
+		held, err := recordsAt(ctx, s.db, model.Purges(), commit)
 		if err != nil {
 			return 0, 0, fmt.Errorf("read the purge records at %s: %w", commit, err)
 		}

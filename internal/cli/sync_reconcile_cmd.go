@@ -322,6 +322,19 @@ func reconcileCommandReasonForState(state storage.SyncReconcileState) string {
 	}
 }
 
+// describeCarried names the store-wide rows a take-remote carried onto the
+// remote head, "N <noun>(s)" for each collection it carried any of, in
+// declaration order; "" when it carried none.
+func describeCarried(carried map[string]int) string {
+	var parts []string
+	for _, c := range model.Declared().StoreWide() {
+		if n := carried[c.Name()]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s(s)", n, c.Noun()))
+		}
+	}
+	return strings.Join(parts, " and ")
+}
+
 // reportTakeOutcome renders a take-one resolution. Each successful take names the
 // discarded side's unique issues from the both-sides inventory, so the operator sees
 // exactly what was dropped — the discard is reported, never silent. A not-diverged
@@ -335,8 +348,13 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 	// not just the stdout line; zero is honest data for outcomes that fold
 	// nothing. [LAW:dataflow-not-control-flow] recorded unconditionally.
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
-		"carried_purges": strconv.Itoa(result.CarriedPurges), "purged": strconv.Itoa(len(purgedIDs(result.Unrelated))),
+		"purged":              strconv.Itoa(len(purgedIDs(result.Unrelated))),
 		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10)}
+	// Every store-wide collection's carried count, zero where the take carried
+	// none of it. [LAW:dataflow-not-control-flow]
+	for _, c := range model.Declared().StoreWide() {
+		metadata["carried_"+c.Name()] = strconv.Itoa(result.Carried[c.Name()])
+	}
 	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	decision := string(result.State)
 	status := "ok"
@@ -364,8 +382,12 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 	case storage.SyncReconcileTookRemote:
 		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
 		state := "the local backlog now equals " + ref + " and sync is clean (no push needed)"
-		if result.CarriedPurges > 0 {
-			state = fmt.Sprintf("the local backlog now equals %s less what you purged, with %d purge record(s) carried onto it; run `lit sync push` (or let auto-sync) to deliver them", ref, result.CarriedPurges)
+		if carried := describeCarried(result.Carried); carried != "" {
+			less := ""
+			if result.Carried[model.Purges().Name()] > 0 {
+				less = " less what you purged"
+			}
+			state = fmt.Sprintf("the local backlog now equals %s%s, with %s carried onto it; run `lit sync push` (or let auto-sync) to deliver them", ref, less, carried)
 		}
 		if _, err := fmt.Fprintf(stdout,
 			"took remote: %s.\nDISCARDED the local-only issue(s), by design: %s\nDROPPED the issue(s) a purge on either side names: %s\n",

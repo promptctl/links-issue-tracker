@@ -33,24 +33,19 @@ func (e *Engine) Export(ctx context.Context) (model.Export, error) {
 	slices.SortFunc(labels, func(a, b model.Label) int {
 		return cmpThen(cmp.Compare(a.IssueID, b.IssueID), strings.Compare(a.Name, b.Name))
 	})
-	return model.Export{
+	export := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: e.workspaceID,
 		ExportedAt:  e.clock.Now(),
 		Issues:      issues,
 		Relations:   e.relationsWhere(func(model.Relation) bool { return true }),
-		Comments:    e.commentsWhere(func(model.Comment) bool { return true }),
 		Labels:      labels,
-		// allEvents, not ListAllEvents: that method is allEvents wrapped in
-		// the lock Export is already holding, and calling it here deadlocks on
-		// a non-reentrant mutex. Both routing through allEvents is what keeps
-		// the ordering rule single-copy — an export whose events differed from
-		// a listing's would be a divergence inside one engine, before the
-		// oracle ever compared two. [LAW:single-enforcer]
-		Events:      e.allEvents(),
-		Purges:      e.purgeList(),
-		PlanReviews: clonePlanReviews(e.planReviews),
-	}, nil
+	}
+	// Every record collection in its declaration's order, the order its
+	// listings read in too, so an export's history cannot differ from a
+	// listing's. [LAW:single-enforcer]
+	e.records.ExportSet(e.rows, &export)
+	return export, nil
 }
 
 // cmpThen is lexicographic composition of two comparisons: the second decides

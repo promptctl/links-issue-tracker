@@ -881,6 +881,7 @@ func performInlineReconcile(ctx context.Context, stderr io.Writer, env environ.E
 		traceStatus = "error"
 		traceReason = reconcileErr.Error()
 		traceMetadata["error"] = reconcileErr.Error()
+		traceMetadata = withRecordConflicts(traceMetadata, reconcileErr)
 	} else if result.State == storage.SyncReconcileProsePending {
 		traceMetadata["pending"] = strconv.Itoa(len(result.Pending))
 	} else if result.State == storage.SyncReconcileIDCollision {

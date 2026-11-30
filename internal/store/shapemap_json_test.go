@@ -37,7 +37,7 @@ func aheadColumnMapping() ShapeMapping {
 			"created_at": col("created_at", TransformTimestamp),
 			"created_by": col("created_by", TransformIdentity),
 		}}}},
-		{Table: "comments", Emitters: []Emitter{{Collection: collComments, When: Always{}, Fields: map[string]FieldSource{
+		{Table: "comments", Emitters: []Emitter{{Collection: "comments", When: Always{}, Fields: map[string]FieldSource{
 			"id":         col("id", TransformIdentity),
 			"issue_id":   col("issue_id", TransformIdentity),
 			"body":       col("body", TransformIdentity),

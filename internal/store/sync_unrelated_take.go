@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -19,9 +21,19 @@ import (
 // remote-only issues the owner approved dropping.
 const takeLocalCommitMessage = "reconcile: take local backlog over unrelated remote history"
 
-// takeRemotePurgesCommitMessage labels the marker commit a take-remote lands on
-// the remote head when local holds purge records the remote lacks.
-const takeRemotePurgesCommitMessage = "reconcile: carry local purge records over the adopted remote history"
+// takeRemoteCarryMessage labels the marker commit a take-remote lands on the
+// remote head when local holds store-wide records the remote lacks, naming
+// the collections it carried: "reconcile: carry local purge records over the
+// adopted remote history".
+func takeRemoteCarryMessage(records model.Registry, carried map[string]int) string {
+	var plurals []string
+	for _, c := range records.StoreWide() {
+		if carried[c.Name()] > 0 {
+			plurals = append(plurals, c.Plural())
+		}
+	}
+	return "reconcile: carry local " + strings.Join(plurals, " and ") + " over the adopted remote history"
+}
 
 // takeApprovalToken derives the owner-approval token that authorizes destroying
 // one side of THIS exact unrelated-history fork: a digest of both heads and the
@@ -179,24 +191,25 @@ func (s *Store) SyncResolveUnrelated(ctx context.Context, remote storage.RemoteN
 func (s *Store) applyUnrelatedTake(ctx context.Context, result *storage.SyncReconcileResult, plan reconcilePlan, remote storage.RemoteName, branch string, choice storage.UnrelatedResolution) error {
 	switch choice {
 	case storage.TakeRemote:
-		carry, err := s.purgesMissingAt(ctx, plan.remoteHead)
+		carried, err := s.recordsMissingAt(ctx, plan.remoteHead)
 		if err != nil {
 			return err
 		}
-		if len(carry) > 0 {
-			// A take discards one side's work, but a purge is not a side's work to
-			// discard. When local holds records the remote lacks, the take writes
-			// them onto the remote head, so it is a replay like take-local's and
-			// runs in the same envelope: schema lift, schema-ahead refusal,
-			// snapshot, one atomic advance. With none to carry it writes nothing
-			// and stays the reset below, which adopts a head at any schema. The
-			// branch is the domain's own: a take that writes, or one that does not.
+		if slices.ContainsFunc(slices.Collect(maps.Values(carried)), func(n int) bool { return n > 0 }) {
+			// A take discards one side's work, but a store-wide record — a purge —
+			// is not a side's work to discard. When local holds records the remote
+			// lacks, the take writes them onto the remote head, so it is a replay
+			// like take-local's and runs in the same envelope: schema lift,
+			// schema-ahead refusal, snapshot, one atomic advance. With none to
+			// carry it writes nothing and stays the reset below, which adopts a
+			// head at any schema. The branch is the domain's own: a take that
+			// writes, or one that does not.
 			// [LAW:single-enforcer] the same replayUnderGuard every replay runs in.
 			return s.replayUnderGuard(ctx, remote, branch, plan, func(ctx context.Context, guard *snapshotGuard, scratch reconcileScratch, head fetchedHead) error {
-				if err := s.takeRemoteCarryingPurges(ctx, result, guard, plan.dataBranch, scratch, plan.localHead, head); err != nil {
+				if err := s.takeRemoteCarrying(ctx, result, guard, plan.dataBranch, scratch, plan.localHead, head, takeRemoteCarryMessage(s.records, carried)); err != nil {
 					return err
 				}
-				result.CarriedPurges = len(carry)
+				result.Carried = carried
 				return nil
 			})
 		}
@@ -254,18 +267,18 @@ func (s *Store) takeRemoteHead(ctx context.Context, result *storage.SyncReconcil
 	return nil
 }
 
-// takeRemoteCarryingPurges is take-remote when local holds purge records the
-// remote lacks: it replays nothing of local's onto the remote head except those
-// records, so the marker commit's diff is the remote's backlog less every ticket
-// local purged, carrying local's records. Local is then ahead by that commit
-// (and a schema lift, when the remote head is older), which the next push
-// carries. [LAW:single-enforcer] the cut is ApplyPurges, as in the merge and the
-// restore.
-func (s *Store) takeRemoteCarryingPurges(ctx context.Context, result *storage.SyncReconcileResult, guard *snapshotGuard, dataBranch string, scratch reconcileScratch, localHead string, remoteHead fetchedHead) error {
+// takeRemoteCarrying is take-remote when local holds store-wide records the
+// remote lacks: it replays nothing of local's onto the remote head except
+// those records, so the marker commit's diff is the remote's backlog less
+// every ticket local purged, carrying local's records. Local is then ahead by
+// that commit (and a schema lift, when the remote head is older), which the
+// next push carries. [LAW:single-enforcer] the terminal is the registry's
+// Take, as take-local's is.
+func (s *Store) takeRemoteCarrying(ctx context.Context, result *storage.SyncReconcileResult, guard *snapshotGuard, dataBranch string, scratch reconcileScratch, localHead string, remoteHead fetchedHead, message string) error {
 	return s.runOnScratch(ctx, dataBranch, []string{scratch.spine, scratch.read}, localHead, attemptOnce, func() error {
-		// Only local's purge records land, so a loop its hierarchy held is not
-		// part of what lands; the remote head's cut is reported by the spine's
-		// lift.
+		// Only local's store-wide records land, so a loop its hierarchy held
+		// is not part of what lands; the remote head's cut is reported by the
+		// spine's lift.
 		local, _, err := s.exportAtCommit(ctx, scratch.read, unheldRead(readLocalHead, localHead))
 		if err != nil {
 			return err
@@ -274,9 +287,12 @@ func (s *Store) takeRemoteCarryingPurges(ctx context.Context, result *storage.Sy
 		if err != nil {
 			return err
 		}
-		terminal := theirs.ApplyPurges(model.UnionPurges(theirs.Purges, local.Purges))
+		terminal, err := s.take(theirs, local)
+		if err != nil {
+			return err
+		}
 		stepper := foldStepper{store: s, readBranch: scratch.read, base: model.Export{}, theirs: theirs}
-		landing, err := s.commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, takeRemotePurgesCommitMessage, terminal, stepper, nil)
+		landing, err := s.commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, message, terminal, stepper, nil)
 		if err != nil {
 			return err
 		}
@@ -286,20 +302,35 @@ func (s *Store) takeRemoteCarryingPurges(ctx context.Context, result *storage.Sy
 	})
 }
 
-// purgesMissingAt is local's purge records that commit does not hold, read AS
-// OF the commit so no branch moves.
-func (s *Store) purgesMissingAt(ctx context.Context, commit string) ([]model.Purge, error) {
-	held, err := listPurges(ctx, s.db)
+// recordsMissingAt counts, per store-wide collection, local's records that
+// commit does not hold, read AS OF the commit so no branch moves: what
+// adopting it would lose unless carried. A key it holds with different
+// content that the collection's tie does not settle refuses the take.
+func (s *Store) recordsMissingAt(ctx context.Context, commit string) (map[string]int, error) {
+	held, err := putRecords(ctx, s.db, s.records.StoreWide(), model.Export{})
 	if err != nil {
 		return nil, err
 	}
-	there, err := purgesAtCommit(ctx, s.db, commit)
+	there, err := putRecordsAt(ctx, s.db, s.records.StoreWide(), commit, model.Export{})
 	if err != nil {
-		return nil, fmt.Errorf("read the remote head's purge records: %w", err)
+		return nil, fmt.Errorf("read the remote head's records: %w", err)
 	}
-	return slices.DeleteFunc(held, func(p model.Purge) bool {
-		return slices.ContainsFunc(there, func(t model.Purge) bool { return t.Key() == p.Key() })
-	}), nil
+	carried, conflicts := s.records.Missing(held, there)
+	if len(conflicts) > 0 {
+		return nil, storage.RecordConflictError{Conflicts: conflicts}
+	}
+	return carried, nil
+}
+
+// take is chosen with the store-wide records discarded holds carried onto it,
+// cut by every purge the two hold: a take adopts one side's backlog and keeps
+// what the other recorded store-wide.
+func (s *Store) take(chosen, discarded model.Export) (model.Export, error) {
+	terminal, conflicts := s.records.Take(chosen, discarded)
+	if len(conflicts) > 0 {
+		return model.Export{}, storage.RecordConflictError{Conflicts: conflicts}
+	}
+	return terminal, nil
 }
 
 // takeLocalOntoRemoteHead replays the local backlog forward onto the remote head, so
@@ -332,11 +363,15 @@ func (s *Store) takeLocalOntoRemoteHead(ctx context.Context, result *storage.Syn
 		}
 		// The no-base union projection combine uses; only the terminal export
 		// differs — the take settles on local's content, not the union. The
-		// remote's purge records are not remote work the take may discard, so
-		// the terminal carries them and holds nothing they name.
+		// remote's store-wide records are not remote work the take may
+		// discard, so the terminal carries them and holds nothing its purges
+		// name.
 		// [LAW:dataflow-not-control-flow]
 		stepper := foldStepper{store: s, readBranch: scratch.read, chain: chain, base: model.Export{}, theirs: theirs}
-		terminal := local.ApplyPurges(model.UnionPurges(local.Purges, theirs.Purges))
+		terminal, err := s.take(local, theirs)
+		if err != nil {
+			return err
+		}
 		landing, err := s.commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, takeLocalCommitMessage, terminal, stepper, localCut)
 		if err != nil {
 			return err

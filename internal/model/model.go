@@ -985,8 +985,8 @@ type IssueDetail struct {
 }
 
 // ExportVersion is the export format every store writes. Version 5 carries
-// the plan reviews; an export from an earlier version has none. Version 4
-// carries the purge records; an export from an earlier version has none. Version 3
+// the plan reviews and version 4 the purge records; an export from an earlier
+// version does not carry them (Export.Carries). Version 3
 // spells the blocked-by edge "blocked-by"; versions 1 and 2 spelled it
 // "blocks", and UnmarshalJSON reads them through RelationTypeFromStored.
 const ExportVersion = 5
@@ -1002,6 +1002,19 @@ type Export struct {
 	Events      []IssueEvent `json:"events"`
 	Purges      []Purge      `json:"purges"`
 	PlanReviews []PlanReview `json:"plan_reviews"`
+	// versionsBehind is how many export versions older than ExportVersion
+	// the file this export was decoded from is; zero for every export a
+	// store builds. It is what Carries reads, and only decode sets it, so
+	// "not carried" is a fact of the file and never of a nil slice.
+	// [LAW:types-are-the-program]
+	versionsBehind int
+}
+
+// Carries reports whether this export carries the collection: an export
+// decoded from a version older than the collection's Since does not, which is
+// a different fact from carrying no rows of it.
+func (e Export) Carries(c Collection) bool {
+	return ExportVersion-e.versionsBehind >= c.Since()
 }
 
 // v1ExportHistory is the legacy history row produced by Version 1 exports.
@@ -1030,39 +1043,25 @@ func v1EventID(issueID ID, action, fromStatus, toStatus, createdBy string, creat
 // spelled "blocks"), v3, v4 (purge records), and v5 (plan reviews) export formats so old sync files and backup
 // restores remain readable after each format change. The decoded value is in
 // the current format whatever version it was read from, so it carries
-// ExportVersion: the version read is consumed here, by the dispatch.
+// ExportVersion; how far behind the file was is kept for Carries, since an
+// older file does not carry the collections declared after it.
 // [LAW:single-enforcer] Version dispatch lives here; every JSON decode path
 // (syncfile, backup, store tests) inherits it through json.Unmarshal.
 func (e *Export) UnmarshalJSON(data []byte) error {
-	type rawExport struct {
-		Version     int               `json:"version"`
-		WorkspaceID string            `json:"workspace_id"`
-		ExportedAt  time.Time         `json:"exported_at"`
-		Issues      []Issue           `json:"issues"`
-		Relations   []Relation        `json:"relations"`
-		Comments    []Comment         `json:"comments"`
-		Labels      []Label           `json:"labels"`
-		Events      []IssueEvent      `json:"events"`
-		Purges      []Purge           `json:"purges"`
-		PlanReviews []PlanReview      `json:"plan_reviews"`
-		History     []v1ExportHistory `json:"history"`
+	// current is Export without its methods, so decoding into it reads every
+	// field by its tag, a field added later included, with no list here to
+	// keep in step. [LAW:one-source-of-truth]
+	type current Export
+	var raw struct {
+		current
+		History []v1ExportHistory `json:"history"`
 	}
-	var raw rawExport
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	*e = Export{
-		Version:     ExportVersion,
-		WorkspaceID: raw.WorkspaceID,
-		ExportedAt:  raw.ExportedAt,
-		Issues:      raw.Issues,
-		Relations:   raw.Relations,
-		Comments:    raw.Comments,
-		Labels:      raw.Labels,
-		Events:      raw.Events,
-		Purges:      raw.Purges,
-		PlanReviews: raw.PlanReviews,
-	}
+	*e = Export(raw.current)
+	e.Version = ExportVersion
+	e.versionsBehind = max(0, ExportVersion-raw.Version)
 	if raw.Version < 3 {
 		for i := range e.Relations {
 			e.Relations[i].Type = RelationTypeFromStored(string(e.Relations[i].Type))
