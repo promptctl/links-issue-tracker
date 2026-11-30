@@ -676,7 +676,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 	// widens the set rather than silently replacing the first; and not a
 	// StringSlice, whose own comma split would be a second splitter for one
 	// grammar. [LAW:no-silent-failure] [LAW:single-enforcer]
-	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: open|in_progress|closed")
+	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: open|in_progress|closed; stands in place of the --query default")
 	issueType := fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices())
 	assignee := fs.StringArray("assignee", assigneeFlagUsage)
 	// Repeated, never comma-split: search text may itself contain a comma, and
@@ -690,7 +690,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 	includeDeleted := fs.Bool("include-deleted", false, "Include deleted issues")
 	updatedAfter := fs.String("updated-after", "", "Only include issues updated at or after a stamp, as --query 'updated_at>=...' reads it")
 	updatedBefore := fs.String("updated-before", "", "Only include issues updated at or before a stamp, as --query 'updated_at<=...' reads it")
-	queryExpr := fs.String("query", "", "Selector every listed issue satisfies; its grammar and fields are below")
+	queryExpr := fs.String("query", storage.UnfinishedQuery, "Selector every listed issue satisfies; its grammar and fields are below")
 	sortExpr := fs.String("sort", "", "Sort fields, e.g. rank:asc,updated_at:desc")
 	columnsExpr := fs.String("columns", "", columnsFlagUsage())
 	format := fs.String("format", "lines", "Output format: "+strings.Join(sortedListFormatNames(), "|"))
@@ -744,23 +744,23 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		if err != nil {
 			return err
 		}
-		queried, err := storage.ParseSelector(*queryExpr, now)
+		query := listingQuery(*queryExpr, visited)
+		queried, err := storage.ParseSelector(query, now)
 		if err != nil {
 			return err
 		}
-		stated := storage.And(flagged, queried)
 		selection := storage.Selection{
-			Selector:        listingScope(stated),
+			Selector:        storage.And(queried, flagged),
 			IncludeArchived: *includeArchived,
 			IncludeDeleted:  *includeDeleted,
 		}
 		// What the listing asked for and which derived facts it reads: the
 		// selector alone decides whether the store reads every epic's
-		// progress or every in-progress history. [LAW:nothing-unseen]
-		telemetry.Set(ctx, "ls.query", *queryExpr)
+		// progress or every in-progress history. The flags are the event's
+		// own. [LAW:nothing-unseen]
+		telemetry.Set(ctx, "ls.query", query)
 		telemetry.Set(ctx, "ls.positionals", len(positional))
-		telemetry.Set(ctx, "ls.atoms", len(stated.Atoms()))
-		telemetry.Set(ctx, "ls.unfinished_by_default", len(stated.Atoms()) == 0)
+		telemetry.Set(ctx, "ls.atoms", len(selection.Selector.Atoms()))
 		telemetry.Set(ctx, "ls.include_archived", selection.IncludeArchived)
 		telemetry.Set(ctx, "ls.include_deleted", selection.IncludeDeleted)
 		telemetry.Set(ctx, "ls.reads_status", selection.Selector.Reads(storage.IssueStatus.Field))

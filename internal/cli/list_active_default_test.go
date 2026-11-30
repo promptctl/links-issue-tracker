@@ -61,11 +61,13 @@ func TestListClosedOnlyFilterIsNotSilentlyEmptied(t *testing.T) {
 	}
 }
 
-// A listing that states a selector selects exactly the issues it says, so a
-// selector that reaches closed issues through a path or a count lists them, a
-// flag lists what its atom does, and an atom added to a stated selector only
-// narrows. The active-work default is what a listing stating no atom means.
-func TestAStatedSelectorSelectsExactlyTheIssuesItSays(t *testing.T) {
+// A listing runs its --query, whose printed default is the work still to do,
+// and every other flag narrows that query: a flag never lists an issue its
+// query would not. A --query given replaces the default and is read as
+// written, so a selector reaching closed issues through a path, a count or a
+// field only closed issues hold lists them; --status states the states in place
+// of the default; and an empty --query is the empty conjunction, every issue.
+func TestAListingNarrowsTheQueryItRuns(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	finished := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("finished"), Lane: storage.SharedLane, IssueType: model.TypeEpic, Topic: "scope"})
@@ -83,12 +85,16 @@ func TestAStatedSelectorSelectsExactlyTheIssuesItSays(t *testing.T) {
 		{[]string{"--query", "parent/status=closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
 		{[]string{"--query", "type=epic children(status!=closed)/count=0"}, []model.ID{finished.ID}, []model.ID{unfinished.ID}},
 		{[]string{"--query", "closed_at<now+1d"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
-		{[]string{"--type", "task"}, []model.ID{openLeaf.ID, closedLeaf.ID}, nil},
+		{[]string{"--type", "task"}, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
+		{[]string{"--parent", finished.ID.Raw()}, nil, []model.ID{closedLeaf.ID}},
+		{[]string{"--parent", unfinished.ID.Raw()}, []model.ID{openLeaf.ID}, nil},
 		{[]string{"--query", "type=task"}, []model.ID{openLeaf.ID, closedLeaf.ID}, nil},
 		{[]string{"--type", "task", "--query", "parent/status=closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
 		{nil, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
-		{[]string{"--query", ""}, []model.ID{openLeaf.ID}, []model.ID{closedLeaf.ID}},
+		{[]string{"--query", ""}, []model.ID{openLeaf.ID, closedLeaf.ID}, nil},
+		{[]string{"--status", "closed"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
 		{[]string{"--status", "closed", "--type", "task"}, []model.ID{closedLeaf.ID}, []model.ID{openLeaf.ID}},
+		{[]string{"--status", "closed", "--query", "type=epic"}, []model.ID{finished.ID}, []model.ID{unfinished.ID, openLeaf.ID, closedLeaf.ID}},
 	}
 	for _, tc := range cases {
 		got := runLs(t, h.ap, tc.args...)

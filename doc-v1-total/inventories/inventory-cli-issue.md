@@ -769,7 +769,7 @@ which holds when the field is any of them (`internal/cli/selection.go`;
 | Flag | Type | Default | Effect |
 |---|---|---|---|
 | `--at` | string | `""` | Declared so the parse accepts it (`cli.go`); `listLeaf` returns its value pointer to `runList` (`cli.go`), which routes on it. The work closure does not read it |
-| `--status` | string array | `nil` | The atom `status=<set>`, split; each member read by `model.ParseState` (lowercased, trimmed, `in-progress` read as `in_progress`). An epic's status is the one its leaves derive (`cli.go`; `internal/storage/issue_fields.go`) |
+| `--status` | string array | `nil` | The atom `status=<set>`, split; each member read by `model.ParseState` (lowercased, trimmed, `in-progress` read as `in_progress`). An epic's status is the one its leaves derive. Given with no `--query`, it stands in place of the `--query` default (`cli.go`; `internal/cli/selection.go`; `internal/storage/issue_fields.go`) |
 | `--type` | string array | `nil` | The atom `type=<set>`, split; each member read by `model.ParseIssueType`, so an unknown member is refused and the refusal names it (`type=<member>: ...`) (`cli.go`; `internal/selector/parse.go`) |
 | `--assignee` | string array | `nil` | The atom `assignee=<set>`, split; each member read by `model.NormalizeAssignee` (`cli.go`; `internal/storage/issue_fields.go`) |
 | `--search` | string array | `nil` | One atom `text~<term>` per occurrence (`each`), each occurrence trimmed and **never comma-split**, so every term must hold; `text` is the title, description, prompt, plan and topic, and `~` is contains, ignoring case (`cli.go`; `internal/storage/issue_fields.go`) |
@@ -781,7 +781,7 @@ which holds when the field is any of them (`internal/cli/selection.go`;
 | `--include-deleted` | bool | `false` | `Selection.IncludeDeleted`, as `--include-archived` for deleted issues (`cli.go`) |
 | `--updated-after` | string | `""` | Only if visited; the atom `updated_at>=<stamp>`, the value trimmed and taken whole. A stamp is `now`, `now-N`/`now+N` with a unit of `m`, `h`, `d` or `w`, or an RFC 3339 instant in the years 0000 to 9999 UTC; any other → `"a stamp is now, now-6h, now+2d (m h d w) or an instant like 2026-01-02T15:04:05Z"` in the wrapped refusal → exit 3 (`cli.go`; `internal/selector/parse.go`, `internal/model/stamp.go`) |
 | `--updated-before` | string | `""` | Only if visited; the atom `updated_at<=<stamp>`, read as `--updated-after` is (`cli.go`) |
-| `--query` | string | `""` | A selector (grammar below), read by `storage.ParseSelector(text, now)`; a blank query is the selector with no atoms. A refusal is `model.ValidationError{"selector %q: <reason>"}` → exit 3 (`cli.go`; `internal/selector/parse.go`) |
+| `--query` | string | `storage.UnfinishedQuery`, `status=open,in_progress` | A selector (grammar below), read by `storage.ParseSelector(text, now)`; a given one replaces the default, and a blank one is the selector with no atoms, every issue. A refusal is `model.ValidationError{"selector %q: <reason>"}` → exit 3 (`cli.go`; `internal/selector/parse.go`) |
 | `--sort` | string | `""` | `storage.ParseSortSpecs`, applied when non-blank after trim (`cli.go`) |
 | `--columns` | string | `""` | CSV of column names, lowercased, via `parseColumnSelection` (`cli.go`, `columns.go`) |
 | `--format` | string | `lines` | `lines`, `table` or `yaml` via `parseListFormat` (`cli.go`, `output.go`) |
@@ -796,10 +796,10 @@ which holds when the field is any of them (`internal/cli/selection.go`;
   operators it takes, every field of the issue and workspace tables with its
   kind and doc, and the examples — followed by "Archived and deleted issues
   exist for the selector only with --include-archived and --include-deleted, at
-  every step of every path. A listing that states no selector (no --query atom,
-  no filter flag, no parent) selects the work still to do,
-  status=open,in_progress; one that states any selects exactly the issues it
-  says, so every atom it adds only narrows."
+  every step of every path. --query defaults to the work still to do,
+  status=open,in_progress. A --query given replaces that default, and so does
+  --status, which states the states itself; every other flag narrows the query
+  the listing runs." The default's text is `storage.UnfinishedQuery`.
   (`internal/cli/selection.go`; `internal/storage/issue_fields.go`,
   `internal/selector/describe.go`).
 - `--sort` help: "Sort fields, e.g. rank:asc,updated_at:desc" (`cli.go`).
@@ -875,12 +875,16 @@ conjunction, `storage.And(flagged, queried)`, so every flag and every query atom
 narrows: `--updated-after` later than `--updated-before`, or
 `--status open --query status=closed`, selects nothing.
 
-**Default active-work selection** (`listingScope`, `internal/cli/selection.go`):
-a listing that states no atom (no `--query` atom, no filter flag, no parent)
-runs `status=open,in_progress`. One that states any runs exactly what it states,
-so `--type bug` lists closed bugs as `--query type=bug` does, `--query
-resolution=wontfix`, `parent/status=closed` and `closed_at>now-7d` reach closed
-issues, and an atom added to a stated selector only narrows.
+**Default active-work selection** (`listingQuery`, `internal/cli/selection.go`):
+`--query` defaults to `storage.UnfinishedQuery`, `status=open,in_progress`
+(`internal/storage/issue_fields.go`), the text `storage.Unfinished()` parses
+from, and `--help` prints it. The listing runs its query AND the flag and
+parent atoms, so every flag narrows: `--type bug` lists open and in-progress
+bugs. A `--query` given replaces the default, so `--query type=bug` lists
+closed bugs too and `resolution=wontfix`, `parent/status=closed` and
+`closed_at>now-7d` reach closed issues; `--query ""` is the empty selector,
+every issue. `--status` with no `--query` runs no default, since ANDed with it
+`--status closed` would select nothing.
 
 **Order of the work** (`cli.go`): `parseListFormat`; one `now`; the `--parent`
 ids; `flagSelector`; `storage.ParseSelector`; `requireParents`, which reads every
@@ -1895,9 +1899,9 @@ claim; this command claims nothing.
   (`pathflag.go`).
 - Filter: the positional is appended to the `--parent` ids (`cli.go`), so
   `lit children <id> [flags]` builds the filter `lit ls --parent <id> [flags]` builds
-  and prints the same output. The parent is a stated atom, so the listing
-  selects every child the selector says, closed ones included
-  (`listingScope`, `internal/cli/selection.go`); archived and deleted children are excluded unless
+  and prints the same output. The parent narrows the `--query` default, so
+  closed children are hidden unless `--status` or a `--query` states otherwise
+  (`listingQuery`, `internal/cli/selection.go`); archived and deleted children are excluded unless
   `--include-archived`/`--include-deleted`, and the default columns are
   `id,state,topic,title`. A parent id naming no issue → `NotFoundError` → exit 4,
   and an archived or deleted parent the read does not admit → `model.ValidationError`

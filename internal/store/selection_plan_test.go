@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,21 +56,27 @@ func selectionPlan(t *testing.T, ctx context.Context, st *Store, text string) st
 	if err != nil {
 		t.Fatalf("compile %q error = %v", text, err)
 	}
-	rows, err := st.db.QueryContext(ctx, "EXPLAIN PLAN SELECT i.id FROM issues i WHERE "+where.sql, where.args...)
+	return explain(t, ctx, st, issued{query: "SELECT i.id FROM issues i WHERE " + where.sql, args: where.args})
+}
+
+// explain is the plan of statement.
+func explain(t *testing.T, ctx context.Context, st *Store, statement issued) string {
+	t.Helper()
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN PLAN "+statement.query, statement.args...)
 	if err != nil {
-		t.Fatalf("EXPLAIN %q error = %v", text, err)
+		t.Fatalf("EXPLAIN %s error = %v", statement.query, err)
 	}
 	defer rows.Close()
 	var plan strings.Builder
 	for rows.Next() {
 		var line string
 		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("scan plan of %q error = %v", text, err)
+			t.Fatalf("scan plan of %s error = %v", statement.query, err)
 		}
 		plan.WriteString(line + "\n")
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("plan rows of %q error = %v", text, err)
+		t.Fatalf("plan rows of %s error = %v", statement.query, err)
 	}
 	return plan.String()
 }
@@ -80,13 +87,16 @@ func selectionPlan(t *testing.T, ctx context.Context, st *Store, text string) st
 // right side again for every row on its left.
 var perRow = regexp.MustCompile(`cacheable: false|Subquery\(|[─ ](SemiJoin|AntiJoin(IncludingNulls)?)\n`)
 
-// Every subquery of a selection runs once, whatever the selection lists: one
-// that read the listed row, or a semi-join over a grouped one, would run again
-// for every row, and every atom form is here, negated and nested.
-func TestEverySubqueryOfASelectionRunsOnce(t *testing.T) {
+// Every statement a selection issues runs each step once, whatever the
+// selection lists: the reads of the facts no column holds, an epic's state and
+// a leaf's phase, as well as the statement that selects. One that read the
+// listed row, or a semi-join over a grouped one, would run again for every
+// row, and every atom form is here, negated and nested.
+func TestEveryStatementOfASelectionRunsEachStepOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st, epic, leaf := planStore(t, ctx)
+	ran := swapInRecordingDB(t, st)
 	for _, text := range []string{
 		"status=open,in_progress",
 		"phase=plan",
@@ -124,8 +134,18 @@ func TestEverySubqueryOfASelectionRunsOnce(t *testing.T) {
 		"redirect_target",
 		"redirect_target=" + string(epic),
 	} {
-		if plan := selectionPlan(t, ctx, st, text); perRow.MatchString(plan) {
-			t.Errorf("%q plans a step that runs again for every row (%q):\n%s", text, perRow.FindString(plan), plan)
+		*ran = nil
+		if _, err := st.SelectIssueIDs(ctx, selecting(t, text).Selection); err != nil {
+			t.Fatalf("SelectIssueIDs(%q) error = %v", text, err)
+		}
+		statements := slices.Clone(*ran)
+		if len(statements) == 0 {
+			t.Fatalf("SelectIssueIDs(%q) ran no statement the connection saw", text)
+		}
+		for _, statement := range statements {
+			if plan := explain(t, ctx, st, statement); perRow.MatchString(plan) {
+				t.Errorf("%q issues a statement with a step that runs again for every row (%q):\n%s\n%s", text, perRow.FindString(plan), statement.query, plan)
+			}
 		}
 	}
 }

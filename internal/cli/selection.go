@@ -97,17 +97,16 @@ func presenceOf(present bool) selector.Op {
 	return selector.Absent
 }
 
-// listingScope is the selector a listing runs: the one it states, through
-// --query, its filter flags and its parents, read as written; or, when it
-// states no atom at all, the work still to do. The default is what an empty
-// selection means rather than an atom added beside a stated one, so a flag and
-// the atom it stands for select alike, and once a listing states anything
-// every atom it adds only narrows. [LAW:no-mode-explosion]
-func listingScope(stated storage.Selector) storage.Selector {
-	if len(stated.Atoms()) == 0 {
-		return storage.Unfinished()
+// listingQuery is the selector text a listing's flags narrow: the --query it
+// gives, or that flag's printed default, the work still to do. --status states
+// the listing's states, which the default states too, so a listing given
+// --status and no --query runs no default: ANDed, `--status closed` would
+// select nothing. [LAW:no-silent-failure]
+func listingQuery(query string, visited map[string]bool) string {
+	if visited["status"] && !visited["query"] {
+		return ""
 	}
-	return stated
+	return query
 }
 
 // requireParents refuses a listing under a parent it cannot list under: one no
@@ -160,9 +159,9 @@ func parseLimit(limit int) (storage.Limit, error) {
 func listReference() string {
 	return storage.SelectorReference() + `
 Archived and deleted issues exist for the selector only with --include-archived
-and --include-deleted, at every step of every path. A listing that states no
-selector (no --query atom, no filter flag, no parent) selects the work still to
-do, status=open,in_progress; one that states any selects exactly the issues it
-says, so every atom it adds only narrows.
+and --include-deleted, at every step of every path. --query defaults to the
+work still to do, ` + storage.UnfinishedQuery + `. A --query given replaces that
+default, and so does --status, which states the states itself; every other
+flag narrows the query the listing runs.
 `
 }

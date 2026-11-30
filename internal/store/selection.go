@@ -568,7 +568,10 @@ func statesOf(progress map[model.ID]model.Progress) fact {
 
 // leafPhases is the phase of every leaf in model.PhasedState, by
 // model.PhaseFrom over its history; no other issue has one. A leaf's stored
-// status is its state, so the leaves are the rows whose column says it.
+// status is its state, so the leaves are the rows whose column says it. Their
+// histories are read from their ids, each event by its issue and each change
+// by its event, so the read costs those leaves' history rather than the
+// store's (issueEventsQuery, store.go).
 func (s *Store) leafPhases(ctx context.Context) (fact, error) {
 	phased := string(model.PhasedState)
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM issues WHERE status = ?`, phased)
@@ -588,9 +591,9 @@ func (s *Store) leafPhases(ctx context.Context) (fact, error) {
 	if err := rows.Err(); err != nil {
 		return fact{}, err
 	}
-	events, err := s.queryEvents(ctx, `SELECT `+eventColumns+`, c.field, c.from_value, c.to_value
-		FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id
-		WHERE e.issue_id IN (SELECT id FROM issues WHERE status = ?)`, phased)
+	named, arg := newIDSet(leaves).rows("leaf")
+	events, err := s.queryEvents(ctx, `SELECT /*+ JOIN_ORDER(leaf, e, c) LOOKUP_JOIN(leaf, e) LOOKUP_JOIN(e, c) */ `+eventColumns+`, c.field, c.from_value, c.to_value
+		FROM `+named+` JOIN issue_events e ON e.issue_id = leaf.id LEFT JOIN issue_event_changes c ON c.event_id = e.id`, arg)
 	if err != nil {
 		return fact{}, fmt.Errorf("read in-progress histories: %w", err)
 	}

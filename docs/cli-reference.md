@@ -372,17 +372,20 @@ read once per command. An unknown field, an operator the field's kind does not
 take, a value its vocabulary refuses, or an empty value, is refused (exit 3)
 before anything is read.
 
-Every filter flag is one atom of that selector: `--type bug,task` is
-`type=bug,task`, `--labels a,b` is `labels=a labels=b`, `--search x` is
-`text~x`, `--has-comments` is `comments` (`=false`, `!comments`), and
-`--updated-after T` is `updated_at>=T`. The flags, the parents and `--query` are
-one conjunction: a listing that states any atom selects exactly the issues it
-says, so `--type bug` and `--query type=bug` list the same bugs, closed ones
-included, `parent/status=closed` or `closed_at>now-7d` reaches closed issues,
-and every atom added only narrows. A listing that states no atom selects the
-work still to do, `status=open,in_progress`. Archived and deleted issues exist
-for the selector only with `--include-archived` / `--include-deleted`, at every
-step of every path.
+`--query` defaults to the work still to do, `status=open,in_progress`, and
+`lit ls --help` prints that default. Every filter flag is one atom that narrows
+the query the listing runs: `--type bug,task` is `type=bug,task`, `--labels a,b`
+is `labels=a labels=b`, `--search x` is `text~x`, `--has-comments` is
+`comments` (`=false`, `!comments`), and `--updated-after T` is
+`updated_at>=T`. So `lit ls --type epic` lists the epics still open or in
+progress, and a flag never lists an issue its query would not. A `--query`
+given replaces the default and is read as written: `--query type=bug` lists
+every bug, closed ones included, and `parent/status=closed` or
+`closed_at>now-7d` reaches closed issues. `--status` states the states in place
+of the default, so `--status closed` lists the closed issues. An empty
+`--query ""` is the empty selector, every issue. Archived and deleted issues
+exist for the selector only with `--include-archived` / `--include-deleted`, at
+every step of every path.
 
 `--status`, `--type`, `--ids`, `--parent`, `--labels` and `--assignee` are sets: each
 takes a comma list, may be repeated, and a repeat adds to the set rather than
@@ -814,9 +817,9 @@ lit children <parent-id> [any lit ls flag]
 lists the issue's direct children in rank order and takes every `lit ls` flag
 (`--status`, `--query`, `--sort`, `--limit`, `--columns`, `--format`, `--at`, and
 the rest), printing exactly what the matching `lit ls --parent` command prints. It
-therefore reads as `ls` does: the parent id is a stated atom, so every child is
-listed, closed ones included (`--status open,in_progress` lists the work still to
-do), archived and deleted children are hidden unless `--include-archived` /
+therefore applies the same defaults as `ls`: the parent narrows the `--query`
+default, so closed children are hidden unless `--status` or a `--query` states
+otherwise, archived and deleted children are hidden unless `--include-archived` /
 `--include-deleted` is given, and the columns are `id,state,topic,title`. A parent id
 that names no issue exits 4. `lit dep ls <parent> --type parent-child` reads the same
 edge as raw incident edges.

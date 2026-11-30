@@ -2,6 +2,8 @@ package storage
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/issueid"
@@ -109,17 +111,33 @@ func (f FieldOf[T]) Is(values ...T) Selector {
 	return Selector{sel: selector.Is(f.Field, names(values)...)}
 }
 
-// Unfinished is the work still to do: the issues in a state model.Unfinished
-// names, the rule Issue.InPlay reads a state by. [LAW:one-source-of-truth]
-func Unfinished() Selector {
+// UnfinishedQuery is the work still to do as a selector spells it: the issues
+// in a state model.Unfinished names, the rule Issue.InPlay reads a state by. A
+// listing prints it as the default of its --query.
+var UnfinishedQuery = func() string {
 	var states []model.State
 	for _, s := range model.States() {
 		if model.Unfinished(s) {
 			states = append(states, s)
 		}
 	}
-	return IssueStatus.Is(states...)
-}
+	return IssueStatus.Name() + string(selector.Eq) + strings.Join(names(states), ",")
+}()
+
+// Unfinished is the work still to do, the selector UnfinishedQuery spells, so
+// the default a listing prints is what every reader of unfinished work runs.
+// [LAW:one-source-of-truth]
+func Unfinished() Selector { return unfinished() }
+
+// unfinished is parsed on first use, since the fields it reads join the table
+// in init, after the package's vars are set.
+var unfinished = sync.OnceValue(func() Selector {
+	sel, err := ParseSelector(UnfinishedQuery, time.Time{})
+	if err != nil {
+		panic("storage: the work still to do does not parse: " + err.Error())
+	}
+	return sel
+})
 
 // Edge is a directed relation read from one of its ends. A relation runs from
 // its source to its destination: a blocked-by edge from the blocked issue to
