@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -84,7 +86,7 @@ func TestRunProbeRefusesAnUndeclaredExitCode(t *testing.T) {
 	bin, _ := fakeLit(t, 6)
 	store := fakeStore(t)
 	probeUnderTest := resolve(t, probe{name: "next", argv: fixed("next"), okCodes: exits(0)}, store)
-	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits.kill())
+	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits)
 	if err == nil {
 		t.Fatalf("runProbe accepted exit 6 for a probe declaring only {0}, returning %s; "+
 			"a failed invocation must not become a measurement", elapsed)
@@ -108,7 +110,7 @@ func TestRunProbeAcceptsADeclaredNonZeroExitCode(t *testing.T) {
 	bin, _ := fakeLit(t, 6)
 	store := fakeStore(t)
 	probeUnderTest := resolve(t, probe{name: "next", argv: fixed("next"), okCodes: exits(0, 6)}, store)
-	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits.kill())
+	elapsed, err := runProbe(bin, store, probeUnderTest, devNull(t), gateLimits)
 	if err != nil {
 		t.Fatalf("runProbe(exit 6, okCodes {0,6}) error = %v, want a sample", err)
 	}
@@ -137,11 +139,11 @@ func TestRunProbeJudgesTheExitAgainstTheStoreSize(t *testing.T) {
 		t.Fatal("no probe named next")
 	}
 	empty := generatedStore{root: t.TempDir()}
-	if _, err := runProbe(bin, empty, resolve(t, next, empty), devNull(t), gateLimits.kill()); err != nil {
+	if _, err := runProbe(bin, empty, resolve(t, next, empty), devNull(t), gateLimits); err != nil {
 		t.Errorf("exit 6 on the empty store is the honest answer, got error: %v", err)
 	}
 	populated := generatedStore{root: t.TempDir(), ids: make([]string, 590)}
-	if _, err := runProbe(bin, populated, resolve(t, next, populated), devNull(t), gateLimits.kill()); err == nil {
+	if _, err := runProbe(bin, populated, resolve(t, next, populated), devNull(t), gateLimits); err == nil {
 		t.Error("exit 6 on a 590-row store, where every row is open, was accepted as a measurement")
 	}
 }
@@ -164,7 +166,7 @@ func TestRunProbeRunsLitUnderTheStoresEnvironment(t *testing.T) {
 	}
 	configHome := filepath.Join(dir, "config-home")
 	store := generatedStore{root: dir, env: hermeticEnv(os.Environ(), configHome, filepath.Join(dir, "state-home"))}
-	if _, err := runProbe(litBinary{path: path}, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits.kill()); err != nil {
+	if _, err := runProbe(litBinary{path: path}, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits); err != nil {
 		t.Fatalf("runProbe error = %v", err)
 	}
 	got, err := os.ReadFile(seen)
@@ -176,10 +178,32 @@ func TestRunProbeRunsLitUnderTheStoresEnvironment(t *testing.T) {
 	}
 }
 
+// The wall clock kills: a run still going at the kill limit ends as a kill
+// naming that limit. The fake never ends on its own and nothing it writes is
+// asserted, so where in its start the kill lands cannot change the verdict.
+func TestRunProbeKillsARunStillGoingAtTheKillLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	path := filepath.Join(t.TempDir(), "lit")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := fakeStore(t)
+	lim := limits{budget: 5 * time.Millisecond, clock: wallClock}
+	_, err := runProbe(litBinary{path: path}, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), lim)
+	if !errors.Is(err, errKilled) {
+		t.Fatalf("runProbe error = %v, want %v", err, errKilled)
+	}
+	if !strings.Contains(err.Error(), "150ms") {
+		t.Errorf("error %q does not name the kill limit 150ms", err)
+	}
+}
+
 func TestRunProbeReportsAMissingBinaryAsAHarnessFailure(t *testing.T) {
 	bin := litBinary{path: filepath.Join(t.TempDir(), "absent")}
 	store := fakeStore(t)
-	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits.kill())
+	_, err := runProbe(bin, store, resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store), devNull(t), gateLimits)
 	if err == nil {
 		t.Fatal("runProbe with a nonexistent binary returned no error")
 	}
@@ -312,19 +336,87 @@ func TestMeasureFailsTheRunWhenAnyProbeFails(t *testing.T) {
 	}
 }
 
+// waitingClock is a clock on which the kill limit is reached when the probe
+// says it is waiting, by writing a line to the stdout it was handed, and at no
+// other moment: a kill on it cannot land before whatever the probe wrote ahead
+// of that line, however slowly the probe started. armed is the limit of every
+// kill armed on it, in order. [LAW:no-ambient-temporal-coupling]
+type waitingClock struct {
+	waiting chan struct{}
+	armed   []time.Duration
+}
+
+// newWaitingClock returns the clock and the stdout its probes must be handed.
+func newWaitingClock(t *testing.T) (*waitingClock, *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	t.Cleanup(func() {
+		w.Close()
+		r.Close()
+	})
+	c := &waitingClock{waiting: make(chan struct{})}
+	done := t.Context().Done()
+	go func() {
+		lines := bufio.NewScanner(r)
+		for lines.Scan() {
+			select {
+			case c.waiting <- struct{}{}:
+			case <-done:
+				return
+			}
+		}
+	}()
+	return c, w
+}
+
+// afterFunc arms one run's kill. Runs are sequential and each run's kill is
+// stopped before the next is armed, so a line kills the run that wrote it.
+func (c *waitingClock) afterFunc(d time.Duration, kill func()) func() {
+	c.armed = append(c.armed, d)
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-c.waiting:
+			kill()
+		case <-stopped:
+		}
+	}()
+	return func() { close(stopped) }
+}
+
 // A probe that outlives the kill limit is a verdict, not a crash: it is
 // recorded as killed, the kill reaches progress when it happens, and the phase
 // goes on to measure every other probe. Before this, one hung command ended
 // the run and named only itself, so a regression slowing two commands showed
 // one of them. The fake hangs on `backlog` only; `exec` replaces the shell so
 // the kill reaches the sleeping process rather than orphaning it.
+//
+// The kill comes from the fake's own line, written after its stderr, so the
+// kill line's stderr is there however slowly the fake starts. Its first run
+// starts slower than the kill limit on purpose: a kill counted on the wall
+// clock would land before the stderr line and fail this test on every run,
+// rather than pass at idle and flake under load.
 func TestAKilledProbeIsRecordedAndTheRunContinues(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake binary is a shell script")
 	}
+	clock, stdout := newWaitingClock(t)
+	lim := limits{budget: 5 * time.Millisecond, clock: clock.afterFunc}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lit")
-	script := "#!/bin/sh\nif [ \"$1\" = backlog ]; then echo 'waiting on lock' >&2; exec sleep 30; fi\nexit 0\n"
+	marker := filepath.Join(dir, "started")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = backlog ]; then
+  if [ ! -e %q ]; then touch %q; sleep %.3f; fi
+  echo 'waiting on lock' >&2
+  echo waiting
+  exec sleep 30
+fi
+exit 0
+`, marker, marker, (2 * lim.kill()).Seconds())
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -334,10 +426,17 @@ func TestAKilledProbeIsRecordedAndTheRunContinues(t *testing.T) {
 		resolve(t, probe{name: "ls", argv: fixed("ls"), okCodes: exits(0)}, store),
 	}
 	var progress strings.Builder
-	lim := limits{budget: 5 * time.Millisecond}
-	samples, err := measurePhase(litBinary{path: path}, store, phase, devNull(t), lim, &progress)
+	samples, err := measurePhase(litBinary{path: path}, store, phase, stdout, lim, &progress)
 	if err != nil {
 		t.Fatalf("measurePhase error = %v; a kill must not end the run", err)
+	}
+	if got, want := len(clock.armed), len(phase)*(repeats+1); got != want {
+		t.Errorf("%d kills were armed on the limits' clock, want one per run (%d)", got, want)
+	}
+	for _, d := range clock.armed {
+		if d != lim.kill() {
+			t.Errorf("a kill was armed at %s, want the kill limit %s", d, lim.kill())
+		}
 	}
 	if got, want := samples[0].outcome, (killed{round: 0, after: lim.kill()}); got != want {
 		t.Errorf("backlog outcome = %#v, want %#v: killed in its warm-up", got, want)
@@ -380,7 +479,7 @@ exit 0
 	}
 	var progress, recorded strings.Builder
 	env := hermeticEnv(os.Environ(), filepath.Join(dir, "config"), filepath.Join(dir, "state"))
-	lim := limits{budget: 100 * time.Millisecond}
+	lim := limits{budget: 100 * time.Millisecond, clock: wallClock}
 	_, _, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, lim, runQuiet, &progress, &recorded)
 	if err == nil || !strings.Contains(err.Error(), "compaction broke") {
 		t.Fatalf("measureSize error = %v, want the failed compaction", err)
@@ -422,7 +521,7 @@ exit 0
 	}
 	var progress strings.Builder
 	env := hermeticEnv(os.Environ(), filepath.Join(dir, "config"), filepath.Join(dir, "state"))
-	_, _, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, limits{budget: time.Minute}, runQuiet, &progress, io.Discard)
+	_, _, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, limits{budget: time.Minute, clock: wallClock}, runQuiet, &progress, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "grew the compacted store by 0 bytes") {
 		t.Fatalf("measureSize error = %v, want the history that did not grow", err)
 	}

@@ -75,7 +75,7 @@ exit 0
 	}
 	var progress, recorded strings.Builder
 	env := hermeticEnv(os.Environ(), filepath.Join(dir, "config"), filepath.Join(dir, "state"))
-	_, verdict, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, limits{budget: time.Second}, runQuiet, &progress, &recorded)
+	_, verdict, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, limits{budget: time.Second, clock: wallClock}, runQuiet, &progress, &recorded)
 	if err != nil {
 		t.Fatalf("measureSize error = %v; a failed writer is a verdict, not a broken run", err)
 	}

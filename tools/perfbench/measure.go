@@ -157,13 +157,13 @@ func (inv invocation) probeOf() probe { return inv.probe }
 // every probe and the first kill is simply what the outcome records; a probe
 // killed in its warm-up costs its repeats at the kill limit, which is what
 // keeps that limit a fraction of a CI job. [LAW:dataflow-not-control-flow]
-func measurePhase(bin litBinary, store generatedStore, phase []invocation, devnull *os.File, lim limits, progress io.Writer) ([]sample, error) {
+func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdout *os.File, lim limits, progress io.Writer) ([]sample, error) {
 	mins := make([]time.Duration, len(phase))
 	maxs := make([]time.Duration, len(phase))
 	kills := make([]*killed, len(phase))
 	for round := range repeats + 1 {
 		for i, inv := range phase {
-			elapsed, err := runProbe(bin, store, inv, devnull, lim.kill())
+			elapsed, err := runProbe(bin, store, inv, stdout, lim)
 			if errors.Is(err, errKilled) {
 				if kills[i] == nil {
 					kills[i] = &killed{round: round, after: lim.kill()}
@@ -223,24 +223,31 @@ var errKilled = errors.New("still running at the kill limit")
 // the empty control unmeasurable — while treating any exit as success would let
 // a refused invocation, which returns an order of magnitude faster than a real
 // answer, set the minimum this tool reports. [LAW:no-silent-failure]
-func runProbe(bin litBinary, store generatedStore, inv invocation, devnull *os.File, kill time.Duration) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), kill)
-	defer cancel()
+//
+// The kill limit is counted on lim's clock from the moment the command starts,
+// and the limit the kill is armed with is the limit a kill reports.
+// [LAW:one-source-of-truth]
+func runProbe(bin litBinary, store generatedStore, inv invocation, stdout *os.File, lim limits) (time.Duration, error) {
+	ctx, kill := context.WithCancel(context.Background())
+	defer kill()
 	cmd := exec.CommandContext(ctx, bin.path, inv.args...)
 	cmd.Dir = store.root
 	cmd.Env = store.env
-	cmd.Stdout = devnull
+	cmd.Stdout = stdout
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = killGrace
+	limit := lim.kill()
+	stop := lim.clock(limit, kill)
+	defer stop()
 	start := time.Now()
 	err := cmd.Run()
 	elapsed := time.Since(start)
 
-	// Killed means the process ended on the kill's signal, not that the
-	// deadline has passed by now: a run that exits at 29.99s is a measurement.
+	// Killed means the process ended on the kill's signal, not that the kill
+	// limit has passed by now: a run that exits at 29.99s is a measurement.
 	if ctx.Err() != nil && !cmd.ProcessState.Exited() {
-		return 0, fmt.Errorf("%w (%s): %s", errKilled, kill, strings.TrimSpace(stderr.String()))
+		return 0, fmt.Errorf("%w (%s): %s", errKilled, limit, strings.TrimSpace(stderr.String()))
 	}
 	code, err := exitCode(err)
 	if err != nil {
