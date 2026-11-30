@@ -238,11 +238,6 @@ func (l limits) kill() time.Duration { return killFactor * l.budget }
 // gateLimits are the limits every real run uses.
 var gateLimits = limits{budget: latencyBudget}
 
-// killGrace is how long a killed command's output pipes are waited on before
-// they are closed. Without it a descendant that inherited stderr would hold
-// the wait open past the kill, and the kill would bound nothing.
-const killGrace = 5 * time.Second
-
 // size is one scale point to generate and measure: the store every per-store
 // figure describes, and the stores generated beside it. rows is the measured
 // store's TOTAL row count, epics included, and it is not the same as its
@@ -293,9 +288,10 @@ func (s size) members() []int {
 // open,in_progress,closed --columns id | wc -l` in each counted its rows. It is
 // "today" for both ten-times scale points, counted by one rule, so the store
 // and the fleet cannot be ten times of two different todays.
-// [LAW:one-source-of-truth] Most stores are small (median 35) and one is this
-// repository (1,074); that shape is what a fleet of stores costs, and ten
-// copies of the largest would not be the fleet being modelled.
+// [LAW:one-source-of-truth] Most stores are small (half hold 35 rows or
+// fewer) and one is this repository (1,074); that shape is what a fleet of
+// stores costs, and ten copies of the largest would not be the fleet being
+// modelled.
 var fleetCensus = []int{0, 3, 4, 7, 8, 11, 13, 16, 17, 22, 22, 28, 28, 32, 35, 38, 43, 66, 77, 81, 107, 119, 156, 157, 196, 221, 486, 568, 591, 1074}
 
 // scaleFactor is the ten in "ten times": the scale on both axes the budget is
