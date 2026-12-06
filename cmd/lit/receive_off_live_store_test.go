@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +28,9 @@ import (
 // The network round trip is held open and observable with a git shim on the
 // PATH of the command whose receive is due, which the receive worker it spawns
 // inherits: Dolt's blobstore fetch is the one git call that passes `--refmap=`,
-// and the shim marks its start and waits for the test to release it before
-// running the real git, so the fetch is in flight for exactly as long as the
-// overlap needs. [LAW:no-ambient-temporal-coupling] The shim is a /bin/sh
+// and the shim marks its start, waits for the test to release it, and marks
+// its passing before running the real git, so the fetch is in flight for
+// exactly as long as the overlap needs and the test sees that it was. [LAW:no-ambient-temporal-coupling] The shim is a /bin/sh
 // script, which Windows cannot run, so the test is POSIX-only. The write runs
 // with the ordinary PATH while the fetch waits at the gate. The consumer then
 // has a local commit the remote lacks while the remote has one it lacks, so the
@@ -77,7 +79,7 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if err := os.Mkdir(shimDir, 0o755); err != nil {
 		t.Fatalf("mkdir shim dir: %v", err)
 	}
-	started := filepath.Join(base, "fetch-started")
+	started, passed := filepath.Join(base, "fetch-started"), filepath.Join(base, "fetch-passed")
 	// The gate is a lock file this test holds exclusively until it releases
 	// the fetch. Every fetch waits for a shared lock on it (passFetchGate),
 	// which the kernel grants once the test closes the file or its process
@@ -93,8 +95,8 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatalf("hold the fetch gate: %v", err)
 	}
-	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    : > %s\n    %s=%s %s || exit\n  fi\ndone\nexec %s \"$@\"\n",
-		shellquote.Quote(started), fetchGateEnvVar, shellquote.Quote(gate), shellquote.Quote(self), shellquote.Quote(realGit))
+	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    : > %s\n    %s=%s %s || exit\n    : > %s\n  fi\ndone\nexec %s \"$@\"\n",
+		shellquote.Quote(started), fetchGateEnvVar, shellquote.Quote(gate), shellquote.Quote(self), shellquote.Quote(passed), shellquote.Quote(realGit))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
@@ -126,11 +128,8 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a write during the receive's fetch failed after %s; the fetch must not hold the live store:\n%s", writeTook, out)
 	}
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("stat fetch marker: %v", err)
-	}
-	if strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
-		t.Fatalf("the receive worker finished before the write did, so the write did not overlap the gated fetch:\n%s", receiveLog(t, ws.StorageDir))
+	if _, err := os.Stat(passed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a fetch passed its gate before the write finished (stat: %v), so the write did not overlap the fetch:\n%s", err, receiveLog(t, ws.StorageDir))
 	}
 	if err := releaseFetch(); err != nil {
 		t.Fatalf("release the fetch gate: %v", err)
