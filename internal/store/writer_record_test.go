@@ -75,7 +75,7 @@ func TestAWriteOpenRecordsItsCheckout(t *testing.T) {
 	}
 
 	recorded, first, entry := open("0.30.0")
-	want := writerEntry{writer: "ws-a", litVersion: "0.30.0", schemaMax: registryMax(t), seen: today(time.Now())}
+	want := writerEntry{writer: "ws-a", litVersion: "0.30.0", schemaMax: registryMax(t), followsContracts: true, seen: today(time.Now())}
 	if recorded != storage.WriterRecordWritten || entry != want {
 		t.Fatalf("first open: %v, entry %+v; want written, entry %+v", recorded, entry, want)
 	}
@@ -135,8 +135,8 @@ func TestAWriteOpenRecordsApartFromStandingWrites(t *testing.T) {
 // as replaced.
 func TestAWriteRecordsUnlessItsEntryIsCurrent(t *testing.T) {
 	t.Parallel()
-	stamp := writerStamp{writer: "ws-a", lit: "0.30.0", schemaMax: 12, now: time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)}
-	rows := []metaRow{{key: "writer:ws-a", value: `{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`}}
+	stamp := writerStamp{writer: "ws-a", lit: "0.30.0", schemaMax: 12, followsContracts: true, now: time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)}
+	rows := []metaRow{{key: "writer:ws-a", value: `{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-12-05"}`}}
 	written := writerWrite{rows: rows, outcome: storage.WriterRecordWritten}
 	current := writerWrite{outcome: storage.WriterRecordCurrent}
 	held := func(value string) heldMeta { return heldMeta{value: value, found: true} }
@@ -145,12 +145,13 @@ func TestAWriteRecordsUnlessItsEntryIsCurrent(t *testing.T) {
 		held heldMeta
 		want writerWrite
 	}{
-		{"today's entry", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`), current},
-		{"an entry 6 days old", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-11-29"}`), current},
-		{"an entry 7 days old", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-11-28"}`), written},
-		{"an entry naming another lit", held(`{"lit_version":"0.29.0","schema_max":12,"seen":"2026-12-05"}`), written},
-		{"an entry naming another schema", held(`{"lit_version":"0.30.0","schema_max":11,"seen":"2026-12-05"}`), written},
-		{"an entry dated tomorrow", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-06"}`), written},
+		{"today's entry", held(`{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-12-05"}`), current},
+		{"an entry 6 days old", held(`{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-11-29"}`), current},
+		{"an entry 7 days old", held(`{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-11-28"}`), written},
+		{"an entry naming another lit", held(`{"lit_version":"0.29.0","schema_max":12,"follows_contracts":true,"seen":"2026-12-05"}`), written},
+		{"an entry naming another schema", held(`{"lit_version":"0.30.0","schema_max":11,"follows_contracts":true,"seen":"2026-12-05"}`), written},
+		{"an entry dated tomorrow", held(`{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-12-06"}`), written},
+		{"today's entry from a lit that predates contracts", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`), written},
 		{"a row that is not an entry", held(`not json`), writerWrite{rows: rows, outcome: storage.WriterRecordReplaced}},
 		{"no row", heldMeta{}, written},
 	} {
