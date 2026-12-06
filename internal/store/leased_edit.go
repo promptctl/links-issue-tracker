@@ -117,6 +117,12 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 		}
 		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
 	})
+	if lease == storage.LeaseUnsettled {
+		// The remote may have taken the edit, so the caller reports it as
+		// one it may have, never a retry's judgment over it.
+		// [LAW:no-silent-failure]
+		err = nonRetryableError{err: err}
+	}
 	return lease, pushed, err
 }
 

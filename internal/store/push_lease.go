@@ -84,6 +84,9 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 		return s.db.QueryRowContext(ctx, query, stringArgsToAny(args)...).Scan(&result.Status, &message)
 	})
 	result.Message = nullStringValue(message)
+	if hook := s.pushAnswerHookForTest; hook != nil {
+		pushErr = hook(pushErr)
+	}
 	outcome, err := leaseOutcome(remote, pushErr)
 	if outcome != storage.LeaseHeld {
 		return outcome, none, err

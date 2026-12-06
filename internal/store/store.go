@@ -229,6 +229,13 @@ type Store struct {
 	// as above.
 	commitWorkingSetHookForTest func() error
 
+	// pushAnswerHookForTest, if non-nil, is handed every leased push's answer
+	// (pushLeasedWithinLock) after DOLT_PUSH returns, and what it returns
+	// stands in for that answer. Production callers leave it nil; the gate's
+	// tests use it to lose the answer of a push the remote took. Same
+	// per-Store seam rationale as above.
+	pushAnswerHookForTest func(error) error
+
 	// landHookForTest, if non-nil, fires at the top of every attempt of a
 	// scratch run's landing (landScratch), and its error, if any, stands in
 	// for that attempt failing. Production callers leave it nil; the batch

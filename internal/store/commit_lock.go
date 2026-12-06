@@ -515,9 +515,20 @@ func wrapCommitWorkingSetError(err error) error {
 	return transientGCContentionError{err: wrapped}
 }
 
+// nonRetryableError is a failure after the operation's effect may have left
+// this store: a leased edit whose push's answer was lost, which the remote
+// may have taken. Running the operation again would judge the remote afresh
+// on a view that push made stale, and report that judgment in place of the
+// effect, so it is never retried, whatever its text.
+type nonRetryableError struct{ err error }
+
+func (e nonRetryableError) Error() string { return e.err.Error() }
+
+func (e nonRetryableError) Unwrap() error { return e.err }
+
 func classifyTransientGCError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.As(err, new(nonRetryableError)) {
+		return err
 	}
 	if errors.Is(err, ErrTransientGCContention) {
 		return err

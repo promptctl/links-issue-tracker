@@ -1461,6 +1461,36 @@ func TestARaiseWhoseAnswerIsLostIsAnnouncedAsPossiblyTaken(t *testing.T) {
 	}
 }
 
+// A raise the remote took, whose answer came back as online-GC contention, is
+// still announced as possibly raised: the gate is not run again, since a
+// fresh judgment over the stale tracking ref would report the remote taken
+// or the race lost, and drop the lockout and its undo.
+func TestARaiseWhoseAnswerIsLostToContentionIsAnnouncedAsPossiblyTaken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	st := preRaise(t, ctx, env, root)
+	fired := false
+	st.pushAnswerHookForTest = func(err error) error {
+		if fired || err != nil {
+			return err
+		}
+		fired = true
+		return errors.New("cannot update manifest: database is read only")
+	}
+	lost, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	st.pushAnswerHookForTest = nil
+	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaiseUnsettled || lost.Contract.Schema != p.contract {
+		t.Fatalf("the raise whose answer was lost = %+v, %v; want contract v%d possibly raised beside the failure", lost.Contract, err, p.contract)
+	}
+	if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {
+		t.Fatalf("origin's contract level = %d, want %d: the remote took the push whose answer was lost", level, p.contract)
+	}
+}
+
 // A contract hold that is no schema version refuses every push, so the lift
 // clears it whatever it holds and says what it cleared.
 func TestTheLiftClearsAMalformedContractHold(t *testing.T) {
