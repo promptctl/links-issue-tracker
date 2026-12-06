@@ -336,3 +336,32 @@ func mustRows(t *testing.T, c model.Collection, e model.Export) []model.Row {
 	}
 	return rows
 }
+
+// An event's changes pass the events declaration on the way into any table, in
+// either engine: a change naming no field, and a second change to one field
+// (the change table's key), are refused there.
+func TestEventChangesPassTheDeclaration(t *testing.T) {
+	event := func(fields ...string) model.IssueEvent {
+		e := model.IssueEvent{ID: "evt-1", IssueID: "owner-1", Action: "updated", CreatedAt: recordstest.At}
+		for _, field := range fields {
+			e.Changes = append(e.Changes, model.FieldChange{Field: field, To: "x"})
+		}
+		return e
+	}
+	for name, tc := range map[string]struct {
+		event model.IssueEvent
+		want  string
+	}{
+		"a change naming no field": {event("title", " "), "field name cannot be empty"},
+		"one field changed twice":  {event("title", "priority", "title"), `field "title" changes twice`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := model.Events().File(tc.event); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("File() error = %v, want one naming %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := model.Events().File(event("title", "priority")); err != nil {
+		t.Fatalf("File() of distinct fields error = %v", err)
+	}
+}

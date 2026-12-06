@@ -2944,10 +2944,9 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	return issueRow{Issue: issue, Status: statusView}, nil
 }
 
-// scanTime parses an RFC3339Nano timestamp returned by a SQL row scan.
-// [LAW:single-enforcer] All RFC3339Nano-typed timestamp columns parse through
-// here so the format binding lives in one place; changing the wire format is
-// one edit, not 12.
+// scanTime parses an RFC3339Nano timestamp returned by a SQL row scan of a
+// table no record collection declares; a declared instant column parses
+// through its declaration (model.Values.Instant). [LAW:single-enforcer]
 func scanTime(value string) (time.Time, error) {
 	return time.Parse(time.RFC3339Nano, value)
 }

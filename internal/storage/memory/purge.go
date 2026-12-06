@@ -22,7 +22,12 @@ func (e *Engine) Purge(ctx context.Context, in storage.PurgeInput) (storage.Purg
 	if err := storage.RejectPurgeOfOccupiedContainer(id, e.detachedChildren(id)); err != nil {
 		return storage.PurgeResult{}, err
 	}
+	purge, err := model.Purges().File(model.Purge{IssueID: id, IssueCreatedAt: e.issues[id].createdAt, PurgedAt: e.clock.Now(), PurgedBy: in.Actor})
+	if err != nil {
+		return storage.PurgeResult{}, err
+	}
 	result := storage.PurgeResult{
+		Purge:       purge.Row(),
 		Comments:    len(model.Comments().In(e.rows)[id]),
 		Events:      len(model.Events().In(e.rows)[id]),
 		PlanReviews: len(model.PlanReviews().In(e.rows)[id]),
@@ -33,10 +38,8 @@ func (e *Engine) Purge(ctx context.Context, in storage.PurgeInput) (storage.Purg
 	result.Labels = len(e.labels[id])
 	delete(e.labels, id)
 	e.detach(id)
-	result.Purge = model.Purge{IssueID: id, IssueCreatedAt: e.issues[id].createdAt, PurgedAt: e.clock.Now(), PurgedBy: in.Actor}
 	delete(e.issues, id)
-	purges := model.Purges().In(e.rows)
-	*purges = append(*purges, result.Purge)
+	model.Purges().Add(e.rows, purge)
 	return result, nil
 }
 

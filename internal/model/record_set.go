@@ -35,12 +35,12 @@ type Filed[R any] struct{ row R }
 // File is row as its stored form reads back, or the checkpoint's refusal. An
 // engine files before it touches anything, so a refused row refuses the whole
 // write. [LAW:single-enforcer]
-func (o OwnedRecords[R]) File(row R) (Filed[R], error) {
-	stored, err := o.Encode(row)
+func (r records[R]) File(row R) (Filed[R], error) {
+	stored, err := r.Encode(row)
 	if err != nil {
 		return Filed[R]{}, err
 	}
-	row, err = o.Decode(stored)
+	row, err = r.Decode(stored)
 	return Filed[R]{row: row}, err
 }
 
@@ -86,6 +86,12 @@ func (o OwnedRecords[R]) cutRows(rows any, kept func(ID) bool) {
 // for an engine that holds them there.
 func (s StoreWideRecords[R]) In(set RecordSet) *[]R {
 	return heldIn[*[]R](set, s.spec.Name)
+}
+
+// Add puts a filed row in set.
+func (s StoreWideRecords[R]) Add(set RecordSet, f Filed[R]) {
+	rows := s.In(set)
+	*rows = append(*rows, f.row)
 }
 
 func (s StoreWideRecords[R]) newRows() any { return &[]R{} }

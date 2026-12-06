@@ -421,7 +421,7 @@ func (e RecordConflictError) Error() string {
 // refusal is the error conflicts refuse a write with, nil for none: the one
 // place a list of conflicts becomes an error. A refused Take, Restore or
 // Missing returns it alone, so no caller can land a result that silently
-// picked one side of a key. [LAW:parse-dont-validate]
+// picked one side of a key. [LAW:single-enforcer]
 func refusal(conflicts []Conflict) error {
 	if len(conflicts) == 0 {
 		return nil

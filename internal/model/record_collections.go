@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -100,13 +101,19 @@ var events = OwnedByIssue(RecordSpec[IssueEvent]{
 	},
 	Key: []string{"event_id", "field"},
 	// Every change passes here on its way into a table — a live mutation's
-	// and a restored export's alike — so a change naming no field is refused
-	// for each of them. [LAW:single-enforcer]
+	// and a restored export's alike, in either engine — so a change naming no
+	// field, or a second change to one field (the table's key), is refused for
+	// each of them. [LAW:single-enforcer]
 	Children: func(e IssueEvent) ([]FieldChange, error) {
+		seen := map[string]bool{}
 		for _, change := range e.Changes {
 			if strings.TrimSpace(change.Field) == "" {
 				return nil, errors.New("field name cannot be empty")
 			}
+			if seen[change.Field] {
+				return nil, fmt.Errorf("field %q changes twice in one event", change.Field)
+			}
+			seen[change.Field] = true
 		}
 		return e.Changes, nil
 	},
