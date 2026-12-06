@@ -304,11 +304,13 @@ func (e WorkspaceWriteBlockedError) Unwrap() error { return e.Cause }
 // connection, so a manifest STILL read-only after the rotation is a foreign
 // writer holding the store — not a transient this process can clear. A
 // persistent GC-reset or any non-manifest error passes through unchanged, so
-// only the genuinely cross-process case is reclassified.
+// only the genuinely cross-process case is reclassified. It promotes only
+// what classifyTransientGCError classed transient, so a nonRetryableError
+// (a lost push answer) keeps its own headline. [LAW:single-enforcer]
 // [LAW:types-are-the-program] the accept/reject decision lives in the type the
 // surface dispatches on, not in message-string matching at the CLI.
 func exhaustedContentionError(err error) error {
-	if err != nil && isManifestReadOnlyError(err) {
+	if errors.Is(err, ErrTransientGCContention) && isManifestReadOnlyError(err) {
 		return WorkspaceWriteBlockedError{Cause: err}
 	}
 	return err

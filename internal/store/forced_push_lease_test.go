@@ -140,11 +140,11 @@ func TestAForcedPushWhoseAnswerIsLostToContentionLandsOnItsRetry(t *testing.T) {
 	}
 	// A second remote keeps the seed head, where the failed write of the
 	// tracking ref leaves origin's.
-	seedHead := remoteName(t, "seed")
-	if err := st.SyncAddRemote(ctx, seedHead, "file://"+filepath.Join(base, "seed")); err != nil {
+	seed := remoteName(t, "seed")
+	if err := st.SyncAddRemote(ctx, seed, "file://"+filepath.Join(base, "seed")); err != nil {
 		t.Fatalf("SyncAddRemote(seed) = %v", err)
 	}
-	if _, err := st.SyncPush(ctx, seedHead, "master", false, false); err != nil {
+	if _, err := st.SyncPush(ctx, seed, "master", false, false); err != nil {
 		t.Fatalf("SyncPush(seed copy) = %v", err)
 	}
 	if err := st.ExecRawForTest(ctx, `INSERT INTO meta (meta_key, meta_value) VALUES ('forced_after_the_seed', 'x')`); err != nil {
@@ -154,7 +154,7 @@ func TestAForcedPushWhoseAnswerIsLostToContentionLandsOnItsRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	forced := headCommit(t, ctx, st)
-	fired := loseTheNextPushAnswer(t, ctx, st, seedHead)
+	fired := loseTheNextPushAnswer(t, ctx, st, seed)
 	_, err := st.SyncPush(ctx, origin, "master", false, true)
 	if !*fired || err != nil {
 		t.Fatalf("forced SyncPush whose answer was lost = %v (answer lost: %v), want it landed on its retry", err, *fired)

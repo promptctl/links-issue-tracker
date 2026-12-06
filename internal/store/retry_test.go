@@ -129,6 +129,31 @@ func TestRetryTransientGCContentionPromotesExhaustedManifestReadOnly(t *testing.
 	}
 }
 
+// TestRetryTransientGCContentionKeepsALostPushAnswerOnItsRetry: a leased
+// edit's lost answer on the run after the rotation is no foreign holder, even
+// in manifest-read-only text: it reaches the caller as the non-retryable
+// failure it is, not as WorkspaceWriteBlockedError.
+func TestRetryTransientGCContentionKeepsALostPushAnswerOnItsRetry(t *testing.T) {
+	t.Parallel()
+	readOnly := errors.New("Error 1105: cannot update manifest: database is read only")
+	lost := nonRetryableError{err: readOnly}
+	op := &fakeRetryOperation{results: []error{wrapCommitWorkingSetError(readOnly), lost}}
+
+	err := retryTransientGCContention(
+		heldCommitLock(context.Background(), 0),
+		testStderr(),
+		suiteenv.Deadlines(),
+		op.run,
+		noRotate,
+	)
+	if errors.As(err, new(WorkspaceWriteBlockedError)) || !errors.As(err, new(nonRetryableError)) {
+		t.Fatalf("error = %v (%T), want the lost answer, not a foreign holder", err, err)
+	}
+	if op.calls != 2 {
+		t.Fatalf("op.calls = %d, want 2", op.calls)
+	}
+}
+
 // TestRetryTransientGCContentionKeepsExhaustedGCResetTransient guards the
 // discriminator: only manifest-read-only (a foreign holder) promotes; a persistent
 // online-GC reset is an intra-process condition and must stay the plain transient
