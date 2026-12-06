@@ -767,25 +767,18 @@ func (f foldStepper) step(ctx context.Context, i int) (replayStep, error) {
 // reconcile's held lock), and the write body is the same applyExportDelta the
 // ordinary import pipeline bottoms out in.
 //
-// beside is what the commit writes besides the delta, in the same transaction.
-func (s *Store) replayDeltaOnScratch(ctx context.Context, delta exportDelta, stamp commitStamp, beside sideWrite) error {
+// meta is the meta rows the commit sets beside the delta, in the same
+// transaction.
+func (s *Store) replayDeltaOnScratch(ctx context.Context, delta exportDelta, stamp commitStamp, meta []metaRow) error {
 	return s.withCommitLock(ctx, func(ctx context.Context) error {
 		return s.attemptMutation(ctx, stamp, func(ctx context.Context, tx *sql.Tx) error {
 			if err := applyExportDelta(ctx, tx, delta); err != nil {
 				return err
 			}
-			return beside(ctx, tx)
+			return s.setMetaRows(ctx, tx, meta)
 		})
 	})
 }
-
-// sideWrite is a write a spine landing makes beside its backlog delta, in the
-// delta's own commit.
-type sideWrite func(ctx context.Context, tx *sql.Tx) error
-
-// writeNothing is the side write of a replay step: a step's commit carries
-// its folded commit's backlog change and nothing else.
-func writeNothing(context.Context, *sql.Tx) error { return nil }
 
 // spineWriter lands successive projected exports on the replay's spine branch,
 // each written as the DIFFERENCE from the one it landed before — so a folded
@@ -807,6 +800,10 @@ type spineWriter struct {
 	// replaced only after replayDeltaOnScratch reports success, so a failed
 	// landing leaves it describing the state that is still really there.
 	landed model.Export
+	// writerEntry is the meta rows the marker commit sets for this checkout's
+	// writer record entry: decided at construction from the entry the spine
+	// holds, which no replay step changes; none when it is already current.
+	writerEntry []metaRow
 }
 
 // newSpineWriter switches to the spine branch and seeds the writer by EXPORTING
@@ -814,7 +811,8 @@ type spineWriter struct {
 // the caller already read. The two should be identical — the spine was just
 // reset and lifted to that head — but "should be" is the assumption that turns
 // a delta into corruption, and one export read is a trivial price for deleting
-// it. [FRAMING:representation] seed from the territory, not from the map.
+// it. [FRAMING:representation] seed from the territory, not from the map. The
+// writer record entry is read off the spine the same way.
 func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter, error) {
 	if err := s.checkout(ctx, branch); err != nil {
 		return nil, fmt.Errorf("switch to reconcile spine branch %q: %w", branch, err)
@@ -823,7 +821,19 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 	if err != nil {
 		return nil, fmt.Errorf("read reconcile spine base state: %w", err)
 	}
-	return &spineWriter{store: s, branch: branch, landed: landed}, nil
+	stamp, err := s.writerStamp()
+	if err != nil {
+		return nil, err
+	}
+	held, err := s.getMeta(ctx, nil, stamp.key())
+	if err != nil {
+		return nil, fmt.Errorf("read this checkout's writer record entry on the spine: %w", err)
+	}
+	entry, err := stamp.rows(held)
+	if err != nil {
+		return nil, err
+	}
+	return &spineWriter{store: s, branch: branch, landed: landed, writerEntry: entry}, nil
 }
 
 // land commits next onto the spine under stamp, with every ticket inside an
@@ -839,8 +849,23 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 // added up to is brought under the store's rules: a purge on one side can drop
 // the epic a ticket on the other side was filed under, and two sides that each
 // ranked a different pair can merge two rows onto one key. [LAW:single-enforcer]
-func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitStamp) (storage.Landing, error) {
-	return w.landBeside(ctx, next, stamp, writeNothing)
+//
+// meta is the meta rows the landing's commit sets beside the backlog: none
+// for a replay step, whose commit carries its folded commit's backlog change
+// and nothing else.
+func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitStamp, meta []metaRow) (storage.Landing, error) {
+	if err := w.store.checkout(ctx, w.branch); err != nil {
+		return storage.Landing{}, fmt.Errorf("switch to reconcile spine branch %q: %w", w.branch, err)
+	}
+	landed, landing, err := landExport(next)
+	if err != nil {
+		return storage.Landing{}, err
+	}
+	if err := w.store.replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp, meta); err != nil {
+		return storage.Landing{}, err
+	}
+	w.landed = landed
+	return landing, nil
 }
 
 // settle lands the settling export as the reconcile's marker commit, which
@@ -850,29 +875,8 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 // entry, which it leaves alone when the remote's head already holds it
 // current.
 func (w *spineWriter) settle(ctx context.Context, next model.Export, message string) (storage.Landing, bool, error) {
-	var recorded bool
-	landing, err := w.landBeside(ctx, next, commitStamp{Message: message, AllowEmpty: true}, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		recorded, err = w.store.setWriterEntry(ctx, tx)
-		return err
-	})
-	return landing, recorded, err
-}
-
-// landBeside is land, with beside written in the landing's commit.
-func (w *spineWriter) landBeside(ctx context.Context, next model.Export, stamp commitStamp, beside sideWrite) (storage.Landing, error) {
-	if err := w.store.checkout(ctx, w.branch); err != nil {
-		return storage.Landing{}, fmt.Errorf("switch to reconcile spine branch %q: %w", w.branch, err)
-	}
-	landed, landing, err := landExport(next)
-	if err != nil {
-		return storage.Landing{}, err
-	}
-	if err := w.store.replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp, beside); err != nil {
-		return storage.Landing{}, err
-	}
-	w.landed = landed
-	return landing, nil
+	landing, err := w.land(ctx, next, commitStamp{Message: message, AllowEmpty: true}, w.writerEntry)
+	return landing, len(w.writerEntry) > 0, err
 }
 
 // holdForCollisions is the ONE conversion from "an id names two tickets" to a
@@ -1050,7 +1054,7 @@ func (s *Store) commitReplayAndAdvance(ctx context.Context, guard *snapshotGuard
 		// A step's landing is not reported: the settling export below is what
 		// the backlog holds once the replay is done, and its landing is the one
 		// that stands.
-		if _, err := writer.land(ctx, step.export, step.stamp); err != nil {
+		if _, err := writer.land(ctx, step.export, step.stamp, nil); err != nil {
 			return replayLanding{}, fmt.Errorf("replay folded commit %q: %w", step.stamp.Message, err)
 		}
 	}

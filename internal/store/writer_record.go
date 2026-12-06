@@ -16,12 +16,12 @@ import (
 // runs: one meta row per checkout, keyed by the checkout's workspace id (the
 // store, and so the pusher, is per clone and shared by its worktrees), holding
 // the version of lit it last wrote with, the highest schema that lit carries,
-// and the day the entry was written (refreshed at most weekly). It lives in
-// meta, a baseline table, so it raises no schema and every released lit
-// ignores the keys it does not read; only a row's own checkout writes it, so
-// two checkouts never write one row. A contract reads it at the remote's head
-// to know whether every writer still in use can follow
-// (design-docs/schema-reversibility.md).
+// and the day the entry was written (refreshed at most weekly). It is what a
+// schema change reads to know whether every writer still in use can follow a
+// contract. It lives in meta, a baseline table, so it raises no schema and
+// every released lit ignores the keys it does not read; only a row's own
+// checkout writes it, so two checkouts never write one row, and no row is ever
+// deleted.
 //
 // Every head a checkout pushes is made by its write opens or by a reconcile,
 // so both record: the write open as a commit of its own (recordWriter), a
@@ -35,12 +35,11 @@ import (
 const writerKeyPrefix = "writer:"
 
 // writerAbsence is how long a writer must go without writing before it drops
-// out of the record: 4 weeks. A contract already waits at least a week and 5
-// releases, a writer away longer than a month (a clone on a laptop left
-// behind, a CI runner deleted) is no longer in use, and one that returns after
-// a contract is told to run `lit upgrade` and loses nothing. A shorter window
-// drops people on an ordinary holiday; a longer one lets one abandoned clone
-// hold every contract for months.
+// out of the record: 4 weeks. A writer away longer than a month (a clone on a
+// laptop left behind, a CI runner deleted) is no longer in use, and one that
+// returns after a contract is told to run `lit upgrade` and loses nothing. A
+// shorter window drops people on an ordinary holiday; a longer one lets one
+// abandoned clone hold every contract for months.
 const writerAbsence = 4 * 7 * 24 * time.Hour
 
 // writerRefresh is how old a writer's entry may grow before its next write
@@ -61,26 +60,38 @@ type writerRow struct {
 	Seen       string `json:"seen"`
 }
 
-// writerEntry is one writer's entry in the record, as read: its workspace id,
-// and either the lit it last wrote with and the day it did, or why its row is
-// not an entry. A malformed row is kept as what it is, never read as no
-// writer: a writer the record cannot judge is one a contract cannot count as
-// following it. [LAW:parse-dont-validate]
+// writerEntry is one writer's entry in the record: its workspace id, the lit
+// it last wrote with, the highest schema that lit carries, and the day of the
+// entry. Only parseWriterEntry builds one, from a row that is an entry.
+// [LAW:parse-dont-validate]
 type writerEntry struct {
 	writer     string
 	litVersion string
 	schemaMax  int64
 	seen       time.Time
-	malformed  error
 }
 
-// parseWriterEntry reads the row keyed key with value raw as an entry.
-func parseWriterEntry(key, raw string) writerEntry {
-	entry := writerEntry{writer: strings.TrimPrefix(key, writerKeyPrefix)}
+// malformedWriterRow is a writer record row that is not an entry, and why.
+// Nothing says when its writer last wrote or which lit it runs, so it is a
+// writer the record cannot judge, never one it can count as following.
+type malformedWriterRow struct {
+	writer string
+	err    error
+}
+
+// writerRecord is the writer record at a commit, as of a day: every entry
+// still in use, and every row that is not an entry.
+type writerRecord struct {
+	entries   []writerEntry
+	malformed []malformedWriterRow
+}
+
+// parseWriterEntry reads the row keyed key with value raw as an entry, or
+// says why it is not one.
+func parseWriterEntry(key, raw string) (writerEntry, error) {
 	var row writerRow
 	if err := json.Unmarshal([]byte(raw), &row); err != nil {
-		entry.malformed = fmt.Errorf("meta %s = %q is not a writer record entry: %w", key, raw, err)
-		return entry
+		return writerEntry{}, fmt.Errorf("meta %s = %q is not a writer record entry: %w", key, raw, err)
 	}
 	seen, seenErr := time.Parse(seenLayout, row.Seen)
 	var problems []error
@@ -94,11 +105,9 @@ func parseWriterEntry(key, raw string) writerEntry {
 		problems = append(problems, fmt.Errorf("its seen %q is not a %s date", row.Seen, seenLayout))
 	}
 	if len(problems) > 0 {
-		entry.malformed = fmt.Errorf("meta %s = %q is not a writer record entry: %w", key, raw, errors.Join(problems...))
-		return entry
+		return writerEntry{}, fmt.Errorf("meta %s = %q is not a writer record entry: %w", key, raw, errors.Join(problems...))
 	}
-	entry.litVersion, entry.schemaMax, entry.seen = row.LitVersion, row.SchemaMax, seen
-	return entry
+	return writerEntry{writer: strings.TrimPrefix(key, writerKeyPrefix), litVersion: row.LitVersion, schemaMax: row.SchemaMax, seen: seen}, nil
 }
 
 // dayOf is now's UTC date, the day an entry written now holds.
@@ -108,88 +117,109 @@ func dayOf(now time.Time) time.Time {
 }
 
 // inUse reports whether the entry is still part of the record on the day of
-// now: its day is within writerAbsence+writerRefresh of it. A malformed entry
-// is in use, since nothing says when its writer last wrote.
+// now: its day is within writerAbsence+writerRefresh of it. An entry dated
+// after now (its writer's clock ran ahead) is recent, so in use.
 func (e writerEntry) inUse(now time.Time) bool {
-	if e.malformed != nil {
-		return true
-	}
 	return dayOf(now).Sub(e.seen) <= writerAbsence+writerRefresh
 }
 
-// current reports whether the entry already says what a write by a lit named
-// lit carrying schemaMax would record on the day of now: the same lit and
-// schema, written less than writerRefresh before. A malformed entry is not.
-func (e writerEntry) current(lit string, schemaMax int64, now time.Time) bool {
-	return e.malformed == nil && e.litVersion == lit && e.schemaMax == schemaMax && dayOf(now).Sub(e.seen) < writerRefresh
+// current reports whether the entry already says what stamp records: the same
+// lit and schema, on a day at most writerRefresh-1 days before stamp's. An
+// entry dated after stamp's day is not current, so a checkout whose clock ran
+// ahead dates its entry again once its clock is right.
+func (e writerEntry) current(stamp writerStamp) bool {
+	age := dayOf(stamp.now).Sub(e.seen)
+	return e.litVersion == stamp.lit && e.schemaMax == stamp.schemaMax && age >= 0 && age < writerRefresh
 }
 
-// writerRecordAt is the writer record at commit, as of now: every entry still
-// in use, in workspace id order. A remote's record is read at its fetched
-// head.
-func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time) ([]writerEntry, error) {
+// writerRecordAt is the writer record at commit, as of now, in workspace id
+// order. A remote's record is read at its fetched head.
+func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time) (writerRecord, error) {
 	at, err := atCommit(commit)
 	if err != nil {
-		return nil, err
+		return writerRecord{}, err
 	}
-	var entries []writerEntry
+	var record writerRecord
 	err = s.queryRows(ctx, `SELECT meta_key, meta_value FROM `+at.table("meta")+` WHERE meta_key LIKE ? ORDER BY meta_key`, []any{writerKeyPrefix + "%"}, func(rows *sql.Rows) error {
 		var key, raw string
 		if err := rows.Scan(&key, &raw); err != nil {
 			return err
 		}
-		if entry := parseWriterEntry(key, raw); entry.inUse(now) {
-			entries = append(entries, entry)
+		entry, err := parseWriterEntry(key, raw)
+		switch {
+		case err != nil:
+			record.malformed = append(record.malformed, malformedWriterRow{writer: strings.TrimPrefix(key, writerKeyPrefix), err: err})
+		case entry.inUse(now):
+			record.entries = append(record.entries, entry)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the writer record at %s: %w", commit, err)
+		return writerRecord{}, fmt.Errorf("read the writer record at %s: %w", commit, err)
 	}
-	return entries, nil
+	return record, nil
 }
 
-// setWriterEntry sets this checkout's entry, in tx, to the run's lit, the
-// highest schema that lit carries, and today, unless the entry tx holds is
-// already current; a checkout with no entry holds "", which is not an entry.
-// It reports whether it set it. The caller commits tx: a write open commits
-// the entry alone (recordWriter), and a reconcile commits it with the marker
-// that settles the head this checkout pushes (spineWriter.settle).
-// [LAW:single-enforcer] the one writer of these rows.
-func (s *Store) setWriterEntry(ctx context.Context, tx *sql.Tx) (bool, error) {
+// writerStamp is what a write by this run records as this checkout's entry:
+// the checkout's workspace id, the run's lit, the highest schema that lit
+// carries, and the time of the write.
+type writerStamp struct {
+	writer    string
+	lit       string
+	schemaMax int64
+	now       time.Time
+}
+
+// writerStamp is what a write by this run, now, records.
+func (s *Store) writerStamp() (writerStamp, error) {
 	support, err := version.CarriedSchemaSupport()
 	if err != nil {
-		return false, err
+		return writerStamp{}, err
 	}
-	lit, now := s.env.Facts().Lit(), s.clock.Now()
-	key := writerKeyPrefix + s.workspaceID
-	held, err := s.getMeta(ctx, tx, key)
+	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
+}
+
+// key is the meta key of the checkout's entry.
+func (w writerStamp) key() string { return writerKeyPrefix + w.writer }
+
+// rows is the meta rows a write sets to record w over held, the checkout's
+// row as a read found it: none when held is an entry that is already current,
+// else the one row that says w. A held row that is not an entry is replaced.
+// [LAW:single-enforcer] the one decision of what a writer record row holds.
+func (w writerStamp) rows(held heldMeta) ([]metaRow, error) {
+	if held.found {
+		if entry, err := parseWriterEntry(w.key(), held.value); err == nil && entry.current(w) {
+			return nil, nil
+		}
+	}
+	value, err := json.Marshal(writerRow{LitVersion: w.lit, SchemaMax: w.schemaMax, Seen: w.now.UTC().Format(seenLayout)})
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("encode this checkout's writer record entry: %w", err)
 	}
-	if parseWriterEntry(key, held).current(lit, support.Max, now) {
-		return false, nil
-	}
-	want, err := json.Marshal(writerRow{LitVersion: lit, SchemaMax: support.Max, Seen: now.UTC().Format(seenLayout)})
-	if err != nil {
-		return false, fmt.Errorf("encode this checkout's writer record entry: %w", err)
-	}
-	if err := s.setMeta(ctx, tx, key, string(want)); err != nil {
-		return false, err
-	}
-	return true, nil
+	return []metaRow{{key: w.key(), value: string(value)}}, nil
 }
 
 // recordWriter commits this checkout's entry as a commit of its own when it
 // is not current, and reports whether it did; a current entry leaves nothing
-// to commit. The caller's working set holds nothing else, so the commit holds
-// the entry alone.
+// to commit. Its caller has committed the working set before it, so the
+// commit holds the entry alone.
 func (s *Store) recordWriter(ctx context.Context) (bool, error) {
+	stamp, err := s.writerStamp()
+	if err != nil {
+		return false, err
+	}
 	var recorded bool
-	err := s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", s.workspaceID, s.env.Facts().Lit())}, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		recorded, err = s.setWriterEntry(ctx, tx)
-		return err
+	err = s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
+		held, err := s.getMeta(ctx, tx, stamp.key())
+		if err != nil {
+			return err
+		}
+		rows, err := stamp.rows(held)
+		if err != nil {
+			return err
+		}
+		recorded = len(rows) > 0
+		return s.setMetaRows(ctx, tx, rows)
 	})
 	if err != nil {
 		return false, fmt.Errorf("commit this checkout's writer record entry: %w", err)

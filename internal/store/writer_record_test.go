@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,12 +22,12 @@ func envWithLit(lit string) environ.Env {
 // whether the record holds one for it.
 func writerEntryAt(t *testing.T, ctx context.Context, st *Store, commit, writer string, now time.Time) (writerEntry, bool) {
 	t.Helper()
-	entries, err := st.writerRecordAt(ctx, commit, now)
+	record, err := st.writerRecordAt(ctx, commit, now)
 	if err != nil {
 		t.Fatalf("writerRecordAt(%s) = %v", commit, err)
 	}
 	var found []writerEntry
-	for _, entry := range entries {
+	for _, entry := range record.entries {
 		if entry.writer == writer {
 			found = append(found, entry)
 		}
@@ -89,43 +89,34 @@ func TestAWriteOpenRecordsItsCheckout(t *testing.T) {
 	}
 }
 
-// A write leaves an entry under a week old as it is and writes a week-old one
-// again: the entry's day is what keeps the checkout in the record, and a week
-// is as stale as it grows.
-func TestAWriteRewritesAWeekOldEntry(t *testing.T) {
+// A write sets its checkout's row unless the row already says what the write
+// would: the same lit and schema, dated less than a week before today. An
+// entry a week old, one naming another lit or schema, one dated after today
+// (its writer's clock ran ahead), a row that is not an entry, and no row at
+// all are each written over with today's entry.
+func TestAWriteRecordsUnlessItsEntryIsCurrent(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st, err := Open(ctx, envWithLit("0.30.0"), testStderr(), migratedDoltDir(t), "ws-a")
-	if err != nil {
-		t.Fatalf("Open = %v", err)
-	}
-	defer func() { _ = st.Close() }()
-	written := today(time.Now())
+	stamp := writerStamp{writer: "ws-a", lit: "0.30.0", schemaMax: 12, now: time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)}
+	written := []metaRow{{key: "writer:ws-a", value: `{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`}}
+	held := func(value string) heldMeta { return heldMeta{value: value, found: true} }
 	for _, tc := range []struct {
-		after time.Duration
-		want  bool
-	}{{6 * 24 * time.Hour, false}, {7 * 24 * time.Hour, true}} {
-		at := written.Add(tc.after)
-		st.clock = func() time.Time { return at }
-		recorded, err := st.recordWriter(ctx)
-		if err != nil || recorded != tc.want {
-			t.Fatalf("recordWriter %s after the entry's day = %v, %v; want recorded %v", tc.after, recorded, err, tc.want)
+		name string
+		held heldMeta
+		want []metaRow
+	}{
+		{"today's entry", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`), nil},
+		{"an entry 6 days old", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-11-29"}`), nil},
+		{"an entry 7 days old", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-11-28"}`), written},
+		{"an entry naming another lit", held(`{"lit_version":"0.29.0","schema_max":12,"seen":"2026-12-05"}`), written},
+		{"an entry naming another schema", held(`{"lit_version":"0.30.0","schema_max":11,"seen":"2026-12-05"}`), written},
+		{"an entry dated tomorrow", held(`{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-06"}`), written},
+		{"a row that is not an entry", held(`not json`), written},
+		{"no row", heldMeta{}, written},
+	} {
+		got, err := stamp.rows(tc.held)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("rows over %s = %v, %v; want %v", tc.name, got, err, tc.want)
 		}
-	}
-	at := written.Add(7 * 24 * time.Hour)
-	entry, ok := writerEntryAt(t, ctx, st, headCommit(t, ctx, st), "ws-a", at)
-	if !ok || !entry.seen.Equal(at) {
-		t.Fatalf("entry after the week-old rewrite = %+v (held %v), want its day %s", entry, ok, at)
-	} // The same lit carrying another schema, as two builds of one version
-	// can, is written again the same day.
-	if err := st.setMeta(ctx, nil, "writer:ws-a", fmt.Sprintf(`{"lit_version":"0.30.0","schema_max":1,"seen":%q}`, at.Format(seenLayout))); err != nil {
-		t.Fatal(err)
-	}
-	if recorded, err := st.recordWriter(ctx); err != nil || !recorded {
-		t.Fatalf("recordWriter over an entry naming another schema = %v, %v; want recorded", recorded, err)
-	}
-	if entry, _ := writerEntryAt(t, ctx, st, headCommit(t, ctx, st), "ws-a", at); entry.schemaMax != registryMax(t) {
-		t.Fatalf("entry after the rewrite = %+v, want schema %d", entry, registryMax(t))
 	}
 }
 
@@ -271,12 +262,21 @@ func TestAWriterUnseenForFourWeeksDropsOut(t *testing.T) {
 	if entry, ok := writerEntryAt(t, ctx, st, head, "outside", now); ok {
 		t.Errorf("an entry 36 days old is in the record as %+v, want it dropped out", entry)
 	}
-	if entry, ok := writerEntryAt(t, ctx, st, head, "newer", now); !ok || entry.malformed != nil || entry.litVersion != "0.40.0" || entry.schemaMax != 20 {
+	if entry, ok := writerEntryAt(t, ctx, st, head, "newer", now); !ok || entry.litVersion != "0.40.0" || entry.schemaMax != 20 {
 		t.Errorf("a newer lit's entry = %+v (held %v), want it read as lit 0.40.0 at schema 20", entry, ok)
 	}
-	for _, writer := range []string{"garbled", "unnamed", "unparsed"} {
-		if entry, ok := writerEntryAt(t, ctx, st, head, writer, now); !ok || entry.malformed == nil {
-			t.Errorf("the row for %s = %+v (held %v), want it in the record as malformed", writer, entry, ok)
+	record, err := st.writerRecordAt(ctx, head, now)
+	if err != nil {
+		t.Fatalf("writerRecordAt = %v", err)
+	}
+	var malformed []string
+	for _, row := range record.malformed {
+		if row.err == nil {
+			t.Errorf("the malformed row for %s says no reason", row.writer)
 		}
+		malformed = append(malformed, row.writer)
+	}
+	if want := []string{"garbled", "unnamed", "unparsed"}; !slices.Equal(malformed, want) {
+		t.Errorf("the record's malformed rows = %v, want %v: a row that is not an entry stays, however old", malformed, want)
 	}
 }
