@@ -23,7 +23,7 @@ import (
 // isRetryableOpenErr reports whether an open failed because another process
 // holds the database's exclusive lock — the one failure a retry can outwait.
 //
-// [LAW:one-source-of-truth] Modified by lit (README.lit-patch.md, Patch 7):
+// [LAW:one-source-of-truth] Modified by lit (README.lit-patch.md, Patch 5):
 // lock contention is the only retry signal. The BackOff an embedder supplies
 // is consulted only after a retryable failure, so it may treat every call as
 // "a contender is waiting"; any other error is permanent and surfaces at once.

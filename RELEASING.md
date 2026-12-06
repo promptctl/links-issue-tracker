@@ -174,7 +174,8 @@ hours; the failed run is the alarm. Its recovery path is the
 ### Dry-run a release locally (optional)
 
 Local dry-runs require a container runtime + the custom release-builder
-image. The image starts from `golang:1.25.7-bookworm` and installs zig 0.14.0
+image. The image starts from the `golang` bookworm image at the Go version
+`build/Dockerfile.release` pins (`GO_VERSION`) and installs zig 0.14.0
 as the single cross-compiler for every target (a pinned macOS SDK supplies
 the Apple frameworks zig omits, used link-only), with ICU built from source
 per target. The linux targets are musl and fully static — one

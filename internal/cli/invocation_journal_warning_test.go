@@ -39,7 +39,7 @@ func TestAReadThatPassedOverTheJournalIndexSaysSoOnItsEvent(t *testing.T) {
 
 	out := runCLIInDir(t, repo, "ls")
 
-	requireJournalWarning(t, "lit ls", noms, "passed over its index", logged, out)
+	requireJournalWarning(t, "lit ls", noms, "rebuilding from journal", logged, out)
 }
 
 // A write whose store recovered a journal tail an interrupted write left, one

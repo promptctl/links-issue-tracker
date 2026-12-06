@@ -21,8 +21,8 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const minEmbeddedDoltVersion = "v0.40.5-0.20260314011441-62975ef6bf36"
-const minEmbeddedDriverVersion = "v0.2.1-0.20260314000741-0fe74e7ee31a"
+const minEmbeddedDoltVersion = "v0.40.5-0.20261206014549-92f19680c734"
+const minEmbeddedDriverVersion = "v2.4.2-0.20261202085344-278c39ebc005"
 
 // OpenSync opens the store for a sync session: a long hold (engineWrite) that
 // applies no migration.
@@ -1791,12 +1791,15 @@ func readEmbeddedModuleVersions() map[string]string {
 	return versions
 }
 
+// embeddedSyncFloors is the oldest version of each embedded module whose
+// behavior sync relies on, keyed by module path as the build info names it.
+var embeddedSyncFloors = map[string]string{
+	"github.com/dolthub/dolt/go":   minEmbeddedDoltVersion,
+	"github.com/dolthub/driver/v2": minEmbeddedDriverVersion,
+}
+
 func validateEmbeddedSyncSupport(versions map[string]string) error {
-	requirements := map[string]string{
-		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
-		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
-	}
-	for modulePath, minimumVersion := range requirements {
+	for modulePath, minimumVersion := range embeddedSyncFloors {
 		actualVersion := strings.TrimSpace(versions[modulePath])
 		if actualVersion == "" {
 			continue

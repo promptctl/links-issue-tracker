@@ -74,6 +74,8 @@ const (
 | `db` | `*sql.DB` | `store.go`; replaced by `reconnect` at `store.go` | the one pooled embedded-Dolt connection |
 | `workspaceID` | `string` | `store.go` | the workspace id passed to `Open`/`OpenForRead`; also the Dolt commit author basis (`store.go`) |
 | `doltRootDir` | `string` | `store.go` (raw arg, not cleaned) | Dolt root dir |
+| `mirrorRoot` | `string` | `store.go` = `MirrorRootOf(env)` | the directory every store's git mirror base lives under (§7.1) |
+| `mirrorBase` | `string` | `store.go` = `MirrorBase(mirrorRoot, doltRootDir)` | this store's git mirror base, which `remoteCacheBase()` returns (§7.1) |
 | `access` | `engineAccess` | `store.go` | reused verbatim by `reconnect` (`store.go`) |
 | `commitLockPath` | `string` | `store.go` = `commitLockPathForDolt(doltRootDir)` | flock path, `filepath.Join(filepath.Dir(filepath.Clean(doltRootDir)), ".links-commit-flock.lock")` (`commit_lock.go`) |
 | `telemetryDir` | `string` | `store.go` = `filepath.Join(filepath.Clean(doltRootDir), "telemetry")` | never read inside `store.go` |
@@ -218,16 +220,17 @@ A read engine opens Dolt read-only without trying the journal lock, so its ping 
 
 #### 2.7 `newDoltConnector` / `openDoltPool`
 
-`newDoltConnector(doltRootDir, workspaceID, database string, access engineAccess) (*embedded.Connector, error)` (`store.go`):
+`newDoltConnector(env environ.Env, doltRootDir, workspaceID, database string, hold *lockHold) (*embedded.Connector, error)` (`store.go`):
 - `author := strings.TrimSpace(workspaceID)`; if empty → `"links"` (`store.go`);
 - `author = strings.ReplaceAll(author, "@", "_")` (`store.go`);
-- `embedded.Config{ Directory: filepath.Clean(doltRootDir), CommitName: author, CommitEmail: fmt.Sprintf("%s@links.local", author), Database: database, DisableSingletonCache: true }` (`store.go`);
-- for `engineWrite` and `engineWriteRoutine`, `cfg.BackOff = hold.wait`, the `lockHold`'s `holdWait` (`store.go`);
+- `mirrorRoot := MirrorRootOf(env)` (§7.1); a failure → `fmt.Errorf("open dolt: %w", err)` (`store.go`);
+- `embedded.Config{ Directory: filepath.Clean(doltRootDir), CommitName: author, CommitEmail: fmt.Sprintf("%s@links.local", author), Database: database, DisableGitRemoteInfoBranch: true, GitCacheBaseFor: func(string) string { return mirrorBaseOpenedBy(mirrorRoot, doltRootDir) } }` (`store.go`), so no git remote the engine opens pushes an info branch;
+- by `hold.access`: `engineRead` sets `cfg.JournalReadOnly = true`; `engineWrite` and `engineWriteRoutine` set `cfg.BackOff = hold.wait`, the `lockHold`'s `holdWait`; any other value → `open dolt: unknown engine access %d` (`store.go`);
 - connector construction failure → `fmt.Errorf("open dolt: %w", err)` (`store.go`).
 
-**Dolt commit identity** therefore comes entirely from `workspaceID`: name = workspace id with `@`→`_`, email = `<name>@links.local`. `DisableSingletonCache: true` ties engine (and journal-lock) lifetime to the pool's lifetime.
+**Dolt commit identity** therefore comes entirely from `workspaceID`: name = workspace id with `@`→`_`, email = `<name>@links.local`. The driver opens every database past Dolt's in-process singleton cache (`connector.go`), which ties engine (and journal-lock) lifetime to the pool's lifetime.
 
-`openDoltPool` (`store.go`): `sql.OpenDB(connector)`, then `SetMaxOpenConns(1)`, `SetMaxIdleConns(1)`, `SetConnMaxLifetime(0)` — exactly one connection per Store.
+`openDoltPool(env, doltRootDir, workspaceID, database, hold)` (`store.go`): `sql.OpenDB(executingConnector{inner: connector, hold: hold})` — the decorator that tells the `lockHold` when its engine works, over the connector and every conn, statement, row set and transaction it hands out (`lock_hold.go`) — then `SetMaxOpenConns(1)`, `SetMaxIdleConns(1)`, `SetConnMaxLifetime(0)` — exactly one connection per Store.
 
 #### 2.8 `reconnect(ctx) error`
 
@@ -4444,7 +4447,7 @@ All claims cite `file:line` in `/Users/bmf/code/links-issue-tracker`. Derived fr
 | Busy sentinel | `var ErrWorkspaceBusy = errors.New("workspace busy")` | `internal/store/workspace_lock.go` |
 | `dirExists` | `info, err := os.Stat(path); return err == nil && info.IsDir()` | `internal/store/store.go` |
 | Dolt pool shape | `sql.OpenDB(connector)` with `SetMaxOpenConns(1)`, `SetMaxIdleConns(1)`, `SetConnMaxLifetime(0)` | `internal/store/store.go` |
-| Connector config | `embedded.Config{Directory: filepath.Clean(doltRootDir), CommitName: author, CommitEmail: fmt.Sprintf("%s@links.local", author), Database: database, DisableSingletonCache: true}`; author = trimmed workspaceID, `""`→`"links"`, `@`→`_`; `engineWrite` and `engineWriteRoutine` also set `cfg.BackOff = hold.wait` | `internal/store/store.go` |
+| Connector config | `embedded.Config{Directory: filepath.Clean(doltRootDir), CommitName: author, CommitEmail: fmt.Sprintf("%s@links.local", author), Database: database, DisableGitRemoteInfoBranch: true, GitCacheBaseFor: …}`; author = trimmed workspaceID, `""`→`"links"`, `@`→`_`; `engineWrite` and `engineWriteRoutine` also set `cfg.BackOff = hold.wait` | `internal/store/store.go` |
 | Procedure call builder | `CALL <PROC>()` when no args, else `CALL <PROC>(?,?,…)`; `callIntProcedure` scans **one int64 status column** | `internal/store/sync.go` |
 | Snapshots dir | `dbsnapshot.DirFor(databaseDir)` = `filepath.Join(filepath.Dir(filepath.Clean(databaseDir)), "snapshots")` | `internal/dbsnapshot/snapshot.go` |
 | Stamped-snapshot shape | `<all-digits>-<label>-<all-digits>` | `internal/store/migrate_snapshot.go` |
@@ -4589,7 +4592,7 @@ Two best-effort calls, both return values discarded:
 _ = dbfactory.DeleteFromSingletonCache(filepath.ToSlash(filepath.Join(dbDir, ".dolt", "noms")), false)
 _ = dbfactory.DeleteFromSingletonCache(filepath.ToSlash(filepath.Join(dbDir, ".dolt", "stats", ".dolt", "noms")), false)
 ```
-Documented: lit's own opens bypass the cache (`DisableSingletonCache: true`, `store.go`), so any entry found was left by a dolt-internal load path (e.g. during `DOLT_CLONE`); the entry is **dropped, not closed**, because closing the carcass a second time trips dolt's refcount assert on shared archive readers (`adopt.go`).
+Documented: lit's own opens bypass the cache (the driver sets `dbfactory.DisableSingletonCacheParam` on every open, `connector.go`), so any entry found was left by a dolt-internal load path (e.g. during `DOLT_CLONE`); the entry is **dropped, not closed**, because closing the carcass a second time trips dolt's refcount assert on shared archive readers (`adopt.go`).
 
 ### 1.12 Idempotency / re-run behavior
 
@@ -5297,25 +5300,37 @@ Classification predicates:
 #### 7.1 What is cached and where
 
 Dolt gives every **git-backed** remote its own bare-repo mirror at
-`<db>/.dolt/git-remote-cache/<sha256(url|ref)>/repo.git`, and never deletes one (`remotecache.go`).
+`<base>/<sha256(url|ref)>/repo.git`, where `<base>` is the store's mirror base (`MirrorBase(mirrorRoot, doltRootDir)`, `mirrorbase.go`), and never deletes one (`remotecache.go`).
 
 Constant: `dbsnapshot.RemoteCacheDirName = "git-remote-cache"` (`internal/dbsnapshot/snapshot.go`).
 
 Base path (`remotecache.go`):
 ```go
-func (s *Store) gitCacheRoot() string {
-    return filepath.Join(s.doltRootDir, doltDatabaseName)
+func gitCacheRootFor(doltRootDir string) string {
+    return filepath.Join(doltRootDir, doltDatabaseName)
 }
 
 func (s *Store) remoteCacheBase() string {
-    return filepath.Join(s.gitCacheRoot(), dbfactory.DoltDir, dbsnapshot.RemoteCacheDirName)
+    return s.mirrorBase
+}
+
+func legacyRemoteCacheBase(doltRootDir string) string {
+    return filepath.Join(gitCacheRootFor(doltRootDir), dbfactory.DoltDir, dbsnapshot.RemoteCacheDirName)
 }
 ```
-`gitCacheRoot()` is the `GitCacheRootParam` Dolt's SQL provider opens a git remote with; its last segment is `doltDatabaseName`, **not** the workspace id (`remotecache.go`).
+`gitCacheRootFor(doltRootDir)` is the root Dolt's SQL provider hands the engine's `GitCacheBaseFor`, and the identity a mirror base is named by (`mirrorBaseIdentity`, `mirrorbase.go`); its last segment is `doltDatabaseName`, **not** the workspace id (`remotecache.go`). `legacyRemoteCacheBase` is the in-repository mirror location under the database directory; nothing writes there, and `pruneRemoteCache` removes whatever it holds (`collectLegacyRemoteCache`, `remotecache.go`).
+
+Mirror root and mirror base (`mirrorbase.go`). A store's mirrors live outside the repository, because Git refuses a `GIT_DIR` longer than PATH_MAX−40 (220 characters on Windows) and a mirror inside the repository sits 118 to 152 characters below its root (`mirrorbase.go`):
+- `MirrorRootOf(env)`: `LIT_MIRROR_ROOT` (`MirrorRootEnvVar`) when set, which must be absolute (`%s=%q is not an absolute path`), cleaned; otherwise `<user cache dir>/lit/m`; a cache dir that cannot be located → `locate the git mirror root: %w (set %s to choose one)`. `openStoreConnection` (every store open), `newDoltConnector`, `LandFetchedHead` and the CLI's clone take (`cloneLiveStore`) read it (`store.go`, `fetched_head.go`, `sync_bg.go`); the `Store` keeps it as `mirrorRoot` and its base as `mirrorBase` (`store.go`).
+- `MirrorBase(mirrorRoot, doltRootDir)` = `<mirrorRoot>/<first 16 hex of sha256(identity)>` (`mirrorBaseName`, `mirrorBaseKeyLen = 16`), where the identity is `filepath.Clean(gitCacheRootFor(doltRootDir))`, the database directory (`mirrorBaseIdentity`).
+- Each base holds a file `root` (`rootFileName`) naming the database directory it serves; it is not a cache key, so the prune never reads it as a mirror. `ensureMirrorBase` creates the base (`0o755`) and writes the root file unless it already records that directory (`create git mirror base %s: %w`, `record the database a git mirror base serves (%s): %w`); every producer of a base goes through it. The engine's `GitCacheBaseFor` is `mirrorBaseOpenedBy`, which ensures the base and, since Dolt's callback returns no error, hands back the path even when the ensure failed, leaving the failure to Dolt's write of the mirror there.
+- `readMirrorBases(mirrorRoot)` lists the directories under the root that hold a root file and whose name is `mirrorBaseName` of the directory it records; anything else under the root is no base and is never removed. An absent root holds no bases; a root that cannot be read → `read git mirror root %s: %w`; a base whose root file cannot be read is left out and reported (`read git mirror base %s: %w`).
+- A base is removed (`removeCounting`) entries first and its root file last, so a removal that fails partway leaves a base the next collection finds again.
+- `SeedCloneMirrors(ctx, mirrorRoot, liveRoot, cloneRoot)`: a clone take, under its hold, ensures the clone's base and copies into it (`dbsnapshot.CloneTree`) each live mirror the live base holds — the cache-key directories only (`remoteCacheKeysIn`), never the root file or Dolt's spools; a live store with no base seeds nothing (`read the live git mirror base %s: %w`, `copy the live git mirror %s to the clone's base %s: %w`). `RemoveCloneMirrors(mirrorRoot, cloneRoot)` removes the clone's base (`remove the clone's git mirror base %s: %w`). `SweepMirrorBasesUnder(mirrorRoot, dir)` removes every base whose database lies under `dir` (`remove git mirror base %s of %s: %w`); an unreadable base does not fail it.
 
 #### 7.2 Key derivation
 
-lit does not derive a key itself. `(*Store).remoteMirrorKeys(ctx)` (`remotecache.go`) runs `SELECT name, url, params FROM dolt_remotes` and maps each git-backed remote's **name** → `dbfactory.GitRemoteCacheKey(url, params)`, Dolt's own derivation of the directory name (fork patch 8, `FORKS.md`), so the remote's `--ref`, which is part of the hash, is honored. `decodeRemoteParams(name, raw)` reads the params column: `NULL`, and JSON `null` (Dolt's rendering of a remote with no params), are an empty map; otherwise it is JSON-decoded into a fresh map. A remote whose URL does not resolve to the git factory has no entry. Errors wrap as `list dolt remotes: %w`, `scan dolt remote: %w`, `decode params of remote %q: %w`, `derive cache key of remote %q (%s): %w`, `iterate dolt remotes: %w`.
+lit does not derive a key itself. `(*Store).remoteMirrorKeys(ctx)` (`remotecache.go`) runs `SELECT name, url, params FROM dolt_remotes` and maps each git-backed remote's **name** → the key read off `dbfactory.GitRemoteCacheKey(earl.Parse(url), gitRemoteParams(params, s.mirrorBase))`, Dolt's own path of the remote's cache repository, `<base>/<key>/repo.git`, so the remote's `--ref`, which is part of the hash, is honored. `gitRemoteParams(params, base)` adds to the remote's params what every git remote lit opens itself carries: `GitCacheRootParam` = the mirror base, and `DisableGitRemoteInfoBranchParam` (`remotecache.go`). `mirrorKeyOf(base, repo)` takes the key as the repository's parent directory name and refuses a repository anywhere but `<base>/<key>/repo.git`: `dolt keeps a remote's cache repository at %s, which is not a mirror under %s`. `decodeRemoteParams(name, raw)` reads the params column: `NULL`, and JSON `null` (Dolt's rendering of a remote with no params), are an empty map; otherwise it is JSON-decoded into a fresh map. A remote whose URL is not git-backed — `GitRemoteCacheKey` fails with `dbfactory.ErrNotGitRemote` (fork patch 8, `FORKS.md`), matched with `errors.Is` — has no entry. Errors wrap as `list dolt remotes: %w`, `scan dolt remote: %w`, `decode params of remote %q: %w`, `parse the url of remote %q (%s): %w`, `derive cache key of remote %q (%s): %w`, `remote %q: %w` (around `mirrorKeyOf`'s), `iterate dolt remotes: %w`.
 
 `isRemoteCacheKey(name)` (`remotecache.go`): length must equal `sha256.Size*2` = **64**, the name must equal its own lower-casing, and it must hex-decode. Anything else was not written by dbfactory and is never deleted.
 
@@ -5329,14 +5344,13 @@ lit does not derive a key itself. `(*Store).remoteMirrorKeys(ctx)` (`remotecache
 
 #### 7.4 Execution
 
-`(*Store).pruneRemoteCache(ctx)` (`remotecache.go`) — **runs without the commit lock** (`remotecache.go`): takes `readAbandonedMirrors` (on error, outcome with `Problem = err.Error()`), then returns `collectAbandonedMirrors(base, abandoned, read)` with `read` reading the abandoned set again.
+`(*Store).pruneRemoteCache(ctx)` (`remotecache.go`) — **runs without the commit lock** (`remotecache.go`): takes `readAbandonedMirrors` over `remoteCacheBase()` (on error, an outcome with `Problem = err.Error()`), otherwise `collectAbandonedMirrors(base, abandoned, read)` with `read` reading the abandoned set again; it returns that outcome joined (`joinPruneOutcomes`: counts and bytes summed, non-empty problems joined with `"; "` in order) with two more collections:
+- `collectLegacyRemoteCache(doltRootDir)`: `removeTreeCounting(legacyRemoteCacheBase(doltRootDir))`, the in-repository cache; its freed bytes are `Reclaimed`, a removal counts as one (`Removed = 1`), and a failure is `remove the in-repository git remote cache: %v`.
+- `sweepOrphanedMirrorBases(mirrorRoot)`: every base `readMirrorBases` lists whose Dolt root, the parent of the database directory it records, no longer exists (the repository was deleted) is removed with `removeCounting`, each counted once with its freed bytes; a failure is `remove git mirror base %s of deleted %s: %v`, and unreadable bases and a root that cannot be read are its problems. It reads the Dolt root rather than the database directory because an adopt sets the database directory aside and clones a new one in its place while the mirror is in use (`mirrorbase.go`).
 
 `collectAbandonedMirrors(base, abandoned, reread)` (`remotecache.go`):
 1. For each key in `abandoned` (sorted): call `reread()`; on error append `re-check abandoned mirror %s: %w` and **stop** the loop; skip the key if the fresh read does not name it; else `collectAbandonedMirror(base, key)`, add its bytes to `Reclaimed` whatever it returned, and increment `Removed` when collected.
 2. A removal failure appends to `problems` and the loop continues, so one permanently unremovable directory is not a head-of-line blocker (`remotecache.go`). `outcome.Problem = strings.Join(problems, "; ")` (`remotecache.go`).
-
-`collectAbandonedMirror(base, key)`, add its bytes to `Reclaimed` whatever it returned, and increment `Removed` when collected.
-3. A removal failure appends to `problems` and the loop continues, so one permanently unremovable directory is not a head-of-line blocker (`remotecache.go`). `outcome.Problem = strings.Join(problems, "; ")` (`remotecache.go`).
 
 `collectAbandonedMirror(base, key) (reclaimed int64, collected bool, err error)` (`remotecache.go`) calls `removeTreeCounting(base/key)`; a failure → `remove abandoned mirror %s: %w`, with the bytes freed before it still returned.
 
@@ -5397,15 +5411,17 @@ type remoteCachePruneOutcome remoteCacheCollection
 
 #### 7.7 Orphaned instance-ref sweep
 
-Dolt's git blobstore names two refs per open instance with the instance's UUID — `refs/dolt/remotes/<remote>/<ref>/<uuid>` and `refs/dolt/blobstore/<remote>/<ref>/<uuid>` — and on `Close` publishes its tracking ref to `refs/dolt/last-known/<remote>/<ref>`, then deletes both (fork patch 7, `FORKS.md`). Between operations a mirror therefore holds only its last-known refs; an instance ref on disk belongs to an instance that never closed (`remotecache_refs.go`).
+Dolt's git blobstore names two refs per open instance with the instance's UUID — `refs/dolt/remotes/<remote>/<ref>/<uuid>` and `refs/dolt/blobstore/<remote>/<ref>/<uuid>`. When the process's last hold on the mirror's store is released, its `Teardown` records the remote head its cache last took, fetched or pushed, in the one anchor per remote ref, `refs/dolt/remotes/<remote>/<ref>/last`, with a compare-and-swap against the anchor's value at open (an anchor another store moved since is left as it is), then deletes both instance refs and the legacy anchor `refs/dolt/last-known/<remote>/<ref>` (fork patch 7, `FORKS.md`). Between operations a mirror therefore holds only its anchors; an instance ref on disk belongs to a store that was never torn down (`remotecache_refs.go`).
 
-`parseInstanceRef(ref)` (`remotecache_refs.go`): the name must start with one of `instanceRefNamespaces` (`trackingRefNamespace` `refs/dolt/remotes/`, `localRefNamespace` `refs/dolt/blobstore/`), have a non-empty `<remote>/<ref>` before its last `/`, and end in a UUID that round-trips through `uuid.Parse` to the identical canonical string (braced, URN and undashed spellings are refused). The instance's last-known ref is `lastKnownRefNamespace` (`refs/dolt/last-known/`) + that `<remote>/<ref>`. Anything else is not an instance ref and is never deleted.
+`anchorRef(remoteRef)` (`remotecache_refs.go`) is `trackingRefNamespace` + `<remote>/<ref>` + `/` + `anchorLeaf` (`"last"`); `isAnchorRef(name)` is true for a name under `trackingRefNamespace` ending `/last` with a non-empty `<remote>/<ref>` before it.
+
+`parseInstanceRef(ref)` (`remotecache_refs.go`): the name must start with one of `instanceRefNamespaces` (`trackingRefNamespace` `refs/dolt/remotes/`, `localRefNamespace` `refs/dolt/blobstore/`), have a non-empty `<remote>/<ref>` before its last `/`, and end in a UUID that round-trips through `uuid.Parse` to the identical canonical string (braced, URN and undashed spellings are refused), so an anchor is never an instance ref. The instance's anchor is `anchorRef` of that `<remote>/<ref>`. Anything else is not an instance ref and is never deleted.
 
 `(*Store).sweepOrphanedInstanceRefs(ctx)` (`remotecache_refs.go`) → `refSweepOutcome`: reads `remoteMirrorKeys` and `listRemoteCacheKeys`, and sweeps `splitMirrors`'s `live` mirrors, sorted; mirrors of unconfigured remotes are left to the prune. Every mirror is attempted; each failure is recorded as `mirror <key>: <error>` and the problems are joined with `"; "`. A key-reading or cache-listing failure returns an outcome carrying only that problem.
 
 `sweepMirror(ctx, gitDir)` (`remotecache_refs.go`) for one mirror:
 1. `listMirrorRefs(ctx, gitDir)` (`fetched_head.go`: `git for-each-ref --sort=-committerdate --format=%(refname) %(objectname) refs/dolt/`); no instance refs → `(0, 0, nil)` with nothing else run.
-2. One `git update-ref --stdin` transaction: `create <last-known> <object>` for each remote whose last-known ref is absent, taking the newest (first-listed) tracking ref's object — a local ref is never published; then `delete <ref> <object>` for every instance ref. Any failure aborts the whole transaction, a last-known ref that appeared since the listing included → `delete %d orphaned ref(s): %w: <output>`.
+2. One `git update-ref --stdin` transaction: `create <anchor> <object>` for each remote ref whose anchor is absent, taking the newest (first-listed) tracking ref's object — a local ref is never recorded; then `delete <ref> <object>` for every instance ref. Any failure aborts the whole transaction, an anchor that appeared since the listing included → `delete %d orphaned ref(s): %w: <output>`.
 3. `git gc --prune=now --quiet`. Failure → `git gc after removing %d orphaned ref(s): %w: <output>`, reported with the removed count.
 4. `Reclaimed` = `bytesUnder(gitDir)` before step 2 minus after step 3.
 
@@ -5413,7 +5429,7 @@ Called only from `compactWithinLock`, after its rotation succeeds (`rotateAfterG
 
 `refSweepOutcome` is a named type over `remoteCacheCollection`; `Report()` renders through `report("remote-cache ref sweep", "orphaned ref", "orphaned refs")`. `plus(next)` sums `Removed` and `Reclaimed` and joins non-empty problems with `"; "`, so a second run of the mutation body under the GC-contention retry does not replace the first run's account (`remotecache_refs.go`).
 
-Tests (`remotecache_refs_test.go`): `TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsLastKnownRef` (push, fetch, pull and receive sessions each leave exactly `refs/dolt/last-known/origin/dolt/data` at the remote's `refs/dolt/data`); `TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsLastKnown`; `TestSweepKeepsAnExistingLastKnownRef`; `TestSyncCompactAndPushReportsTheSweep`; `TestSyncCompactSweepsAndReportsItInDetail`.
+Tests (`remotecache_refs_test.go`): `TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsAnchor` (push, fetch, pull and receive sessions each leave exactly the anchor `refs/dolt/remotes/origin/dolt/data/last` at the remote's `refs/dolt/data`); `TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAnchor`; `TestSweepKeepsAnExistingAnchor`; `TestSyncCompactAndPushReportsTheSweep`; `TestSyncCompactSweepsAndReportsItInDetail`; `TestBackgroundReceiveLandsTheClonesAnchor`; `TestAFetchLeavesAMirrorAnOlderLitLeftHoldingOnlyItsAnchor` (a mirror holding `refs/dolt/last-known/<remote>/<ref>` beside the anchor holds only the anchor after the next fetch's store is torn down).
 
 ---
 
@@ -5421,9 +5437,9 @@ Tests (`remotecache_refs_test.go`): `TestRemoteOperationsLeaveTheMirrorHoldingOn
 
 #### 8.1 What it is
 
-A vendored copy of `github.com/dolthub/driver` — a `database/sql` driver for an **embedded** Dolt engine (no server process). Package name `embedded` (`driver.go`). Module path is still `github.com/dolthub/driver` (`go.mod`). Registered under the driver name `"dolt"` in `init()` (`driver.go`).
+A vendored copy of `github.com/dolthub/driver/v2` — a `database/sql` driver for an **embedded** Dolt engine (no server process). Package name `embedded` (`driver.go`). Module path is upstream's, `github.com/dolthub/driver/v2` (`go.mod`). Registered under the driver name `"dolt"` in `init()` (`driver.go`).
 
-`go.mod` records the vendored-from baselines (`go.mod`) and mirrors the top-level fork replaces so a standalone build also uses the promptctl forks (`go.mod` replace lines): `github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20260821231005-4b80eac34485` and `github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20260821032251-ab5cb9ec3b69`, plus `github.com/google/flatbuffers => github.com/dolthub/flatbuffers v1.13.0-dh.1`.
+`go.mod` records the vendored-from baselines, `github.com/dolthub/dolt/go v0.40.5-0.20261206014549-92f19680c734` and `github.com/dolthub/go-mysql-server v0.20.1-0.20261204225830-7d4864597635` (`go.mod`), and mirrors the top-level fork replaces so a standalone build also uses the promptctl forks (`go.mod` replace lines): `github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261206214954-c92696ff810c` and `github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430`.
 
 #### 8.2 DSN grammar
 
@@ -5443,7 +5459,7 @@ A vendored copy of `github.com/dolthub/driver` — a `database/sql` driver for a
 7. The full lower-cased param map is preserved in `Config.Params` (`parse_dsn.go`).
 
 Recognized param names (`driver.go`):
-`commitname`, `commitemail`, `database`, `multistatements`, `clientfoundrows`, plus two presence-based flags passed through to Dolt's DB loading layer: `disable_singleton_cache`, `fail_on_journal_lock_timeout`.
+`commitname`, `commitemail`, `database`, `multistatements`, `clientfoundrows`. `driver.go` also names two presence-flag params, `disable_singleton_cache` and `fail_on_journal_lock_timeout`; `ParseDSN` keeps them in `Config.Params`, which the connector never reads (`connector.go`).
 
 Example DSN from the doc comment (`driver.go`):
 `file:///User/brian/driver/example/path?commitname=Billy%20Bob&commitemail=bb@gmail.com&database=dbname`
@@ -5452,9 +5468,11 @@ Tests: `parse_dsn_test.go` basics param names are case-insensitive requires comm
 
 #### 8.3 `Config`
 
-`config.go`. Fields: `DSN`, `Directory` (required), `CommitName`/`CommitEmail` (required — used as Dolt commit metadata), `Database`, `MultiStatements`, `ClientFoundRows`, `Params`, `BackOff backoff.BackOff`, `DisableSingletonCache`, `JournalReadOnly`, `Version`.
+`config.go`. Fields: `DSN`, `Directory` (required), `CommitName`/`CommitEmail` (required — used as Dolt commit metadata), `Database`, `MultiStatements`, `ClientFoundRows`, `Params`, `BackOff backoff.BackOff`, `JournalReadOnly`, `GitCacheBaseFor func(root string) string`, `DisableGitRemoteInfoBranch`, `Version`.
 
-`BackOff` semantics (`config.go`): nil → engine open attempted **once**; non-nil → retries on retryable errors, and **implies both** `DisableSingletonCache` and failing fast on a held journal lock (unless `JournalReadOnly`, whose open never contends for the lock). Implementations are stateful; the connector calls `Reset()` before use.
+`BackOff` semantics (`config.go`): nil → engine open attempted **once**; non-nil → retries on retryable errors, and **implies** failing fast on a held journal lock (unless `JournalReadOnly`, whose open never contends for the lock). Every open bypasses Dolt's singleton cache, with or without a `BackOff` (`connector.go`). Implementations are stateful; the connector calls `Reset()` before use.
+
+`GitCacheBaseFor` and `DisableGitRemoteInfoBranch` are passed to the forked engine's `engine.SqlEngineConfig` fields of the same names (`connector.go`): the directory a database's git remote caches live in, given the database's root (nil keeps them under the root), and whether every git remote opens with no info branch.
 
 #### 8.4 Connector
 
@@ -5468,8 +5486,8 @@ Tests: `parse_dsn_test.go` basics param names are case-insensitive requires comm
 
 `openEngineWithRetry` (`connector.go`):
 - Dolt user config is a map with `config.UserNameKey → cfg.CommitName` and `config.UserEmailKey → cfg.CommitEmail` (`connector.go`) — **this is the commit author identity the embedded engine stamps**.
-- `engine.SqlEngineConfig{IsReadOnly: false, ServerUser: "root", Autocommit: true}` (`connector.go`).
-- `disableCache := cfg.BackOff != nil || cfg.DisableSingletonCache`, and exactly one journal-lock key: `dbfactory.JournalReadOnlyParam` when `cfg.JournalReadOnly`, else `dbfactory.FailOnJournalLockTimeoutParam` when `cfg.BackOff != nil`, else none (`connector.go`); each sets its `dbfactory` key in `seCfg.DBLoadParams` as a presence flag `struct{}{}` (`connector.go`).
+- `engine.SqlEngineConfig{IsReadOnly: false, ServerUser: "root", Autocommit: true, GitCacheBaseFor: cfg.GitCacheBaseFor, DisableGitRemoteInfoBranch: cfg.DisableGitRemoteInfoBranch}` (`connector.go`).
+- `dbfactory.DisableSingletonCacheParam` on every open, and exactly one journal-lock key: `dbfactory.JournalReadOnlyParam` when `cfg.JournalReadOnly`, else `dbfactory.FailOnJournalLockTimeoutParam` when `cfg.BackOff != nil`, else none (`connector.go`); each sets its `dbfactory` key in `seCfg.DBLoadParams` as a presence flag `struct{}{}` (`connector.go`).
 - `fs.WithWorkingDir(cfg.Directory)` (`connector.go`).
 - If `BackOff == nil`, one call to `open(ctx)` (`connector.go`).
 - Else `BackOff.Reset()`, wrap with `backoff.WithContext(bo, ctx)`, and `backoff.Retry`: a retryable error is returned for retry, anything else is wrapped `backoff.Permanent` (`connector.go`). On failure the **last underlying error** is returned in preference to backoff's own (`connector.go`).
@@ -5477,62 +5495,64 @@ Tests: `parse_dsn_test.go` basics param names are case-insensitive requires comm
 `isRetryableOpenErr(err)` (`retryable_open_err.go`) — exactly one shape: `errors.Is(err, nbs.ErrDatabaseLocked)` (`retryable_open_err.go`). Everything else is permanent.
 
 `openSqlEngine` (`driver.go`):
-- Builds a **carrier** `env.DoltEnv{Version: version, DBLoadParams: maps.Clone(seCfg.DBLoadParams)}` when params exist (`driver.go`), because `NewSqlEngine`'s own threading of `DBLoadParams` happens after `MultiEnvForDirectory` has already loaded the databases — too late for params that shape the storage open itself (`driver.go`).
-- `loadMultiEnvFromDirWithParams(ctx, cfg, fs, ".", version, carrier)` — passes `"."` because `fs` is already rooted at `dir` (`driver.go`).
-- **Forces each env's lazy database load** and surfaces its failure as *the* open error (`driver.go`): iterates `mrEnv`, and if `dEnv.DoltDB(ctx) == nil`, takes `dEnv.DBLoadError` or synthesizes `database %q failed to load`. Without this, `CollectDBs` inside `NewSqlEngine` would panic on a nil DB instead of the retryable `nbs.ErrDatabaseLocked` reaching the backoff.
-- `engineConstructMu.Lock()` around `engine.NewSqlEngine` (`driver.go`).
+- Takes `openSem`, a one-slot channel shared by every connector in the process, for the whole open, env load and engine construction both; a waiter whose ctx ends first returns `ctx.Err()` (`driver.go`).
+- `LoadMultiEnvFromDir(ctx, cfg, fs, ".", version, seCfg.DBLoadParams)` — passes `"."` because `fs` is already rooted at `dir` — which hands the params to `env.MultiEnvForConfigAndDirectory` as its `dbLoadParams`, so they reach the database loads (`driver.go`).
+- `seCfg.EngineVariables = sqle.NewEngineVariables()`, a fresh bundle per attempt; persisted global variables are not loaded from Dolt config (`driver.go`).
+- `engine.NewSqlEngine(ctx, mrEnv, seCfg)`; on failure `mrEnv.Close(ctx)` and the error is returned (`driver.go`). A database whose load failed comes back as `CollectDBs`' error, `failed to load database %q: %w`, wrapping the load error (Dolt's engine package, `utils.go`), so a held lock's `nbs.ErrDatabaseLocked` reaches the backoff as an error rather than a panic.
 
 `(*doltDriver).Open(dsn)` (`driver.go`) always returns `dolt SQL driver does not support Open()`; only `OpenConnector` (`driver.go`) works.
 
-#### 8.5 Local modifications versus upstream (behavior-affecting)
+#### 8.5 Local modifications, and upstream behavior lit relies on (behavior-affecting)
 
 1. **Telemetry removed outright** — `connector.go`: upstream fired an unconditional goroutine (`emitUsageEvent`) that dialed `eventsapi.dolthub.com` over gRPC on every engine open, gated only by an env var read at package init. The emission path, its env-gated opt-out, its once-per-24h rate-limit file, and every import that served it are **deleted**, not defaulted off.
 
-2. **Process-wide engine-construction mutex** ("lit patch 5") — `driver.go`: `var engineConstructMu sync.Mutex` serializes `engine.NewSqlEngine` because go-mysql-server's `InitStatusVariables` rewrites the global status-variable table and `NewSqlEngine` re-points the global binlog-consumer singleton. Two concurrent constructions race on those globals **even for unrelated database paths**. Queries against already-constructed engines are unaffected.
+2. **Process-wide open semaphore** (upstream's) — `driver.go`: `var openSem = make(chan struct{}, 1)` serializes every `openSqlEngine` across connectors, the env load and `engine.NewSqlEngine` both, **even for unrelated database paths**; a waiter returns `ctx.Err()` when its ctx ends first. Queries against already-opened engines are unaffected. Pinned by `open_serialization_test.go` (`TestOpenSemSerializesConcurrentOpens`, `TestOpenSemRespectsContextCancellation`).
 
-3. **`MySQLError` replaces `github.com/go-sql-driver/mysql`'s** ("Patch 4") — `mysql_error.go` is original promptctl work, MIT (`mysql_error.go`), removing an MPL-2.0 SBOM coordinate. Exported fields: `Number uint16` (the protocol's own width) and `Message string`; **no SQL state field**. The unexported `cause` holds the engine error it was translated from, and `Unwrap()` returns it, so `errors.Is` and `errors.As` reach Dolt's own sentinels (`mysql_error.go`). `Error()` renders `"Error " + strconv.FormatUint(uint64(Number),10) + ": " + Message` (`mysql_error.go`), MySQL's conventional form. `translateError` (`errors.go`) is its only producer: `sql.CastSQLError(err)` → `&MySQLError{Number: uint16(vitessErr.Num), Message: vitessErr.Message, cause: err}`; `nil` in, `nil` out. Tests: `errors_test.go`.
+3. **`MySQLError` replaces `github.com/go-sql-driver/mysql`'s** ("Patch 3") — `mysql_error.go` is original promptctl work, MIT (`mysql_error.go`), removing an MPL-2.0 SBOM coordinate. Exported fields: `Number uint16` (the protocol's own width) and `Message string`; **no SQL state field**. The unexported `cause` holds the engine error it was translated from, and `Unwrap()` returns it, so `errors.Is` and `errors.As` reach Dolt's own sentinels (`mysql_error.go`). `Error()` renders `"Error " + strconv.FormatUint(uint64(Number),10) + ": " + Message` (`mysql_error.go`), MySQL's conventional form. `translateError` (`errors.go`) is its only producer: `sql.CastSQLError(err)` → `&MySQLError{Number: uint16(vitessErr.Num), Message: vitessErr.Message, cause: err}`; `nil` in, `nil` out. Tests: `errors_test.go`.
 
-4. **Retryable-open plumbing** — `retryable_open_err.go`, the `BackOff`/`DisableSingletonCache`/`JournalReadOnly` `Config` knobs (`config.go`), and the `DBLoadParams` mapping (`connector.go`). Pinned by `config_load_params_test.go` (`TestConfigDBLoadParamMapping`), a table of six cases over (cache disabled, fail-fast, read-only): `{"neither by default", …, false, false, false}`, `{"backoff implies both", …, true, true, false}`, `{"cache disable alone", …, true, false, false}`, `{"read-only alone", …, false, false, true}`, `{"read-only with the cache disabled", …, true, false, true}`, `{"read-only under a backoff", …, true, false, true}` (`config_load_params_test.go`). `openconnector_retry_test.go` pins that with `backoff.WithMaxRetries(backoff.NewConstantBackOff(0), 10)` an open failing 3× with `nbs.ErrDatabaseLocked` eventually succeeds and calls ≥ 4 pins that with no BackOff the open is attempted **exactly once** and the error satisfies `errors.Is(err, nbs.ErrDatabaseLocked)` pins that a 150ms `Connect` context bounds the retry (elapsed < 2s).
+4. **Retryable-open plumbing** — `retryable_open_err.go` ("Patch 5": lock contention is the only retry signal), the `JournalReadOnly` `Config` knob ("Patch 2", `config.go`) beside upstream's `BackOff`, and the `DBLoadParams` mapping (`connector.go`). Pinned by `config_load_params_test.go` (`TestConfigDBLoadParamMapping`), a table of four cases over (fail-fast, read-only), each also requiring the cache bypass: `{"no lock param by default", …, false, false}`, `{"backoff fails fast on a held lock", …, true, false}`, `{"read-only alone", …, false, true}`, `{"read-only under a backoff", …, false, true}` (`config_load_params_test.go`). `openconnector_retry_test.go` pins that with `backoff.WithMaxRetries(backoff.NewConstantBackOff(0), 10)` an open failing 3× with `nbs.ErrDatabaseLocked` eventually succeeds and calls ≥ 4 pins that with no BackOff the open is attempted **exactly once** and the error satisfies `errors.Is(err, nbs.ErrDatabaseLocked)` pins that a 150ms `Connect` context bounds the retry (elapsed < 2s).
 
-5. **Forced eager DB load in `openSqlEngine`** — `driver.go` (see §8.4); without it the retryable lock error would surface as a nil-pointer panic.
+5. **A failed database load is an open error** (upstream's) — `driver.go` (see §8.4): the load params reach the env loads through `LoadMultiEnvFromDir`, and a load that fails comes back from `engine.NewSqlEngine` as `CollectDBs`' error wrapping it, so the retryable lock error reaches the backoff. Pinned by `lock_contention_test.go` (`TestMultiDBLockContention`: a second open of a parent directory whose subdirectory database is write-locked returns an error instead of panicking).
 
-6. **Relative-path fix** — `openSqlEngine` passes `"."` rather than `dir` because the connector already rooted the filesystem at `cfg.Directory` (`driver.go`, `connector.go`). Pinned by `relative_path_test.go`, both of which assert that re-applying the directory (`LoadMultiEnvFromDir(..., "data/myapp"...)` / `..., cfg.Directory...`) **fails** because the doubled path does not exist.
+6. **Relative path passed as `"."`** (upstream's) — `openSqlEngine` passes `"."` rather than `dir` because the connector already rooted the filesystem at `cfg.Directory` (`driver.go`, `connector.go`). Pinned by `relative_path_test.go`, both of which assert that re-applying the directory (`LoadMultiEnvFromDir(..., "data/myapp"...)` / `..., cfg.Directory...`) **fails** because the doubled path does not exist.
 
-7. **Peek error must not be dropped** — `statement.go` `peekResultError(peekErr)`: `nil` and `io.EOF` yield a nil `doltRows.err`; anything else is translated and carried, to be surfaced from `Next()` rather than re-driving the iterator (which could return a different outcome and silently convert a real error into an empty result set). `rows.go` returns that carried error from `Next`. Pinned by `peek_error_test.go`.
+7. **A first-row error reaches `Next()`** (upstream's) — `statement.go`: `doltStmt.QueryContext` returns the row iterator without reading ahead, so a non-idempotent iterator's first-row error is what the caller's first `doltRows.Next` returns, translated, never an empty result set (`rows.go`). Pinned by `peek_error_test.go` (`TestDoltRowsNextSurfacesFirstRowError`: the error is returned and the iterator driven exactly once; `TestQueryFirstRowErrorIsNotAnEmptyResult`: through `database/sql`, never `sql.ErrNoRows`).
 
-8. **Test seams left as package vars** (production leaves them nil): `newLocalContextForConnector` (`connector.go`) and `openSqlEngineForConnector` (`driver.go`).
+8. **Test seams left as package vars** (upstream's; production leaves them nil): `newLocalContextForConnector` (`connector.go`) and `openSqlEngineForConnector` (`driver.go`).
 
-9. **`newResult` error precedence** — `result.go`: the iteration error wins over a `Close` failure; a close failure is only reported when iteration succeeded.
+9. **`newResult` error precedence** (upstream's) — `result.go`: the iteration error wins over a `Close` failure; a close failure is only reported when iteration succeeded.
 
-10. **Each statement runs on its caller's context** ("Patch 6") — `connector.go`, `statement.go`, `conn.go`: `Connect` builds the session with `newLocalContext(se, context.Background())`; `doltStmt` and `doltMultiStmt` implement `ExecContext`/`QueryContext`, running the statement and its row reads on `session.WithContext(ctx)` through the private `execValues`/`queryValues`, which `Exec`/`Query` call with `context.Background()`; named parameters are refused with `sql: driver does not support the use of Named Parameters`. `BeginTx` runs `BEGIN` on its ctx; `Commit`/`Rollback`, and the close of every statement's row iterator (`newResult`, `doltRows.Close`) — where an autocommit statement commits — run on the session's own context. Upstream ran every statement on the Connect context, so cancelling the call that first opened the connection failed every later query with `Error 1105: context canceled`, and a per-call ctx was never read. Pinned by the driver's `cancellation_test.go` (a statement cut at any point of its run lands nothing and leaves no transaction on the session), which CI's `Test vendored driver` step runs, lit's `internal/store` `TestStoreOutlivesTheContextItWasOpenedUnder` and `internal/cli` `TestMirrorPushHoldsNothingOnTheLiveStore`.
+10. **No caller's cancellation outlives its call** ("Patch 4") — `connector.go`, `conn.go`: `Connect` builds the session with `newLocalContext(se, context.Background())`, never on the Connect context. Each statement runs on a per-query context derived from its caller's ctx (`DoltConn.beginQuery`: `gmsCtx.WithContext(ctx)` with a fresh PID from `globalQueryPid`, registered with the process list); `doltStmt` and `doltMultiStmt` implement `ExecContext`/`QueryContext`, and their context-free `Exec`/`Query` return `Exec called on doltStmt; use ExecContext` (and the `Query`/`doltMultiStmt` counterparts). Arguments bind by name, a named argument under its own name and a positional one as `v<ordinal>` (`namedArgsToBindings`, `statement.go`). `BeginTx` runs `begin` on its ctx; `Commit`/`Rollback` run on the session's own context. Every query's iterator is closed on its query context detached from cancellation (`callbackOnCloseIter.Close`, `context.WithoutCancel`), so an autocommit statement, which commits inside that close, either completes or is cancelled in its work with nothing written. Pinned by the driver's `cancellation_test.go` (a statement cut at any point of its run lands nothing and leaves no transaction on the session), which CI's `Test vendored driver` step runs, lit's `internal/store` `TestStoreOutlivesTheContextItWasOpenedUnder` and `internal/cli` `TestMirrorPushHoldsNothingOnTheLiveStore`.
+
+11. **The fork's git-remote knobs reachable from `Config`** ("Patch 6") — `config.go`, `connector.go`: `GitCacheBaseFor` and `DisableGitRemoteInfoBranch` (§8.3). Pinned by `config_load_params_test.go` (`TestConfigGitRemoteKnobsReachTheEngine`).
 
 #### 8.6 Query, statement, and rows behavior
 
-`DoltConn.Prepare(query)` (`conn.go`): updates `gmsCtx.SetQueryTime(time.Now())` (safe because statements execute serially on a connection, `conn.go`), then picks multi- vs single-statement from `cfg.MultiStatements`, falling back to `DataSource.ParamIsTrue(MultiStatementsParam)` when `cfg` is nil (`conn.go`).
+`DoltConn.Prepare(query)` (`conn.go`) picks multi- vs single-statement from `cfg.MultiStatements` (single when `cfg` is nil) and runs nothing; `PrepareContext` is `Prepare`. Each query's run (`queryWithBindings`, `conn.go`) opens its per-query context (`beginQuery`, which first ends any query still active on the connection), sets its query time to `time.Now()`, and runs `QueryWithBindings`; the iterator it returns ends the query in the process list when closed.
 
 `prepareMultiStatement` (`conn.go`) splits with `gms.NewMysqlParser()`'s `Parse(ctx, remainder, true)` loop, **skipping** `sqlparser.ErrEmpty` statements (`conn.go`), and wraps every error with `translateError`.
 
-`DoltConn.Close()` (`conn.go`) returns `nil` — it releases nothing; the engine belongs to the connector.
+`DoltConn.Close()` (`conn.go`) returns `nil`: it ends the active query, if any, and removes the connection from the process list; the engine belongs to the connector. `Ping` runs `select 1` and reports any failure as `driver.ErrBadConn`; `IsValid` is false and `ResetSession` returns `driver.ErrBadConn`, so a session is never reused (`conn.go`).
 
-`DoltConn.Begin()` (`conn.go`) delegates to `BeginTx` with `LevelSerializable`, `ReadOnly: false`. `BeginTx` (`conn.go`) accepts **only** `LevelSerializable` or `LevelDefault`; anything else returns `isolation level not supported '%d'` (`conn.go`). It then runs the literal SQL `BEGIN;` (`conn.go`). Pinned by `smoke_test.go`.
+`DoltConn.Begin()` (`conn.go`) delegates to `BeginTx` on the session's context with `LevelSerializable`, `ReadOnly: false`. `BeginTx` (`conn.go`) accepts **only** `LevelSerializable` or `LevelDefault`; anything else returns `isolation level not supported '%d'` (`conn.go`). It then runs the literal SQL `begin` (`conn.go`). Pinned by `smoke_test.go`.
 
-`doltTx.Commit()` runs `COMMIT;` (`transaction.go`); `Rollback()` runs `ROLLBACK;` (`transaction.go`); both translate errors.
+`doltTx.Commit()` runs `commit` (`transaction.go`); `Rollback()` runs `rollback` (`transaction.go`); both on the session's context, and both translate a close error.
 
 `doltStmt` (`statement.go`): `Close()` returns nil (`statement.go`); `NumInput()` returns `-1` (`statement.go`).
 
-`argsToBindings(args)` (`statement.go`): positional args become named bindings `v1`, `v2`, … (`statement.go`) via `sqltypes.BuildBindVariable` → `BindVariableToValue` → `sqlparser.ExprFromValue`.
+`namedArgsToBindings(args)` (`statement.go`): no args → no bindings; a named arg binds under its name, a positional one as `v<ordinal>` (`v1`, `v2`, …), each via `sqltypes.BuildBindVariable` → `BindVariableToValue` → `sqlparser.ExprFromValue`.
 
-`doltStmt.Exec` (`statement.go`) runs `QueryWithBindings` and drains the iterator through `newResult`. `newResult` (`result.go`) sums `types.OkResult.RowsAffected` into `affected` and takes the **last** `InsertID` into `last` (`result.go`). `LastInsertId`/`RowsAffected` return the stored error if any (`result.go`).
+`doltStmt.ExecContext` (`statement.go`) runs the query and drains the iterator through `newResult`. `newResult` (`result.go`) sums `types.OkResult.RowsAffected` into `affected` and takes the **last** `InsertID` into `last` (`result.go`). `LastInsertId`/`RowsAffected` return those with a nil error (`result.go`).
 
-`doltStmt.Query` (`statement.go`): with args it goes through `execWithArgs`; with none through `se.Query`. It then wraps the iterator in a `peekableRowIter` and calls `Peek` **eagerly** — required because inserts and some DML (e.g. `CREATE PROCEDURE`) execute inside the iterator, so a later statement in a multi-statement query would otherwise see un-applied results (`statement.go`).
+`doltStmt.QueryContext` (`statement.go`) returns a `doltRows` over the iterator, schema and per-query context, without reading a row. `doltRows.Close` (`rows.go`) drains a statement that yields no result set before closing it, because DML and DDL run as their iterator is read.
 
-`isQueryResultSet(row)` (`statement.go`): `nil` row → `true` (a valid empty result set); a one-column row holding a `types.OkResult` → `false`; a zero-column row → `false`; otherwise `true`.
+`isQueryResultSet(sch)` (`statement.go`): true when the schema is non-nil and is not the OK-result schema (`types.IsOkResultSchema`).
 
-`doltRows.Next` (`rows.go`) type conversions, in order (`rows.go`): `driver.Valuer` → `v.Value()` (error → `error processing column %d: %w`); `types.GeometryValue` → `Serialize()`; schema column of `gms.EnumType` → `Convert` then `At(int(v.(uint16)))`, with errors `could not convert to expected enum type for column %d: %w` and `not a valid enum index for column %d: %v`; schema column of `gms.SetType` → `Convert` then `BitsToString(v.(uint64))`, errors `could not convert to expected set type for column %d: %w` and `could not convert value to set string for column %d: %w`; otherwise the raw value. A column-count mismatch returns `mismatch between expected column count and actual column count` (`rows.go`).
+`doltRows.Next` (`rows.go`) type conversions, in order (`rows.go`): a value with `ValueContext(context.Context)` → that, on the per-query context (error → `error processing column %d: %w`); `driver.Valuer` → `v.Value()` (error → `error processing column %d: %w`); `types.GeometryValue` → `Serialize()`; schema column of `gms.EnumType` → `Convert` then `At(int(v.(uint16)))`, with errors `could not convert to expected enum type for column %d: %w` and `not a valid enum index for column %d: %v`; schema column of `gms.SetType` → `Convert` then `BitsToString(v.(uint64))`, errors `could not convert to expected set type for column %d: %w` and `could not convert value to set string for column %d: %w`; otherwise the raw value. A column-count mismatch returns `mismatch between expected column count and actual column count` (`rows.go`).
 
 `doltMultiRows` (`rows.go`) implements `driver.RowsNextResultSet`: `HasNextResultSet()` is `(currentIdx+1) < len(rowSets)` (`rows.go`); `NextResultSet()` closes the current set and advances past non-result-set statements, returning `io.EOF` when exhausted (`rows.go`).
 
-`doltMultiStmt.Exec` (`statement.go`) stops at the first error and otherwise returns the **last** result, matching the MySQL driver (`statement.go`). `doltMultiStmt.Query` (`statement.go`) builds lazy producers and advances to the first statement that actually yields a result set (`statement.go`).
+`doltMultiStmt.ExecContext` (`statement.go`) stops at the first error and otherwise returns the **last** result (`statement.go`). `doltMultiStmt.QueryContext` (`statement.go`) builds lazy producers and advances to the first statement that actually yields a result set, closing each one before it (`statement.go`).
 
 #### 8.7 Standalone query splitter
 
@@ -5541,6 +5561,10 @@ Tests: `parse_dsn_test.go` basics param names are case-insensitive requires comm
 #### 8.8 Suppression of Dolt's human output (lit-side)
 
 `internal/store/dolt_output.go` — a package `init()` sets `doltcli.CliOut = io.Discard`. Rationale stated at `dolt_output.go`: the embedded engine's "N of M chunks complete" redraw (with cursor-control escapes) that `DOLT_CLONE` and `DOLT_FETCH` emit during `init adopt` and `sync pull/fetch` defaults to `os.Stdout`, which is lit's parseable result channel. It is **suppressed**, not relocated to stderr, because lit already owns a single progress voice (`progressf` in `internal/cli/progress.go`). Dolt's error channel `cli.CliErr` is **left untouched** (`dolt_output.go`). Tests: `internal/store/dolt_output_test.go`.
+
+#### 8.9 Column encoding (lit-side)
+
+`internal/store/dolt_column_encoding.go` — a package `init()` sets `typeinfo.UseAdaptiveEncoding = false`, so every TEXT, BLOB and JSON column a store creates is address-encoded. Rationale stated at `dolt_column_encoding.go`: Dolt creates those columns adaptive-encoded by default, a table schema holding one carries a marker that every Dolt older than that default refuses (`table has unknown fields`), and every released lit up to v0.29.0 embeds such a Dolt while checkouts on different lit versions share one remote. Columns already adaptive-encoded keep reading as they are; the switch governs only the columns lit creates. Test: `TestNoColumnAStoreCreatesIsAdaptiveEncoded` (`dolt_column_encoding_test.go`) opens a migrated store's database at rest and fails on any adaptive-encoded column in any table, and on a store that holds no address-encoded string column for the check to read.
 
 ---
 

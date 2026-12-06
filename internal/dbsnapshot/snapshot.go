@@ -191,16 +191,17 @@ func Take(ctx context.Context, stderr io.Writer, databaseDir, label string) (Tak
 	return Taken{Snapshot: Snapshot{Path: reserved.finalPath, Name: reserved.name, Created: reserved.created}, LeftOut: leftOut}, nil
 }
 
-// CloneTree copies databaseDir to dst with Take's copy engine — the
-// platform's copy-on-write clone when the filesystem offers one, a recursive
-// copy otherwise — but as a bare copy rather than a snapshot: dst is the
-// caller's path, nothing is reserved, listed, or collected, and the caller
-// owns the tree's whole lifetime. It keeps the remote cache a snapshot leaves
-// out (cloneOmits, not snapshotOmits), because the copy is fetched and pushed
-// from at once. It exists for a copy that is consumed and discarded
-// within one operation (the on-change mirror clones the store, pushes from the
-// clone, and removes it), which the snapshot family's retention, naming and
-// residue machinery would only misdescribe. [LAW:decomposition]
+// CloneTree copies databaseDir to dst with Take's copy engine — the platform's
+// copy-on-write clone when the filesystem offers one, a recursive copy
+// otherwise — but as a bare copy rather than a snapshot: dst is the caller's
+// path, nothing is reserved, listed, or collected, and the caller owns the
+// tree's whole lifetime. It leaves out only what every copy does (cloneOmits,
+// not snapshotOmits); a clone's git remote mirrors live outside the tree, in a
+// mirror base store.SeedCloneMirrors fills. It exists for a copy that is
+// consumed and discarded within one operation (the on-change mirror clones the
+// store, pushes from the clone, and removes it), which the snapshot family's
+// retention, naming and residue machinery would only misdescribe.
+// [LAW:decomposition]
 //
 // dst must not exist. The lock preconditions on a live workspace path are
 // Take's, and they are the caller's to hold: the workspace shared lock, Dolt's
@@ -723,10 +724,8 @@ type omission []string
 var cloneOmits = omission{".dolt/noms/LOCK", ".dolt/" + RemoteCacheDirName}
 
 // snapshotOmits is what a recovery snapshot also leaves out: the bytes
-// restoring it never needs. The remote cache is a mirror of the remote that
-// the first fetch after a restore clones again, and the temp table files are
-// what a Dolt process leaves when it dies before removing them. Together
-// they were 77% of a snapshot of this repository's store (links-scale-dy46.5u8).
+// restoring it never needs, the temp table files a Dolt process leaves when it
+// dies before removing them.
 var snapshotOmits = append(slices.Clone(cloneOmits),
 	".dolt/"+TempTableFilesDirName,
 )

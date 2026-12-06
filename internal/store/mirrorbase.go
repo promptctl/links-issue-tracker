@@ -152,10 +152,12 @@ func mirrorBaseOpenedBy(mirrorRoot, doltRootDir string) string {
 // liveRoot into the base of the clone rooted at cloneRoot. A clone takes it
 // beside its copy of the Dolt directory, under the same hold, so the clone
 // fetches only what the live mirrors lack, as it did when the mirrors lived
-// inside the copied tree. The clone's base is created with its own root file
-// before any mirror is copied into it, so a copy cut short is collected with
-// the clone. A live store that has opened no git remote has no base, and the
-// clone starts with none.
+// inside the copied tree. Only the mirrors: Dolt's spools in the base are one
+// process's scratch copies of table files, which the clone's own opens make
+// afresh. The clone's base is created with its own root file before any
+// mirror is copied into it, so a copy cut short is collected with the clone. A
+// live store that has opened no git remote has no base, and the clone starts
+// with none.
 func SeedCloneMirrors(ctx context.Context, mirrorRoot, liveRoot, cloneRoot string) error {
 	live := MirrorBase(mirrorRoot, liveRoot)
 	entries, err := os.ReadDir(live)
@@ -168,12 +170,9 @@ func SeedCloneMirrors(ctx context.Context, mirrorRoot, liveRoot, cloneRoot strin
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if entry.Name() == rootFileName {
-			continue
-		}
-		if err := dbsnapshot.CloneTree(ctx, filepath.Join(live, entry.Name()), filepath.Join(clone, entry.Name())); err != nil {
-			return fmt.Errorf("copy the live git mirror %s to the clone's base %s: %w", entry.Name(), clone, err)
+	for _, key := range remoteCacheKeysIn(entries) {
+		if err := dbsnapshot.CloneTree(ctx, filepath.Join(live, key), filepath.Join(clone, key)); err != nil {
+			return fmt.Errorf("copy the live git mirror %s to the clone's base %s: %w", key, clone, err)
 		}
 	}
 	return nil

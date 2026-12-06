@@ -180,6 +180,19 @@ func planOf(t *testing.T, ctx context.Context, st *Store, query string, args ...
 	return plan.String()
 }
 
+// spineOf is plan's spine: the root and each node's last child, the lines whose
+// tree prefix holds no "│". Rows stream up the spine; a subquery's plan and a
+// node's other children print under a "│" beside it.
+func spineOf(plan string) string {
+	var spine strings.Builder
+	for _, line := range strings.Split(plan, "\n") {
+		if prefix := line[:len(line)-len(strings.TrimLeft(line, " │├└─"))]; !strings.Contains(prefix, "│") {
+			spine.WriteString(line + "\n")
+		}
+	}
+	return spine.String()
+}
+
 // The premise of rank.MaxLength. Dolt streams a rank order from
 // idx_issues_rank(191) with no sort, so keys tied on those chars come back wrong
 // with no error. If this fails a Dolt upgrade fixed that, and MaxLength and the
@@ -264,8 +277,9 @@ func TestMaxLengthIsOneShortOfTheIndexPrefix(t *testing.T) {
 	}
 }
 
-// Every statement a respace streams has to stay a stream: a TopN or a Sort there
-// reads every row below the trigger, which is the ticket's bug.
+// Every statement a respace streams has to stay a stream: a TopN or a Sort on
+// its spine reads every row below the trigger. A subquery's plan hangs off the
+// spine and runs once per row it filters, so its cost is its own.
 func TestRankReadsPlanAsAnIndexWalk(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
@@ -283,15 +297,14 @@ func TestRankReadsPlanAsAnIndexWalk(t *testing.T) {
 		{"outside the bottom", bottomEdge.outsideQuery(), []any{"K000030"}},
 	} {
 		plan := planOf(t, ctx, st, c.query, c.args...)
-		if !strings.Contains(plan, "IndexedTableAccess") || strings.Contains(plan, "TopN") || strings.Contains(plan, "Sort") {
-			t.Errorf("%s plans as\n%s\nwant an index walk with no TopN or Sort", c.name, plan)
+		if spine := spineOf(plan); !strings.Contains(spine, "IndexedTableAccess") || strings.Contains(spine, "TopN") || strings.Contains(spine, "Sort") {
+			t.Errorf("%s plans as\n%s\nwant an index walk with no TopN or Sort on its spine:\n%s", c.name, plan, spine)
 		}
 	}
 }
 
 // A merge join reads both tables whole and looks fine on a small store, so these
-// are pinned by their plans. frameColumn's subquery prints as text, so it has a
-// ratio test instead.
+// are pinned by their plans, the plans of their subqueries included.
 func TestGraphReadsPlanAsLookups(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
@@ -337,8 +350,8 @@ func TestOneIssuesEdgesPlanAsPointLookups(t *testing.T) {
 	}
 }
 
-// frameColumn's speed lives in its spelling and no plan shows it, so a rewrite or
-// a Dolt upgrade that loses it is caught here: linear is 4x and a merge join on
+// frameColumn's speed lives in its spelling, so a rewrite or a Dolt upgrade that
+// loses it is caught here: linear is 4x and a merge join on
 // every row 16x. The top level's edge read walks the index past child rows, and
 // that walk has its own ratio, so its cost has a check and not only its place.
 func TestAParentRowThatIsGoneFramesNothing(t *testing.T) {

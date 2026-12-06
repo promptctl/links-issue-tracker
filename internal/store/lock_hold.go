@@ -13,7 +13,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 
 	"github.com/dolthub/dolt/go/store/nbs"
-	embedded "github.com/dolthub/driver"
+	embedded "github.com/dolthub/driver/v2"
 )
 
 // This file is the holder's half of a wait on Dolt's LOCK: what one write

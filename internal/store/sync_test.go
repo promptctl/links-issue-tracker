@@ -593,19 +593,31 @@ func TestMeasureCompactionSignalsMatchesDoltsRealOldGenLayout(t *testing.T) {
 func TestValidateEmbeddedSyncSupportAcceptsRequiredVersions(t *testing.T) {
 	t.Parallel()
 	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
-		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
+		"github.com/dolthub/dolt/go":   minEmbeddedDoltVersion,
+		"github.com/dolthub/driver/v2": minEmbeddedDriverVersion,
 	})
 	if err != nil {
 		t.Fatalf("validateEmbeddedSyncSupport() error = %v", err)
 	}
 }
 
+// A floor keyed by a path this binary does not link is never compared, so
+// every floor must name a module the build info reports.
+func TestEmbeddedSyncFloorsNameModulesThisBinaryLinks(t *testing.T) {
+	t.Parallel()
+	linked := readEmbeddedModuleVersions()
+	for modulePath := range embeddedSyncFloors {
+		if linked[modulePath] == "" {
+			t.Errorf("embedded sync floor names %s, which this binary does not link", modulePath)
+		}
+	}
+}
+
 func TestValidateEmbeddedSyncSupportRejectsOlderVersions(t *testing.T) {
 	t.Parallel()
 	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go": "v0.40.5-0.20240702155756-bcf4dd5f5cc1",
-		"github.com/dolthub/driver":  "v0.2.0",
+		"github.com/dolthub/dolt/go":   "v0.40.5-0.20240702155756-bcf4dd5f5cc1",
+		"github.com/dolthub/driver/v2": "v2.0.0",
 	})
 	if err == nil {
 		t.Fatal("validateEmbeddedSyncSupport() error = nil, want version failure")

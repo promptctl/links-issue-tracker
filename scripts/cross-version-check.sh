@@ -23,6 +23,13 @@
 #   5. Lift the hold and raise the store with this tree, export it and a fresh
 #      clone of the remote, and compare: each export must equal the first one
 #      plus exactly the ticket the release wrote.
+#   6. Run both beside each other on the remote this tree raised, with no step
+#      down, as checkouts that upgrade one at a time do: the release pulls this
+#      tree's writes into the store it already has, writes and pushes; both
+#      write before seeing the other's write and this tree merges them; this
+#      tree pushes past a small history bound, re-rooting and collecting the
+#      remote, and the release follows. After each of this tree's pushes the
+#      remote holds only the refs lit writes.
 #
 # Any failure exits non-zero. Needs git, go (and the cgo flags the engine
 # needs), gh (authenticated; downloads the release), jq, and the repository's
@@ -110,6 +117,7 @@ echo seed > readme.md
 git add readme.md
 git commit -qm seed
 fenced git push -q origin HEAD
+seed_branch="$(git symbolic-ref --short HEAD)"
 "$candidate" init --skip-hooks
 
 first_word() { awk '{print $1; exit}'; }
@@ -195,4 +203,66 @@ for raised in after raised; do
         fail "stepping down to $tag and back up changed the $raised export (diff above)"
     fi
 done
+
+# --- 6. side by side at this tree's schema ----------------------------------
+# remote_holds_only_lits_refs checks the remote holds what lit writes there and
+# nothing else: the seed branch and the data ref. A git remote's store can push
+# a visible info branch of its own; lit opens every one with it off.
+remote_holds_only_lits_refs() {
+    local want got
+    want="$(printf 'refs/dolt/data\nrefs/heads/%s\n' "$seed_branch" | sort)"
+    got="$(git --git-dir "$work/remote.git" for-each-ref --format='%(refname)' | sort)"
+    [ "$got" = "$want" ] || fail "after $1 the remote holds refs [${got//$'\n'/ }]; want exactly [${want//$'\n'/ }]"
+}
+remote_holds_only_lits_refs "this tree raised it"
+
+# The release pulls this tree's write into the store it already has.
+from_tree="$("$candidate" new --title written-by-the-tree --topic demo --parent "$epic" --by ci | first_word)"
+fenced "$candidate" sync push
+remote_holds_only_lits_refs "this tree's push"
+cd "$work/consumer"
+fenced "$previous" sync pull
+"$previous" show "$from_tree" >/dev/null || fail "$tag cannot read the ticket this tree pushed ($from_tree)"
+from_release="$("$previous" new --title written-beside-the-tree --topic demo --parent "$epic" | first_word)"
+[ -n "$from_release" ] || fail "$tag created no ticket beside this tree"
+fenced "$previous" sync push
+
+# Each writes before seeing the other's write; this tree merges the two.
+cd "$work/producer"
+tree_side="$("$candidate" new --title tree-side --topic demo --parent "$epic" --by ci | first_word)"
+cd "$work/consumer"
+release_side="$("$previous" new --title release-side --topic demo --parent "$epic" | first_word)"
+fenced "$previous" sync push
+cd "$work/producer"
+fenced "$candidate" sync pull
+fenced "$candidate" sync push
+remote_holds_only_lits_refs "this tree's merge"
+for id in "$from_release" "$release_side"; do
+    "$candidate" show "$id" >/dev/null || fail "this tree lost $tag's ticket $id in the merge"
+done
+cd "$work/consumer"
+fenced "$previous" sync pull
+for id in "$tree_side" "$release_side"; do
+    "$previous" show "$id" >/dev/null || fail "$tag cannot read $id after pulling this tree's merge"
+done
+
+# This tree's push past a small bound re-roots the branch and collects the
+# remote; the release follows the re-root and still reads every ticket.
+cd "$work/producer"
+printf '[sync.history_bound]\nre_root_at = 2\nkeep = 1\n' >> .lit/config.toml
+git commit -qam "a small history bound"
+"$candidate" config apply --by ci >/dev/null
+bounded="$("$candidate" new --title past-the-bound --topic demo --parent "$epic" --by ci | first_word)"
+fenced "$candidate" sync push
+remote_holds_only_lits_refs "this tree's push past the bound"
+jq -se '[.[] | select(.event == "lit sync push")] | last | .occurrences["history_bound.records"] // []
+    | any(."history_bound.fired" == true and ."history_bound.error" == null and ."remote_gc.outcome" == "replaced")' \
+    "$XDG_STATE_HOME/links-issue-tracker/events.jsonl" >/dev/null ||
+    fail "this tree's push past the bound did not re-root the branch and collect the remote"
+cd "$work/consumer"
+fenced "$previous" sync pull
+for id in "$from_tree" "$from_release" "$tree_side" "$release_side" "$bounded"; do
+    "$previous" show "$id" >/dev/null || fail "$tag cannot read $id after following this tree's re-root"
+done
 echo "cross-version-check: $tag reads, writes and syncs a store stepped down from v$tree_max to v$target, and the raise back loses nothing"
+echo "cross-version-check: $tag and this tree share the remote at v$tree_max: each reads the other's writes, this tree merges theirs, and $tag follows this tree's re-root"

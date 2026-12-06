@@ -354,7 +354,7 @@ func openChunkStoreForRefWrite(ctx context.Context, root string, hold *lockHold)
 			dbfactory.FailOnJournalLockTimeoutParam: struct{}{},
 		}
 		opened, err := within(hold, func() (*doltdb.DoltDB, error) {
-			return doltdb.LoadDoltDBWithParams(hold.under(ctx), types.Format_Default, urlStr, filesys.LocalFS, params)
+			return doltdb.LoadDoltDBWithParams(hold.under(ctx), types.Format_DOLT, urlStr, filesys.LocalFS, params)
 		})
 		if err != nil {
 			if errors.Is(err, nbs.ErrDatabaseLocked) {

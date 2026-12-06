@@ -27,68 +27,80 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// captureEngineConfig connects a connector built from cfg with the engine open
+// stubbed out, and returns the SqlEngineConfig the open was handed.
+func captureEngineConfig(t *testing.T, cfg Config) *engine.SqlEngineConfig {
+	t.Helper()
+	var captured *engine.SqlEngineConfig
+	prev := openSqlEngineForConnector
+	t.Cleanup(func() { openSqlEngineForConnector = prev })
+	openSqlEngineForConnector = func(ctx context.Context, cfg config.ReadWriteConfig, fs filesys.Filesys, dir, version string, seCfg *engine.SqlEngineConfig) (*engine.SqlEngine, error) {
+		captured = seCfg
+		return &engine.SqlEngine{}, nil
+	}
+	prevNewCtx := newLocalContextForConnector
+	t.Cleanup(func() { newLocalContextForConnector = prevNewCtx })
+	newLocalContextForConnector = func(se *engine.SqlEngine, ctx context.Context) (*gms.Context, error) {
+		return &gms.Context{}, nil
+	}
+
+	cfg.Directory = t.TempDir()
+	cfg.CommitName = "Test"
+	cfg.CommitEmail = "test@example.com"
+	c, err := NewConnector(cfg)
+	require.NoError(t, err)
+	_, err = c.Connect(context.Background())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, c.Close()) })
+	require.NotNil(t, captured)
+	return captured
+}
+
 // TestConfigDBLoadParamMapping pins how the Config knobs translate into the
-// engine's DBLoadParams: BackOff implies the cache bypass and fail-fast
-// (upstream behavior), the cache bypass is addressable without a BackOff, and
-// JournalReadOnly is the one lock param whatever else is set: a read-only open
-// never contends for the lock, so a BackOff beside it has nothing to retry.
+// engine's DBLoadParams (README.lit-patch.md, Patch 2): every open bypasses
+// the singleton cache, so closing a connector releases the journal manifest
+// lock; the journal lock param is exactly one of dbfactory's, JournalReadOnly
+// whatever else is set, fail-fast under a BackOff otherwise, and none by
+// default. A read-only open never contends for the lock, so a BackOff beside
+// it has nothing to retry.
 func TestConfigDBLoadParamMapping(t *testing.T) {
+	retry := func() backoff.BackOff { return backoff.WithMaxRetries(backoff.NewConstantBackOff(0), 1) }
 	cases := []struct {
-		name              string
-		mutate            func(*Config)
-		wantCacheDisabled bool
-		wantFailOnLock    bool
-		wantReadOnly      bool
+		name           string
+		cfg            Config
+		wantFailOnLock bool
+		wantReadOnly   bool
 	}{
-		{"neither by default", func(*Config) {}, false, false, false},
-		{"backoff implies the cache bypass and fail-fast", func(c *Config) {
-			c.BackOff = backoff.WithMaxRetries(backoff.NewConstantBackOff(0), 1)
-		}, true, true, false},
-		{"cache disable alone", func(c *Config) { c.DisableSingletonCache = true }, true, false, false},
-		{"read-only alone", func(c *Config) { c.JournalReadOnly = true }, false, false, true},
-		{"read-only with the cache disabled", func(c *Config) {
-			c.DisableSingletonCache = true
-			c.JournalReadOnly = true
-		}, true, false, true},
-		{"read-only under a backoff", func(c *Config) {
-			c.BackOff = backoff.WithMaxRetries(backoff.NewConstantBackOff(0), 1)
-			c.JournalReadOnly = true
-		}, true, false, true},
+		{"no lock param by default", Config{}, false, false},
+		{"backoff fails fast on a held lock", Config{BackOff: retry()}, true, false},
+		{"read-only alone", Config{JournalReadOnly: true}, false, true},
+		{"read-only under a backoff", Config{BackOff: retry(), JournalReadOnly: true}, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var captured *engine.SqlEngineConfig
-			prev := openSqlEngineForConnector
-			t.Cleanup(func() { openSqlEngineForConnector = prev })
-			openSqlEngineForConnector = func(ctx context.Context, cfg config.ReadWriteConfig, fs filesys.Filesys, dir, version string, seCfg *engine.SqlEngineConfig) (*engine.SqlEngine, error) {
-				captured = seCfg
-				return &engine.SqlEngine{}, nil
-			}
-			prevNewCtx := newLocalContextForConnector
-			t.Cleanup(func() { newLocalContextForConnector = prevNewCtx })
-			newLocalContextForConnector = func(se *engine.SqlEngine, ctx context.Context) (*gms.Context, error) {
-				return &gms.Context{}, nil
-			}
-
-			cfg := Config{
-				Directory:   t.TempDir(),
-				CommitName:  "Test",
-				CommitEmail: "test@example.com",
-			}
-			tc.mutate(&cfg)
-			c, err := NewConnector(cfg)
-			require.NoError(t, err)
-			_, err = c.Connect(context.Background())
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, c.Close()) })
-
-			require.NotNil(t, captured)
-			_, cacheDisabled := captured.DBLoadParams[dbfactory.DisableSingletonCacheParam]
-			_, failOnLock := captured.DBLoadParams[dbfactory.FailOnJournalLockTimeoutParam]
-			require.Equal(t, tc.wantCacheDisabled, cacheDisabled, "DisableSingletonCacheParam")
-			_, readOnly := captured.DBLoadParams[dbfactory.JournalReadOnlyParam]
+			params := captureEngineConfig(t, tc.cfg).DBLoadParams
+			_, cacheDisabled := params[dbfactory.DisableSingletonCacheParam]
+			_, failOnLock := params[dbfactory.FailOnJournalLockTimeoutParam]
+			_, readOnly := params[dbfactory.JournalReadOnlyParam]
+			require.True(t, cacheDisabled, "DisableSingletonCacheParam")
 			require.Equal(t, tc.wantFailOnLock, failOnLock, "FailOnJournalLockTimeoutParam")
 			require.Equal(t, tc.wantReadOnly, readOnly, "JournalReadOnlyParam")
 		})
 	}
+}
+
+// TestConfigGitRemoteKnobsReachTheEngine pins README.lit-patch.md, Patch 6:
+// the git-remote knobs set on Config are the ones the engine is opened with.
+func TestConfigGitRemoteKnobsReachTheEngine(t *testing.T) {
+	seCfg := captureEngineConfig(t, Config{
+		GitCacheBaseFor:            func(root string) string { return root + "-cache" },
+		DisableGitRemoteInfoBranch: true,
+	})
+	require.NotNil(t, seCfg.GitCacheBaseFor)
+	require.Equal(t, "/db-cache", seCfg.GitCacheBaseFor("/db"))
+	require.True(t, seCfg.DisableGitRemoteInfoBranch)
+
+	seCfg = captureEngineConfig(t, Config{})
+	require.Nil(t, seCfg.GitCacheBaseFor)
+	require.False(t, seCfg.DisableGitRemoteInfoBranch)
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/dolthub/dolt/go/store/chunks"
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/dolthub/dolt/go/store/hash"
-	"github.com/dolthub/dolt/go/store/nbs"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -36,6 +35,16 @@ func gitRemote(t *testing.T) (url, gitDir string) {
 	runGit(t, gitDir, "update-ref", "refs/heads/main", runGit(t, gitDir, "commit-tree", empty, "-m", "init"))
 	return "git+file://" + filepath.ToSlash(gitDir), gitDir
 }
+
+// remoteRefs is every ref the bare git repository gitDir holds, sorted.
+func remoteRefs(t *testing.T, gitDir string) []string {
+	t.Helper()
+	return strings.Fields(runGit(t, gitDir, "for-each-ref", "--format=%(refname)"))
+}
+
+// litsRemoteRefs is what a remote holds once lit has pushed to it: the data
+// ref beside the branch gitRemote seeded, and no info branch.
+var litsRemoteRefs = []string{"refs/dolt/data", "refs/heads/main"}
 
 func runGit(t *testing.T, gitDir string, args ...string) string {
 	t.Helper()
@@ -143,6 +152,9 @@ func TestAPushPastTheBoundCollectsTheRemote(t *testing.T) {
 	fired, collected := compactPush(t, ctx, alpha, epic, "past", bound)
 	if fired.Err != nil || fired.Lease != storage.LeaseHeld || !collected.Ran {
 		t.Fatalf("the push past the bound = %+v, collection %+v; want its re-root held and the checkout collected", fired, collected)
+	}
+	if got := remoteRefs(t, gitDir); !slices.Equal(got, litsRemoteRefs) {
+		t.Fatalf("after the push past the bound the remote holds %v; want exactly %v", got, litsRemoteRefs)
 	}
 	gc := fired.RemoteGC
 	_, bytes := dataTree(t, gitDir)
@@ -391,7 +403,7 @@ func TestAPeerWriteAfterTheRootWriteKeepsTheTableSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = remoteDB.Close() }()
-	remote := datas.ChunkStoreFromDatabase(doltdb.ExposeDatabaseFromDoltDB(remoteDB)).(*nbs.NomsBlockStore)
+	remote := datas.ChunkStoreFromDatabase(doltdb.ExposeDatabaseFromDoltDB(remoteDB)).(remoteTableStore)
 	viewRoot, err := remote.Root(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -406,10 +418,15 @@ func TestAPeerWriteAfterTheRootWriteKeepsTheTableSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := uploadTableFiles(ctx, sources, remote)
+	files, pending, err := uploadTableFiles(ctx, sources, remote)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := closeAll(pending); err != nil {
+			t.Error(err)
+		}
+	}()
 	if pointed, err := pointRootAt(ctx, collectedCS, sources.Root, remote, viewRoot); err != nil || !pointed {
 		t.Fatalf("pointRootAt over the view's root = %v, %v; want it pointed", pointed, err)
 	}
@@ -424,6 +441,30 @@ func TestAPeerWriteAfterTheRootWriteKeepsTheTableSet(t *testing.T) {
 	}
 	if gotFiles, gotBytes := dataTree(t, gitDir); gotFiles != treeFiles || gotBytes != treeBytes {
 		t.Fatalf("the remote's tree went from %d files of %d bytes to %d of %d; want bravo's push's tree untouched", treeFiles, treeBytes, gotFiles, gotBytes)
+	}
+}
+
+// TestAGCThatOpensTheRemoteItselfLeavesOnlyLitsRefs runs the remote's GC in a
+// store whose engine has not opened the remote, so the GC's own open
+// (openRemoteDB) builds the process's store for it: its writes push no info
+// branch either, and the remote holds exactly what lit's pushes leave.
+func TestAGCThatOpensTheRemoteItselfLeavesOnlyLitsRefs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	remoteURL, gitDir := gitRemote(t)
+	alpha := migratedDoltDir(t)
+	epic := seedReconcileRemote(t, ctx, alpha, remoteURL)
+	createAndPush(t, ctx, alpha, epic, "a1")
+	landed := landReRootWithoutGC(t, ctx, alpha, 3)
+
+	st := openSyncOrFatal(t, ctx, alpha)
+	defer func() { _ = st.Close() }()
+	gc, err := st.collectRemote(ctx, remoteName(t, "origin"), "master", landed.Head)
+	if err != nil || gc.Outcome != storage.RemoteGCReplaced {
+		t.Fatalf("collectRemote() = %+v, %v; want the table files replaced", gc, err)
+	}
+	if got := remoteRefs(t, gitDir); !slices.Equal(got, litsRemoteRefs) {
+		t.Fatalf("after the GC the remote holds %v; want exactly %v", got, litsRemoteRefs)
 	}
 }
 

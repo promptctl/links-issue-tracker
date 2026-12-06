@@ -1,6 +1,7 @@
 package version
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -301,7 +302,10 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 	}
 	// A script a workflow runs is CI too. The cross-version check is the one
 	// that writes a remote, and every line of it that does runs through
-	// fenced, which refuses any origin but the script's throwaway remote.
+	// fenced, which refuses any origin but the script's throwaway remote. A
+	// write is a command, so a line is judged by what the shell runs of it:
+	// not its comment, and not a single-quoted string it hands another program
+	// (a printf format, a jq program), which names refs and events it reads.
 	const crossVersion = "scripts/cross-version-check.sh"
 	writesRemote := regexp.MustCompile(`sync\s+push|refs/dolt|report-to-lit|git\s+push|--remote`)
 	for rel := range scripts {
@@ -315,16 +319,94 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 		if !strings.Contains(body, `[ "$(git remote get-url origin)" = "$work/remote.git" ] ||`) {
 			t.Errorf("%s no longer defines fenced over its throwaway remote", rel)
 		}
-		for i, line := range strings.Split(body, "\n") {
-			code := strings.TrimSpace(line)
-			if strings.HasPrefix(code, "#") || !writesRemote.MatchString(code) {
+		lines := strings.Split(body, "\n")
+		runs, err := shellRuns(body)
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		for i, run := range runs {
+			code := strings.TrimSpace(run)
+			if !writesRemote.MatchString(code) {
 				continue
 			}
 			if !strings.HasPrefix(code, "fenced ") {
-				t.Errorf("%s:%d writes a remote outside fenced: %s", rel, i+1, code)
+				t.Errorf("%s:%d writes a remote outside fenced: %s", rel, i+1, strings.TrimSpace(lines[i]))
 			}
 		}
 	}
+}
+
+// shellRuns is a shell script's text line by line with what the shell itself
+// does not run taken out: each comment, and the contents of each
+// single-quoted string. Quoting carries across lines, as a single-quoted
+// program can span several, and a command substitution quotes afresh inside
+// double quotes. A backslash outside single quotes escapes the character after
+// it, and a "#" starts a comment only where a word starts. A script that ends
+// inside a quote or a substitution was not followed, so it is an error rather
+// than lines read wrong.
+func shellRuns(body string) ([]string, error) {
+	// A frame is one quoting context: the script's own, a double-quoted
+	// string, or a command substitution, with the parentheses opened in it.
+	type frame struct {
+		double bool
+		parens int
+	}
+	stack := []frame{{}}
+	var runs []string
+	var run strings.Builder
+	single, comment, wordStart := false, false, true
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		top := &stack[len(stack)-1]
+		switch {
+		case c == '\n':
+			runs = append(runs, run.String())
+			run.Reset()
+			comment = false
+		case comment:
+		case single:
+			if c == '\'' {
+				single = false
+				run.WriteByte(c)
+			}
+		case c == '\\' && i+1 < len(body) && body[i+1] != '\n':
+			run.WriteString(body[i : i+2])
+			i++
+		case c == '$' && i+1 < len(body) && body[i+1] == '(':
+			stack = append(stack, frame{})
+			run.WriteString("$(")
+			i++
+		case top.double:
+			if c == '"' {
+				stack = stack[:len(stack)-1]
+			}
+			run.WriteByte(c)
+		case c == '#' && wordStart:
+			comment = true
+		case c == '\'':
+			single = true
+			run.WriteByte(c)
+		case c == '"':
+			stack = append(stack, frame{double: true})
+			run.WriteByte(c)
+		case c == '(':
+			top.parens++
+			run.WriteByte(c)
+		case c == ')' && top.parens > 0:
+			top.parens--
+			run.WriteByte(c)
+		case c == ')' && len(stack) > 1:
+			stack = stack[:len(stack)-1]
+			run.WriteByte(c)
+		default:
+			run.WriteByte(c)
+		}
+		wordStart = c == '\n' || c == ' ' || c == '\t'
+	}
+	if single || len(stack) != 1 {
+		return nil, fmt.Errorf("the script ends inside a quote or a command substitution (single quote open: %v, contexts open: %d)", single, len(stack)-1)
+	}
+	return append(runs, run.String()), nil
 }
 
 // TestSchemaCeilingReadsTheStamp pins the stamp's grammar and the

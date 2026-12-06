@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
+	"github.com/dolthub/dolt/go/libraries/utils/earl"
 	"github.com/dolthub/dolt/go/libraries/utils/gitcmd"
 
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
@@ -164,25 +165,15 @@ func (o remoteCachePruneOutcome) Report() string {
 	return remoteCacheCollection(o).report("remote-cache prune", "abandoned mirror", "abandoned mirrors")
 }
 
-// gitCacheRoot is the directory dbfactory roots this store's git caches at:
-// its GitCacheRootParam, under which it keeps each mirror in
-// remoteCacheBase.
-//
-// The path segments are not guesswork, and each has exactly one owner. Dolt's
-// sqle provider roots a git cache at the *database's* own directory
-// (`dbLocations[db].Abs(".")`), which the embedded connector lays down as
-// `<doltRootDir>/<database>` — so the last segment is doltDatabaseName, never
-// the workspace id, which names a different thing and only coincides with the
-// database name in a repository called "links".
+// gitCacheRootFor is the root Dolt's sqle provider hands the engine's
+// GitCacheBaseFor for the store rooted at doltRootDir: the *database's* own
+// directory (`dbLocations[db].Abs(".")`), which the embedded connector lays
+// down as `<doltRootDir>/<database>`. So the last segment is
+// doltDatabaseName, never the workspace id, which names a different thing and
+// only coincides with the database name in a repository called "links". A
+// mirror base's identity is this directory (mirrorBaseIdentity).
 // [LAW:one-source-of-truth] every segment comes from the constant that defines
-// it: the root from the Store, the database name from doltDatabaseName, and
-// `.dolt` from dbfactory rather than a second literal here.
-func (s *Store) gitCacheRoot() string {
-	return gitCacheRootFor(s.doltRootDir)
-}
-
-// gitCacheRootFor is gitCacheRoot for the store rooted at doltRootDir, for a
-// reader that holds a path rather than an open store.
+// it: the root from the Store and the database name from doltDatabaseName.
 func gitCacheRootFor(doltRootDir string) string {
 	return filepath.Join(doltRootDir, doltDatabaseName)
 }
@@ -210,13 +201,20 @@ func listRemoteCacheKeys(base string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("read git remote cache %s: %w", base, err)
 	}
+	return remoteCacheKeysIn(entries), nil
+}
+
+// remoteCacheKeysIn names the mirrors among a base's entries: the directories
+// dbfactory names with a cache key. Everything else in a base — its root
+// file, Dolt's spools of table files — is not a mirror.
+func remoteCacheKeysIn(entries []fs.DirEntry) []string {
 	keys := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() && isRemoteCacheKey(entry.Name()) {
 			keys = append(keys, entry.Name())
 		}
 	}
-	return keys, nil
+	return keys
 }
 
 // bytesUnder totals the apparent bytes of the files under root, so an
@@ -250,15 +248,39 @@ func bytesUnder(root string) (int64, error) {
 	return total, err
 }
 
+// gitRemoteParams adds to params, the ones dolt_remotes holds for a remote,
+// what every git remote this store opens itself carries. The mirror base is
+// the cache root, as the engine's GitCacheBaseFor names it, so an open here
+// and the engine's reach the one store the process keeps for that mirror
+// (Dolt keys it by the cache repository's path). And the store pushes no
+// info branch, since the remote is the user's own repository.
+func gitRemoteParams(params map[string]any, base string) map[string]any {
+	params[dbfactory.GitCacheRootParam] = base
+	params[dbfactory.DisableGitRemoteInfoBranchParam] = struct{}{}
+	return params
+}
+
+// mirrorKeyOf is the mirror key naming repo, the cache repository Dolt opens
+// for a remote under base: `<base>/<key>/repo.git`. A repository anywhere
+// else is not a mirror of this base.
+func mirrorKeyOf(base, repo string) (string, error) {
+	key := filepath.Base(filepath.Dir(repo))
+	if filepath.Join(base, key, "repo.git") != filepath.Clean(repo) {
+		return "", fmt.Errorf("dolt keeps a remote's cache repository at %s, which is not a mirror under %s", repo, base)
+	}
+	return key, nil
+}
+
 // remoteMirrorKeys names, by remote, the cache directory of every git-backed
 // remote configured on this store. A remote that is not git-backed has no
 // mirror and no entry.
 //
-// [LAW:one-source-of-truth] each name is dbfactory.GitRemoteCacheKey's, fed the
-// url and params dolt_remotes holds for the remote: the parse, the factory
-// choice and the hash CreateDB writes the directory with (FORKS.md, dolt patch
-// 8). So the key is the directory Dolt writes for every URL shape, not a copy of
-// its derivation that a shape it never met could make drift.
+// [LAW:one-source-of-truth] each name is read off dbfactory.GitRemoteCacheKey,
+// fed the url and params dolt_remotes holds for the remote with the params
+// every open here adds: the parse and the hash CreateDB opens the cache
+// repository with. So the key is the directory Dolt writes for every URL
+// shape, not a copy of its derivation that a shape it never met could make
+// drift.
 func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT name, url, params FROM dolt_remotes`)
 	if err != nil {
@@ -276,12 +298,19 @@ func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error)
 		if err != nil {
 			return nil, err
 		}
-		key, gitBacked, err := dbfactory.GitRemoteCacheKey(remoteURL, params)
+		u, err := earl.Parse(remoteURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse the url of remote %q (%s): %w", name, remoteURL, err)
+		}
+		repo, err := dbfactory.GitRemoteCacheKey(u, gitRemoteParams(params, s.mirrorBase))
+		if errors.Is(err, dbfactory.ErrNotGitRemote) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("derive cache key of remote %q (%s): %w", name, remoteURL, err)
 		}
-		if gitBacked {
-			keys[name] = key
+		if keys[name], err = mirrorKeyOf(s.mirrorBase, repo); err != nil {
+			return nil, fmt.Errorf("remote %q: %w", name, err)
 		}
 	}
 	if err := rows.Err(); err != nil {

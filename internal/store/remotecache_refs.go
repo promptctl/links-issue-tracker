@@ -15,22 +15,24 @@ import (
 // Dolt's git blobstore gives each instance it opens on a mirror two refs named
 // with the instance's own UUID — a tracking ref under refs/dolt/remotes/ and a
 // local ref under refs/dolt/blobstore/ (RemoteTrackingRef and OwnedLocalRef in
-// the fork's store/blobstore/git_refs.go) — and deletes both when the instance
-// closes, after publishing the remote head its cache last took, fetched or
-// pushed, to one shared last-known ref (fork patches 7 and 21, FORKS.md). An
-// instance that took no head publishes nothing, and neither does one whose push
-// a concurrent fetch overtook; the last-known ref then keeps what an earlier
-// close left. So between operations a mirror holds exactly its last-known refs, and an instance ref on disk is one whose instance never
-// closed: left by a lit built before patch 7, whose fetches never closed their
-// blobstore, or by a process that died holding one.
+// Dolt's store/blobstore/git_refs.go) — and deletes both when the process's
+// last hold on the mirror's store is released (Teardown), after recording the
+// remote head its cache last took, fetched or pushed, in one shared anchor per
+// remote ref: refs/dolt/remotes/<remote>/<ref>/last. Teardown moves the anchor
+// only from the value it read at open, so a store whose anchor moved since
+// keeps the newer one. So between operations a mirror holds exactly its
+// anchors, and an instance ref on disk is one whose store was never torn down:
+// left by a lit whose fetches never closed their blobstore, or by a process
+// that died holding one.
 //
 // Each such ref pins the remote snapshot it last saw, so git gc can never
 // release it. The sweep below is what collects them.
 
 const (
-	// lastKnownRefNamespace is where fork patch 7's LastKnownRemoteRef puts the
-	// one ref a mirror keeps per remote between operations.
-	lastKnownRefNamespace = "refs/dolt/last-known/"
+	// anchorLeaf ends the anchor a mirror keeps per remote ref between
+	// operations, `<trackingRefNamespace><remote>/<ref>/last`: the name Dolt's
+	// Teardown gives it (RemoteTrackingRef with "last" for the instance id).
+	anchorLeaf = "last"
 	// trackingRefNamespace holds each instance's view of the remote
 	// (RemoteTrackingRef): a state the remote really held.
 	trackingRefNamespace = "refs/dolt/remotes/"
@@ -39,6 +41,19 @@ const (
 	// push the remote refused, or a writer that died before pushing.
 	localRefNamespace = "refs/dolt/blobstore/"
 )
+
+// anchorRef is the anchor of remoteRef, a `<remote>/<ref>` name.
+func anchorRef(remoteRef string) string {
+	return trackingRefNamespace + remoteRef + "/" + anchorLeaf
+}
+
+// isAnchorRef reports whether name is a remote ref's anchor. Instance refs
+// share its namespace and differ only in the last segment, a UUID.
+func isAnchorRef(name string) bool {
+	rest, underTracking := strings.CutPrefix(name, trackingRefNamespace)
+	remoteRef, endsInLeaf := strings.CutSuffix(rest, "/"+anchorLeaf)
+	return underTracking && endsInLeaf && remoteRef != ""
+}
 
 // instanceRefNamespaces are the two namespaces Dolt names per-instance refs in,
 // each followed by `<remote>/<ref>/<uuid>`.
@@ -49,9 +64,9 @@ type instanceRef struct {
 	mirrorRef
 	// namespace is which of instanceRefNamespaces the name sits in.
 	namespace string
-	// lastKnown is the ref this instance would have published to had it
-	// closed: the same `<remote>/<ref>` under lastKnownRefNamespace.
-	lastKnown string
+	// anchor is the anchor this instance's Teardown would have recorded its
+	// head in: the same `<remote>/<ref>`'s anchorRef.
+	anchor string
 }
 
 // parseInstanceRef reads a ref name as an instance ref, and reports false for
@@ -74,7 +89,7 @@ func parseInstanceRef(ref mirrorRef) (instanceRef, bool) {
 		if err != nil || id.String() != rest[slash+1:] {
 			return instanceRef{}, false
 		}
-		return instanceRef{mirrorRef: ref, namespace: namespace, lastKnown: lastKnownRefNamespace + rest[:slash]}, true
+		return instanceRef{mirrorRef: ref, namespace: namespace, anchor: anchorRef(rest[:slash])}, true
 	}
 	return instanceRef{}, false
 }
@@ -150,22 +165,22 @@ func (s *Store) sweepOrphanedInstanceRefs(ctx context.Context) refSweepOutcome {
 // only they reached, returning how many refs it removed and the bytes that
 // freed.
 //
-// Before deleting, it makes sure the mirror keeps one ref per remote: a remote
-// whose last-known ref is absent gets the newest of its tracking refs published
-// there. That is the state a pre-patch-7 mirror is in — instance refs and
-// nothing else — and deleting them all would leave it negotiating its next
+// Before deleting, it makes sure the mirror keeps one ref per remote ref: one
+// whose anchor is absent gets the newest of its tracking refs recorded there.
+// That is the state of a mirror no store was ever torn down on — instance refs
+// and nothing else — and deleting them all would leave it negotiating its next
 // fetch with no haves, which downloads the whole remote snapshot again. Only a
 // tracking ref is a candidate, because only it names a state the remote held;
-// a local ref can name a commit the remote never received. A last-known ref
-// already present is kept as it is: a closed instance published it, which is
-// the same standing any orphan would have.
+// a local ref can name a commit the remote never received. An anchor already
+// present is kept as it is: a torn-down store recorded it, which is the same
+// standing any orphan would have.
 //
-// The publish and the deletes are one `git update-ref --stdin` transaction, each
+// The record and the deletes are one `git update-ref --stdin` transaction, each
 // conditioned on the value just listed, so the mirror is never seen with the
-// orphans gone and no last-known ref in their place.
+// orphans gone and no anchor in their place.
 func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed int, reclaimed int64, err error) {
-	// Newest first, so the first tracking ref seen for a remote is the one to
-	// publish if it has no last-known ref.
+	// Newest first, so the first tracking ref seen for a remote ref is the one
+	// to record if it has no anchor.
 	refs, err := listMirrorRefs(ctx, env, gitDir)
 	if err != nil {
 		return 0, 0, err
@@ -184,14 +199,14 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 
 	var transaction strings.Builder
 	for _, ref := range orphans {
-		if ref.namespace == trackingRefNamespace && !present[ref.lastKnown] {
+		if ref.namespace == trackingRefNamespace && !present[ref.anchor] {
 			// `create` fails if the ref exists, and the whole transaction
-			// with it, so nothing is deleted. A last-known ref appearing
-			// since the listing means an instance closed on this mirror
-			// mid-sweep, which the precondition rules out; when it is
-			// broken, the orphans are no longer known to be orphans.
-			fmt.Fprintf(&transaction, "create %s %s\n", ref.lastKnown, ref.object)
-			present[ref.lastKnown] = true
+			// with it, so nothing is deleted. An anchor appearing since the
+			// listing means a store was torn down on this mirror mid-sweep,
+			// which the precondition rules out; when it is broken, the
+			// orphans are no longer known to be orphans.
+			fmt.Fprintf(&transaction, "create %s %s\n", ref.anchor, ref.object)
+			present[ref.anchor] = true
 		}
 	}
 	for _, ref := range orphans {

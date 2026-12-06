@@ -531,7 +531,7 @@ func mergeBubbleHistory(t *testing.T, ctx context.Context, alpha string) map[str
 			for _, p := range strings.Fields(spec.parents) {
 				parents = append(parents, readCommit(t, ctx, ddb, c[p]))
 			}
-			meta := &datas.CommitMeta{Name: "t", Email: "t@links.local", Description: spec.name, Timestamp: uint64(1_800_000_000_000 + i), UserTimestamp: int64(1_800_000_000_000 + i)}
+			meta := testCommitMeta(spec.name, int64(1_800_000_000_000+i))
 			nc, err := ddb.CommitDanglingWithParentCommits(ctx, value, parents, meta)
 			if err != nil {
 				t.Fatalf("commit %s: %v", spec.name, err)

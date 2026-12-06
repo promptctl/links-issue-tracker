@@ -13,9 +13,9 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 )
 
-// TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsLastKnownRef pins what a
-// mirror holds between operations: exactly one ref per remote, the last-known
-// remote snapshot, at the remote's current head. Every operation runs in its
+// TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsAnchor pins what a
+// mirror holds between operations: exactly one ref per remote ref, the anchor
+// recording the remote snapshot, at the remote's current head. Every operation runs in its
 // own session and the session is closed before the mirror is read, because a
 // closed session is the state every later process inherits.
 //
@@ -25,7 +25,7 @@ import (
 // superseded snapshot against git gc. "That ref, at the remote's head" is what
 // the cure must not lose: a mirror with no refs at all negotiates its next
 // fetch with nothing and downloads the whole snapshot again.
-func TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsLastKnownRef(t *testing.T) {
+func TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	remote := seedBareGitRemote(t, t.TempDir())
@@ -71,7 +71,7 @@ func TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsLastKnownRef(t *testing.T) 
 			t.Fatalf("%s: error = %v", op.name, runErr)
 		}
 
-		want := []string{"refs/dolt/last-known/origin/dolt/data " + gitRevParse(t, remote, "refs/dolt/data")}
+		want := []string{anchorRef("origin/dolt/data") + " " + gitRevParse(t, remote, "refs/dolt/data")}
 		if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
 			t.Fatalf("after %s: mirror refs =\n  %s\nwant exactly\n  %s", op.name, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 		}
@@ -176,19 +176,19 @@ func orphanSnapshot(t *testing.T, mirror string, size int) (commit, blob string)
 	return commit, blob
 }
 
-// TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsLastKnown
-// drives the sweep over the mirror a pre-patch-7 lit leaves: instance refs in
-// both of Dolt's namespaces and no last-known ref. The newest tracking ref's
-// snapshot becomes the last-known ref, so the mirror keeps something to
+// TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAnchor
+// drives the sweep over a mirror no store was ever torn down on: instance refs
+// in both of Dolt's namespaces and no anchor. The newest tracking ref's
+// snapshot becomes the anchor, so the mirror keeps something to
 // negotiate with — not the newer-dated local ref, which names a commit the
 // remote never received. Every orphan goes, and so do the objects only an
 // orphan reached, which is what the reclaimed figure counts. A ref shaped
 // almost like an instance ref is not one, so it is not the sweep's to delete.
-func TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsLastKnown(t *testing.T) {
+func TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	doltRoot, remote, mirror := pushedMirror(t)
-	lastKnown := lastKnownRefNamespace + "origin/dolt/data"
+	lastKnown := anchorRef("origin/dolt/data")
 	head := gitRevParse(t, remote, "refs/dolt/data")
 	gitAt(t, mirror, nil, "", "update-ref", "-d", lastKnown)
 
@@ -229,18 +229,18 @@ func TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsLastKnow
 	}
 }
 
-// TestSweepKeepsAnExistingLastKnownRef pins the other arm of the publish: a
-// mirror that already has a last-known ref keeps it, even when an orphan names
-// a newer-dated state, because a closed instance published it, which is the
+// TestSweepKeepsAnExistingAnchor pins the other arm of the record: a
+// mirror that already has an anchor keeps it, even when an orphan names a
+// newer-dated state, because a torn-down store recorded it, which is the
 // same standing any orphan would have.
-func TestSweepKeepsAnExistingLastKnownRef(t *testing.T) {
+func TestSweepKeepsAnExistingAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	doltRoot, remote, mirror := pushedMirror(t)
 	head := gitRevParse(t, remote, "refs/dolt/data")
 	oldCommit, _ := orphanSnapshot(t, mirror, 1024)
-	// Dated after the head, so a sweep that published the newest orphan over
-	// an existing last-known ref would pick this one.
+	// Dated after the head, so a sweep that recorded the newest orphan over
+	// an existing anchor would pick this one.
 	newer := gitAt(t, mirror, []string{"GIT_COMMITTER_DATE=2099-01-01T00:00:00Z"}, "", "commit-tree", oldCommit+"^{tree}", "-m", "a newer-dated orphan")
 	gitAt(t, mirror, nil, "", "update-ref", "refs/dolt/remotes/origin/dolt/data/"+uuid.NewString(), newer)
 
@@ -252,7 +252,7 @@ func TestSweepKeepsAnExistingLastKnownRef(t *testing.T) {
 	if outcome := session.sweepOrphanedInstanceRefs(ctx); outcome.Problem != "" || outcome.Removed != 1 {
 		t.Fatalf("sweep outcome = %+v, want 1 ref removed and no problem", outcome)
 	}
-	want := []string{lastKnownRefNamespace + "origin/dolt/data " + head}
+	want := []string{anchorRef("origin/dolt/data") + " " + head}
 	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("mirror refs after sweep = %v, want %v", got, want)
 	}
@@ -261,8 +261,8 @@ func TestSweepKeepsAnExistingLastKnownRef(t *testing.T) {
 // TestSyncCompactAndPushReportsTheSweep proves the sweep's account reaches the
 // push's maintenance report, the line the CLI prints and writes into the sync
 // trace's "maintenance" key (TestSyncPushTraceMetadataCarriesTheMaintenanceReport
-// pins that half), and that a push over a leaky mirror leaves only the last-known
-// ref behind.
+// pins that half), and that a push over a leaky mirror leaves only the anchor
+// behind.
 func TestSyncCompactAndPushReportsTheSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -285,7 +285,7 @@ func TestSyncCompactAndPushReportsTheSweep(t *testing.T) {
 	if !strings.Contains(result.Maintenance, "remote-cache ref sweep: removed 1 orphaned ref, reclaimed ") {
 		t.Fatalf("Maintenance = %q, want the sweep's account of the one orphaned ref", result.Maintenance)
 	}
-	want := []string{lastKnownRefNamespace + "origin/dolt/data " + gitRevParse(t, remote, "refs/dolt/data")}
+	want := []string{anchorRef("origin/dolt/data") + " " + gitRevParse(t, remote, "refs/dolt/data")}
 	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("mirror refs after the push = %v, want %v", got, want)
 	}
@@ -317,20 +317,20 @@ func TestSyncCompactSweepsAndReportsItInDetail(t *testing.T) {
 	if !strings.Contains(outcome.Detail, "remote-cache ref sweep: removed 1 orphaned ref, reclaimed ") {
 		t.Fatalf("Detail = %q, want the sweep's account of the one orphaned ref", outcome.Detail)
 	}
-	want := []string{lastKnownRefNamespace + "origin/dolt/data " + gitRevParse(t, remote, "refs/dolt/data")}
+	want := []string{anchorRef("origin/dolt/data") + " " + gitRevParse(t, remote, "refs/dolt/data")}
 	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("mirror refs after the compaction = %v, want %v", got, want)
 	}
 }
 
-// TestBackgroundReceiveLandsTheClonesLastKnownRef drives the automatic
+// TestBackgroundReceiveLandsTheClonesAnchor drives the automatic
 // receive's shape over a git-backed remote: a peer moves the remote, a clone of
 // the live store fetches it, and LandFetchedHead carries the fetch back. The
 // live mirror must end as its own fetch would have left it — only its
-// last-known ref, at the remote's new head, with the objects behind it — or
+// anchor, at the remote's new head, with the objects behind it — or
 // every later receive's clone starts from a mirror that never learned what the
 // last one fetched.
-func TestBackgroundReceiveLandsTheClonesLastKnownRef(t *testing.T) {
+func TestBackgroundReceiveLandsTheClonesAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	live, remote, mirror := pushedMirror(t)
@@ -382,11 +382,40 @@ func TestBackgroundReceiveLandsTheClonesLastKnownRef(t *testing.T) {
 		t.Fatalf("LandFetchedHead() error = %v", err)
 	}
 
-	want := []string{lastKnownRefNamespace + "origin/dolt/data " + head}
+	want := []string{anchorRef("origin/dolt/data") + " " + head}
 	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("live mirror refs after the landing = %v, want %v", got, want)
 	}
 	if got := gitAt(t, mirror, nil, "", "cat-file", "-t", head); got != "commit" {
 		t.Fatalf("live mirror holds %s as %q, want the fetched commit", head, got)
+	}
+}
+
+// A mirror an older lit left holds that lit's last-known ref,
+// refs/dolt/last-known/<remote>/<ref>, beside the anchor. The next fetch's
+// store deletes it when it is torn down, so the mirror holds only the anchor
+// again and nothing pins the old ref's snapshot against git gc.
+func TestAFetchLeavesAMirrorAnOlderLitLeftHoldingOnlyItsAnchor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	doltRoot, remote, mirror := pushedMirror(t)
+	head := gitRevParse(t, remote, "refs/dolt/data")
+	gitAt(t, mirror, nil, "", "update-ref", "refs/dolt/last-known/origin/dolt/data", head)
+
+	session, err := OpenSync(ctx, testEnv(), testStderr(), doltRoot, "ws")
+	if err != nil {
+		t.Fatalf("OpenSync() error = %v", err)
+	}
+	fetchErr := session.SyncFetch(ctx, remoteName(t, "origin"))
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if fetchErr != nil {
+		t.Fatalf("SyncFetch() error = %v", fetchErr)
+	}
+
+	want := []string{anchorRef("origin/dolt/data") + " " + head}
+	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("mirror refs =\n  %s\nwant exactly\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }

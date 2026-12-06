@@ -187,10 +187,10 @@ func LandFetchedHead(ctx context.Context, env environ.Env, stderr io.Writer, dol
 	}
 	// Which mirror refs to copy is decided before the hold: the listing is two
 	// git subprocesses per mirror. The plan names only the fetched remote's
-	// last-known refs, so a live ref that moves meanwhile is one a live
-	// instance republished on close, and the plan going stale there costs
-	// nothing: the copy sets the ref to the clone's value, the same
-	// last-writer-wins rule every close follows.
+	// anchors, so a live ref that moves meanwhile is one a live store's
+	// Teardown recorded, and the plan going stale there costs nothing: the copy
+	// sets the ref to the clone's value, and a Teardown moves an anchor only
+	// from the value it read at open, so neither overwrites the other's.
 	mirrorRoot, err := MirrorRootOf(env)
 	if err != nil {
 		return LandedFetch{}, err
@@ -578,7 +578,7 @@ func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB,
 		dbfactory.ChunkJournalParam:          struct{}{},
 		dbfactory.DisableSingletonCacheParam: struct{}{},
 	}
-	ddb, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_Default, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, params)
+	ddb, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, params)
 	if err != nil {
 		return nil, fmt.Errorf("open the clone's chunk store at %s: %w", nomsDir, err)
 	}
@@ -593,8 +593,8 @@ func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB,
 type remoteCacheLanding struct {
 	// moves are mirrors the live store does not have yet, moved over whole.
 	moves []mirrorMove
-	// copies are mirrors both have, with the fetched remote's last-known refs
-	// the clone holds at a value the live mirror does not.
+	// copies are mirrors both have, with the fetched remote's anchors the
+	// clone holds at a value the live mirror does not.
 	copies []mirrorCopy
 	// unplanned is why a mirror, or the clone's list of them, could not be
 	// planned; apply reports it with its own failures.
@@ -613,10 +613,10 @@ type mirrorCopy struct {
 
 // planRemoteCacheLanding decides, for every mirror in the clone, whether it is
 // moved over whole or which of its refs are copied. A mirror the live store
-// has gets the clone's last-known refs of the fetched remote — what its
-// fetch's blobstore published on close (fork patch 7) — wherever the live
-// mirror lacks one or holds it at another value. Only last-known refs, because
-// they are the only refs a mirror keeps between operations: any instance ref
+// has gets the clone's anchors of the fetched remote — what its fetch's store
+// recorded at Teardown (remotecache_refs.go) — wherever the live mirror lacks
+// one or holds it at another value. Only anchors, because they are the only
+// refs a mirror keeps between operations: any instance ref
 // the clone holds is an orphan it copied from the live mirror when it was
 // taken, which the live store may have swept since, and landing it would put
 // back the snapshot the sweep released. Only the fetched remote's, because the
@@ -629,7 +629,7 @@ type mirrorCopy struct {
 // The plan lands only with the fetch it describes (landedBy): a landing the
 // live store superseded copies none of it, so the live mirror keeps the refs
 // its own writer left. Otherwise the live value may still be a later state,
-// and is then replaced by an earlier one: a last-known ref is
+// and is then replaced by an earlier one: an anchor is
 // the base the next fetch negotiates from, not a record of the newest state,
 // and any state the remote held serves, an earlier one costing that fetch the
 // delta again. Git cannot tell which of two states is later, since the
@@ -638,7 +638,7 @@ type mirrorCopy struct {
 // reported by the plan's apply and skipped, so a plan that is not carried out
 // reports nothing.
 func planRemoteCacheLanding(ctx context.Context, env environ.Env, live mirrorBaseEntry, cloneBase string, remote storage.RemoteName) remoteCacheLanding {
-	fetched := lastKnownRefNamespace + remote.String() + "/"
+	fetched := trackingRefNamespace + remote.String() + "/"
 	keys, err := listRemoteCacheKeys(cloneBase)
 	if err != nil {
 		return remoteCacheLanding{unplanned: err}
@@ -668,9 +668,9 @@ func planRemoteCacheLanding(ctx context.Context, env environ.Env, live mirrorBas
 		}
 		var refspecs []string
 		for name, object := range cloneRefs {
-			if liveRefs[name] != object {
-				// Forced, because a last-known ref moves to wherever the
-				// remote was, which need not descend from where it had been.
+			if isAnchorRef(name) && liveRefs[name] != object {
+				// Forced, because an anchor moves to wherever the remote
+				// was, which need not descend from where it had been.
 				refspecs = append(refspecs, "+"+name+":"+name)
 			}
 		}

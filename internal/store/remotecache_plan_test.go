@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
+	"github.com/dolthub/dolt/go/libraries/utils/earl"
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
 )
 
@@ -119,15 +120,21 @@ func TestSplitMirrorsAbandonsEveryMirrorWhenNoRemoteIsConfigured(t *testing.T) {
 // TestGitRemoteCacheKeyPreservesHomeRelativePath pins the key against the value
 // Dolt actually produced for this repository's own remote, the URL whose `/./`
 // segment is the difference between naming the live 97 MB mirror and naming
-// nothing at all. It holds the fork to that across rebases.
+// nothing at all. It holds the fork, and every Dolt the pin moves to, to that:
+// a key that moved would leave every existing mirror behind.
 func TestGitRemoteCacheKeyPreservesHomeRelativePath(t *testing.T) {
 	t.Parallel()
-	key, gitBacked, err := dbfactory.GitRemoteCacheKey("git+ssh://git@github.com/./promptctl/links-issue-tracker.git", nil)
+	u, err := earl.Parse("git+ssh://git@github.com/./promptctl/links-issue-tracker.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	repo, err := dbfactory.GitRemoteCacheKey(u, gitRemoteParams(map[string]any{}, base))
 	if err != nil {
 		t.Fatalf("GitRemoteCacheKey() error = %v", err)
 	}
-	if !gitBacked || key != liveKey {
-		t.Fatalf("GitRemoteCacheKey() = (%q, %v), want (%q, true)", key, gitBacked, liveKey)
+	if key, err := mirrorKeyOf(base, repo); err != nil || key != liveKey {
+		t.Fatalf("mirrorKeyOf(%s) = (%q, %v), want %q", repo, key, err, liveKey)
 	}
 }
 
