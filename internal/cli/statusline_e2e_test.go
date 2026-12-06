@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
@@ -522,7 +523,7 @@ func TestDocumentedStatuslineRendersTheFileWithNoLitProcess(t *testing.T) {
 	// The shim leaves a mark however the script redirects or ignores it.
 	shim := t.TempDir()
 	ranLit := filepath.Join(shim, "ran")
-	if err := os.WriteFile(filepath.Join(shim, "lit"), []byte("#!/bin/sh\ntouch \""+ranLit+"\"\nexit 1\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(shim, "lit"), []byte("#!/bin/sh\ntouch "+shellquote.Quote(ranLit)+"\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	dir, first, second := statuslineCheckout(t)

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/promptctl/links-issue-tracker/internal/workspace"
+	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
 // Adopting a git remote, a store's first pull of it, starts the same git
@@ -24,20 +23,25 @@ import (
 // 50 MiB parts are beyond a test. The Dolt fork's Patch 21 (FORKS.md) takes
 // sizes from the one tree listing instead.
 //
-// The larger remote must also start more processes carrying blob bytes: that
-// is the proof its extra objects were read, through the shim, by the adopt
+// The deeper remote must also start more processes carrying blob bytes: that
+// is the proof that the extra objects passed through the shim in the adopt
 // being measured. [LAW:verifiable-goals]
+//
+// One producer feeds both depths: a consumer adopts the remote after one
+// push, the producer pushes again, and a second consumer adopts it after two,
+// so the test pays for one remote and two pushes.
 func TestAdoptingAGitRemoteStartsGitProcessesThatDoNotGrowWithItsObjectCount(t *testing.T) {
 	t.Parallel()
-	few := adoptGitProcesses(t, 1)
-	many := adoptGitProcesses(t, 4)
-	if many.blobBytes <= few.blobBytes {
-		t.Fatalf("adopting a remote 4 pushes deep started %d git processes carrying blob bytes, 1 push deep %d; want more for the larger remote, whose extra objects the adopt reads", many.blobBytes, few.blobBytes)
+	rig := newAdoptRig(t)
+	shallow := rig.adoptGitProcesses(t, rig.push(t, "first-pushed-ticket"))
+	deep := rig.adoptGitProcesses(t, rig.push(t, "second-pushed-ticket"))
+	if deep.blobBytes <= shallow.blobBytes {
+		t.Fatalf("adopting the deeper remote started %d git processes carrying blob bytes, the shallower %d; want more for the deeper remote, whose extra objects pass through the shim", deep.blobBytes, shallow.blobBytes)
 	}
-	if !maps.Equal(few.besides, many.besides) {
-		t.Fatalf("git processes an adopt started, besides the ones carrying blob bytes, by subcommand:\n  remote 1 push deep: %v\n  remote 4 pushes deep: %v", few.besides, many.besides)
+	if !maps.Equal(shallow.besides, deep.besides) {
+		t.Fatalf("git processes an adopt started, besides the ones carrying blob bytes, by subcommand:\n  shallower remote: %v\n  deeper remote: %v", shallow.besides, deep.besides)
 	}
-	t.Logf("an adopt started %d and %d git processes carrying blob bytes, and besides them, by subcommand: %v", few.blobBytes, many.blobBytes, many.besides)
+	t.Logf("an adopt started %d and %d git processes carrying blob bytes, and besides them, by subcommand: %v", shallow.blobBytes, deep.blobBytes, deep.besides)
 }
 
 // gitProcesses counts the git processes a run started: the ones carrying a
@@ -47,58 +51,73 @@ type gitProcesses struct {
 	besides   map[string]int
 }
 
-// adoptGitProcesses builds a git remote a producer has pushed to |pushes|
-// times, each push adding table files, has a consumer adopt it, and counts the
-// git processes the consumer's adopt started.
-func adoptGitProcesses(t *testing.T, pushes int) gitProcesses {
+// adoptRig is a git remote, seeded and lit-initialized by a producer, that
+// consumers adopt.
+type adoptRig struct {
+	self, xdgConfigHome    string
+	remote, producer, epic string
+}
+
+func newAdoptRig(t *testing.T) *adoptRig {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable() = %v", err)
 	}
 	base := t.TempDir()
-	xdgConfigHome := filepath.Join(base, "xdg-config")
-	if err := os.Mkdir(xdgConfigHome, 0o755); err != nil {
+	rig := &adoptRig{self: self, xdgConfigHome: filepath.Join(base, "xdg-config")}
+	if err := os.Mkdir(rig.xdgConfigHome, 0o755); err != nil {
 		t.Fatalf("mkdir xdg config home: %v", err)
 	}
-	quiet := isolatedEnv(xdgConfigHome, "1")
-	mustLit := func(dir string, env map[string]string, args ...string) string {
-		t.Helper()
-		out, err := runLit(t, dir, self, env, args...)
-		if err != nil {
-			t.Fatalf("lit %s in %s: %v\n%s", strings.Join(args, " "), filepath.Base(dir), err, out)
-		}
-		return out
-	}
+	rig.remote, rig.producer = seededRemote(t, base)
+	joinDetachedWorkers(t, rig.producer)
+	rig.lit(t, rig.producer, rig.quiet(), "init", "--skip-hooks")
+	rig.epic = newEpicViaLit(t, rig.producer, self, rig.quiet(), "shared-epic")
+	return rig
+}
 
-	remote, producer := seededRemote(t, base)
-	mustLit(producer, quiet, "init", "--skip-hooks")
-	epic := newEpicViaLit(t, producer, self, quiet, "shared-epic")
-	last := ""
-	for i := range pushes {
-		last = fmt.Sprintf("pushed-ticket-%d", i)
-		mustLit(producer, quiet, "new", "--title", last, "--topic", "demo", "--type", "task", "--parent", epic)
-		mustLit(producer, quiet, "sync", "push", "--set-upstream")
-	}
+func (r *adoptRig) quiet() map[string]string { return isolatedEnv(r.xdgConfigHome, "1") }
 
-	spawnLog, shimmedPath := newGitSpawnLog(t, base)
-	adopting := isolatedEnv(xdgConfigHome, "1")
+// lit runs lit in dir, which has its worker join registered already, and
+// fails t when the run fails.
+func (r *adoptRig) lit(t *testing.T, dir string, env map[string]string, args ...string) string {
+	t.Helper()
+	out, err := execLit(dir, r.self, env, args...)
+	if err != nil {
+		t.Fatalf("lit %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
+	}
+	return out
+}
+
+// push has the producer file a ticket titled |title| and push it, adding
+// table files to the remote, and returns the title for an adopt to find.
+func (r *adoptRig) push(t *testing.T, title string) string {
+	t.Helper()
+	r.lit(t, r.producer, r.quiet(), "new", "--title", title, "--topic", "demo", "--type", "task", "--parent", r.epic)
+	r.lit(t, r.producer, r.quiet(), "sync", "push", "--set-upstream")
+	return title
+}
+
+// adoptGitProcesses has a new consumer adopt the remote as it stands, checks
+// that the adopt carried the ticket titled |pushed|, and counts the git
+// processes the adopt started.
+func (r *adoptRig) adoptGitProcesses(t *testing.T, pushed string) gitProcesses {
+	t.Helper()
+	spawnLog, shimmedPath := newGitSpawnLog(t, t.TempDir())
+	adopting := r.quiet()
 	adopting["PATH"] = shimmedPath
-	consumer := gitClone(t, base, remote, "bravo")
-	mustLit(consumer, adopting, "init", "--skip-hooks")
+	consumer := gitClone(t, t.TempDir(), r.remote, "consumer")
+	joinDetachedWorkers(t, consumer)
+	r.lit(t, consumer, adopting, "init", "--skip-hooks")
 	// A worker the adopt detached runs git through the same shim; the log is
 	// complete only once every one of them has ended.
-	loc, err := workspace.Locate(testEnv(), consumer)
-	if err != nil {
-		t.Fatalf("locate the consumer's store: %v", err)
-	}
-	if err := workersJoined(t, loc.StorageDir); err != nil {
+	if err := workersJoined(t, workspacetest.Resolved(t, testEnv(), consumer).StorageDir); err != nil {
 		t.Fatalf("the adopt's detached workers did not end: %v", err)
 	}
 	spawns := spawnLog.spawns(t)
 
-	if backlog := mustLit(consumer, quiet, "backlog"); !strings.Contains(backlog, last) {
-		t.Fatalf("the consumer's backlog after the adopt lacks %q, so it adopted no remote history:\n%s", last, backlog)
+	if backlog := r.lit(t, consumer, r.quiet(), "backlog"); !strings.Contains(backlog, pushed) {
+		t.Fatalf("the consumer's backlog after the adopt lacks %q, so it adopted no remote history:\n%s", pushed, backlog)
 	}
 	if len(spawns) == 0 {
 		t.Fatal("the adopt started no git through the shim ahead of its PATH")

@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	litrelease "github.com/promptctl/links-issue-tracker/internal/release"
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"golang.org/x/mod/semver"
 )
@@ -641,13 +642,13 @@ func newReleaseServer(t *testing.T) *releaseServer {
 	writeFile(t, filepath.Join(s.stubBin, "curl"), `#!/bin/sh
 out= url= header=
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; -H) header=$2; shift;; *://*) url=$1;; esac; shift; done
-echo "$url" >>'`+s.requests+`'
+echo "$url" >>`+shellquote.Quote(s.requests)+`
 case $header in
   '') ;;
-  @-) while IFS= read -r line || [ -n "$line" ]; do echo "$url $line" >>'`+s.headers+`'; done ;;
-  *) echo "$url on argv: $header" >>'`+s.headers+`' ;;
+  @-) while IFS= read -r line || [ -n "$line" ]; do echo "$url $line" >>`+shellquote.Quote(s.headers)+`; done ;;
+  *) echo "$url on argv: $header" >>`+shellquote.Quote(s.headers)+` ;;
 esac
-file='`+s.files+`'/${url##*/}
+file=`+shellquote.Quote(s.files)+`/${url##*/}
 [ -f "$file" ] || exit 22
 if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 `, 0o755)
@@ -805,7 +806,7 @@ func TestInstallLatestReleaseFeedFailureNamesTheWaysOut(t *testing.T) {
 			t.Parallel()
 			server := newReleaseServer(t)
 			if tc.curl != "" {
-				writeFile(t, filepath.Join(server.stubBin, "curl"), "#!/bin/sh\nfor a; do case $a in *://*) echo \"$a\" >>'"+server.requests+"';; esac; done\necho '"+tc.curl+"' >&2\nexit 6\n", 0o755)
+				writeFile(t, filepath.Join(server.stubBin, "curl"), "#!/bin/sh\nfor a; do case $a in *://*) echo \"$a\" >>"+shellquote.Quote(server.requests)+";; esac; done\necho "+shellquote.Quote(tc.curl)+" >&2\nexit 6\n", 0o755)
 			}
 			out, requests, err := server.install(t, tc.env, "--latest-release")
 			if err == nil {
@@ -948,7 +949,7 @@ func TestInstallDownloadsTheArtifactTheReleaseManifestListsForItsPlatform(t *tes
 				for _, tool := range []string{"tar", "unzip"} {
 					writeFile(t, filepath.Join(server.stubBin, tool), "#!/bin/sh\nexit 1\n", 0o755)
 				}
-				writeFile(t, filepath.Join(server.stubBin, "uname"), "#!/bin/sh\ncase $1 in -s) echo '"+kernel+"';; -m) echo '"+machine+"';; esac\n", 0o755)
+				writeFile(t, filepath.Join(server.stubBin, "uname"), "#!/bin/sh\ncase $1 in -s) echo "+shellquote.Quote(kernel)+";; -m) echo "+shellquote.Quote(machine)+";; esac\n", 0o755)
 				out, requests, _ := server.install(t, nil, "--from-release", tag)
 
 				wantRequests, wantOut := []string{manifestURL}, "has no artifact for platform "+platform+" (available"

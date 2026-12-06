@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 )
 
 // fakeLit writes a shell script that exits with the given code, standing in for
@@ -26,7 +28,7 @@ func fakeLit(t *testing.T, exitCode int) (litBinary, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lit")
 	log := filepath.Join(dir, "invocations.log")
-	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\necho stdout noise\necho stderr detail >&2\nexit %d\n", log, exitCode)
+	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %s\necho stdout noise\necho stderr detail >&2\nexit %d\n", shellquote.Quote(log), exitCode)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("writing fake binary: %v", err)
 	}
@@ -158,7 +160,7 @@ func TestRunProbeRunsLitUnderTheStoresEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lit")
 	seen := filepath.Join(dir, "seen")
-	script := fmt.Sprintf("#!/bin/sh\necho \"${LIT_DISABLE_AUTO_SYNC:-unset} ${XDG_CONFIG_HOME:-unset}\" > %q\nexit 0\n", seen)
+	script := fmt.Sprintf("#!/bin/sh\necho \"${LIT_DISABLE_AUTO_SYNC:-unset} ${XDG_CONFIG_HOME:-unset}\" > %s\nexit 0\n", shellquote.Quote(seen))
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +268,7 @@ func TestMeasureDoesNotRecordTheWarmUp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lit")
 	marker := filepath.Join(dir, "warmed")
-	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e %q ]; then touch %q; sleep 0.3; fi\nexit 0\n", marker, marker)
+	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e %[1]s ]; then touch %[1]s; sleep 0.3; fi\nexit 0\n", shellquote.Quote(marker))
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/templates"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -73,7 +74,7 @@ func TestPrePushHookSurfacesTheFailuresOwnRemedy(t *testing.T) {
 	}{
 		{
 			name:       "failing push",
-			stub:       "echo pushed-summary\necho '" + remedy + "' >&2\nexit 1\n",
+			stub:       "echo pushed-summary\necho " + shellquote.Quote(remedy) + " >&2\nexit 1\n",
 			wantStderr: []string{remedy, "hook-triggered lit sync push exited 1 (trigger=git-pre-push remote=peer trace=unavailable)"},
 		},
 		{

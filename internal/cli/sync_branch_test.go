@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
@@ -275,7 +276,7 @@ func TestAnUnreadableUpstreamFailsOnlyTheSelectionThatReadsIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		shimDir := t.TempDir()
-		shim := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = for-each-ref ] && { echo 'fatal: ref lock' >&2; exit 128; }; done\nexec " + gitPath + " \"$@\"\n"
+		shim := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = for-each-ref ] && { echo 'fatal: ref lock' >&2; exit 128; }; done\nexec " + shellquote.Quote(gitPath) + " \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 			t.Fatal(err)
 		}

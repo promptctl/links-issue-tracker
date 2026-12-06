@@ -7,9 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 )
 
 // A gc that a git-remote store's close ran, and that failed without being
@@ -31,7 +32,7 @@ func TestAStoreCloseWhoseGCFailedSaysSoOnItsEvent(t *testing.T) {
 		shim := t.TempDir()
 		if err := os.WriteFile(filepath.Join(shim, "git"), []byte(`#!/bin/sh
 case " $* " in *" gc --prune=now "*) case " $* " in *" --quiet "*) ;; *) echo "gc refused" >&2; exit 3;; esac;; esac
-exec '`+strings.ReplaceAll(realGit, `'`, `'\''`)+`' "$@"
+exec `+shellquote.Quote(realGit)+` "$@"
 `), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -3,14 +3,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
@@ -20,15 +25,17 @@ import (
 // the holder wait (deadline.Deadlines.HolderWait) and failing with the
 // receive worker named.
 //
-// The network round trip is made long and observable with a git shim on the
-// PATH of the command whose receive is due, which the receive worker it
-// spawns inherits: Dolt's blobstore fetch is the one git call that passes
-// `--refmap=`, and the shim marks its start and sleeps before running the
-// real git. The shim is a /bin/sh script, which Windows cannot run, so the test
-// is POSIX-only. The write runs with the ordinary PATH while that sleep is in
-// progress. The consumer then has a local commit the remote lacks while the
-// remote has one it lacks, so the receive also exercises the settle's
-// divergence arm: after it, the consumer holds both tickets.
+// The network round trip is held open and observable with a git shim on the
+// PATH of the command whose receive is due, which the receive worker it spawns
+// inherits: Dolt's blobstore fetch is the one git call that passes `--refmap=`,
+// and the shim marks its start, waits for the test to release it, and marks
+// its passing before running the real git, so the fetch is in flight for
+// exactly as long as the overlap needs and the test sees that it was. [LAW:no-ambient-temporal-coupling] The shim is a /bin/sh
+// script, which Windows cannot run, so the test is POSIX-only. The write runs
+// with the ordinary PATH while the fetch waits at the gate. The consumer then
+// has a local commit the remote lacks while the remote has one it lacks, so the
+// receive also exercises the settle's divergence arm: after it, the consumer
+// holds both tickets.
 func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -68,14 +75,28 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	mustLit(producer, quiet, "new", "--title", "peer-ticket", "--topic", "demo", "--type", "task", "--parent", epic)
 	mustLit(producer, quiet, "sync", "push")
 
-	const fetchStall = 5 * time.Second
 	shimDir := filepath.Join(base, "shim")
 	if err := os.Mkdir(shimDir, 0o755); err != nil {
 		t.Fatalf("mkdir shim dir: %v", err)
 	}
-	started := filepath.Join(base, "fetch-started")
-	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then touch %q; sleep %d; fi\ndone\nexec %q \"$@\"\n",
-		started, int(fetchStall/time.Second), realGit)
+	started, passed := filepath.Join(base, "fetch-started"), filepath.Join(base, "fetch-passed")
+	// The gate is a lock file this test holds exclusively until it releases
+	// the fetch. Every fetch waits for a shared lock on it (passFetchGate),
+	// which the kernel grants once the test closes the file or its process
+	// ends, so a fetch that reaches the gate at any time, even after the
+	// release or a failed test, passes. [LAW:no-ambient-temporal-coupling]
+	gate := filepath.Join(base, "fetch-gate")
+	held, err := os.OpenFile(gate, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("make the fetch gate: %v", err)
+	}
+	releaseFetch := sync.OnceValue(held.Close)
+	defer releaseFetch()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("hold the fetch gate: %v", err)
+	}
+	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    : > %s\n    %s=%s %s || exit\n    : > %s\n  fi\ndone\nexec %s \"$@\"\n",
+		shellquote.Quote(started), fetchGateEnvVar, shellquote.Quote(gate), shellquote.Quote(self), shellquote.Quote(passed), shellquote.Quote(realGit))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
@@ -107,17 +128,17 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a write during the receive's fetch failed after %s; the fetch must not hold the live store:\n%s", writeTook, out)
 	}
-	if _, err := os.Stat(started); err != nil {
-		t.Fatalf("stat fetch marker: %v", err)
+	if _, err := os.Stat(passed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a fetch passed its gate before the write finished (stat: %v), so the write did not overlap the fetch:\n%s", err, receiveLog(t, ws.StorageDir))
 	}
-	if strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
-		t.Fatalf("the receive worker finished before the write did, so the write did not overlap the fetch; the stall is too short to prove anything:\n%s", receiveLog(t, ws.StorageDir))
+	if err := releaseFetch(); err != nil {
+		t.Fatalf("release the fetch gate: %v", err)
 	}
-
-	for deadline := time.Now().Add(fetchStall + 60*time.Second); !strings.Contains(receiveLog(t, ws.StorageDir), endLine); time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the receive worker did not finish:\n%s", receiveLog(t, ws.StorageDir))
-		}
+	if err := workersJoined(t, ws.StorageDir); err != nil {
+		t.Fatalf("the receive worker did not finish once its fetch was released: %v", err)
+	}
+	if !strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
+		t.Fatalf("the receive worker ended without its end line:\n%s", receiveLog(t, ws.StorageDir))
 	}
 	backlog := mustLit(consumer, quiet, "backlog")
 	for _, title := range []string{"first-ticket", "peer-ticket", "local-ticket"} {
@@ -128,4 +149,19 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if entries, err := os.ReadDir(filepath.Join(consumer, ".git", "links", "receive-clone")); err == nil && len(entries) != 0 {
 		t.Fatalf("the receive left %d clone(s) behind under receive-clone", len(entries))
 	}
+}
+
+// fetchGateEnvVar, set on a child of this test binary, names the fetch gate
+// the child waits at before it exits, instead of running lit or the suite.
+const fetchGateEnvVar = "LIT_TEST_FETCH_GATE"
+
+// passFetchGate returns once it holds a shared lock on the gate file, which is
+// once no test holds the gate's exclusive lock.
+func passFetchGate(gate string) error {
+	f, err := os.Open(gate)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 }
