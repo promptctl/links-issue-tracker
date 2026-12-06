@@ -399,19 +399,20 @@ const gooseVersionTable = "goose_db_version"
 const baselineVersion = migrations.Baseline
 
 // migrationPhase is the workspace's position relative to the goose registry,
-// derived once from side-effect-free probes. The runner acts on the phase; it
-// never re-derives state from scattered checks.
+// derived from side-effect-free probes in one place (Store.migrationPhase).
+// The runner and the config read act on the phase; neither re-derives state
+// from scattered checks.
 // [LAW:types-are-the-program] The phase is the discriminator that decides
-// stamping vs applying; illegal mixed states (a partial pre-goose schema) are
-// not a phase — they are a classification error that fails loudly.
+// stamping vs applying.
 type migrationPhase int
 
 const (
 	// phaseFresh: no goose table and no canonical tables. goose applies the
 	// baseline (and any later migrations) from scratch.
 	phaseFresh migrationPhase = iota
-	// phaseAdopt: no goose table but the full canonical schema is present.
-	// Stamp the baseline version, then apply any later migrations.
+	// phaseAdopt: no goose table but a pre-goose canonical schema, at any
+	// historical shape. Reconcile it to the baseline, stamp the baseline
+	// version, then apply any later migrations.
 	phaseAdopt
 	// phaseManaged: goose table present. Apply whatever versions exceed the
 	// recorded one (possibly none).
