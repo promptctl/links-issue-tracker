@@ -960,6 +960,32 @@ func TestAPlainPushOverAStaleTrackingRefIsJudgedOnARaise(t *testing.T) {
 	}
 }
 
+// A checkout behind a forward schema raise is refused as behind, never as
+// lowering the remote: its head does not hold the raised head, so it lands on
+// nothing it could lower.
+func TestAPushBehindASchemaRaiseIsRefusedAsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	origin := remoteName(t, "origin")
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, remoteURL)
+	openAs(t, ctx, testEnv(), root, "ws-a")
+	st := syncAs(t, ctx, testEnv(), root, "ws-a")
+	peer := peerOf(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)), remoteURL, "ws-p")
+	if _, err := peer.pushMutation(ctx, origin, "master", false, false); err != nil {
+		t.Fatalf("the peer's raise = %v", err)
+	}
+	if err := st.SyncFetch(ctx, origin); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.pushMutation(ctx, origin, "master", false, false)
+	var lowering *SchemaLoweringRequiresHoldError
+	if err == nil || errors.As(err, &lowering) {
+		t.Fatalf("the push behind the raise = %v, want it refused as behind, not as a lowering", err)
+	}
+}
+
 // A contract that does not apply is held on every push, naming why, and
 // neither the remote nor this store takes it; the push sends as usual. It is
 // judged by what it did, so a column added after a comment holding an
