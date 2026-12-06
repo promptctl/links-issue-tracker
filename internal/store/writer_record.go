@@ -298,9 +298,6 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if pushed.Head != "" {
 			return s.landLeased(ctx, pushed.Head)
 		}
-		if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
-			return err
-		}
 		head, err := s.readTakenHead(ctx, remote, branch)
 		if err != nil {
 			return fmt.Errorf("forget writer %s: %w", writer, err)

@@ -66,8 +66,14 @@ func (s *Store) readTakenHead(ctx context.Context, remote storage.RemoteName, br
 // a taken head: refused unless this store's head is a fast-forward of it
 // (headHolds, the one test the plain push runs too). A caller that judged
 // the remote at hash takes it here, so the lease names the head it judged.
-// [LAW:one-source-of-truth]
+// [LAW:one-source-of-truth] A leased edit lands by a hard reset of the data
+// branch, so the stranded writes are versioned before head.local is read:
+// the head every leased edit is cut from, judged on, and pushed holds them.
+// [LAW:single-enforcer] [LAW:composability] no caller carries the step.
 func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, branch, hash string) (takenHead, error) {
+	if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
+		return takenHead{}, err
+	}
 	local, err := s.headCommitWithinLock(ctx)
 	if err != nil {
 		return takenHead{}, err

@@ -383,6 +383,52 @@ func TestAContractedBacklogRaisesARemoteItsPushCreates(t *testing.T) {
 	}
 }
 
+// A write a failed commit left in the working set rides the push that raises
+// the remote: the raise lands by a hard reset onto what it pushed, so the
+// write is versioned under the head the raise is cut from, and the remote
+// takes it with the raise.
+func TestAStrandedWriteRidesARaise(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	if first := syncPush(t, ctx, st); first.Contract.Outcome != storage.ContractHeld {
+		t.Fatalf("the first push's contract = %+v, want held on the template's writer", first.Contract)
+	}
+	origin := remoteName(t, "origin")
+	if _, err := st.SyncForgetWriter(ctx, origin, "master", templateWorkspace); err != nil {
+		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
+	}
+	const stranded = "stranded_before_the_raise"
+	if err := st.ExecRawForTest(ctx, `INSERT INTO meta (meta_key, meta_value) VALUES (?, 'x')`, stranded); err != nil {
+		t.Fatalf("strand a write: %v", err)
+	}
+	if raised := syncPush(t, ctx, st); raised.Contract.Outcome != storage.ContractRaised {
+		t.Fatalf("the push over the stranded write = %+v, want raised", raised.Contract)
+	}
+	assertStrandedWritesVersioned(t, ctx, st)
+	if err := st.SyncFetch(ctx, origin); err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := st.trackingHeadHash(ctx, origin, "master")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := atCommit(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onRemote int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+at.table("meta")+` WHERE meta_key = ?`, stranded).Scan(&onRemote); err != nil {
+		t.Fatal(err)
+	}
+	if onRemote != 1 {
+		t.Fatalf("origin/master holds %d rows of the stranded write, want 1", onRemote)
+	}
+}
+
 // The push that creates a remote with a raise loses the race to a store that
 // created the branch first: its lease on the branch's absence is stale, it
 // raises nothing, and its push is refused.
