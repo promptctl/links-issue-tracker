@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -473,16 +474,18 @@ func TestARerunOfTheUndoStepsTheForwardChainBackOnceTheUndoLanded(t *testing.T) 
 	}
 }
 
-// A push sends the remote's own contract level: a local downgrade that
-// stepped the contract back holds no contract hold, so its push is refused
-// and the remote keeps the contract.
+// A push sends the remote's own contract level: a contract stepped back with
+// no contract hold is never sent, and the remote keeps the contract.
 func TestAnUnheldContractStepBackIsNeverSent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
 	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
-	if done, err := st.Downgrade(ctx, p.contract-1); err != nil || done.ContractsReverted != 1 || done.Reversed != 0 {
-		t.Fatalf("Downgrade(%d) = %+v, %v; want the contract stepped back", p.contract-1, done, err)
+	if reverted, err := st.revertContractsAbove(ctx, 0); err != nil || reverted != 1 {
+		t.Fatalf("revertContractsAbove(0) = %d, %v; want the contract stepped back", reverted, err)
+	}
+	if err := st.commitWorkingSet(ctx, "step the contract back, unheld"); err != nil {
+		t.Fatal(err)
 	}
 	_, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
 	var refused *ContractSendRefusedError
@@ -491,6 +494,45 @@ func TestAnUnheldContractStepBackIsNeverSent(t *testing.T) {
 	}
 	if _, level := remoteAt(t, ctx, st); level != p.contract {
 		t.Fatalf("origin's contract level = %d, want %d kept", level, p.contract)
+	}
+}
+
+// A release's downgrade keeps every contract whose expand the release
+// carries, so the release, which judges no contract, never pushes a
+// step-back; one below the expand steps the contract back first.
+func TestAReleaseDowngradeKeepsTheContractsItsSchemaCarries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, true), waited(t)))
+	done, err := st.Downgrade(ctx, p.expand)
+	if err != nil || done.ContractsReverted != 0 || done.Reversed != 1 {
+		t.Fatalf("Downgrade(%d) = %+v, %v; want the later migration reversed and the contract kept", p.expand, done, err)
+	}
+	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
+		t.Fatalf("after the downgrade the store holds contract level %d (%v), want %d", level, err, p.contract)
+	}
+}
+
+// A revert refuses a store holding a contract this lit does not carry,
+// before it writes the floor from a set that does not know that contract.
+func TestARevertRefusesAContractThisLitDoesNotCarry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO `+contractVersionTable+` (version_id, is_applied) VALUES (?, 1)`, p.contract+5); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.readWriteFloor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.revertContractsAbove(ctx, 0); err == nil || !strings.Contains(err.Error(), "does not carry") {
+		t.Fatalf("revertContractsAbove over contract v%d = %v, want refused", p.contract+5, err)
+	}
+	if after, err := st.readWriteFloor(ctx); err != nil || after != before {
+		t.Fatalf("the refused revert moved the write floor from %q to %q (%v)", before, after, err)
 	}
 }
 
@@ -521,7 +563,8 @@ func TestRefuseContractSend(t *testing.T) {
 		{"below it, held above its level", at(7), 5, heldAt(6), noContractRaise, false},
 		{"below it, held under its level", at(7), 5, heldAt(4), noContractRaise, true},
 		{"below it, a hold the remote has since passed", at(7), 5, heldAt(7), noContractRaise, true},
-		{"a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, false},
+		{"a contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, true},
+		{"no contract to a remote this store holds no head of", unknownRemoteSchema(), 0, none, noContractRaise, false},
 	}
 	for _, c := range cases {
 		err := refuseContractSend(remoteName(t, "origin"), "master", c.remote, c.commit, c.hold, c.raise)
@@ -729,6 +772,76 @@ func TestAGateWhoseHeadMovedLosesTheRaceAndRaisesNothing(t *testing.T) {
 	}
 	if _, level := remoteAt(t, ctx, st); level != 0 {
 		t.Fatalf("origin's contract level = %d, want 0: a lost race raises nothing", level)
+	}
+}
+
+// preRaise is root's origin and ws-a's sync store one push short of the
+// raise under env: the template's writer, whose lit predates the expand, is
+// forgotten, so the next push meets an open gate.
+func preRaise(t *testing.T, ctx context.Context, env environ.Env, root string) *Store {
+	t.Helper()
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	syncPush(t, ctx, st)
+	if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
+		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
+	}
+	return st
+}
+
+// The gate never contracts a head its owner holds back, nor one below the
+// contract's expand: the remote downgrade's own push holds the contract.
+func TestTheGateHoldsAHeldSchemaAndOneBelowTheExpand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, true), waited(t))
+	origin := remoteName(t, "origin")
+	for _, tc := range []struct {
+		name   string
+		target int64
+		kind   storage.ContractHoldKind
+	}{
+		{"held at the expand", p.expand, storage.ContractSchemaHeld},
+		{"held below the expand", p.expand - 1, storage.ContractRemoteNotReady},
+	} {
+		st := preRaise(t, ctx, env, contractRemote(t, ctx))
+		if _, err := st.DowngradeAndHold(ctx, origin, "master", tc.target); err != nil {
+			t.Fatalf("%s: DowngradeAndHold(%d) = %v", tc.name, tc.target, err)
+		}
+		pushed := syncPush(t, ctx, st)
+		if pushed.Contract.Outcome != storage.ContractHeld || !holds(pushed.Contract, tc.kind) {
+			t.Errorf("%s: the held head's push = %+v, want held as %s", tc.name, pushed.Contract, tc.kind)
+		}
+		if _, level := remoteAt(t, ctx, st); level != 0 {
+			t.Errorf("%s: origin's contract level = %d, want 0", tc.name, level)
+		}
+	}
+}
+
+// A raise whose push ran and whose answer was lost is announced as one that
+// may have raised the remote, beside the push's failure.
+func TestARaiseWhoseAnswerIsLostIsAnnouncedAsPossiblyTaken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	remoteDir := filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+remoteDir)
+	st := preRaise(t, ctx, env, root)
+	fired := false
+	st.commitWorkingSetHookForTest = func() error {
+		if fired {
+			return nil
+		}
+		fired = true
+		return os.Rename(remoteDir, remoteDir+".gone")
+	}
+	lost, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	st.commitWorkingSetHookForTest = nil
+	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaiseUnsettled || lost.Contract.Schema != p.contract {
+		t.Fatalf("the raise whose push failed = %+v, %v; want contract v%d possibly raised beside the failure", lost.Contract, err, p.contract)
 	}
 }
 

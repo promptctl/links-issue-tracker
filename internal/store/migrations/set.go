@@ -164,6 +164,31 @@ func (s Set) FloorAt(level int64) (int64, bool) {
 	return at.Floor, at.Floor > 0
 }
 
+// Contract is the set's contract at version, and whether the set carries one
+// there.
+func (s Set) Contract(version int64) (Contract, bool) {
+	for _, c := range s.contracts {
+		if c.Version == version {
+			return c, true
+		}
+	}
+	return Contract{}, false
+}
+
+// LevelCarried is the highest contract level a store at forward schema can
+// hold: the highest contract whose write floor schema carries, 0 for none.
+// Contracts apply in order and floors only rise, so every contract at or
+// below it is carried too.
+func (s Set) LevelCarried(schema int64) int64 {
+	var level int64
+	for _, c := range s.contracts {
+		if c.Floor <= schema {
+			level = c.Version
+		}
+	}
+	return level
+}
+
 // ReadFile reads the named migration file of the set.
 func (s Set) ReadFile(name string) ([]byte, error) { return fs.ReadFile(s.fsys, name) }
 

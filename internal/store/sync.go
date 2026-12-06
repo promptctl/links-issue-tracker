@@ -1260,7 +1260,8 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 // judges the remote again; a retry after any other failure judges afresh. It
 // reports the step and the push a raise sent; a failure before the second
 // stage decided reports the first stage's step. A raise whose landing failed
-// for good reports the raise beside the error. [LAW:no-silent-failure]
+// for good, or whose answer was lost, reports it beside the error.
+// [LAW:no-silent-failure]
 func (s *Store) contractGate(ctx context.Context, remote storage.RemoteName, branch string, setUpstream, force bool) (storage.ContractStep, storage.SyncPushResult, error) {
 	plan, err := s.planContract(ctx, remote, branch, force)
 	if err != nil {
@@ -1279,7 +1280,7 @@ func (s *Store) contractGate(ctx context.Context, remote storage.RemoteName, bra
 			return s.landRaised(ctx, raised.Head)
 		}
 		judged, contracted, err := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
-		if err == nil || judged.Outcome == storage.ContractRaised {
+		if err == nil || judged.Outcome.Announced() {
 			step, raised = judged, contracted
 		}
 		return err

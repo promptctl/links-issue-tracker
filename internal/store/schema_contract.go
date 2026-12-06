@@ -13,6 +13,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // A contract migration reaches a store apart from the forward chain. Every
@@ -189,7 +190,8 @@ func (s *Store) applyContract(ctx context.Context, c migrations.Contract) error 
 }
 
 // revertContractsAbove reverts every contract the store holds above v,
-// newest first, and says how many it reverted. The write floor is settled at
+// newest first, and says how many it reverted. A store holding a contract
+// this lit does not carry is refused. The write floor is settled at
 // every level the store passes through, the one it starts at included, so a
 // step that fails leaves the floor of the level it stopped at, and a re-run
 // repairs a floor an earlier failure left. [LAW:one-source-of-truth] the
@@ -198,6 +200,11 @@ func (s *Store) revertContractsAbove(ctx context.Context, v int64) (int, error) 
 	level, err := s.contractLevel(ctx)
 	if err != nil {
 		return 0, err
+	}
+	// The floor and the Downs come from this lit's set, so a store holding a
+	// contract it does not carry is refused before anything is written.
+	if _, carried := s.env.Migrations().Contract(level); level > 0 && !carried {
+		return 0, fmt.Errorf("this store holds contract v%d, which this lit does not carry; a lit that carries it steps it back", level)
 	}
 	// goose builds no provider over a set with no contracts, which has none
 	// to revert.
@@ -310,21 +317,19 @@ func (p contractPlan) reported() storage.ContractStep {
 // of remote/branch: the contract pending above the contract level of the
 // branch's tracking head, and every hold that needs no fetch: the minimum
 // wait (judgeReleases) and whether this lit is a release, the only kind that
-// raises a remote. A branch never fetched here has nothing pending.
+// raises a remote.
 func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, branch string, force bool) (contractPlan, error) {
 	set := s.env.Migrations()
 	if len(set.Contracts()) == 0 {
 		return contractPlan{}, nil
 	}
-	hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
-	if err != nil || !synced {
-		return contractPlan{}, err
-	}
-	level, err := s.contractLevelAt(ctx, hash)
+	// A branch never fetched here holds no contract, as the send verdict
+	// judges it: its contract is pending, and the second stage holds it.
+	remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
 	if err != nil {
 		return contractPlan{}, err
 	}
-	c, pending := set.PendingAbove(level)
+	c, pending := set.PendingAbove(remoteHead.contract)
 	if !pending {
 		return contractPlan{}, nil
 	}
@@ -385,6 +390,23 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
+	// A contract sits only on a schema that carries its expand, and never on a
+	// remote whose owner holds its schema back: the head this push sends is
+	// judged on both. [LAW:single-enforcer] the gate is the one raise.
+	schema, err := s.remoteHeadSchema(ctx, head.local)
+	if err != nil {
+		return step, none, err
+	}
+	if schema < c.Expand {
+		return held(storage.ContractRemoteNotReady, "this backlog's head is at schema %d, below contract v%d's expand %d", schema, c.Version, c.Expand)
+	}
+	schemaHold, err := s.schemaHoldAt(ctx, head.local, "the head this push sends")
+	if err != nil {
+		return step, none, err
+	}
+	if schemaHold.Bound == version.BoundHold {
+		return held(storage.ContractSchemaHeld, "%s/%s's schema is held at %d (meta.schema_hold); `lit upgrade --remote %s` lifts it", remote, branch, schemaHold.Max, remote)
+	}
 	localLevel, err := s.contractLevel(ctx)
 	if err != nil {
 		return step, none, err
@@ -421,9 +443,16 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		_, err := s.recordOver(ctx, nil, stamp)
 		return err
 	})
-	if lease == storage.LeaseHeld {
+	// A push whose transport ran and whose answer was lost may have raised
+	// the remote, so it is announced as one that may have.
+	// [LAW:no-silent-failure]
+	switch lease {
+	case storage.LeaseHeld:
 		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c.Floor, s.env.Facts().Releases())
 		return step, pushed, err
+	case storage.LeaseUnsettled:
+		step.Outcome, step.LockedOutThrough = storage.ContractRaiseUnsettled, lockedOutThrough(c.Floor, s.env.Facts().Releases())
+		return step, none, err
 	}
 	var failed *contractApplyError
 	if errors.As(err, &failed) {

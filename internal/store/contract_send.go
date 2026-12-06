@@ -63,12 +63,10 @@ var _ model.RecordedError = (*ContractSendRefusedError)(nil)
 // gate's contract. A head below it lands only when it carries a contract hold
 // at or above its own level and below the remote's: the step-back the remote
 // downgrade wrote, never a hold an earlier undo left on a remote since
-// raised. A remote this store holds no head of is neither raised nor lowered.
+// raised. A remote this store holds no head of holds no contract, so a push
+// that creates it carries none.
 // [LAW:effects-at-boundaries] a pure verdict on the values the caller read.
 func refuseContractSend(remote storage.RemoteName, branch string, remoteHead remoteSchema, commitLevel int64, commitHold metaSchemaVersion, raise contractRaise) error {
-	if !remoteHead.known {
-		return nil
-	}
 	if commitHold.malformed != nil {
 		return commitHold.malformed
 	}

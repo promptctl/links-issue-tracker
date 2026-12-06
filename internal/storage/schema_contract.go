@@ -15,6 +15,9 @@ const (
 	ContractHeld ContractOutcome = "held"
 	// ContractRaised: the push applied the contract and the remote took it.
 	ContractRaised ContractOutcome = "raised"
+	// ContractRaiseUnsettled: the push carrying the contract reached the
+	// remote and its answer was lost, so the remote may hold the contract.
+	ContractRaiseUnsettled ContractOutcome = "raise_unsettled"
 	// ContractRaceLost: the gate passed, and another push moved the remote
 	// before the contract's leased push landed; the next push gates it again.
 	ContractRaceLost ContractOutcome = "race_lost"
@@ -22,6 +25,12 @@ const (
 	// runs no gate.
 	ContractSkipped ContractOutcome = "skipped"
 )
+
+// Announced reports whether a push announces the outcome whatever failed
+// after it: a raise the remote took, and one it may have taken.
+func (o ContractOutcome) Announced() bool {
+	return o == ContractRaised || o == ContractRaiseUnsettled
+}
 
 // ContractHoldKind names why a pending contract was held.
 type ContractHoldKind string
@@ -43,9 +52,13 @@ const (
 	// entry, or its entry is dated ahead of this machine's day.
 	ContractMalformed ContractHoldKind = "malformed"
 	// ContractRemoteNotReady: the remote is not where the contract can land:
-	// below the contract before it, or holding a head this store has not
-	// taken.
+	// below the contract before it, never fetched, holding a head this store
+	// has not taken, or at a schema below the contract's expand.
 	ContractRemoteNotReady ContractHoldKind = "remote_not_ready"
+	// ContractSchemaHeld: the remote's owner holds its schema back (`lit
+	// downgrade --schema`, meta.schema_hold), which holds every contract until
+	// `lit upgrade --remote` lifts it.
+	ContractSchemaHeld ContractHoldKind = "schema_held"
 	// ContractUndone: the remote's owner stepped it back below the contract
 	// (`lit downgrade --schema`), which holds it there until `lit upgrade
 	// --remote` lifts the hold.

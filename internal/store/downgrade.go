@@ -12,6 +12,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
@@ -440,8 +441,22 @@ func formatDowngradeSnapshotLabel(t time.Time) string {
 	return fmt.Sprintf("%s-%d", downgradeSnapshotLabel, t.UTC().UnixNano())
 }
 
-// stepContractsBack reverts every contract the store holds above target, in
-// a commit of its own, and says whether that was the whole downgrade. Under
+// contractLevelKept is the contract level a downgrade to target leaves. The
+// remote undo (holdAtTarget) is `lit downgrade --schema <N-1>`, which steps
+// contract N back by its number, so it keeps every contract numbered at or
+// below target. A release's downgrade (holdNone, `--to`) keeps every
+// contract whose write floor target carries: the release writes the store
+// as the remote holds it, and a released lit, which judges no contract on
+// its pushes, never sends a step-back nobody asked for.
+func contractLevelKept(set migrations.Set, target int64, hold holdPolicy) int64 {
+	if hold == holdAtTarget {
+		return target
+	}
+	return set.LevelCarried(target)
+}
+
+// stepContractsBack reverts every contract the store holds above the level
+// the downgrade keeps (contractLevelKept), in a commit of its own, and says whether that was the whole downgrade. Under
 // holdAtTarget it is whenever the store held contracts above target or the
 // remote's head does (remoteContracts, its contract level; a re-run after a
 // failed push finds the store stepped back and the remote not): the
@@ -451,7 +466,7 @@ func formatDowngradeSnapshotLabel(t time.Time) string {
 // above target, the same command is the forward step-back. Under holdNone it
 // never is: the forward reverse follows.
 func (s *Store) stepContractsBack(ctx context.Context, target int64, hold holdPolicy, remoteContracts int64, done *storage.Downgraded) (bool, error) {
-	reverted, err := s.revertContractsAbove(ctx, target)
+	reverted, err := s.revertContractsAbove(ctx, contractLevelKept(s.env.Migrations(), target, hold))
 	done.ContractsReverted = reverted
 	if err != nil {
 		return false, err

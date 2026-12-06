@@ -1290,10 +1290,9 @@ func printContractLines(w io.Writer, o syncPushOutcome, verbose bool) error {
 
 // contractLines is what a push prints about the contract its lit carries
 // pending. A raise prints in every mode, since the contracting push
-// announces itself: the schema it raised the remote to, which lit versions
-// can no longer write to it, and the command that undoes it, which names the
-// remote when the push named one, since the bare command steps back the sync
-// remote. A hold a person must act on prints on every push: a writer row the
+// announces itself, and so does one whose answer was lost: the schema it
+// raised the remote to, which lit versions can no longer write to it, and
+// the command that undoes it (raiseConsequences). A hold a person must act on prints on every push: a writer row the
 // gate cannot judge, with the command that drops a gone checkout's, and a
 // contract that does not apply. Every other hold, a lost race, a remote
 // another push raised, and a gate a forced push skipped print under
@@ -1304,14 +1303,10 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 	switch step.Outcome {
 	case storage.ContractRaised:
 		lines = append(lines, fmt.Sprintf("raised %s/%s to schema %d", remote, branch, step.Schema))
-		if step.LockedOutThrough != "" {
-			lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
-		}
-		undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1)
-		if remoteNamed {
-			undo += " --remote " + remote.String()
-		}
-		lines = append(lines, undo)
+		lines = append(lines, raiseConsequences(step, remote, remoteNamed)...)
+	case storage.ContractRaiseUnsettled:
+		lines = append(lines, fmt.Sprintf("may have raised %s/%s to schema %d: the push carrying it reached the remote and its answer was lost; `lit sync fetch --remote %s` shows whether it took it", remote, branch, step.Schema, remote))
+		lines = append(lines, raiseConsequences(step, remote, remoteNamed)...)
 	case storage.ContractHeld:
 		for _, hold := range step.Holds {
 			held := fmt.Sprintf("contract v%d is held: %s", step.Schema, hold.Reason)
@@ -1321,7 +1316,7 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 			case storage.ContractApplyFailed:
 				lines = append(lines, held)
 			case storage.ContractReleasesShort, storage.ContractTooSoon, storage.ContractNotRelease, storage.ContractWriterBehind,
-				storage.ContractRemoteNotReady, storage.ContractUndone:
+				storage.ContractRemoteNotReady, storage.ContractSchemaHeld, storage.ContractUndone:
 				if verbose {
 					lines = append(lines, held)
 				}
@@ -1343,6 +1338,22 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 		}
 	}
 	return lines
+}
+
+// raiseConsequences is what a raise, taken or possibly taken, means for
+// writers: the newest release it locks out, and the command that undoes it,
+// which names the remote when the push named one, since the bare command
+// steps back the sync remote.
+func raiseConsequences(step storage.ContractStep, remote storage.RemoteName, remoteNamed bool) []string {
+	var lines []string
+	if step.LockedOutThrough != "" {
+		lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
+	}
+	undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1)
+	if remoteNamed {
+		undo += " --remote " + remote.String()
+	}
+	return append(lines, undo)
 }
 
 // remoteSyncPlan is the one decision of how Dolt's remotes follow git's:
