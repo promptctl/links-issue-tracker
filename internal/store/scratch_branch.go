@@ -13,7 +13,7 @@ import (
 // reconcile's pair, a history bound's re-root, and a batch's. A collection
 // below a cut sweeps them all, since any one of them keeps history below the
 // cut reachable through the GC. [LAW:one-source-of-truth]
-var scratchPrefixes = []string{reconcileScratchPrefix + "-", reRootScratchPrefix, batchScratchPrefix}
+var scratchPrefixes = []string{reconcileScratchPrefix + "-", reRootScratchPrefix, batchScratchPrefix, contractScratchPrefix}
 
 // scratchAttempt runs one step of a scratch run, the creation of its branches and
 // its landing, under the recovery its caller owns: a batch retries each step

@@ -19,9 +19,11 @@ import (
 // and the day the entry was written (refreshed at most weekly). It is what a
 // schema change reads to know whether every writer still in use can follow a
 // contract. It lives in meta, a baseline table, so it raises no schema and
-// every released lit ignores the keys it does not read; only a row's own
-// checkout writes it, so two checkouts never write one row, and no row is ever
-// deleted.
+// every released lit ignores the keys it does not read. Only a row's own
+// checkout writes it, so two checkouts never write one row. The one delete is
+// `lit sync forget-writer` (SyncForgetWriter), for a checkout that is gone,
+// landed on the remote's head by a leased push; a forgotten checkout that
+// writes again records itself afresh at its next write.
 //
 // Every commit that carries this lit's own change records it: a write open, as
 // a commit of its own before any write (recordWriter); a reconcile, in the
@@ -270,4 +272,85 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 		return storage.WriterRecordNotReached, fmt.Errorf("commit this checkout's writer record entry: %w", err)
 	}
 	return outcome, nil
+}
+
+// SyncForgetWriter drops writer's row from the writer record of
+// remote/branch, for a checkout that is gone and so never rewrites its own
+// row: a row the gate cannot judge, or one naming a lit behind a contract,
+// holds that contract until it ages out. The delete lands on the remote's
+// head itself: a scratch branch off this store's head, which must hold the
+// fetched head, then a commit, a leased push on that head, and the landing.
+// A reconcile replays backlog content only, so a delete made locally would be
+// dropped the first time this checkout's push reconciled. A lost lease is an
+// error naming the race. This checkout's own row is refused (its next write
+// writes it again), and so is a row the head does not hold.
+// [LAW:no-silent-failure]
+func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName, branch string, writer string) (storage.SyncPushResult, error) {
+	branch, err := requireSyncArg("branch", branch)
+	if err != nil {
+		return storage.SyncPushResult{}, err
+	}
+	writer = strings.TrimSpace(writer)
+	if writer == "" || writer == s.workspaceID {
+		return storage.SyncPushResult{}, fmt.Errorf("forget writer %q: a checkout forgets only another, gone checkout; this checkout's own row is rewritten by its next write", writer)
+	}
+	key := writerKeyPrefix + writer
+	var pushed storage.SyncPushResult
+	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
+		if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
+			return err
+		}
+		hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+		if err != nil {
+			return err
+		}
+		if !synced {
+			return fmt.Errorf("forget writer %s: %s has no %s branch here; fetch it first", writer, remote, branch)
+		}
+		localHead, err := s.headCommitWithinLock(ctx)
+		if err != nil {
+			return err
+		}
+		base, err := mergeBase(ctx, s.db, localHead, hash)
+		if err != nil {
+			return err
+		}
+		if shared, ok := base.shared(); !ok || shared != hash {
+			return fmt.Errorf("forget writer %s: this backlog has not taken %s/%s's head; `lit sync pull --remote %s` takes it", writer, remote, branch, remote)
+		}
+		at, err := atCommit(localHead)
+		if err != nil {
+			return err
+		}
+		var held int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+at.table("meta")+` WHERE meta_key = ?`, key).Scan(&held); err != nil {
+			return fmt.Errorf("read meta %s: %w", key, err)
+		}
+		if held == 0 {
+			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
+		}
+		home, err := activeBranch(ctx, s.db)
+		if err != nil {
+			return err
+		}
+		scratch := contractScratchPrefix + "forget/" + branch
+		return s.runOnScratch(ctx, home, []string{scratch}, localHead, attemptOnce, func() error {
+			if err := s.clearMetaRows(ctx, nil, key); err != nil {
+				return err
+			}
+			if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: "writer record: forget " + writer}); err != nil {
+				return err
+			}
+			lease, result, err := s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, false)
+			if err != nil {
+				return err
+			}
+			if lease != storage.LeaseHeld {
+				return fmt.Errorf("forget writer %s: another push moved %s/%s first (%s); run it again", writer, remote, branch, lease)
+			}
+			pushed = result
+			return s.landScratch(ctx, home, result.Head, attemptOnce)
+		})
+	})
+	return pushed, err
 }

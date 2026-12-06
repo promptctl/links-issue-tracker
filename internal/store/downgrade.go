@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -274,6 +275,17 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 	// [LAW:dataflow-not-control-flow] the report fills in as the pipeline
 	// advances; every return from here carries it, at whatever step it stopped.
 	done := &storage.Downgraded{From: state.appliedVersion}
+	// Contracts step back first, ahead of any forward Down: a contract's
+	// constraints rely on its expand, so none outlives the forward schema it
+	// sits on. A contract is what locks writers out, so the remote form
+	// (holdAtTarget, `lit downgrade --schema <v>`, the owner's undo) steps
+	// back only the contracts above v when there are any, and holds them
+	// off; the forward chain and its hold stay where they are, so every lit
+	// that wrote before the undo still writes.
+	stepped, err := s.stepContractsBack(ctx, targetSchemaVersion, hold, done)
+	if err != nil || stepped {
+		return done, err
+	}
 	if targetSchemaVersion == done.From {
 		// Nothing to reverse, so the hold has no reversal commit to ride in
 		// and lands in one of its own; already held there, nothing is written.
@@ -352,6 +364,10 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		return reversed, held, err
 	}
 	for current > target {
+		floor, err := s.readWriteFloor(ctx)
+		if err != nil {
+			return reversed, held, err
+		}
 		downOne := provider.Down
 		if hook := migrationDownForTest; hook != nil {
 			downOne = func(ctx context.Context) (*goose.MigrationResult, error) {
@@ -371,6 +387,9 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		}
 		if result.Source == nil {
 			return reversed, held, fmt.Errorf("down-migrate v%d: goose result has nil Source", current)
+		}
+		if err := s.refuseFloorWrite(ctx, result.Source.Version, floor); err != nil {
+			return reversed, held, err
 		}
 		landed, err := s.recordedMigrationVersion(ctx)
 		if err != nil {
@@ -412,4 +431,41 @@ func schemaHoldCommitMessage(v int64) string {
 // name — but makes the label legible in operator listings.
 func formatDowngradeSnapshotLabel(t time.Time) string {
 	return fmt.Sprintf("%s-%d", downgradeSnapshotLabel, t.UTC().UnixNano())
+}
+
+// stepContractsBack reverts every contract the store holds above target, in
+// a commit of its own, and says whether that was the whole downgrade. Under
+// holdAtTarget it is whenever the store held contracts above target or
+// already carries a contract hold at it (a re-run after a failed push): the
+// step-back writes the contract hold at target, which keeps those contracts
+// off the store and every head pushed from it until `lit upgrade --remote`
+// lifts it, and lowers no forward migration. Under holdNone it never is: the
+// forward reverse follows.
+func (s *Store) stepContractsBack(ctx context.Context, target int64, hold holdPolicy, done *storage.Downgraded) (bool, error) {
+	reverted, err := s.revertContractsAbove(ctx, target)
+	done.ContractsReverted = reverted
+	if err != nil {
+		return false, err
+	}
+	if hold != holdAtTarget {
+		if reverted == 0 {
+			return false, nil
+		}
+		return false, s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d", target))
+	}
+	held, err := s.readContractHold(ctx)
+	if err != nil {
+		return false, err
+	}
+	if reverted == 0 && !(held.present && held.version == target) {
+		return false, nil
+	}
+	done.ContractHold = target
+	if reverted == 0 {
+		return true, nil
+	}
+	if err := s.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: strconv.FormatInt(target, 10)}}); err != nil {
+		return true, err
+	}
+	return true, s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d and hold them there", target))
 }

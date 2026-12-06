@@ -237,6 +237,12 @@ type Store struct {
 	// above.
 	landHookForTest func() error
 
+	// contractLeaseHookForTest, if non-nil, fires between a contract's commit
+	// and its leased push (contractWithinLock), so a test moves the remote
+	// there and proves the lease refuses a head it did not judge. Production
+	// callers leave it nil. Same per-Store seam rationale as above.
+	contractLeaseHookForTest func() error
+
 	// createScratchHookForTest, if non-nil, fires at the top of every attempt
 	// to create a scratch branch (runOnScratch), and its error, if any, stands
 	// in for that attempt failing. Production callers leave it nil. Same
@@ -2338,6 +2344,24 @@ func (s *Store) setMeta(ctx context.Context, tx *sql.Tx, key, value string) erro
 // metaRow is one meta row a commit sets.
 type metaRow struct {
 	key, value string
+}
+
+// clearMetaRows deletes the meta rows keyed keys, in tx when it is not nil;
+// a key with no row deletes nothing. [LAW:single-enforcer] with setMetaRows,
+// the one writer of meta rows outside a migration's SQL.
+func (s *Store) clearMetaRows(ctx context.Context, tx *sql.Tx, keys ...string) error {
+	var execer interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	} = s.db
+	if tx != nil {
+		execer = tx
+	}
+	for _, key := range keys {
+		if _, err := execer.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, key); err != nil {
+			return fmt.Errorf("remove meta %s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // setMetaRows sets every row of rows in tx; none sets nothing.

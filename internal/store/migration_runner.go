@@ -258,6 +258,10 @@ type UnsupportedSchemaVersionError struct {
 	// schema version. The minimum is then unknown, so this binary reads the
 	// workspace but does not write to it.
 	MinWriterSchemaErr error
+	// ContractLevel is the highest contract the workspace holds, 0 for none:
+	// when it is what refuses this binary's writes, the refusal names the
+	// command that steps the shared remote back below it (the owner's rule 7).
+	ContractLevel int64
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -306,6 +310,11 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	fmt.Fprintf(&b,
 		"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)",
 		e.WorkspaceVersion)
+	if e.MinWriterSchema > e.MaxSupported && e.ContractLevel > 0 {
+		fmt.Fprintf(&b,
+			"\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries that contract:\n  lit downgrade --schema %d",
+			e.ContractLevel, e.ContractLevel-1)
+	}
 	switch {
 	case e.SnapshotName != "":
 		fmt.Fprintf(&b,
@@ -920,6 +929,10 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if err != nil {
 		return nil, probeOutcome{}, err
 	}
+	floor, err := s.readWriteFloor(ctx)
+	if err != nil {
+		return nil, probeOutcome{}, err
+	}
 	var probed probeOutcome
 	if probe, ok := probes[next]; ok {
 		probed.facts, probed.err = probe(ctx, s.db)
@@ -946,7 +959,7 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if probed.replayedStash, err = migrations.ReplayStash(ctx, s.db, result.Source.Version); err != nil {
 		return result, probed, &stashReplayError{err: err}
 	}
-	return result, probed, nil
+	return result, probed, s.refuseFloorWrite(ctx, result.Source.Version, floor)
 }
 
 // stashReplayError is a forward step whose stash settle failed before its Up,
@@ -1845,8 +1858,7 @@ func (s *Store) AppliedSchemaVersion(ctx context.Context) (int64, error) {
 // workspace every later open reads as managed, and no open drops it.
 func (s *Store) adoptPreGooseWorkspace(ctx context.Context, p snapshotted) *SchemaConvergenceError {
 	if fail := p.attempt(stepAdoptDropLegacyKey, func() error {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = 'schema_version'`)
-		return err
+		return s.clearMetaRows(ctx, nil, "schema_version")
 	}); fail != nil {
 		return fail
 	}

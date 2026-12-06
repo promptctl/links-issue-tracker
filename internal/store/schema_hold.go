@@ -166,14 +166,20 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err != nil {
 			return err
 		}
-		if read.malformed != nil {
-			return read.malformed
+		contracts, err := s.readContractHold(ctx)
+		if err != nil {
+			return err
 		}
-		if !read.present {
+		for _, malformed := range []error{read.malformed, contracts.malformed} {
+			if malformed != nil {
+				return malformed
+			}
+		}
+		if !read.present && !contracts.present {
 			return nil
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, schemaHoldKey); err != nil {
-			return fmt.Errorf("remove meta %s: %w", schemaHoldKey, err)
+		if err := s.clearMetaRows(ctx, nil, schemaHoldKey, contractHoldKey); err != nil {
+			return err
 		}
 		stamp, err := s.writerStamp()
 		if err != nil {
@@ -183,10 +189,10 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err != nil {
 			return err
 		}
-		if err := s.commitWorkingSet(ctx, fmt.Sprintf("upgrade: lift the schema hold at %d", read.version)); err != nil {
-			return fmt.Errorf("commit the lift of the schema hold at %d: %w", read.version, err)
+		if err := s.commitWorkingSet(ctx, "upgrade: lift the schema holds"); err != nil {
+			return fmt.Errorf("commit the lift of the schema holds: %w", err)
 		}
-		lifted.Lifted, lifted.WriterRecord = read.version, recorded
+		lifted.Lifted, lifted.ContractHoldLifted, lifted.WriterRecord = read.version, contracts.version, recorded
 		return nil
 	})
 	return lifted, err

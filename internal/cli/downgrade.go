@@ -65,8 +65,10 @@ const (
 )
 
 // downgradeFormOf reads the parsed flag set as one form: `--to` alone is the
-// release form, `--schema` with `--remote` the remote form, and every other
-// combination — either remote flag alone, `--to` beside either, none — is
+// release form, `--schema` with or without `--remote` the remote form (with
+// none, the sync remote `lit sync push` resolves, so the undo a contracting
+// push prints, `lit downgrade --schema <N-1>`, runs as printed), and every
+// other combination — `--remote` alone, `--to` beside either, none — is
 // refused here, the one place the combination rule lives.
 // [LAW:single-enforcer] [LAW:parse-dont-validate]
 func downgradeFormOf(fs *cobraFlagSet) (downgradeForm, error) {
@@ -74,10 +76,10 @@ func downgradeFormOf(fs *cobraFlagSet) (downgradeForm, error) {
 	switch {
 	case to && !schema && !remote:
 		return downgradeToRelease, nil
-	case !to && schema && remote:
+	case !to && schema:
 		return downgradeRemote, nil
 	}
-	return 0, model.ValidationError{Message: "downgrade: give --to <version> to install a release and step this backlog down to its schema, or --schema <v> --remote <name> to lower a remote and hold it there; the two forms do not combine, and --schema and --remote go together"}
+	return 0, model.ValidationError{Message: "downgrade: give --to <version> to install a release and step this backlog down to its schema, or --schema <v> [--remote <name>] to step a remote back and hold it there; the two forms do not combine, and --remote goes with --schema"}
 }
 
 // downgradeLeaf is the production command: the real release seam, the real
@@ -120,9 +122,11 @@ func withDowngradeAcquisition(declare func() downgradeDeclaration) wsLeafFn {
 					// The remote is resolved before the store is lowered and
 					// held, so a remote the push would skip leaves the store as
 					// it was.
-					if err := requireLivePushTarget(ctx, inv, ws, session, request.remote, command); err != nil {
+					target, err := requireLivePushTarget(ctx, inv, ws, session, request.remote, command)
+					if err != nil {
 						return err
 					}
+					request.remote = target.remote.String()
 					return remoteDowngradeWork(ctx, inv, request, remoteDowngradeScope{schema: migrator, current: current, push: func(ctx context.Context, inv Invocation) error {
 						return pushLiveStore(ctx, inv, ws, session, request.remote, livePushOptions{command: command})
 					}})
@@ -187,10 +191,15 @@ type remoteDowngradeRequest struct {
 	remote string
 }
 
-// parseRemoteDowngrade is the remote form's checkpoint on its two values.
-func parseRemoteDowngrade(schema int, remote string) (remoteDowngradeRequest, error) {
+// parseRemoteDowngrade is the remote form's checkpoint on its values: the
+// schema, and the remote when the command named one (named), "" when it did
+// not, for the push's resolution to pick the sync remote.
+func parseRemoteDowngrade(schema int, remote string, named bool) (remoteDowngradeRequest, error) {
 	if schema < 1 {
 		return remoteDowngradeRequest{}, model.ValidationError{Message: fmt.Sprintf("downgrade: --schema %d is not a schema version, an integer at or above 1", schema)}
+	}
+	if !named {
+		return remoteDowngradeRequest{schema: int64(schema)}, nil
 	}
 	name, err := requireRemoteFlag("downgrade", remote)
 	if err != nil {
@@ -236,8 +245,8 @@ func downgradeLeafWith(
 ) downgradeDeclaration {
 	fs := newCobraFlagSet("downgrade")
 	to := fs.String("to", "", "Target binary version (release tag vX.Y.Z, e.g. v0.4.1): install it and step this backlog down to its schema")
-	schema := fs.Int("schema", 0, "With --remote: the schema version to lower the remote to and hold it at")
-	remote := fs.String("remote", "", "With --schema: the remote to lower; this backlog steps down, holds itself there, and pushes")
+	schema := fs.Int("schema", 0, "The schema version to step the remote back to and hold it at: its contracts above it when it holds any, else its schema")
+	remote := fs.String("remote", "", "With --schema: the remote to step back (default: the remote `lit sync push` resolves); this backlog steps down, holds itself there, and pushes")
 	// --to is required by its form, and the derived sentence cannot say so:
 	// "values are passed as flags: --to" reads exactly like a flag you may omit.
 	// Requiredness is the leaf's own knowledge. [LAW:one-source-of-truth]
@@ -305,8 +314,8 @@ func downgradeLeafWith(
 		return err
 	}
 	return downgradeDeclaration{
-		leaf:   downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> --remote <name>", work: work},
-		remote: func() (remoteDowngradeRequest, error) { return parseRemoteDowngrade(*schema, *remote) },
+		leaf:   downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> [--remote <name>]", work: work},
+		remote: func() (remoteDowngradeRequest, error) { return parseRemoteDowngrade(*schema, *remote, fs.Changed("remote")) },
 	}
 }
 
@@ -339,7 +348,7 @@ func remoteDowngradeWork(ctx context.Context, inv Invocation, request remoteDown
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(inv.Stdout, "%s; pushing the held head to %s%s\n", loweredLine(done.Hold, done.Reversed), request.remote, downgradePruneWarning(done.PruneErr)); err != nil {
+	if _, err := fmt.Fprintf(inv.Stdout, "%s; pushing the held head to %s%s\n", loweredLine(done), request.remote, downgradePruneWarning(done.PruneErr)); err != nil {
 		return err
 	}
 	return scope.push(ctx, inv)
@@ -348,11 +357,16 @@ func remoteDowngradeWork(ctx context.Context, inv Invocation, request remoteDown
 // loweredLine is the remote downgrade's result as a sentence: the lowering
 // it made, or that the backlog was already there, as a re-run after a failed
 // push finds it. [LAW:one-source-of-truth] worded from the store's report.
-func loweredLine(schema int64, reversed int) string {
-	if reversed == 0 {
-		return fmt.Sprintf("this backlog is at schema v%d and held there", schema)
+func loweredLine(done *storage.Downgraded) string {
+	switch {
+	case done.ContractHold != 0 && done.ContractsReverted == 0:
+		return fmt.Sprintf("this backlog's contracts are below v%d and held there; its schema is unchanged", done.ContractHold+1)
+	case done.ContractHold != 0:
+		return fmt.Sprintf("stepped this backlog's contracts back below v%d and held them there; its schema is unchanged", done.ContractHold+1)
+	case done.Reversed == 0:
+		return fmt.Sprintf("this backlog is at schema v%d and held there", done.Hold)
 	}
-	return fmt.Sprintf("lowered this backlog to schema v%d and held it there", schema)
+	return fmt.Sprintf("lowered this backlog to schema v%d and held it there", done.Hold)
 }
 
 // installOverCurrentBinary installs target over the running binary and

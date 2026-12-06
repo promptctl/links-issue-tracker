@@ -129,6 +129,31 @@ func (s Set) Contracts() []Contract {
 	return out
 }
 
+// PendingAbove is the contract a store at contract level holds next: the
+// lowest contract above it. Contracts apply strictly in order, so a store at
+// level holds every contract at or below it.
+func (s Set) PendingAbove(level int64) (Contract, bool) {
+	for _, c := range s.contracts {
+		if c.Version > level {
+			return c, true
+		}
+	}
+	return Contract{}, false
+}
+
+// FloorAt is the write floor of a store at contract level: the highest expand
+// any contract at or below level declares, which every writer must carry to
+// write the shape those contracts enforce, and false below every contract.
+func (s Set) FloorAt(level int64) (int64, bool) {
+	var floor int64
+	for _, c := range s.contracts {
+		if c.Version <= level && c.Expand > floor {
+			floor = c.Expand
+		}
+	}
+	return floor, floor > 0
+}
+
 // ReadFile reads the named migration file of the set.
 func (s Set) ReadFile(name string) ([]byte, error) { return fs.ReadFile(s.fsys, name) }
 

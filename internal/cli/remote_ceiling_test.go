@@ -30,8 +30,8 @@ func parsedDowngradeFlags(t *testing.T, args []string) downgradeDeclaration {
 }
 
 // `lit downgrade` has two forms, chosen by the flags before anything opens:
-// --to alone, or --schema with --remote. Every other combination is refused
-// as a validation error, and neither remote flag stands alone.
+// --to alone, or --schema with or without --remote. Every other combination
+// is refused as a validation error, and --remote does not stand alone.
 func TestDowngradeFormOfAcceptsExactlyTheTwoForms(t *testing.T) {
 	t.Parallel()
 	accepted := map[string]downgradeForm{
@@ -39,6 +39,7 @@ func TestDowngradeFormOfAcceptsExactlyTheTwoForms(t *testing.T) {
 		"--schema 11 --remote origin":   downgradeRemote,
 		"--remote origin --schema 11":   downgradeRemote,
 		"--schema 11 --remote=upstream": downgradeRemote,
+		"--schema 11":                   downgradeRemote,
 	}
 	for args, want := range accepted {
 		d := parsedDowngradeFlags(t, strings.Fields(args))
@@ -47,22 +48,26 @@ func TestDowngradeFormOfAcceptsExactlyTheTwoForms(t *testing.T) {
 			t.Errorf("downgradeFormOf(%s) = %v, %v; want %v", args, got, err, want)
 		}
 	}
-	for _, args := range []string{"", "--schema 11", "--remote origin", "--to v0.4.1 --remote origin", "--to v0.4.1 --schema 11", "--to v0.4.1 --schema 11 --remote origin"} {
+	for _, args := range []string{"", "--remote origin", "--to v0.4.1 --remote origin", "--to v0.4.1 --schema 11", "--to v0.4.1 --schema 11 --remote origin"} {
 		d := parsedDowngradeFlags(t, strings.Fields(args))
 		_, err := downgradeFormOf(d.leaf.fs)
 		var refused model.ValidationError
-		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--schema <v> --remote <name>") {
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--schema <v> [--remote <name>]") {
 			t.Errorf("downgradeFormOf(%q) = %v, want a validation error naming the two forms", args, err)
 		}
 	}
 }
 
-// The remote form's values are parsed once: a schema version at or above 1
-// and a non-empty remote name.
+// The remote form's values are parsed once: a schema version at or above 1,
+// and a non-empty remote name when one is named; none named leaves the push
+// to resolve the sync remote.
 func TestParseRemoteDowngradeRefusesABadSchemaOrRemote(t *testing.T) {
 	t.Parallel()
-	if got, err := parseRemoteDowngrade(11, " origin "); err != nil || got != (remoteDowngradeRequest{schema: 11, remote: "origin"}) {
+	if got, err := parseRemoteDowngrade(11, " origin ", true); err != nil || got != (remoteDowngradeRequest{schema: 11, remote: "origin"}) {
 		t.Fatalf("parseRemoteDowngrade(11, origin) = %+v, %v", got, err)
+	}
+	if got, err := parseRemoteDowngrade(11, "", false); err != nil || got != (remoteDowngradeRequest{schema: 11}) {
+		t.Fatalf("parseRemoteDowngrade(11, none named) = %+v, %v", got, err)
 	}
 	for _, c := range []struct {
 		schema int
@@ -73,7 +78,7 @@ func TestParseRemoteDowngradeRefusesABadSchemaOrRemote(t *testing.T) {
 		{-3, "origin", "--schema -3 is not a schema version"},
 		{11, "  ", "--remote requires a non-empty remote name"},
 	} {
-		_, err := parseRemoteDowngrade(c.schema, c.remote)
+		_, err := parseRemoteDowngrade(c.schema, c.remote, true)
 		var refused model.ValidationError
 		if !errors.As(err, &refused) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("parseRemoteDowngrade(%d, %q) = %v, want a validation error with %q", c.schema, c.remote, err, c.want)
@@ -199,16 +204,22 @@ func TestARemoteDowngradeHoldsThenPushesTheHeldHead(t *testing.T) {
 	}
 }
 
-// The remote downgrade says what it did from the store's report: a re-run
-// after a failed push reverses nothing and says the backlog is already held.
-func TestARemoteDowngradeSaysWhetherItLoweredAnything(t *testing.T) {
+// The remote downgrade says what it did from the store's report: which chain
+// it stepped back, and, on a re-run after a failed push that reverses
+// nothing, that the backlog is already held.
+func TestARemoteDowngradeSaysWhatItSteppedBack(t *testing.T) {
 	t.Parallel()
-	for reversed, want := range map[int]string{
-		1: "lowered this backlog to schema v11 and held it there",
-		0: "this backlog is at schema v11 and held there",
+	for _, c := range []struct {
+		done storage.Downgraded
+		want string
+	}{
+		{storage.Downgraded{Hold: 11, Reversed: 1}, "lowered this backlog to schema v11 and held it there"},
+		{storage.Downgraded{Hold: 11}, "this backlog is at schema v11 and held there"},
+		{storage.Downgraded{ContractHold: 12, ContractsReverted: 1}, "stepped this backlog's contracts back below v13 and held them there; its schema is unchanged"},
+		{storage.Downgraded{ContractHold: 12}, "this backlog's contracts are below v13 and held there; its schema is unchanged"},
 	} {
-		if got := loweredLine(11, reversed); got != want {
-			t.Errorf("loweredLine(11, %d) = %q, want %q", reversed, got, want)
+		if got := loweredLine(&c.done); got != c.want {
+			t.Errorf("loweredLine(%+v) = %q, want %q", c.done, got, c.want)
 		}
 	}
 }

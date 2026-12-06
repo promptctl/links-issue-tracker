@@ -1160,10 +1160,12 @@ func unjudgedRefusal(refusal, readErr error) error {
 // failed: a pass that ran is reported either way. [LAW:no-silent-failure]
 func (s *Store) SyncCompactAndPush(ctx, boundLifetime context.Context, remote storage.RemoteName, branch string, window storage.BoundWindow, setUpstream bool, force bool) (storage.SyncPushResult, error) {
 	pushed, err := s.compactAndPush(ctx, remote, branch, setUpstream, force)
+	contract := pushed.Contract
 	pushed, err = s.keepHistoryBoundAfter(boundLifetime, remote, branch, window, pushed, err)
 	collected := collectionReport(s.collectOwedCut(ctx, storage.SyncEntryPush))
 	if err != nil {
-		return storage.SyncPushResult{}, annotateWithMaintenance(err, collected)
+		// A raise the remote took is reported whatever failed after it.
+		return storage.SyncPushResult{Contract: contract}, annotateWithMaintenance(err, collected)
 	}
 	pushed.Maintenance = joinMaintenance(pushed.Maintenance, collected)
 	return pushed, nil
@@ -1177,6 +1179,24 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
+	// The contract gate's first stage reads only what this store knows; a
+	// due plan fetches before the lock, so the second stage judges a fresh
+	// head under it.
+	plan, err := s.planContract(ctx, remote, branch, force)
+	if err != nil {
+		return storage.SyncPushResult{}, err
+	}
+	step := plan.reported()
+	if plan.kind == planDue {
+		if err := s.SyncFetch(ctx, remote); err != nil {
+			return storage.SyncPushResult{}, err
+		}
+	}
+	// decided is whether the second stage decided step, and raised the push
+	// its raise sent: an attempt retried after it decided keeps the outcome,
+	// and one that failed before deciding runs it again.
+	decided := false
+	var raised storage.SyncPushResult
 	var attempt storage.CompactionPass
 	var depthErr error
 	var sweep refSweepOutcome
@@ -1191,6 +1211,24 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		sweep = sweep.plus(swept)
 		if compactErr != nil {
 			return compactErr
+		}
+		if plan.kind == planDue && !decided {
+			judged, contracted, stepErr := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
+			if stepErr == nil || judged.Outcome == storage.ContractRaised {
+				step, raised, decided = judged, contracted, true
+			}
+			if stepErr != nil {
+				return stepErr
+			}
+		}
+		// A raise sent the head: the retry of one whose landing failed lands
+		// it, and no plain push follows.
+		if step.Outcome == storage.ContractRaised {
+			if err := s.landRaised(ctx, raised.Head); err != nil {
+				return err
+			}
+			result = raised
+			return nil
 		}
 		var pushErr error
 		result, pushErr = s.pushWithinLock(ctx, remote, branch, setUpstream, force)
@@ -1234,9 +1272,10 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		s.pruneRemoteCache(ctx).Report(),
 	)
 	if err != nil {
-		return storage.SyncPushResult{}, annotateWithMaintenance(err, maintenance)
+		return storage.SyncPushResult{Contract: step}, annotateWithMaintenance(err, maintenance)
 	}
 	result.Maintenance = maintenance
+	result.Contract = step
 	return result, nil
 }
 

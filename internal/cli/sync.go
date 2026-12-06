@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -227,7 +228,7 @@ func runWithSyncSession(ctx context.Context, inv Invocation, ws workspace.Info, 
 }
 
 var syncFamily = commandFamily[wsSubcommand]{
-	usage: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile> ...",
+	usage: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile|forget-writer> ...",
 	subcommands: []subcommandRow[wsSubcommand]{
 		{name: "status", payload: wsSubcommand{declare: withSyncStore(syncStatusLeaf)}},
 		{name: "remote", nestedUsage: syncRemoteFamily.usage, payload: wsSubcommand{nested: &syncRemoteFamily}},
@@ -241,7 +242,37 @@ var syncFamily = commandFamily[wsSubcommand]{
 			nested: &reconcileFamily,
 			bare:   withSyncStore(syncReconcileShowLeaf),
 		}},
+		{name: "forget-writer", payload: wsSubcommand{declare: withSyncStore(syncForgetWriterLeaf)}},
 	},
+}
+
+// syncForgetWriterLeaf drops a gone checkout's row from the remote's writer
+// record (store.SyncForgetWriter): a checkout that never writes again never
+// rewrites its own row, so a row the gate cannot judge, or one naming a lit
+// behind a contract, would hold that contract until it aged out. The remote
+// is resolved and fetched first (requireLivePushTarget), and the delete lands
+// on its head by a leased push.
+func syncForgetWriterLeaf() syncLeaf {
+	fs := newCobraFlagSet("sync forget-writer")
+	remote := fs.String("remote", "", "Remote name (defaults to upstream remote, then single configured remote)")
+	const usage = "usage: lit sync forget-writer <workspace id> [--remote <name>]"
+	return syncLeaf{fs: fs, positionals: 1, usage: usage, work: func(ctx context.Context, inv Invocation, scope syncScope, positional []string) error {
+		if len(positional) != 1 {
+			return UsageError{Message: usage}
+		}
+		writer := strings.TrimSpace(positional[0])
+		command := []string{"sync", "forget-writer", writer}
+		target, err := requireLivePushTarget(ctx, inv, scope.ws, scope.session, strings.TrimSpace(*remote), command)
+		if err != nil {
+			return err
+		}
+		if _, err := scope.session.syncer.SyncForgetWriter(ctx, target.remote, target.branch, writer); err != nil {
+			return err
+		}
+		telemetry.Set(ctx, "writer_record.forgot", writer)
+		_, err = fmt.Fprintf(inv.Stdout, "forgot writer %s on %s/%s\n", writer, target.remote, target.branch)
+		return err
+	}}
 }
 
 var syncRemoteFamily = commandFamily[wsSubcommand]{
@@ -583,25 +614,29 @@ type livePushOptions struct {
 // known, not before. [LAW:single-enforcer] resolveSyncTarget is the one
 // resolution and SyncFreshness the one divergence read; this asks them, it
 // decides nothing itself.
-func requireLivePushTarget(ctx context.Context, inv Invocation, ws workspace.Info, session syncSession, remote string, command []string) error {
+//
+// It returns the target it resolved, which the caller names from then on:
+// remote is "" when the command named none, and resolution picks the sync
+// remote.
+func requireLivePushTarget(ctx context.Context, inv Invocation, ws workspace.Info, session syncSession, remote string, command []string) (syncTarget, error) {
 	target, err := resolveSyncTarget(ctx, inv.Stderr, inv.Env, session, ws, remote)
 	if err != nil {
-		return err
+		return syncTarget{}, err
 	}
 	if target.skip != syncTargetReady {
-		return model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), remote, target.skip)}
+		return syncTarget{}, model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), target.remote, target.skip)}
 	}
 	if err := session.syncer.SyncFetch(ctx, target.remote); err != nil {
-		return err
+		return syncTarget{}, err
 	}
 	fresh, err := session.syncer.SyncFreshness(ctx, target.remote, target.branch)
 	if err != nil {
-		return err
+		return syncTarget{}, err
 	}
 	if fresh.Behind > 0 {
-		return model.ValidationError{Message: fmt.Sprintf("%s: %s/%s holds %d commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote %s` first, then this command", formatCommand(command), remote, target.branch, fresh.Behind, remote)}
+		return syncTarget{}, model.ValidationError{Message: fmt.Sprintf("%s: %s/%s holds %d commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote %s` first, then this command", formatCommand(command), target.remote, target.branch, fresh.Behind, target.remote)}
 	}
-	return nil
+	return target, nil
 }
 
 // pushLiveStore is the push of the live store's HEAD to remote, as `lit sync
@@ -641,6 +676,12 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 	// the skipped/ok outcome is never printed over a failed push.
 	recordPushedAdvertisement(inv.Stderr, ws, outcome.proven)
 	if outcome.pushErr != nil {
+		// A raise the remote took prints before the failure after it: the
+		// owner's rule 5 announcement reaches a person whatever failed.
+		// [LAW:no-silent-failure]
+		if err := printContractLines(inv.Stdout, outcome, options.verbose); err != nil {
+			return err
+		}
 		// A push's schema refusals (ceiling, raise, lowering) and a push
 		// refused over a peer's commits surface as the one sync-failure
 		// contract rather than the raw non-fast-forward/refusal string; the
@@ -684,8 +725,14 @@ type syncPushOutcome struct {
 	// receive that merges the peer's commits a refused push was refused over;
 	// false when the attempt did not reach the push.
 	receiveMerges bool
-	traceErr      error
-	pushErr       error // the push failure; the trace is already recorded when set
+	// contract is what the push did about the contract its lit carries
+	// pending (SyncPushResult.Contract), set even when the push then failed.
+	contract storage.ContractStep
+	// remoteNamed is whether the command named its remote, so the undo of a
+	// contract it raised names that remote too.
+	remoteNamed bool
+	traceErr    error
+	pushErr     error // the push failure; the trace is already recorded when set
 }
 
 // syncPushStep is the push the orchestrator runs once it has resolved the
@@ -737,6 +784,23 @@ func syncPushTraceMetadata(remoteName storage.RemoteName, syncBranch string, res
 	// [LAW:nothing-unseen]
 	if bound := result.Bound; bound.Publication != storage.ReRootNotPushed {
 		metadata["after_push"] = fmt.Sprintf("the history bound wrote re-root %s of %s after the push: %s", bound.ReRooted.Head, bound.Head, bound.Publication)
+	}
+	// What the push did about a pending contract, failed push included: a
+	// raise the remote took is in the record whatever came after it.
+	// [LAW:nothing-unseen]
+	if step := result.Contract; step.Outcome != storage.ContractNone {
+		metadata["contract"] = string(step.Outcome)
+		metadata["contract_schema"] = strconv.FormatInt(step.Schema, 10)
+		if step.LockedOutThrough != "" {
+			metadata["contract_locked_out_through"] = step.LockedOutThrough
+		}
+		var kinds []string
+		for _, hold := range step.Holds {
+			kinds = append(kinds, string(hold.Kind))
+		}
+		if len(kinds) > 0 {
+			metadata["contract_holds"] = strings.Join(kinds, ",")
+		}
 	}
 	if pushErr != nil {
 		metadata["error"] = pushErr.Error()
@@ -896,6 +960,8 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 		// are what merge the refusal. An unreadable config schedules no
 		// receive (syncOnPolicy), and every command that reads it says so.
 		receiveMerges: cfgErr == nil && cfg.Sync.Receive,
+		contract:      result.Contract,
+		remoteNamed:   strings.TrimSpace(remote) != "",
 		traceErr:      traceRecordErr,
 		pushErr:       pushErr,
 	}
@@ -1185,6 +1251,9 @@ func printSyncPushOutcome(w io.Writer, o syncPushOutcome, verbose bool) error {
 			return err
 		}
 	}
+	if err := printContractLines(w, o, verbose); err != nil {
+		return err
+	}
 	switch o.skip {
 	case syncTargetNoRemote:
 		if !verbose {
@@ -1207,6 +1276,68 @@ func printSyncPushOutcome(w io.Writer, o syncPushOutcome, verbose bool) error {
 	}
 	_, err := fmt.Fprintf(w, "pushed %s/%s\n", o.remote, o.branch)
 	return err
+}
+
+// printContractLines writes contractLines for o's push.
+func printContractLines(w io.Writer, o syncPushOutcome, verbose bool) error {
+	for _, line := range contractLines(o.contract, o.remote, o.branch, o.remoteNamed, verbose) {
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// contractLines is what a push prints about the contract its lit carries
+// pending. A raise prints in every mode, as the owner's rule 5 requires: the
+// schema it raised the remote to, which lit versions can no longer write to
+// it, and the command that undoes it, which names the remote when the push
+// named one, since the bare command steps back the sync remote. A hold a
+// person must act on prints on every push: a writer row the gate cannot
+// judge, with the command that drops a gone checkout's, and a contract that
+// does not apply. Every other hold, a lost race, and a gate a forced push
+// skipped print under --verbose. Every hold kind is named here, and one that
+// is not prints in every mode. [LAW:effects-at-boundaries] a pure rendering.
+func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, remoteNamed, verbose bool) []string {
+	var lines []string
+	switch step.Outcome {
+	case storage.ContractRaised:
+		lines = append(lines, fmt.Sprintf("raised %s/%s to schema %d", remote, branch, step.Schema))
+		if step.LockedOutThrough != "" {
+			lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
+		}
+		undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1)
+		if remoteNamed {
+			undo += " --remote " + remote.String()
+		}
+		lines = append(lines, undo)
+	case storage.ContractHeld:
+		for _, hold := range step.Holds {
+			held := fmt.Sprintf("contract v%d is held: %s", step.Schema, hold.Reason)
+			switch hold.Kind {
+			case storage.ContractMalformed:
+				lines = append(lines, fmt.Sprintf("%s; `lit sync forget-writer %s` drops a row whose checkout is gone", held, hold.Writer))
+			case storage.ContractApplyFailed:
+				lines = append(lines, held)
+			case storage.ContractReleasesShort, storage.ContractTooSoon, storage.ContractNotRelease, storage.ContractWriterBehind,
+				storage.ContractRemoteNotReady, storage.ContractUndone:
+				if verbose {
+					lines = append(lines, held)
+				}
+			default:
+				lines = append(lines, held)
+			}
+		}
+	case storage.ContractRaceLost:
+		if verbose {
+			lines = append(lines, fmt.Sprintf("contract v%d: another push moved %s/%s first; the next push gates it again", step.Schema, remote, branch))
+		}
+	case storage.ContractSkipped:
+		if verbose {
+			lines = append(lines, fmt.Sprintf("contract v%d: a forced push runs no gate; the next push gates it", step.Schema))
+		}
+	}
+	return lines
 }
 
 // remoteSyncPlan is the one decision of how Dolt's remotes follow git's:
