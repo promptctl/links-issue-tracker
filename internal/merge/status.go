@@ -67,11 +67,14 @@ func carryOnto(side model.Export, applies []model.ConfigApply, to model.ConfigIn
 	return out, nil
 }
 
-// newestStatusEvents is each issue's newest event that changed its status.
+// newestStatusEvents is each issue's newest event that moved its status by
+// someone's decision. A settle is no decision: an apply or a sync carried the
+// ticket onto a config's statuses, at whatever instant that happened to run,
+// so it never outranks a move another side made.
 func newestStatusEvents(events []model.IssueEvent) map[model.ID]model.IssueEvent {
 	newest := map[model.ID]model.IssueEvent{}
 	for _, event := range events {
-		if !slices.ContainsFunc(event.Changes, func(c model.FieldChange) bool { return c.Field == "status" }) {
+		if event.Action == model.ActionSettle || !slices.ContainsFunc(event.Changes, func(c model.FieldChange) bool { return c.Field == "status" }) {
 			continue
 		}
 		if prior, ok := newest[event.IssueID]; !ok || model.EventOrdering(prior, event) < 0 {

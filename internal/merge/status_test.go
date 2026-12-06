@@ -98,6 +98,25 @@ func TestThreeWayStatusSameCategoryTakesTheNewerStatusEvent(t *testing.T) {
 	}
 }
 
+// A settle decides no tie: within one category the side whose newest move is
+// newer wins, though the other side's history ends in a later settle, the
+// carry an apply made at whatever instant it ran.
+func TestThreeWayStatusSameCategoryIgnoresASettle(t *testing.T) {
+	ticket := func(status model.StatusName) model.Issue {
+		return issueWithStatus(t, model.Issue{ID: "i1", IssueType: "task", CreatedAt: t0, UpdatedAt: t0}, status)
+	}
+	settle := statusEvent("e-local-settle", "i1", t2.Add(time.Hour), "impl", "plan")
+	settle.Action = model.ActionSettle
+	base := model.Export{Issues: []model.Issue{ticket("open")}}
+	local := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{ticket("plan")},
+		Events: []model.IssueEvent{statusEvent("e-local", "i1", t1, "open", "impl"), settle}}
+	remote := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ticket("review")},
+		Events: []model.IssueEvent{statusEvent("e-remote", "i1", t2, "open", "review")}}
+	if got := mergedStatuses(t, mustThreeWay(t, model.Declared(), base, local, remote))["i1"]; got != "review" {
+		t.Fatalf("merged %q, want review: the remote move is newer than the local one, and the local settle decides nothing", got)
+	}
+}
+
 // A side that wrote a status under the config another side's apply renamed
 // lands in the new name, and the merge reports the move as a settle so the
 // store records it.

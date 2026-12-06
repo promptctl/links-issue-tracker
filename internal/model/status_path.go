@@ -97,12 +97,17 @@ func statusNodes(applies []ConfigApply) (map[string]*statusNode, error) {
 		}
 		nodes[node.key] = node
 	}
+	// [LAW:no-silent-failure] every apply is decided over applies the store
+	// already holds, and nothing removes one, so a parent the store lacks is a
+	// gap in the graph a path would silently route around.
 	for _, node := range nodes {
 		for _, parent := range node.parents {
-			if p, ok := nodes[parent]; ok {
-				node.neighbors = append(node.neighbors, parent)
-				p.neighbors = append(p.neighbors, node.key)
+			p, ok := nodes[parent]
+			if !ok {
+				return nil, fmt.Errorf("carry statuses: config apply %s was decided over apply %s, which the store does not hold", node.key, parent)
 			}
+			node.neighbors = append(node.neighbors, parent)
+			p.neighbors = append(p.neighbors, node.key)
 		}
 	}
 	for _, node := range nodes {

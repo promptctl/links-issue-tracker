@@ -684,7 +684,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 	// [LAW:no-silent-failure] [LAW:types-are-the-program]
 	// StringArray rather than StringSlice deliberately: pflag's slice flag would
 	// split on commas itself, leaving two splitters for one grammar. Handing the
-	// raw occurrences to model.ParseStates keeps that rule in one place, shared
+	// raw occurrences to storage.ParseStatusCriteria keeps that rule in one place, shared
 	// with the query term. [LAW:single-enforcer]
 	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: a status of the workspace, or a category: not_started|active|finished")
 	// Every set-valued filter below is a StringArray for the reason --status is
@@ -731,7 +731,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		fs.Visit(func(f *pflag.Flag) { visited[f.Name] = true })
 		// A bad member of a set filter is a validation refusal: it repeats on
 		// every retry, so it must not draw retry advice. [LAW:no-silent-failure]
-		statuses, err := parseStatusFlag(ctx, st, *status)
+		statuses, err := parseStatusFlag(ctx, st, *status, storage.CheckStatusCriteria)
 		if err != nil {
 			return err
 		}
@@ -848,10 +848,12 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 const assigneeFlagUsage = "Filter by assignee, comma-separated or repeated"
 
 // parseStatusFlag is --status's criteria, each a category or a status of the
-// set in force. The listing checks the names again for the terms a query
+// set in force, judged against that set by check: storage.CheckStatusCriteria
+// for a listing of every ticket, storage.CheckUnfinishedCriteria for the
+// backlog and next. The listing checks the names again for the terms a query
 // joins, by the same rule; checked here too, a refusal names the flag that
-// asked. [LAW:single-enforcer] storage.CheckStatusCriteria is the one rule.
-func parseStatusFlag(ctx context.Context, st storage.Store, values []string) ([]storage.StatusCriterion, error) {
+// asked. [LAW:single-enforcer] one grammar for every --status.
+func parseStatusFlag(ctx context.Context, st storage.Store, values []string, check func(model.StatusSet, []storage.StatusCriterion) error) ([]storage.StatusCriterion, error) {
 	statuses, err := storage.ParseStatusCriteria(values...)
 	if err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
@@ -864,7 +866,7 @@ func parseStatusFlag(ctx context.Context, st storage.Store, values []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if err := storage.CheckStatusCriteria(set, statuses); err != nil {
+	if err := check(set, statuses); err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
 	}
 	return statuses, nil
@@ -2187,10 +2189,12 @@ func transitionLeaf(spec transitionSpec) appLeaf {
 		// tickets just became actionable or stale" — a relationship question the
 		// one-line summary above answers with nothing. Render the live neighborhood
 		// from the canonical graph, in the command already running.
-		// [LAW:one-source-of-truth] "Closes the issue" is the category the status
-		// action left it in (done and close both finish it), not a re-enumerated
-		// action list here, so a future finishing action inherits this block.
-		if _, ok := action.(model.StatusAction); ok && issue.Category() == model.CategoryFinished {
+		// [LAW:one-source-of-truth] "Closes the issue" is the write moving it into
+		// finished from another category (done and close both do), not a
+		// re-enumerated action list here, so a future finishing action inherits
+		// this block, and a move between finished statuses or a re-close, which
+		// change no ticket's readiness, prints nothing.
+		if prior.issue.Category() != model.CategoryFinished && issue.Category() == model.CategoryFinished {
 			adjacency, err := ap.Store.GetIssueAdjacency(ctx, issueID)
 			if err != nil {
 				return err

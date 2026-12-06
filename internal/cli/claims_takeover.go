@@ -207,11 +207,12 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 // landable runs the issue's own refusal of action on the state the gate read —
 // claims.PlanStatus, the plan both engines run inside Apply — under the status
 // set in force, and reports whether the transition records anything when
-// taken by self.
+// taken by self. Whether it records is a question of statuses and claimants,
+// never of the instant, so the gate plans at its own clock reading.
 func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet) (records bool, err error) {
 	switch action := action.(type) {
 	case model.StatusAction:
-		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, self)
+		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, time.Now().UTC(), self)
 		if err != nil {
 			return false, err
 		}

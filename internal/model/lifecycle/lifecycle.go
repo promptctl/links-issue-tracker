@@ -13,6 +13,7 @@ package lifecycle
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Progress counts leaves by category: how many of a container's tickets have
@@ -117,12 +118,13 @@ type Container interface {
 
 // Actionable marks lifecycle expressions a status action can be applied to,
 // under the status set in force, which names the status each category's verb
-// enters. The actor/reason of a transition are event provenance owned by the
-// store's write boundary — the machine computes the next state and nothing
-// else. [LAW:effects-at-boundaries]
+// enters, at the instant at the write lands, which a close stamps. The
+// actor/reason of a transition are event provenance owned by the store's write
+// boundary, and the instant is the write's own — the machine computes the next
+// state and nothing else. [LAW:effects-at-boundaries]
 type Actionable interface {
 	Lifecycle
-	Apply(action StatusAction, set StatusSet) (Lifecycle, error)
+	Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)
 }
 
 // Walk visits the lifecycle tree depth-first. Recursion is the substrate;

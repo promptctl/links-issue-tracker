@@ -147,7 +147,7 @@ func workableLeaf(view workableView) appLeaf {
 	limit := optionalInt(fs, view.hasLimit, "limit", "Limit results")
 	columnsExpr := optionalString(fs, view.hasColumns, "columns", columnsFlagUsage())
 	return appLeaf{fs: fs, positionals: 0, usage: view.usage(), work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		filter, err := filterFlags.parse()
+		filter, err := filterFlags.parse(ctx, ap.Store)
 		if err != nil {
 			return err
 		}
@@ -244,22 +244,6 @@ func workableLeaf(view workableView) appLeaf {
 	}}
 }
 
-// parseWorkableStatus is the strict trust boundary for --status: blank means
-// "no narrowing", and only the categories a workable row can stand in are
-// legal. Finished is rejected rather than accepted-and-empty — a filter whose
-// result is empty by construction is a question the user didn't mean to ask.
-// [LAW:no-silent-failure]
-func parseWorkableStatus(raw string) ([]storage.StatusCriterion, error) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, nil
-	}
-	category, err := model.ParseCategory(strings.TrimSpace(raw))
-	if err != nil || category == model.CategoryFinished {
-		return nil, model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: not_started, active)", raw)}
-	}
-	return []storage.StatusCriterion{storage.CategoryCriterion(category)}, nil
-}
-
 // workableFilterFlags is the narrowing surface `lit backlog` and `lit next`
 // share: declared once, parsed once, into the one workableFilter both commands
 // gather with. [LAW:single-enforcer] Two copies of this block are how the
@@ -267,7 +251,7 @@ func parseWorkableStatus(raw string) ([]storage.StatusCriterion, error) {
 type workableFilterFlags struct {
 	assignee  *[]string
 	issueType *[]string
-	status    *string
+	status    *[]string
 	labels    *[]string
 }
 
@@ -278,16 +262,17 @@ func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 	return workableFilterFlags{
 		assignee:  fs.StringArray("assignee", assigneeFlagUsage),
 		issueType: fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices()),
-		status:    fs.String("status", "", "Filter by status category: not_started|active"),
+		status:    fs.StringArray("status", "Filter by status, comma-separated or repeated: an unfinished status of the workspace, or a category: not_started|active"),
 		labels:    fs.StringArray("labels", "Labels all of which must match, comma-separated or repeated"),
 	}
 }
 
 // parse turns the flag occurrences into the filter, through the same set
-// parsers `lit ls` uses, so a type or label the listing refuses is refused here
-// too, with the same exit code.
-func (f workableFilterFlags) parse() (workableFilter, error) {
-	status, err := parseWorkableStatus(*f.status)
+// parsers `lit ls` uses, so a type, label or status the listing refuses is
+// refused here too, with the same exit code; a finished status, which no
+// workable row stands in, is refused as well.
+func (f workableFilterFlags) parse(ctx context.Context, st storage.Store) (workableFilter, error) {
+	status, err := parseStatusFlag(ctx, st, *f.status, storage.CheckUnfinishedCriteria)
 	if err != nil {
 		return workableFilter{}, err
 	}

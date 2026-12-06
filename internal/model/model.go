@@ -483,7 +483,7 @@ var _ Refusal = FrozenIssueError{}
 // invariants (unhydrated lifecycle, container, frozen retention, a start whose
 // assignee no filter could select) — the leaf itself cannot fail, since
 // StatusAction makes an unsupported action unrepresentable.
-func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet) (Issue, error) {
+func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet, at time.Time) (Issue, error) {
 	root, err := i.lifecycleOrError()
 	if err != nil {
 		return Issue{}, err
@@ -531,7 +531,7 @@ func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet) (Issue, error
 	if !ok {
 		return Issue{}, fmt.Errorf("no %s action available on this issue", action.Name().Verb())
 	}
-	next, err := actionable.Apply(action, set)
+	next, err := actionable.Apply(action, set, at)
 	if err != nil {
 		return Issue{}, err
 	}

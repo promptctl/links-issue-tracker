@@ -50,8 +50,8 @@ func (n notStartedState) Name() StatusName      { return n.name }
 func (notStartedState) ClosedAt() *time.Time    { return nil }
 func (notStartedState) Resolution() *Resolution { return nil }
 func (notStartedState) RedirectTarget() *string { return nil }
-func (n notStartedState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
-	return applyStatusAction(n, action, set)
+func (n notStartedState) Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
+	return applyStatusAction(n, action, set, at)
 }
 
 type activeState struct{ name StatusName }
@@ -62,8 +62,8 @@ func (a activeState) Name() StatusName      { return a.name }
 func (activeState) ClosedAt() *time.Time    { return nil }
 func (activeState) Resolution() *Resolution { return nil }
 func (activeState) RedirectTarget() *string { return nil }
-func (a activeState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
-	return applyStatusAction(a, action, set)
+func (a activeState) Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
+	return applyStatusAction(a, action, set, at)
 }
 
 type finishedState struct {
@@ -91,8 +91,8 @@ func (f finishedState) Name() StatusName        { return f.name }
 func (f finishedState) ClosedAt() *time.Time    { return cloneTime(f.closedAt) }
 func (f finishedState) Resolution() *Resolution { return cloneResolution(f.resolution) }
 func (f finishedState) RedirectTarget() *string { return cloneString(f.redirectTarget) }
-func (f finishedState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
-	return applyStatusAction(f, action, set)
+func (f finishedState) Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
+	return applyStatusAction(f, action, set, at)
 }
 
 // NewStatus builds the leaf variant for status name under set: the category
@@ -124,12 +124,12 @@ func NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *
 // set. A ticket already in the category is returned as it is, so the store
 // recognizes a no-op — a start on active work reclaims it in the status it
 // reached, a re-close keeps its resolution. Entering finished stamps the close
-// time and attaches the action's outcome, resolution and redirect target both;
+// time, at, and attaches the action's outcome, resolution and redirect target both;
 // every other category carries none of them, so a close time, resolution, or
 // redirect target can never linger on an unfinished ticket.
 // [LAW:one-source-of-truth] The action→category mapping is the variant's
 // Target; this function maintains no parallel table.
-func applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet) (Lifecycle, error) {
+func applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
 	if move, ok := action.(Move); ok {
 		return applyMove(current, move, set)
 	}
@@ -140,8 +140,8 @@ func applyStatusAction(current StatusPrimitive, action StatusAction, set StatusS
 	name := set.First(target)
 	switch target {
 	case Finished:
-		now := time.Now().UTC()
-		return finishedState{name: name, closedAt: &now, resolution: closeResolution(action), redirectTarget: closeRedirectTarget(action)}, nil
+		closedAt := at.UTC()
+		return finishedState{name: name, closedAt: &closedAt, resolution: closeResolution(action), redirectTarget: closeRedirectTarget(action)}, nil
 	case Active:
 		return activeState{name: name}, nil
 	default:

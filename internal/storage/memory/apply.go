@@ -135,7 +135,7 @@ func (e *Engine) planStatus(current model.Issue, actor, reason string, action mo
 	// check guards a write and there is no write here to guard. Checking first
 	// would make a call that changes nothing fail on the state of an issue it
 	// was never going to touch.
-	plan, err := claims.PlanStatus(current, e.eventsFor(current.ID), action, set, e.attribution)
+	plan, err := claims.PlanStatus(current, e.eventsFor(current.ID), action, set, now, e.attribution)
 	if err != nil {
 		return model.Issue{}, nil, nil, err
 	}

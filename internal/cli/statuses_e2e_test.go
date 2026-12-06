@@ -149,9 +149,10 @@ func TestNextServesAndResumesUnderACustomSet(t *testing.T) {
 	}
 }
 
-// lit backlog and lit next narrow --status to a category a workable ticket can
-// stand in: a finished status of the set in force, and the finished category,
-// are refused at exit 3, naming the values they take.
+// lit backlog and lit next narrow --status to what a workable ticket can stand
+// in: a finished status of the set in force, and the finished category, are
+// refused at exit 3, naming the values they take; a status of an unfinished
+// category narrows by name.
 func TestWorkableStatusRefusesAFinishedStatusOfACustomSet(t *testing.T) {
 	t.Parallel()
 	dir, first, _ := customStatusCheckout(t)
@@ -165,13 +166,16 @@ func TestWorkableStatusRefusesAFinishedStatusOfACustomSet(t *testing.T) {
 		if got := ExitCode(err); got != ExitValidation {
 			t.Errorf("lit %v exit = %d (%v), want %d", args, got, err, ExitValidation)
 		}
-		want := `invalid --status "` + args[2] + `" (valid: not_started, active)`
+		want := args[2] + ` matches only finished tickets, and this lists unfinished work: name not_started, active, or a status in one`
 		if err == nil || !strings.Contains(out+err.Error(), want) {
 			t.Errorf("lit %v = %q, %v; want %q", args, out, err, want)
 		}
 	}
 	if out := runCLIInDir(t, dir, "backlog", "--status", "not_started"); !strings.Contains(out, first) {
 		t.Errorf("lit backlog --status not_started = %q; want it to list %s", out, first)
+	}
+	if out := runCLIInDir(t, dir, "backlog", "--status", "todo"); !strings.Contains(out, first) {
+		t.Errorf("lit backlog --status todo = %q; want it to list %s", out, first)
 	}
 }
 

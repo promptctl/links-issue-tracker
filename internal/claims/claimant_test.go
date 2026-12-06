@@ -349,7 +349,7 @@ func TestPlanStatusRecordsWhatMoves(t *testing.T) {
 		{"custom: a done on active work", hydrate("qa", custom), custom, model.Done{}, streamA, true, "shipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, err := claims.PlanStatus(tc.issue, heldByA, tc.action, tc.set, tc.taker)
+			plan, err := claims.PlanStatus(tc.issue, heldByA, tc.action, tc.set, testAt, tc.taker)
 			if err != nil {
 				t.Fatalf("PlanStatus() error = %v", err)
 			}
@@ -362,3 +362,6 @@ func TestPlanStatusRecordsWhatMoves(t *testing.T) {
 		})
 	}
 }
+
+// testAt is the instant a test transition lands at, which a close stamps.
+var testAt = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)

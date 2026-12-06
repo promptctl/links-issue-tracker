@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -76,6 +77,22 @@ func CheckStatusCriteria(set model.StatusSet, criteria []StatusCriterion) error 
 	for _, c := range criteria {
 		if c.category == "" && !set.Defines(c.name) {
 			return model.UnknownStatusError{Name: c.name, Set: set}
+		}
+	}
+	return nil
+}
+
+// CheckUnfinishedCriteria is CheckStatusCriteria for a listing of unfinished
+// work, the backlog and next: it refuses as well a criterion only a finished
+// ticket meets, the finished category or a status set puts there, since that
+// filter is empty by construction. [LAW:no-silent-failure]
+func CheckUnfinishedCriteria(set model.StatusSet, criteria []StatusCriterion) error {
+	if err := CheckStatusCriteria(set, criteria); err != nil {
+		return err
+	}
+	for _, c := range criteria {
+		if c.category == model.CategoryFinished || (c.category == "" && set.CategoryOf(c.name) == model.CategoryFinished) {
+			return fmt.Errorf("%s matches only finished tickets, and this lists unfinished work: name not_started, active, or a status in one", c)
 		}
 	}
 	return nil

@@ -36,7 +36,7 @@ func TestApplyRefusesContainerForEveryAction(t *testing.T) {
 		{Reopen{}, CategoryNotStarted},
 		{Move{To: "review"}, CategoryActive},
 	} {
-		_, err := container.Apply(tc.action, DefaultStatuses())
+		_, err := container.Apply(tc.action, DefaultStatuses(), testAt)
 		var refused ContainerActionError
 		if !errors.As(err, &refused) {
 			t.Fatalf("Apply(%s on epic) error = %v, want ContainerActionError", tc.action.Name(), err)
@@ -64,7 +64,7 @@ func TestApplyRefusesFrozenLeafNamingTheThaw(t *testing.T) {
 		for _, action := range []StatusAction{Start{}, Done{}, Close{Outcome: Wontfix{}}, Reopen{}} {
 			leaf := hydratedIssue(t, Issue{ID: "leaf", IssueType: "task"}, "open")
 			leaf.SetRetention(tc.retention)
-			_, err := leaf.Apply(action, DefaultStatuses())
+			_, err := leaf.Apply(action, DefaultStatuses(), testAt)
 			var frozen FrozenIssueError
 			if !errors.As(err, &frozen) {
 				t.Fatalf("Apply(%s on %T) error = %v, want FrozenIssueError", action.Name(), tc.retention, err)
@@ -94,7 +94,7 @@ func TestApplyOnFrozenContainerRefusesAsContainer(t *testing.T) {
 	}
 	container.SetRetention(Archived{At: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)})
 	var containerErr ContainerActionError
-	if _, err := container.Apply(Done{}, DefaultStatuses()); !errors.As(err, &containerErr) {
+	if _, err := container.Apply(Done{}, DefaultStatuses(), testAt); !errors.As(err, &containerErr) {
 		t.Fatalf("Apply(done on archived epic) error = %v, want ContainerActionError", err)
 	}
 }
@@ -136,7 +136,7 @@ func TestApplyOnLeafLandsInTheVerbsCategory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("HydrateStatus() error = %v", err)
 		}
-		next, err := leaf.Apply(tc.action, tc.set)
+		next, err := leaf.Apply(tc.action, tc.set, testAt)
 		if err != nil {
 			t.Fatalf("Apply(%s on %q) error = %v, want success", tc.action.Name(), tc.from, err)
 		}
@@ -151,7 +151,7 @@ func TestApplyOnLeafLandsInTheVerbsCategory(t *testing.T) {
 // lacks, it is refused with the error that says which.
 func TestApplyMoveOnLeafStaysInItsCategory(t *testing.T) {
 	leaf := hydratedIssue(t, Issue{ID: "leaf", IssueType: "task"}, "plan")
-	moved, err := leaf.Apply(Move{To: "merge"}, DefaultStatuses())
+	moved, err := leaf.Apply(Move{To: "merge"}, DefaultStatuses(), testAt)
 	if err != nil {
 		t.Fatalf("Apply(move plan->merge) error = %v", err)
 	}
@@ -159,11 +159,11 @@ func TestApplyMoveOnLeafStaysInItsCategory(t *testing.T) {
 		t.Fatalf("Apply(move plan->merge) = %q (%s), want merge (active)", moved.StatusName(), moved.Category())
 	}
 	var across CategoryMoveError
-	if _, err := leaf.Apply(Move{To: "closed"}, DefaultStatuses()); !errors.As(err, &across) {
+	if _, err := leaf.Apply(Move{To: "closed"}, DefaultStatuses(), testAt); !errors.As(err, &across) {
 		t.Fatalf("Apply(move plan->closed) error = %v, want CategoryMoveError", err)
 	}
 	var unknown UnknownStatusError
-	if _, err := leaf.Apply(Move{To: "qa"}, DefaultStatuses()); !errors.As(err, &unknown) {
+	if _, err := leaf.Apply(Move{To: "qa"}, DefaultStatuses(), testAt); !errors.As(err, &unknown) {
 		t.Fatalf("Apply(move plan->qa) error = %v, want UnknownStatusError", err)
 	}
 }
@@ -174,7 +174,7 @@ func TestApplyMoveOnLeafStaysInItsCategory(t *testing.T) {
 func TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect(t *testing.T) {
 	leaf := hydratedIssue(t, Issue{ID: "leaf", IssueType: "task"}, "open")
 
-	_, err := leaf.Apply(Start{Assignee: "Doe, J"}, DefaultStatuses())
+	_, err := leaf.Apply(Start{Assignee: "Doe, J"}, DefaultStatuses(), testAt)
 	var refused ValidationError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Apply(start by %q) error = %v; want a ValidationError", "Doe, J", err)
@@ -182,7 +182,7 @@ func TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect(t *testing.T) {
 	if !strings.Contains(err.Error(), "a start assigns the issue to whoever starts it") {
 		t.Errorf("Apply(start by %q) error = %q; want it to say the start is what assigns", "Doe, J", err)
 	}
-	if _, err := leaf.Apply(Start{Assignee: "Doe J"}, DefaultStatuses()); err != nil {
+	if _, err := leaf.Apply(Start{Assignee: "Doe J"}, DefaultStatuses(), testAt); err != nil {
 		t.Errorf("Apply(start by %q) error = %v; want success", "Doe J", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect(t *testing.T) {
 // Issue.ResolutionValue(); the neutral Done records none.
 func TestApplyCloseOutcomeSurfacesThroughResolutionValue(t *testing.T) {
 	leaf := hydratedIssue(t, Issue{ID: "leaf", IssueType: "task"}, "open")
-	closed, err := leaf.Apply(Close{Outcome: Duplicate{Of: "links-abc1"}}, DefaultStatuses())
+	closed, err := leaf.Apply(Close{Outcome: Duplicate{Of: "links-abc1"}}, DefaultStatuses(), testAt)
 	if err != nil {
 		t.Fatalf("Apply(close duplicate) error = %v", err)
 	}
@@ -202,7 +202,7 @@ func TestApplyCloseOutcomeSurfacesThroughResolutionValue(t *testing.T) {
 		t.Fatalf("ResolutionValue() after duplicate close = %v, want %q", got, ResolutionDuplicate)
 	}
 
-	done, err := hydratedIssue(t, Issue{ID: "leaf2", IssueType: "task"}, "plan").Apply(Done{}, DefaultStatuses())
+	done, err := hydratedIssue(t, Issue{ID: "leaf2", IssueType: "task"}, "plan").Apply(Done{}, DefaultStatuses(), testAt)
 	if err != nil {
 		t.Fatalf("Apply(done) error = %v", err)
 	}
@@ -615,3 +615,6 @@ func TestIssueWireFieldsCoverMarshalOutput(t *testing.T) {
 		}
 	}
 }
+
+// testAt is the instant a test transition lands at, which a close stamps.
+var testAt = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)

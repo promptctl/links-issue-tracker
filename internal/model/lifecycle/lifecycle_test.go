@@ -106,7 +106,7 @@ func TestApplyVerbMatrix(t *testing.T) {
 		{customSet(t), "dropped", reopen, "todo"},
 	}
 	for _, tc := range cases {
-		next, err := NewStatus(tc.from, tc.set, nil, nil, nil).Apply(tc.action, tc.set)
+		next, err := NewStatus(tc.from, tc.set, nil, nil, nil).Apply(tc.action, tc.set, testAt)
 		if err != nil {
 			t.Fatalf("Apply(%s on %q) error = %v", tc.action.Name(), tc.from, err)
 		}
@@ -146,7 +146,7 @@ func TestApplySameCategoryReturnsReceiverUnchanged(t *testing.T) {
 		{custom, NewStatus("icebox", custom, nil, nil, nil), Reopen{}},
 	}
 	for _, tc := range cases {
-		next, err := tc.from.Apply(tc.action, tc.set)
+		next, err := tc.from.Apply(tc.action, tc.set, testAt)
 		if err != nil {
 			t.Fatalf("Apply(%s on %q) error = %v", tc.action.Name(), tc.from.Name(), err)
 		}
@@ -169,7 +169,7 @@ func TestApplySameCategoryReturnsReceiverUnchanged(t *testing.T) {
 // mustApply is the leaf after action under set, failing the test on a refusal.
 func mustApply(t *testing.T, from StatusPrimitive, action StatusAction, set StatusSet) StatusPrimitive {
 	t.Helper()
-	next, err := from.Apply(action, set)
+	next, err := from.Apply(action, set, testAt)
 	if err != nil {
 		t.Fatalf("Apply(%s on %q) error = %v", action.Name(), from.Name(), err)
 	}
@@ -276,7 +276,7 @@ func TestApplyMoveStaysInsideTheCategory(t *testing.T) {
 		t.Fatalf("move qa->qa = %q, want qa", got.Name())
 	}
 
-	_, err := NewStatus("plan", set, nil, nil, nil).Apply(Move{To: "closed"}, set)
+	_, err := NewStatus("plan", set, nil, nil, nil).Apply(Move{To: "closed"}, set, testAt)
 	var across CategoryMoveError
 	if !errors.As(err, &across) {
 		t.Fatalf("move plan->closed error = %v, want CategoryMoveError", err)
@@ -284,12 +284,12 @@ func TestApplyMoveStaysInsideTheCategory(t *testing.T) {
 	if across != (CategoryMoveError{From: "plan", To: "closed", FromCategory: Active, ToCategory: Finished}) {
 		t.Fatalf("move plan->closed error = %#v", across)
 	}
-	_, err = NewStatus("", set, nil, nil, nil).Apply(Move{To: "review"}, set)
+	_, err = NewStatus("", set, nil, nil, nil).Apply(Move{To: "review"}, set, testAt)
 	if !errors.As(err, &across) || across.FromCategory != NotStarted || across.ToCategory != Active {
 		t.Fatalf("move from no status to review error = %v, want CategoryMoveError not_started->active", err)
 	}
 
-	_, err = NewStatus("doing", custom, nil, nil, nil).Apply(Move{To: "review"}, custom)
+	_, err = NewStatus("doing", custom, nil, nil, nil).Apply(Move{To: "review"}, custom, testAt)
 	var unknown UnknownStatusError
 	if !errors.As(err, &unknown) || unknown.Name != "review" {
 		t.Fatalf("move doing->review under a set without review error = %v, want UnknownStatusError for review", err)
@@ -767,4 +767,24 @@ func TestVerbRefusesAnActionOutsideTheSealedSet(t *testing.T) {
 		}
 	}()
 	_ = ActionName("bogus").Verb()
+}
+
+// testAt is the instant a test transition lands at, which a close stamps.
+var testAt = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+
+// A close stamps the instant the write lands at, which the caller passes: the
+// machine reads no clock, so one action on one state always yields one state.
+func TestCloseStampsTheInstantItIsGiven(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2025, 7, 4, 9, 30, 0, 0, time.FixedZone("x", -6*3600))
+	for _, action := range []StatusAction{Done{}, Close{Outcome: Wontfix{}}} {
+		next, err := NewStatus("plan", DefaultStatuses(), nil, nil, nil).Apply(action, DefaultStatuses(), at)
+		if err != nil {
+			t.Fatalf("Apply(%T) error = %v", action, err)
+		}
+		got := next.(StatusPrimitive).ClosedAt()
+		if got == nil || !got.Equal(at) || got.Location() != time.UTC {
+			t.Errorf("Apply(%T) ClosedAt() = %v, want %v in UTC", action, got, at.UTC())
+		}
+	}
 }

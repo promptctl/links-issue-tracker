@@ -2,6 +2,7 @@ package claims
 
 import (
 	"strings"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -126,10 +127,10 @@ type StatusPlan struct {
 }
 
 // PlanStatus runs action against issue, whose own history is events, under
-// the status set in force, as taken by taker — the checkout the event it would
-// record will name.
-func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.StatusAction, set model.StatusSet, taker model.Attribution) (StatusPlan, error) {
-	updated, err := issue.Apply(action, set)
+// the status set in force, at the instant at the write would land, as taken by
+// taker — the checkout the event it would record will name.
+func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.StatusAction, set model.StatusSet, at time.Time, taker model.Attribution) (StatusPlan, error) {
+	updated, err := issue.Apply(action, set, at)
 	if err != nil {
 		return StatusPlan{}, err
 	}

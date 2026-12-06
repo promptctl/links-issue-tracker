@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +125,19 @@ func TestCarryBetweenConcurrentHeadsJoinThroughTheirCommonAncestor(t *testing.T)
 		{"review", active, "qa"},
 		{"plan", active, "plan"},
 	})
+}
+
+// An apply decided over one the store does not hold leaves a gap no path may
+// route around, and the carrier names it.
+func TestCarryBetweenRefusesAnApplyOverOneTheStoreLacks(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c0 := apply("c0", at, qaConfig)
+	gone := apply("c8", at, qaConfig)
+	c1 := applyOver("c1", at.Add(time.Hour), reviewConfig, c0, gone)
+	_, err := model.CarryBetween([]model.ConfigApply{c0, c1}, model.ConfigApplied{Apply: c0}, model.ConfigApplied{Apply: c1})
+	if err == nil || !strings.Contains(err.Error(), "decided over apply c8, which the store does not hold") {
+		t.Fatalf("CarryBetween over a missing apply error = %v, want the missing apply named", err)
+	}
 }
 
 // A config the store's applies do not hold has no path, and the carrier says

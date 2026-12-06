@@ -55,8 +55,8 @@ func Merge(base storage.ListIssuesFilter, incoming storage.ListIssuesFilter) (st
 
 func merge(base storage.ListIssuesFilter, incoming storage.ListIssuesFilter) (storage.ListIssuesFilter, error) {
 	filter := base
-	// [LAW:parse-dont-validate] Both sides are already []model.State — a type
-	// only model.ParseStates can mint — so statuses merge like every other
+	// [LAW:parse-dont-validate] Both sides are already []storage.StatusCriterion
+	// — a type only storage.ParseStatusCriteria can mint — so statuses merge like every other
 	// filter slice. Re-parsing here would ask a question the element type has
 	// already answered at the flag and grammar boundaries.
 	filter.Statuses = mergeSlice(filter.Statuses, incoming.Statuses)
@@ -121,7 +121,7 @@ func applyTerm(filter *storage.ListIssuesFilter, term string) error {
 	case strings.HasPrefix(term, "type:"):
 		// [LAW:single-enforcer] The type: term and the --type flag both route
 		// through the one model.ParseIssueTypes, as status: and --status share
-		// ParseStates; a typo'd member is an error, never an empty result.
+		// storage.ParseStatusCriteria; a typo'd member is an error, never an empty result.
 		// [LAW:no-silent-failure]
 		parsed, err := model.ParseIssueTypes(strings.TrimPrefix(term, "type:"))
 		if err != nil {

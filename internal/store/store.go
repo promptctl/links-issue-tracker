@@ -1910,7 +1910,7 @@ func (s *Store) planStatusTransition(issue model.Issue, history []model.IssueEve
 	// is deciding whether to write. Whether it is owed at all is
 	// claims.StatusPlan's to say, where the memory engine and the hold gate
 	// read it too. [LAW:one-source-of-truth]
-	plan, err := claims.PlanStatus(issue, history, action, set, s.attribution)
+	plan, err := claims.PlanStatus(issue, history, action, set, at, s.attribution)
 	if err != nil {
 		return transitionWrite{}, err
 	}
