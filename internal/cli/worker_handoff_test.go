@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -29,8 +30,15 @@ func workerHandoffStdin(t testing.TB, dir string) string {
 // workerHandoffStdinUnder is workerHandoffStdin from a run under deadlines.
 func workerHandoffStdinUnder(t testing.TB, dir string, deadlines deadline.Deadlines) string {
 	t.Helper()
+	return workerHandoffStdinFrom(t, dir, deadlines, launcherOf(t, ""))
+}
+
+// workerHandoffStdinFrom is workerHandoffStdinUnder from a launcher whose
+// store held launcher in force as it closed.
+func workerHandoffStdinFrom(t testing.TB, dir string, deadlines deadline.Deadlines, launcher launcherConfig) string {
+	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }), launcherOf(t, ""))
+	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }), launcher)
 	if err != nil {
 		t.Fatalf("handoffOf(%s): %v", dir, err)
 	}
@@ -347,18 +355,22 @@ func TestAReceiveWithAnUnreadableHandoffRecordsAReceiveError(t *testing.T) {
 	}
 }
 
-// Which project layer a command read is on its event: the checkout's file for
-// a command run in a checkout, and the handed one for a worker.
-func TestTheEventNamesTheProjectLayerItRead(t *testing.T) {
+// The config a command ran on is on its event: the apply in force for a
+// command in a checkout, read from the store it holds, and for a worker the
+// one its launcher handed it, named as the launcher's.
+func TestTheEventNamesTheConfigInForceItRanOn(t *testing.T) {
 	t.Parallel()
 	root := twoRemoteCheckout(t)
+	applied := fmt.Sprintf("applied:%x", sha256.Sum256([]byte(workerProjectConfig)))
 	runCLIInDir(t, root, "backlog")
-	checkoutFile := filepath.Join(workspacetest.Resolved(t, runEnv(t), root).RootDir, ".lit", "config.toml")
-	if got, want := lastEvent(t).Facts["config.project"], "checkout:"+checkoutFile; got != want {
-		t.Fatalf("backlog's config.project = %v, want %q", got, want)
+	if got := lastEvent(t).Facts["config.project"]; got != applied {
+		t.Fatalf("backlog's config.project = %v, want %q", got, applied)
 	}
-	runWorkerInDir(t, root, backgroundReceiveSubcommand)
-	if got := lastEvent(t).Facts["config.project"]; got != "handed" {
-		t.Fatalf("the receive worker's config.project = %v, want handed", got)
+	handoff := workerHandoffStdinFrom(t, root, runEnv(t).Deadlines(), launcherOf(t, workerProjectConfig))
+	if out, err := runCLIInDirWithStdin(t, root, handoff, workerArgv(t, root, backgroundReceiveSubcommand)...); err != nil {
+		t.Fatalf("receive: %v\n%s", err, out)
+	}
+	if got, want := lastEvent(t).Facts["config.project"], "launcher:"+applied; got != want {
+		t.Fatalf("the receive worker's config.project = %v, want %q", got, want)
 	}
 }

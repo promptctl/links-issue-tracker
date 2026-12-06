@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
+	"github.com/promptctl/links-issue-tracker/internal/pathspec"
 	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -79,7 +81,15 @@ func TestStatuslineFileFollowsEachCheckoutsOwnWork(t *testing.T) {
 	runGit(t, main, "init")
 	runGit(t, main, "config", "user.email", "m@m.co")
 	runGit(t, main, "config", "user.name", "main")
-	configPath := writeCheckoutProject(t, main, "# committed project config\n")
+	// A committed .lit/config.toml, which the statusline's ignore must not
+	// hide; it is never applied, as the test asks nothing of its content.
+	configPath := config.ProjectFile(pathspec.New(main)).String()
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("# committed project config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	runGit(t, main, "add", "-A")
 	runGit(t, main, "commit", "-m", "seed")
 	runCLIInDir(t, main, "init", "--skip-hooks")
