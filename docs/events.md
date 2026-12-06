@@ -637,7 +637,7 @@ has none of these keys.
 | --- | --- |
 | `workflows.event` | The event the occasion fired, such as `work_started` or `status_moved`. |
 | `workflows.entered` | The status the ticket entered: `["plan"]` for a start from `open`, `["review"]` for a move to `review`. `[]` when the command moved no status. |
-| `workflows.exited` | The status the ticket left: `["review"]` for a `lit done` from `review`. `[]` when the command moved no status, or the ticket had none. |
+| `workflows.exited` | The status the ticket left: `["review"]` for a `lit done` from `review`. `[]` when the command moved no status. |
 | `workflows.fired` | The ids of the definitions that fired, in the order their guidance was printed; `[]` when none did. |
 
 ## What `lit upgrade` records

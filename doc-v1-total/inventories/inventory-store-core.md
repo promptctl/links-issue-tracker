@@ -479,7 +479,7 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 `parsedIssueRow(...)` (`store.go`):
 - parses `created_at`/`updated_at` via `scanTime` (errors propagate);
-- `statusView := model.StatusView{Value: model.StatusName(status.String)}` — NULL status becomes the empty `StatusName`, a ticket with no status;
+- `statusView := model.StatusView{Value: model.StatusName(status.String)}` — NULL only for an epic, which the issues CHECK requires and `HydrateRow` never reads as a status;
 - valid `closed_at` → parsed into `statusView.ClosedAt`;
 - valid `resolution` → `model.Resolution(resolution.String)` raw-converted (no re-parse) into `statusView.Resolution` (`store.go`);
 - valid `redirect_target` → `statusView.RedirectTarget` (`store.go`);
@@ -1090,7 +1090,7 @@ Column-by-column provenance and declared form:
   - `idx_issues_rank (item_rank(191))` — prefix index of length 191 on a `TEXT` column — `00001_baseline.sql`, also `internal/store/schema_reconcile.go`.
 - No FOREIGN KEYs on `issues`. `redirect_target` deliberately has **no** FK to `issues(id)` (`00004_add_redirect_target.sql`), and neither has `follows_up` (`00006_add_follows_up.sql`).
 - CHECK constraints (five, all explicitly named so `SHOW CREATE TABLE` is deterministic):
-  - `issues_status_name_check` — `issue_type NOT IN ('epic') OR status_name IS NULL`: an epic holds no status; which names a ticket may hold is the workspace's status set, a config the store does not parse (`00013_statuses_are_named.sql`). It replaces the baseline's `issues_status_check` (`00001_baseline.sql`; the identical clause generated in Go at `internal/store/schema_reconcile.go` and installed by `ensureStatusConstraint`), which 00013 drops after finding it by what it constrains rather than by name.
+  - `issues_status_name_check` — `(issue_type IN ('epic') AND status_name IS NULL) OR (issue_type NOT IN ('epic') AND status_name IS NOT NULL)`: an epic holds no status, and every other ticket holds one; which names a ticket may hold is the workspace's status set, a config the store does not parse (`00013_statuses_are_named.sql`). It replaces the baseline's `issues_status_check` (`00001_baseline.sql`; the identical clause generated in Go at `internal/store/schema_reconcile.go` and installed by `ensureStatusConstraint`), which 00013 drops after finding it by what it constrains rather than by name.
   - `issues_priority_check` — `00001_baseline.sql`; Go form at `internal/store/schema_reconcile.go`, installed at `internal/store/schema_reconcile.go`.
   - `issues_type_check` — `00001_baseline.sql`; Go form at `internal/store/schema_reconcile.go`.
   - `issues_resolution_check` — `00003_add_resolution.sql`.
@@ -2318,12 +2318,13 @@ model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
 - `model.Issue{ID: cellString(rec["id"]), Title, Description, Prompt: cellString(rec["prompt"]), Plan: cellString(rec["plan"]), Lane: cellString(rec["lane"]), Priority: model.Priority(cellInt(rec["priority"])), IssueType: model.IssueType(cellString(rec["issue_type"])), Topic, Assignee, Rank: cellString(rec["rank"]), FollowsUp: cellString(rec["follows_up"]), CreatedAt: cellTime(rec["created_at"]), UpdatedAt: cellTime(rec["updated_at"])}` (shapemap.go).
 - `issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))` (shapemap.go).
 - `view := model.StatusView{}`; only if `!issue.IssueType.IsContainer()` (shapemap.go) is it populated:
-  - `view.Value = model.StatusName(cellString(status))`, `status` being the record's `status` cell when the dump has one (a store before statuses were named) and its `status_name` cell otherwise
+  - `view.Value = model.StatusName(cellString(rec[vocabulary]))`, the cell of the dump's one status column (`statusVocabularyOf`, below); an empty cell on a leaf → `issue %s holds no %s`
   - `view.ClosedAt = cellTimePtr(rec["closed_at"])`
   - if `cellString(rec["resolution"]) != ""`, `view.Resolution = &model.Resolution(raw)`
   - if `cellString(rec["redirect_target"]) != ""`, `view.RedirectTarget = &raw`
 - A container returns `model.HydrateAllOf(issue, nil)`; a leaf returns `model.PendingStatus(issue, view)`, whose category the assembled export resolves (shapemap.go).
-- `assembleExport`, after every collection is set: if any issue record held a `status` cell, `export.UpgradeNamedStatuses()` (`internal/model/status_upgrade.go`) carries the dump onto named statuses as an export of that age is; then `export.ResolveStatuses()` hydrates every leaf under the status set the dump's own config applies put in force, its error propagated (shapemap.go). The shape mapping reads both `status` (`TransformLegacyStatus`) and `status_name` (`TransformIdentity`), each optional (`shapemap.go`).
+- `statusVocabularyOf(dump)` parses which status column the dump's `issues` table holds: `status` (a store before statuses were named, as is every dump holding `issue_history`) or `status_name`. Refused: no `issues` table (`the dump holds no issues table`), both columns (`the dump's issues hold both status and status_name; a store holds one`), neither (`the dump's issues hold neither status nor status_name`), or `status_name` beside `issue_history` (`the dump's issues hold status_name beside issue_history, a table only a store from before statuses were named holds`). Pinned by `TestStatusVocabularyOfReadsTheDumpsAge`.
+- `assembleExport`, after every collection is set: for a `status` dump, `export.UpgradeNamedStatuses()` (`internal/model/status_upgrade.go`) carries the dump onto named statuses as an export of that age is; then `export.ResolveStatuses()` hydrates every leaf under the status set the dump's own config applies put in force, its error propagated (shapemap.go). The shape mapping reads both `status` (`TransformLegacyStatus`) and `status_name` (`TransformIdentity`), each optional (`shapemap.go`).
 
 ### 7. Fan-out: `issue_history` → events + conditional event_changes
 

@@ -856,7 +856,7 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 **`planLifecycle`** (`internal/storage/memory/apply.go`) — a type switch on the sealed `model.Action` sum: `nil` → no transition (`current, nil, nil, nil`); `model.StatusAction` → `planStatus`; `model.RetentionAction` → `planRetention`, with a nil handover; `default` → **panics** with `fmt.Sprintf("illegal Action value %T", action)` (only an impostor `Action` reaches here).
 
 **`planStatus`** (`internal/storage/memory/apply.go`)
-- `claims.PlanStatus(current, e.eventsFor(current.ID), action, set, e.attribution)` (`internal/claims/claimant.go`) — runs `current.Apply(action, set)`, whose rejections propagate (among them `model.FrozenIssueError` for an archived or deleted issue, `UnknownStatusError` and `CategoryMoveError` for a move), then the claimant rule: `prior := claims.ClaimantOf(current, events)`, `post := prior.After(action, taker)`, and `updated.Assignee = post.Assignee`. Start is the one variant that moves the (assignee, checkout) pair.
+- `claims.PlanStatus(current, e.eventsFor(current.ID), action, set, now, e.attribution)` (`internal/claims/claimant.go`) — runs `current.Apply(action, set, now)`, whose rejections propagate (among them `model.FrozenIssueError` for an archived or deleted issue, `UnknownStatusError` and `CategoryMoveError` for a move), then the claimant rule: `prior := claims.ClaimantOf(current, events)`, `post := prior.After(action, taker)`, and `updated.Assignee = post.Assignee`. Start is the one variant that moves the (assignee, checkout) pair.
 - **No-op rule**: `!plan.Records()` — the status value, the claimant, and (for a `Start` carrying `Reclaim`) the lane's hold all unchanged → return `(current, nil, nil, nil)` with no event. A same-category start that moves the claimant — a new assignee, or a new checkout under the same identity — is the reclaim path and falls through, recording the ownership change.
 - The no-op is decided BEFORE the redirect target is checked, because the check guards a write and there is no write here to guard.
 - `validateRedirectTarget(updated)`.
@@ -1231,10 +1231,14 @@ Stated in `internal/storage/memory/doc.go`:
 - `Done` enters `shipped` with a close time and no resolution; `Move{To: "dropped"}` keeps the close time; `Reopen` enters `todo` with no close time; `Close{Wontfix}` on `idle` enters `shipped` with its resolution.
 
 **`an_apply_carries_tickets_onto_its_statuses`** (`internal/storage/conformance/statuses.go`)
-- Fixture: three children of one epic: `renamed` started and moved to `review`, `removed` started and moved to `merge`, `kept` left `open`. `ApplyConfig` with `active = ["plan", "impl", "qa"]` (the default `open` and `closed` kept) and `[statuses.renamed_from] qa = ["review"]`.
-- `ApplyConfig` returns the settles `{renamed, review → qa}` and `{removed, merge → ""}`, in id order.
-- Afterwards `renamed` is in `qa`, `removed` has no status and stands `not_started`, `kept` is still `open`.
+- Fixture: four children of one epic: `renamed` started and moved to `review`, `removed` started and moved to `merge`, `closed` closed `wontfix`, `kept` left `open`. `ApplyConfig` with `active = ["plan", "impl", "qa"]`, `finished = ["shipped"]` (the default `open` kept) and `[statuses.renamed_from] qa = ["review"]`.
+- `ApplyConfig` returns the settles `{renamed, review → qa}`, `{removed, merge → plan}` and `{closed, closed → shipped}`, in id order.
+- Afterwards `renamed` is in `qa`, `removed` in `plan` (the first active status), `closed` in `shipped`, finished, with the close time and resolution it had, and `kept` is still `open`.
 - Each moved ticket has exactly one `settle` event, carrying the one change `{Field: "status", From: <old>, To: <new>}`; `kept` has none.
+
+**`an_apply_refuses_a_rename_across_categories`** (`internal/storage/conformance/statuses.go`)
+- Fixture: one child of an epic, started and moved to `review`. `ApplyConfig` with `finished = ["shipped"]` and `[statuses.renamed_from] shipped = ["review"]`.
+- The apply is refused naming `"review" is active and "shipped" is finished`; the config in force is unchanged and the ticket is still in `review`.
 
 **`every_editable_field_records_history`**
 - For each of nine fields, a fresh `TypeTask` child of one epic is created and given a one-field `UpdateIssueInput` patch (`Actor: "ada"`); each `Apply` succeeds.

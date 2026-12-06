@@ -182,7 +182,7 @@ The one primitive is `twoTier`: if exactly one side moved a field off the base, 
 | created_at | base's value; with no base, ours, which `Classify` has proved names the same instant as theirs; never two-tier (`resolve.go`) |
 | updated_at | always the later of the two; never two-tier |
 | retention (archive/delete flags) | per-flag presence-or; the timestamp is derived — earliest non-nil — never merged on its own; deletion dominates on decode |
-| status (leaves only) | on the merged status set, the further category wins (`finished` > `active` > `not_started`); within one category, the side whose newest status event is the later by `EventOrdering`; then the workspace tiebreak (`statusRule.pick`, `status.go`) |
+| status (leaves only) | on the merged status set, the further category wins (`finished` > `active` > `not_started`); within one category, the side whose newest status event, a `settle` not counted, is the later by `EventOrdering`; then the workspace tiebreak (`statusRule.pick`, `status.go`) |
 | assignee (leaves only) | workspace tiebreak |
 | follows_up | two-tier, workspace tiebreak — a birth fact, so the sides differ only when one predates the column |
 | closed_at / resolution / redirect_target (leaves only) | see close payload below |

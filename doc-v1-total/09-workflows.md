@@ -178,7 +178,7 @@ Routing: no positionals → overview; `show <id>`; `edit <id-or-point>`; `dry-ru
 
 **`show <id>`** prints exactly `id:`, `name:` (`-` when empty), `source:`, `path:`, `labels:`, `states:` (as `state(when)`), `events:`, a `---` separator, then the body (`workflows.go`). Unknown ID → validation error naming the id, exit 3; missing ID → usage error.
 
-**`dry-run`** builds a hypothetical occasion from `--event`, repeatable `--label`, repeatable `--enter`, repeatable `--exit`, `--issue` — **verbatim, with no canonicalization**, so `--label Needs-Design` will not match a canonicalized definition label (`workflows_dryrun.go`). Output: an `occasion:` line summarizing the inputs (`-` for unset), then `Fired (<n>)` with `(none)` or, per match, the definition ref, its match reasons, and its interpolated body indented 4 spaces. Dry-run never writes a firing trace and never reads the store (`workflows_dryrun.go`). Stray positionals and unknown flags are usage errors.
+**`dry-run`** builds a hypothetical occasion from `--event`, repeatable `--label`, repeatable `--enter`, repeatable `--exit`, `--issue` — **verbatim, with no canonicalization**, so `--label Needs-Design` will not match a canonicalized definition label (`workflows_dryrun.go`). Output: an `occasion:` line summarizing the inputs (`-` for unset), then `Fired (<n>)` with `(none)` or, per match, the definition ref, its match reasons, and its interpolated body indented 4 spaces. An `--enter` or `--exit` state the workspace's status set does not define is refused, exit 3: no ticket there can enter or exit it. Dry-run never writes a firing trace, and reads the store only to peek at the status set in force (`workflows_dryrun.go`). Stray positionals and unknown flags are usage errors.
 
 ## `lit workflows edit` — scaffolding
 
@@ -209,6 +209,6 @@ None. `internal/cli/hooks.go` installs a git `pre-push` hook — a managed secti
 
 ## What a workflow author can and cannot do
 
-**Can**: bind on any subset of {labels, states, events}; use enter/exit sides independently; bind custom non-lifecycle state names; nest files arbitrarily; override a farther layer by ID or by matching relative path; use `<id>` in the body; author for a future lit (unknown events and unknown YAML keys both load).
+**Can**: bind on any subset of {labels, states, events}; use enter/exit sides independently; bind a state name the workspace does not define, which never fires there and which the overview lists under Warnings; nest files arbitrarily; override a farther layer by ID or by matching relative path; use `<id>` in the body; author for a future lit (unknown events and unknown YAML keys both load).
 
 **Cannot**: run anything; receive environment variables; gate or block a command; set an exit code; use wildcards, globs, regexes, or negation; order or prioritize between simultaneous matches (all fire, ID-ascending); require ALL of several labels (label matching is OR); match on issue ID; or match a state binding on a moment that carries no transition.

@@ -369,9 +369,9 @@ Occasion builders (`workflow_events.go`):
   `done`→`EventWorkFinished`, `close`→`EventTicketClosed`,
   `reopen`→`EventTicketReopened`), sets `Entered` to the status after when it
   differs from the status before and `Exited` to the status before when it
-  differs from the one after (`ticketState.states`: the ticket's status, none
-  for a ticket with no status); **panics** on a non-retention action with no
-  entry.
+  differs from the one after (`ticketState.states`: the ticket's status;
+  only a leaf transitions, and every leaf holds one); **panics** on a
+  non-retention action with no entry.
 
 Retention actions (archive/unarchive/delete/restore) fire no event:
 `transitionOccasion` returns `fires = false` for them (`workflow_events.go`). `purge` fires none either (`purge.go`), nor does `verdict` (`verdict.go`).
@@ -403,8 +403,8 @@ prefix (`cli.go`).
   `"%s [%s/%s/%s/%s] %s%s\n"` = `id [state/type/topic/priority] title[labels]`,
   the row through `singleLine` (`output.go`). Labels render as `" [a,b]"` or
   empty (`output.go`).
-- `formatIssueState(issue)` = `statusWord(issue)` (a leaf's status name, `-`
-  for a leaf with no status, an epic's derived category token), then `":" + resolution` when
+- `formatIssueState(issue)` = `statusWord(issue)` (a leaf's status name, an
+  epic's derived category token), then `":" + resolution` when
   the close recorded one (`resolutionSuffix`, shared with `issueStanding`),
   then `"+archived"` or `"+deleted"` when retention says so — never both
   (`output.go`). The list `state` column renders this cell (`columns.go`).
@@ -866,7 +866,7 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
 - Accepted field names and their renderings (`issueFieldNames`, `output.go`):
   `id`, `title`, `description`, `prompt`, `plan`, `type`, `topic`,
   `priority` (`Priority.String()`), `status` (`statusWord`: a leaf's status
-  name, `-` for no status, an epic's derived category token), `assignee` (raw, may be empty), `labels` (comma-joined, no
+  name, an epic's derived category token), `assignee` (raw, may be empty), `labels` (comma-joined, no
   spaces), `rank`, `lane`, `follows_up`, `created_at` (RFC3339), `updated_at`
   (RFC3339).
 - Names are lowercased and trimmed (`output.go`).
@@ -1374,7 +1374,7 @@ line for `done` and `close`, each group omitted when empty:
 |---|---|---|---|
 | `--assignee` | string array | `nil` | Assignee set, comma-separated and/or repeated, via `parseAssigneeSet` as on `lit ls` |
 | `--type` | string array | `nil` | Type set, comma-separated and/or repeated, via `parseIssueTypeSet` as on `lit ls` |
-| `--status` | string | `""` | "Filter by status category: not_started\|active" |
+| `--status` | string array | `nil` | "Filter by status, comma-separated or repeated: an unfinished status of the workspace, or a category: not_started\|active" |
 | `--labels` | string array | `nil` | Label set (ALL must match), comma-separated and/or repeated, via `parseLabelSet` as on `lit ls` |
 | `--all` | bool | `false` | "Ignore the focus scope and list the whole queue" |
 | `--limit` | int | `0` | "Limit results" — applied **after** ordering; read by `query.ParseLimit`, so a negative value → `parse --limit: %w` → exit 3 (`workable.go`) |
@@ -1383,10 +1383,13 @@ line for `done` and `close`, each group omitted when empty:
 - Refusal: any positional argument → `UsageError{view.usage()}` (`workable.go`).
   `usage()` builds `"usage: lit backlog [--type ...] [--status ...] [--labels ...] [--assignee <user>] [--all] [--limit N] [--columns ...]"`
   (`workable.go`).
-- `--status finished`, a status name, or anything else that is not
-  `not_started` or `active` →
-  `model.ValidationError{"invalid --status \"<x>\" (valid: not_started, active)"}` → exit 3
-  (`parseWorkableStatus`, `workable.go`).
+- `--status` takes the grammar `lit ls --status` takes (`parseStatusFlag`,
+  `cli.go`): a status name the workspace does not define → the
+  `UnknownStatusError` refusal; `finished`, or a status the set puts in
+  finished → `"<x> matches only finished tickets, and this lists unfinished
+  work: name not_started, active, or a status in one"`; both
+  `model.ValidationError` prefixed `parse --status: ` → exit 3
+  (`storage.CheckUnfinishedCriteria`, `status_criteria.go`).
 - A bad member of `--type`, `--assignee` or `--labels` (unknown type, blank
   slot) → `model.ValidationError` → exit 3, the same refusal `lit ls` gives
   (`workableFilterFlags.parse`, `workable.go`; `cli.go`).
@@ -1494,7 +1497,7 @@ Lane for the claim line is `model.LaneOf(entry.Issue, details[entry.ID].Parent)`
 |---|---|---|---|
 | `--assignee` | string array | `nil` | as `backlog` |
 | `--type` | string array | `nil` | as `backlog` |
-| `--status` | string | `""` | "Filter by status category: not_started\|active" |
+| `--status` | string array | `nil` | "Filter by status, comma-separated or repeated: an unfinished status of the workspace, or a category: not_started\|active" |
 | `--labels` | string array | `nil` | as `backlog` |
 | `--all` | bool | `false` | "Ignore the focus scope and route over the whole queue" |
 

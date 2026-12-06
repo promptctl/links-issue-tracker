@@ -125,9 +125,10 @@ Rules:
 - A **bare empty scalar** entry (`states: ['', '  open ']`) is dropped without warning by
   `compactStates` (`internal/workflows/parse.go`; pinned normalization test
   `internal/workflows/parse_test.go`).
-- **State names are open strings, deliberately not a closed enum** (`internal/workflows/workflows.go`).
-  Custom stage names are legal and require no code change. A state name may contain a colon or a
-  comma (`internal/cli/workflows_test.go` scaffolds a state literally named `foo,bar`).
+- **A state is a status name, held as text; loading checks it against no set** (`internal/workflows/workflows.go`):
+  one definition file can serve more than one workspace. A binding to a name the workspace's set
+  does not define never fires there; `Set.StatusWarnings(statuses)` reports each one, as
+  `its <when> binding never fires: <UnknownStatusError>`.
 - The built-in states are the statuses of the workspace's status set in force, in its order
   (`StatusSet.Names()`: not started, then active, then finished, each category in declared order;
   by default `open`, `plan`, `impl`, `review`, `merge`, `closed`), as `builtinStates(statuses)` at
@@ -571,9 +572,8 @@ nothing is bound there, else `<label>  [<ref>, <ref>, …]` where each ref is `f
 Spine composition:
 
 - **States spine** = the built-in states — the workspace's statuses in its set's order (by default
-  `open`, `plan`, `impl`, `review`, `merge`, `closed` — `internal/cli/workflows.go`), followed by any **custom** state a loaded definition binds to,
-  sorted alphabetically (`internal/cli/workflows.go`; pinned
-  `internal/cli/workflows_test.go`).
+  `open`, `plan`, `impl`, `review`, `merge`, `closed` — `internal/cli/workflows.go`), and nothing
+  else: a binding to another name is a warning (§7.4).
 - **Labels spine** = every label any loaded definition binds to, deduped and sorted — not every label
   ever used on a ticket (`internal/cli/workflows.go`).
 - **Events spine** = the full catalog, always, whether bound or not
@@ -625,7 +625,9 @@ Any stray positional after `dry-run` is a `UsageError` with `workflowsUsage`
 (`internal/cli/workflows_test.go`).
 
 The flags build an `Occasion` **verbatim, with no canonicalization** — `--event`, `--label`,
-`--enter`, `--exit` values are used exactly as typed (`internal/cli/workflows_dryrun.go`).
+`--enter`, `--exit` values are used exactly as typed (`internal/cli/workflows_dryrun.go`). An
+`--enter` or `--exit` state the status set in force (`workspaceStatuses`) does not define →
+`model.ValidationError{"dry-run: " + UnknownStatusError}` → exit 3.
 (Definitions were canonicalized at parse time; dry-run inputs are not, so a mixed-case `--label
 Needs-Design` will not match a canonicalized definition label.)
 
@@ -656,8 +658,9 @@ Concrete pinned example (`internal/cli/workflows_test.go`): with a project file
 
 ### 7.4 Warnings display
 
-`printWorkflowWarnings` (`internal/cli/workflows.go`) — appended to the overview only
-(`internal/cli/workflows.go`); prints nothing when there are no warnings
+`printWorkflowWarnings` (`internal/cli/workflows.go`) — appended to the overview only, over the
+load warnings by layer followed by `set.StatusWarnings(statuses)` (`internal/cli/workflows.go`);
+prints nothing when there are no warnings
 (`internal/cli/workflows.go`). Otherwise:
 
 ```
@@ -833,7 +836,7 @@ is the word "hook" and the sibling trace-kind comment at `internal/cli/sync_trac
 ## 10. Summary of things a workflow author can and cannot do
 
 **Can:** bind on any subset of {labels, states, events}; use `enter`/`exit` sides independently;
-bind to custom (non-lifecycle) state names; nest files arbitrarily; override a nearer layer by ID
+bind to a state name the workspace does not define (it never fires there, and the overview warns of it); nest files arbitrarily; override a nearer layer by ID
 or by matching relative path; use `<id>` in the body; author for a future `lit` (unknown events and
 unknown YAML keys both load).
 

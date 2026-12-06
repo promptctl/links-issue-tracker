@@ -197,11 +197,16 @@ belong to the workspace.
 
 An apply that changes the set moves the tickets it touches, in the same
 transaction: a status listed under `renamed_from` moves its tickets to the new
-name, and a status the new set drops leaves its tickets with no status. Each
-move is a `settle` event in that ticket's history. A sync that lands a ticket
-another clone wrote under an older config carries it onto the statuses in force
-the same way, recording a `settle` event by `lit sync`. Settle events never
-count as a checkout's activity on a lane.
+name, and a status the new set drops moves its tickets to the new set's first
+status of the same category, so a ticket never changes category without a
+verb: a closed ticket stays closed, with its close time and resolution. A
+rename whose old status the config in force puts in another category than its
+new one is refused. Each move is a `settle` event in that ticket's history. A
+sync that lands a ticket another clone wrote under an older config carries it
+onto the statuses in force the same way, recording a `settle` event by
+`lit sync` and printing one line per ticket it carried. Settle events never
+count as a checkout's activity on a lane, and never decide which side's status
+a sync keeps.
 
 ---
 
@@ -269,7 +274,7 @@ An apply whose `[statuses]` section renames or drops a status moves that status'
 tickets in the same transaction; see [Defining a workspace's
 statuses](#defining-a-workspaces-statuses). `lit config apply`, and `lit init` when
 it puts a config in force, print one indented line per ticket moved under the line saying
-the file is in force, shaped `<id> moved <from> -> <to>`, with `-` for no status.
+the file is in force, shaped `<id> moved <from> -> <to>`.
 
 `status` prints the config in force (`applied:<digest>`, who applied it and when, or
 the defaults), whether the working file matches HEAD, and whether it matches the
@@ -293,7 +298,7 @@ surviving intent.
 ### `lit backlog`
 
 ```text
-lit backlog [--assignee <csv>]... [--labels <csv>]... [--status not_started|active] [--type <csv>]... [--all] [--limit <n>] [--columns <csv>]
+lit backlog [--assignee <csv>]... [--labels <csv>]... [--status <csv of unfinished statuses and categories>]... [--type <csv>]... [--all] [--limit <n>] [--columns <csv>]
 ```
 
 Workable items in rank order with blocked items shown **inline**, so the shape of
@@ -302,13 +307,12 @@ rows the view answers over (see `lit label add` / `lit label rm`), and each run 
 what it is listing on its own line, just before the separator that opens the row list
 — so completeness is read there, not assumed here. `--all` lifts the scope for one run.
 
-`--status` accepts exactly one category, `not_started` or `active`, on the workable
-commands (`backlog`, `next`); anything else — including `finished`, which could only
-ever match nothing, and a status name — is a validation error (exit 3) naming the
-legal values. This is narrower than `lit ls --status`, which takes a set of statuses
-and categories, and deliberately: a workable row can only be not started or active,
-so the only set these commands could add is both of them, which is already what they
-list when the flag is absent. `--type`, `--labels` and
+`--status` on the workable commands (`backlog`, `next`) takes what `lit ls --status`
+takes — status names and the categories `not_started` and `active`, comma-separated
+or repeated — so `lit backlog --status review` lists the workable tickets in review.
+A workable row is never finished, so `finished`, or a status in it, could only ever
+match nothing, and is a validation error (exit 3), as is a name the workspace does
+not define. `--type`, `--labels` and
 `--assignee` are sets, as on `lit ls`, and refuse an unknown type or a blank slot the
 same way, exit 3.
 
@@ -336,7 +340,7 @@ none.
 ### `lit next`
 
 ```text
-lit next [--type <csv>]... [--status not_started|active] [--labels <csv>]... [--assignee <csv>]... [--all]
+lit next [--type <csv>]... [--status <csv of unfinished statuses and categories>]... [--labels <csv>]... [--assignee <csv>]... [--all]
 ```
 
 Prints the single next workable leaf to `lit start`, narrowed by the same filters as
@@ -492,7 +496,7 @@ listings the caller merges by hand. The query term widens the same way
 (`--query "status:closed,review"`), because the flag and the token share one
 parser. Each member is either a status the workspace defines or a category token
 (`not_started`, `active`, `finished`). A category matches every ticket in one of
-its statuses, a ticket with no status for `not_started`, and an epic whose
+its statuses, and an epic whose
 children put it in that category; a status name matches tickets only, never an
 epic. A name the workspace's set does not define, a typo anywhere in the set, or
 an empty value, is an error, never a silently narrower listing.
@@ -1454,9 +1458,12 @@ suffixed `:enter`/`:exit`, or — falling through — a label), always prints it
 and additionally opens it in `$EDITOR` when stdin and stdout are both terminals and `$EDITOR` is set.
 `dry-run` explains a hypothetical occasion built from flags: which definitions would
 fire, why, and the body each would inject — without anything actually firing.
-`--enter` and `--exit` repeat, so an occasion can name several states. A
-transition exits the status the ticket was in and enters the one it moved to:
-`lit start` from open exits `open` and enters `plan`.
+`--enter` and `--exit` repeat, so an occasion can name several states, each a
+status the workspace defines; any other is refused (exit 3). A transition exits
+the status the ticket was in and enters the one it moved to: `lit start` from
+open exits `open` and enters `plan`. A definition bound to a state the
+workspace does not define never fires there, and bare `lit workflows` lists it
+under Warnings.
 
 ### `lit completion`
 

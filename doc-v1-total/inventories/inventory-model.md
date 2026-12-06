@@ -69,17 +69,23 @@ renames its config declares (new name → old names). Unexported fields; only
   each category in declared order (a clone). `In(c)` — one category's statuses
   in order. `First(c)` — the status a verb moving a ticket into `c` enters.
   `Defines(name)`.
-- `CategoryOf(name)` — the category `name` holds; no status and an undefined
-  name read as `NotStarted`.
-- `Order(name)` — `slices.Index(names, name) + 1`, so no status and an
-  undefined name sort first. Pinned by `TestStatusSetFirstAndCategory`.
-- `Carry(name)` — where a ticket stands once this set replaces the one it was
-  written under: a defined name is kept, a name declared renamed moves to its
-  new name, any other name becomes no status. Pinned by
-  `TestCarryMovesATicketOntoANewSet`.
-- `CarryBack(name, older)` — `Carry`'s inverse toward `older`: a name `older`
-  defines is kept, a name this set renamed from one of `older`'s moves back to
-  it, any other becomes no status. Pinned by `TestCarryBackUndoesARename`.
+- `CategoryOf(name)` — the category `name` holds; an undefined name reads as
+  `NotStarted`.
+- `Order(name)` — `slices.Index(names, name) + 1`, so an undefined name sorts
+  first. Pinned by `TestStatusSetFirstAndCategory`.
+- `Carry(name, c)` — where a ticket in status `name`, category `c`, stands
+  once this set replaces the one it was written under; the category is kept:
+  a name this set holds in `c` is kept, a name declared renamed to a status in
+  `c` moves to it, any other name enters `First(c)`. Pinned by
+  `TestCarryKeepsTheCategory`.
+- `CarryBack(name, c, older)` — `Carry`'s inverse toward `older`, keeping
+  `c`: a name `older` holds in `c` is kept, a name this set renamed from one
+  `older` holds in `c` moves back to it, any other enters `older.First(c)`.
+  Pinned by `TestCarryBackUndoesARename`.
+- `CheckRenamesOver(prior)` — every rename whose old name `prior` puts in
+  another category than its target, joined:
+  ``statuses.renamed_from.%s: %q is %s and %q is %s; a rename keeps a ticket's category, and only a verb (start, done, close, open) moves a ticket across one``.
+  Pinned by `TestCheckRenamesOverRefusesARenameAcrossCategories`.
 
 ## 1.2 `Progress` — `lifecycle.go`
 
@@ -142,10 +148,11 @@ archive, unarchive, delete, restore, move`.
 - `Lifecycle` — `lifecycle.go`: `Category() Category`, `Progress() Progress`.
 - `Container` — `lifecycle.go`: `Lifecycle` + `Children() []Lifecycle`.
 - `Actionable` — `lifecycle.go`: `Lifecycle` +
-  `Apply(action StatusAction, set StatusSet) (Lifecycle, error)`, under the
-  status set in force, which names the status each category's verb enters.
-- `StatusPrimitive` — `status_states.go`: `Actionable` + `Name() StatusName`
-  (empty for a ticket with no status), `ClosedAt() *time.Time`,
+  `Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)`,
+  under the status set in force, which names the status each category's verb
+  enters, at the instant the write lands, which a close stamps.
+- `StatusPrimitive` — `status_states.go`: `Actionable` + `Name() StatusName`,
+  `ClosedAt() *time.Time`,
   `Resolution() *Resolution`, `RedirectTarget() *string`. `AllOf` is
   deliberately not a `StatusPrimitive` (`status_states.go`).
 
@@ -247,8 +254,8 @@ is in; all `StatusPrimitive`:
 target — none is mandatory at the type level (rationale `status_states.go`).
 
 ### `NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive` — `status_states.go`
-- Dispatches on `set.CategoryOf(name)`, so no status and a name `set` does not
-  define are not started and keep the name they hold (`status_states.go`).
+- Dispatches on `set.CategoryOf(name)`, so a name `set` does not define is not
+  started and keeps the name it holds (`status_states.go`).
 - `Finished`: if `resolution == nil` **or** `!resolution.RedirectsToCanonical()`,
   `redirectTarget` is forced to nil; the leaf stores cloned `closedAt`, cloned
   `resolution`, and `normalizeRedirectTarget(redirectTarget)`.
@@ -259,7 +266,7 @@ target — none is mandatory at the type level (rationale `status_states.go`).
   `TestNewStatusResolutionBelongsOnlyToFinished`,
   `TestNewStatusRedirectTargetRequiresRedirectingResolution`.
 
-### `applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet) (Lifecycle, error)` — `status_states.go`
+### `applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)` — `status_states.go`
 The shared transition for all three leaf variants (each `Apply` delegates).
 - A `Move` goes to `applyMove` (below).
 - Otherwise `target := action.Target(set)`; if `current.Category() == target`,
@@ -267,7 +274,8 @@ The shared transition for all three leaf variants (each `Apply` delegates).
   the status it reached, a re-close keeps its resolution and closedAt (pinned by
   `TestApplySameCategoryReturnsReceiverUnchanged`, `lifecycle_test.go`).
 - Else the ticket enters `set.First(target)`. Target `Finished` stamps
-  `closedAt = time.Now().UTC()` and attaches `closeResolution(action)` and
+  `closedAt = at.UTC()`, the instant the caller passes (pinned by
+  `TestCloseStampsTheInstantItIsGiven`), and attaches `closeResolution(action)` and
   `closeRedirectTarget(action)`; `Active` and `NotStarted` carry none of them,
   so a reopen clears closedAt, resolution and redirect target (pinned by
   `TestApplyReopenClearsResolution`).
@@ -280,7 +288,7 @@ The shared transition for all three leaf variants (each `Apply` delegates).
   comma-joined).
 - `move.To` in another category → `CategoryMoveError{From, To, FromCategory, ToCategory}`:
   ``%s is %s and %s is %s; `move` stays inside a category, and %s moves a ticket to %s``,
-  the categories rendered by `Display()`, an empty `From` as `no status`, and
+  the categories rendered by `Display()`, and
   the crossing verb from `crossingVerb`: `` `lit start` `` into active,
   `` `lit done` (or `lit close`) `` into finished, `` `lit open` `` into not
   started.
@@ -432,10 +440,12 @@ absent category as empty. Pinned by
 `TestConfigInForceStatuses`.
 
 ### `CarryBetween(applies []ConfigApply, from, to ConfigInForce) (StatusCarrier, error)` — `status_path.go`
-`StatusCarrier` is `func(StatusName) StatusName`. The graph's nodes are the
-defaults (key `""`) and every apply, each with the status set its content
-defines; an apply's parents are its `Over` ids, or the defaults when it has
-none. A config not among the applies →
+`StatusCarrier` is `func(name StatusName, c Category) StatusName`; every step
+keeps `c`. The graph's nodes are the defaults (key `""`) and every apply, each
+with the status set its content defines; an apply's parents are its `Over` ids,
+or the defaults when it has none. A parent the store does not hold →
+`carry statuses: config apply %s was decided over apply %s, which the store does not hold`
+(pinned by `TestCarryBetweenRefusesAnApplyOverOneTheStoreLacks`). A config not among the applies →
 `carry statuses: config %s is not among the store's applies`. The path is the
 breadth-first shortest path, neighbors visited defaults first then by
 `ConfigApplyOrdering`; no path →
@@ -733,7 +743,7 @@ children establish.
    `TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect`.
 5. If the root is not `lifecycle.Actionable` → error
    `no %s action available on this issue`.
-6. Otherwise replaces the lifecycle with `actionable.Apply(action, set)`,
+6. Otherwise replaces the lifecycle with `actionable.Apply(action, set, at)`,
    propagating its error (`UnknownStatusError`, `CategoryMoveError`), and
    returns the modified copy. Root-only; multi-leaf `AllOf` composition is
    intentionally unsupported (`model.go`). Pinned by
@@ -785,8 +795,7 @@ the Go field name when the tag name is empty. Pinned by
   an epic.
 - Status fields (`status`, `closed_at`, `resolution`, `redirect_target`) are
   emitted only when the root exposes a status capability — so a
-  hydrated epic emits none of them; `status` is also omitted for a leaf with
-  no status.
+  hydrated epic emits none of them, and a leaf emits all four keys it holds.
 - `archived_at`/`deleted_at` come from `lifecycle.RetentionTimestamps(i.Retention())`
 .
 
@@ -797,12 +806,13 @@ the Go field name when the tag name is empty. Pinned by
   `lifecycle = nil` (JSON may never synthesize container lifecycle).
   Pinned by `TestIssueJSONRoundTripEpicRequiresStoreHydration`,
   `model_test.go`.
-- Else → `PendingStatus` with the decoded status (empty when absent) and
-  cloned closed_at/resolution/redirect_target: a leaf's category is the status
-  set's to say, so it waits for its export to resolve it. A leaf with no
-  `status` decodes to no status. Pinned by
+- A leaf with no `status` → `issue %s: cannot hydrate lifecycle from JSON
+  (missing status field on non-epic)`. Pinned by
+  `TestIssueJSONRejectsLeafWithoutStatus` (`model_test.go`).
+- Else → `PendingStatus` with the decoded status and cloned
+  closed_at/resolution/redirect_target: a leaf's category is the status set's
+  to say, so it waits for its export to resolve it. Pinned by
   `TestIssueJSONLeafIsPendingUntilItsExportResolvesIt`,
-  `TestIssueJSONLeafWithoutStatusHoldsNone`,
   `TestIssueJSONRoundTripLeafPreservesStatusFields` (`model_test.go`) and
   `TestIssueJSONRoundTripPreservesPrompt`.
 
