@@ -55,7 +55,7 @@ import (
 // the commit lock (doc.go).
 // [LAW:no-ambient-temporal-coupling]
 func (s *Store) followRemoteReRoot(ctx context.Context, remote storage.RemoteName, branch string, entry storage.SyncEntry) error {
-	if _, _, err := s.moveOntoRemoteReRoot(ctx, remote, branch, entry); err != nil {
+	if _, err := s.moveOntoRemoteReRoot(ctx, remote, branch, entry); err != nil {
 		return err
 	}
 	s.collectOwedCut(ctx, entry)
@@ -67,26 +67,23 @@ func (s *Store) followRemoteReRoot(ctx context.Context, remote storage.RemoteNam
 // or a declined cut or what its hold read instead of a cut, and once the move
 // finished, moves remote's fork points across the cut. The returned record
 // has a head exactly when the branch moved, with the move's error beside it.
-// crossed is whether a branch the probe read as unrelated to the remote
-// shares its history when the hold ends, by this move or by another writer's
-// follow before the hold.
 //
 // A follow whose fork points crossed leaves the store owing the collection
 // below the cut (collectOwedCut), which only a verb on a store that outlives
 // the sync runs: on the mirror's clone, which is deleted when its cycle ends,
 // the debt goes with it. [LAW:decomposition] the move and its fork points are the follow;
 // what a store does across the cut afterwards is maintenance.
-func (s *Store) moveOntoRemoteReRoot(ctx context.Context, remote storage.RemoteName, branch string, entry storage.SyncEntry) (followed storage.FollowedReRoot, crossed bool, err error) {
+func (s *Store) moveOntoRemoteReRoot(ctx context.Context, remote storage.RemoteName, branch string, entry storage.SyncEntry) (followed storage.FollowedReRoot, err error) {
 	trimmedBranch, err := requireSyncArg("branch", branch)
 	if err != nil {
-		return storage.FollowedReRoot{}, false, err
+		return storage.FollowedReRoot{}, err
 	}
 	if err := refuseLOCKUnderCommitLock(ctx); err != nil {
-		return storage.FollowedReRoot{}, false, wrapFollowErr(remote, trimmedBranch, err)
+		return storage.FollowedReRoot{}, wrapFollowErr(remote, trimmedBranch, err)
 	}
 	unrelated, err := s.unrelatedToRemote(ctx, remote, trimmedBranch)
 	if err != nil {
-		return storage.FollowedReRoot{}, false, err
+		return storage.FollowedReRoot{}, err
 	}
 	// The probe decides only whether a hold is worth closing the engine for:
 	// only histories that share no commit can be a re-root to follow. It
@@ -94,11 +91,11 @@ func (s *Store) moveOntoRemoteReRoot(ctx context.Context, remote storage.RemoteN
 	// the gap before the hold; the hold reads the branch, the tracking ref and
 	// their relation again. [LAW:no-ambient-temporal-coupling]
 	if !unrelated {
-		return storage.FollowedReRoot{}, false, nil
+		return storage.FollowedReRoot{}, nil
 	}
-	followed, crossed, err = s.followUnderHold(ctx, remote, trimmedBranch, entry)
+	followed, err = s.followUnderHold(ctx, remote, trimmedBranch, entry)
 	if followed.Head == "" || err != nil {
-		return followed, crossed, err
+		return followed, err
 	}
 	// The fetch that brought the re-root kept the old fork points, since the
 	// branch then shared no commit with the tracking refs; left there, a
@@ -116,7 +113,7 @@ func (s *Store) moveOntoRemoteReRoot(ctx context.Context, remote storage.RemoteN
 		return nil
 	})
 	s.owesCollection = s.owesCollection || moveErr == nil
-	return followed, crossed, wrapFollowErr(remote, trimmedBranch, moveErr)
+	return followed, wrapFollowErr(remote, trimmedBranch, moveErr)
 }
 
 // followUnderHold is moveOntoRemoteReRoot after its probe: under the hold
@@ -124,10 +121,8 @@ func (s *Store) moveOntoRemoteReRoot(ctx context.Context, remote storage.RemoteN
 // remotes/<remote>/<branch> if that tracking ref's history is a re-root the
 // branch can follow when the hold opens, and records the follow, a declined
 // cut, or what the hold read instead of a cut. The returned record has a head
-// exactly when the branch moved, and crossed is whether the branch shares the
-// remote's history when the hold ends: it moved, or the hold read the
-// histories sharing a commit.
-func (s *Store) followUnderHold(ctx context.Context, remote storage.RemoteName, trimmedBranch string, entry storage.SyncEntry) (followed storage.FollowedReRoot, crossed bool, _ error) {
+// exactly when the branch moved.
+func (s *Store) followUnderHold(ctx context.Context, remote storage.RemoteName, trimmedBranch string, entry storage.SyncEntry) (followed storage.FollowedReRoot, _ error) {
 	followed = storage.FollowedReRoot{Entry: entry}
 	var declined []storage.DeclinedReRoot
 	var notFound []storage.CutNotFound
@@ -146,14 +141,13 @@ func (s *Store) followUnderHold(ctx context.Context, remote storage.RemoteName, 
 	s.cutsNotFound = append(s.cutsNotFound, notFound...)
 	// reRootBranch sets Head exactly when the branch moved, whatever the error.
 	if followed.Head == "" {
-		crossed = slices.ContainsFunc(notFound, func(c storage.CutNotFound) bool { return c.Reason == storage.CutNotFoundSharedHistory })
-		return storage.FollowedReRoot{}, crossed, wrapFollowErr(remote, trimmedBranch, err)
+		return storage.FollowedReRoot{}, wrapFollowErr(remote, trimmedBranch, err)
 	}
 	// A branch that moved stands even when something after the move failed,
 	// as ReRoot's own result does, so the follow is recorded either way.
 	// [LAW:no-silent-failure]
 	s.followed = append(s.followed, followed)
-	return followed, true, wrapFollowErr(remote, trimmedBranch, err)
+	return followed, wrapFollowErr(remote, trimmedBranch, err)
 }
 
 // collectOwedCut is the collection below the cut that a verb on a store

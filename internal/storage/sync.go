@@ -619,6 +619,11 @@ type SyncPushResult struct {
 	Status  int64  `json:"status"`
 	Message string `json:"message"`
 
+	// Contract is what the push did about the contract its lit carries
+	// pending for the remote. It is set even when the push then fails: a
+	// raise the remote took is reported whatever came after it.
+	Contract ContractStep `json:"contract"`
+
 	// Head is the commit the push sent as HEAD — the pushing store's HEAD,
 	// read under the same lock the push ran under, so it is exactly what the
 	// remote now carries. The on-change mirror records it on the live store

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/version"
@@ -56,6 +57,15 @@ func metaSchemaVersionRow(key string, row *sql.Row) (metaSchemaVersion, error) {
 		return metaSchemaVersion{present: true, malformed: fmt.Errorf("meta %s = %q is not a schema version, an integer at or above 1", key, raw)}, nil
 	}
 	return metaSchemaVersion{version: v, present: true}, nil
+}
+
+// String is a present row as a commit message names it: "at <version>", or
+// that it was no schema version.
+func (m metaSchemaVersion) String() string {
+	if m.malformed != nil {
+		return "that was no schema version"
+	}
+	return fmt.Sprintf("at %d", m.version)
 }
 
 // ceiling is the row as the ceiling it sets on a raise: the declared version,
@@ -143,16 +153,16 @@ func (s *Store) holdWorkingSet(ctx context.Context, target int64, policy holdPol
 	return target, true, nil
 }
 
-// LiftSchemaHold removes the store's schema hold in one commit and reports the
-// hold it lifted. The lift is this lit's change to the remote it pushes to, so
+// LiftSchemaHold removes the store's schema hold and contract hold in one
+// commit and reports the holds it lifted. The lift is this lit's change to the remote it pushes to, so
 // its commit records this checkout in the writer record (writer_record.go). A
 // store with no hold lifts nothing and commits nothing: the
 // lift's caller pushes the head either way, so a lift whose push failed is run
 // again without inventing a second commit. Writes a failed commit left in the
 // working set are versioned first, as the downgrade does: the sync open runs
 // no standing-writes gate, so a removal a crash left uncommitted would
-// otherwise read as "no hold" while HEAD still carries it. A row that is not
-// a schema version is an error, as it is everywhere the hold is read. Its one
+// otherwise read as "no hold" while HEAD still carries it. A hold row that is
+// not a schema version is lifted as well and reported in Malformed. Its one
 // caller is `lit upgrade --remote`. [LAW:no-silent-failure]
 // [LAW:single-enforcer] commitStrandedWrites is the one place a stranded
 // write lands.
@@ -166,27 +176,41 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err != nil {
 			return err
 		}
-		if read.malformed != nil {
-			return read.malformed
-		}
-		if !read.present {
-			return nil
-		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, schemaHoldKey); err != nil {
-			return fmt.Errorf("remove meta %s: %w", schemaHoldKey, err)
-		}
-		stamp, err := s.writerStamp()
+		contracts, err := s.readContractHold(ctx)
 		if err != nil {
 			return err
 		}
+		// A row that is no schema version is lifted too: every push refuses
+		// it, so the lift is the one command that can clear it, and it says
+		// what it cleared. [LAW:no-silent-failure]
+		for _, malformed := range []error{read.malformed, contracts.malformed} {
+			if malformed != nil {
+				lifted.Malformed = append(lifted.Malformed, malformed.Error())
+			}
+		}
+		if !read.present && !contracts.present {
+			return nil
+		}
+		if err := s.clearMetaRows(ctx, nil, schemaHoldKey, contractHoldKey); err != nil {
+			return err
+		}
+		stamp := s.writerStamp()
 		recorded, err := s.recordOver(ctx, nil, stamp)
 		if err != nil {
 			return err
 		}
-		if err := s.commitWorkingSet(ctx, fmt.Sprintf("upgrade: lift the schema hold at %d", read.version)); err != nil {
-			return fmt.Errorf("commit the lift of the schema hold at %d: %w", read.version, err)
+		var holds []string
+		if read.present {
+			holds = append(holds, "the schema hold "+read.String())
 		}
-		lifted.Lifted, lifted.WriterRecord = read.version, recorded
+		if contracts.present {
+			holds = append(holds, "the contract hold "+contracts.String())
+		}
+		message := "upgrade: lift " + strings.Join(holds, " and ")
+		if err := s.commitWorkingSet(ctx, message); err != nil {
+			return fmt.Errorf("commit %q: %w", message, err)
+		}
+		lifted.Lifted, lifted.ContractHoldLifted, lifted.WriterRecord = read.version, contracts.version, recorded
 		return nil
 	})
 	return lifted, err

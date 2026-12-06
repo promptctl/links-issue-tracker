@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"golang.org/x/mod/semver"
 
@@ -180,10 +181,20 @@ const liftRiseLine = "the remote rises when a lit at a higher schema opens this 
 // liftedLine is the lift's result as a sentence: the hold it removed, or that
 // there was none.
 func liftedLine(lifted storage.SchemaHoldLifted) string {
-	if lifted.Lifted == 0 {
+	var parts []string
+	if lifted.Lifted != 0 {
+		parts = append(parts, fmt.Sprintf("lifted this backlog's schema hold at v%d", lifted.Lifted))
+	}
+	if lifted.ContractHoldLifted != 0 {
+		parts = append(parts, fmt.Sprintf("lifted its contract hold at v%d, so the contracts above it gate again", lifted.ContractHoldLifted))
+	}
+	for _, malformed := range lifted.Malformed {
+		parts = append(parts, fmt.Sprintf("lifted a hold no push could read (%s)", malformed))
+	}
+	if len(parts) == 0 {
 		return "this backlog holds no schema hold"
 	}
-	return fmt.Sprintf("lifted this backlog's schema hold at v%d", lifted.Lifted)
+	return strings.Join(parts, "; ")
 }
 
 // upgradeScope is what an upgrade leaf's work runs against: the target
@@ -229,9 +240,11 @@ func withWorkspaceSchema(declare func() upgradeDeclaration) wsLeafFn {
 					}
 					// The remote is resolved before the hold is lifted, so a
 					// remote the push would skip leaves the store held.
-					if err := requireLivePushTarget(ctx, inv, ws, session, remote, command); err != nil {
+					target, err := requireLivePushTarget(ctx, inv, ws, session, remote, command)
+					if err != nil {
 						return err
 					}
+					remote = target.remote.String()
 					return liftRemoteHoldWork(ctx, inv, remote, liftScope{holder: migrator, push: func(ctx context.Context, inv Invocation) error {
 						return pushLiveStore(ctx, inv, ws, session, remote, livePushOptions{command: command})
 					}})

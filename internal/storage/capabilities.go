@@ -147,6 +147,12 @@ type Syncer interface {
 	// collects below the cut once, on ctx (Collections), and that account
 	// joins Result.Maintenance too.
 	SyncCompactAndPush(ctx, boundLifetime context.Context, remote RemoteName, branch string, window BoundWindow, setUpstream bool, force bool) (SyncPushResult, error)
+	// SyncForgetWriter drops writer, a checkout that is gone, from the writer
+	// record of remote/branch: the delete lands on the remote's head through
+	// a leased push, since a reconcile replays backlog content only and would
+	// drop a delete made here. This store must hold the remote's head. A lost
+	// lease is an error; the command runs again on a fresh fetch.
+	SyncForgetWriter(ctx context.Context, remote RemoteName, branch string, writer string) (SyncPushResult, error)
 
 	// SyncFollowReRoot brings the local branch into the remote's history when
 	// another checkout re-rooted it, reading the tracking ref as the last fetch
@@ -318,7 +324,9 @@ type SchemaMigrator interface {
 	// its schema hold is set in the same commit as the last reversed
 	// migration, so no binary that reads the hold raises the store, or a
 	// remote it is pushed to, past the target again until LiftSchemaHold.
-	DowngradeAndHold(ctx context.Context, targetSchemaVersion int64) (*Downgraded, error)
+	// While remote/branch's fetched head, or the store, holds contracts above
+	// the target, it steps back only those and holds them off instead.
+	DowngradeAndHold(ctx context.Context, remote RemoteName, branch string, targetSchemaVersion int64) (*Downgraded, error)
 
 	// LiftSchemaHold removes the store's schema hold in one commit and reports
 	// the hold it lifted; a store with no hold lifts nothing and commits
@@ -333,6 +341,11 @@ type SchemaMigrator interface {
 // when the store carried none and nothing was committed.
 type SchemaHoldLifted struct {
 	Lifted int64
+	// ContractHoldLifted is the contract hold the lift removed, 0 for none.
+	ContractHoldLifted int64
+	// Malformed is why each hold row the lift removed was no schema version,
+	// for a row no push could read.
+	Malformed []string
 	// WriterRecord is what the lift's commit did with this checkout's writer
 	// record entry; not reached when it lifted nothing.
 	WriterRecord WriterRecordOutcome
@@ -341,7 +354,7 @@ type SchemaHoldLifted struct {
 // EventRecord is the lift as event facts: the hold lifted, 0 for none, and
 // what its commit did with the writer record.
 func (l SchemaHoldLifted) EventRecord() (map[string]any, map[string]int) {
-	return map[string]any{"schema_hold.lifted": l.Lifted, "writer_record": l.WriterRecord.String()}, nil
+	return map[string]any{"schema_hold.lifted": l.Lifted, "contract_hold.lifted": l.ContractHoldLifted, "writer_record": l.WriterRecord.String()}, map[string]int{"hold.malformed_lifted": len(l.Malformed)}
 }
 
 // WriterRecordOutcome is what a commit that carries this checkout's writer
@@ -601,6 +614,13 @@ type Downgraded struct {
 	// carried, now at the target, or 0 for none, as Migrated.SchemaHold reads
 	// a store with none.
 	Hold int64
+	// ContractsReverted is how many contracts the downgrade stepped back.
+	ContractsReverted int
+	// ContractHold is the contract hold the downgrade left (no contract above
+	// it lands until `lit upgrade --remote` lifts it), 0 for none: set when
+	// the remote form stepped contracts back, which then lowered no forward
+	// migration.
+	ContractHold int64
 }
 
 // EventRecord is the downgrade as event facts and counts, so the success and
@@ -610,7 +630,8 @@ func (d Downgraded) EventRecord() (map[string]any, map[string]int) {
 	facts["downgrade.workspace_schema"] = d.From
 	facts["downgrade.schema_hold"] = d.Hold
 	facts["downgrade.snapshot_prune_error"] = telemetry.ErrorText(d.PruneErr)
-	return facts, map[string]int{"downgrade.reversed": d.Reversed}
+	facts["downgrade.contract_hold"] = d.ContractHold
+	return facts, map[string]int{"downgrade.reversed": d.Reversed, "downgrade.contracts_reverted": d.ContractsReverted}
 }
 
 // Importer replaces the store's entire contents with an export, and says what

@@ -240,7 +240,7 @@ func TestALeasedPushAboveTheRemotesHoldSendsNothing(t *testing.T) {
 	var outcome storage.LeaseOutcome
 	err := st.runSyncMutation(ctx, func(ctx context.Context) error {
 		var err error
-		outcome, _, err = st.pushLeasedWithinLock(ctx, origin, "master", "master", heldHead, false)
+		outcome, _, err = st.pushLeasedWithinLock(ctx, origin, "master", "master", heldHead, false, noContractRaise)
 		return err
 	})
 	var refused *SchemaCeilingPushError
@@ -348,7 +348,7 @@ func TestAReconcileOverAHeldBaseAgainstAnUnheldRemoteSettles(t *testing.T) {
 
 	// The owner lowers and holds the remote.
 	withSyncOpened(t, ctx, owner, func(o *Store) {
-		if _, err := o.DowngradeAndHold(ctx, max-1); err != nil {
+		if _, err := o.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1); err != nil {
 			t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 		}
 		if _, err := o.SyncPush(ctx, origin, "master", false, false); err != nil {
@@ -437,7 +437,7 @@ func TestARemoteDowngradeHoldsTheStoreInItsLastCommit(t *testing.T) {
 	before := headCommit(t, ctx, st)
 	logBefore := commitMessages(t, ctx, st)
 
-	done, err := st.DowngradeAndHold(ctx, max-1)
+	done, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
@@ -461,7 +461,7 @@ func TestARemoteDowngradeHoldsTheStoreInItsLastCommit(t *testing.T) {
 	}
 
 	logHeld := commitMessages(t, ctx, st)
-	again, err := st.DowngradeAndHold(ctx, max-1)
+	again, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("second DowngradeAndHold(%d) = %v", max-1, err)
 	}
@@ -488,7 +488,7 @@ func TestARemoteDowngradeAtTheTargetHoldsInACommitOfItsOwn(t *testing.T) {
 	}
 	logBefore := commitMessages(t, ctx, st)
 
-	done, err := st.DowngradeAndHold(ctx, max-1)
+	done, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
@@ -514,7 +514,7 @@ func TestLiftSchemaHoldRemovesTheHoldInOneCommitAndTheStoreRisesAgain(t *testing
 	ctx := context.Background()
 	max := registryMax(t)
 	st, _ := openWorkspaceForDowngrade(t)
-	if _, err := st.DowngradeAndHold(ctx, max-1); err != nil {
+	if _, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1); err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
 	logHeld := commitMessages(t, ctx, st)
@@ -612,7 +612,7 @@ func TestAnUnheldLoweringPushSendsNothingAndAHeldOneLands(t *testing.T) {
 		t.Fatalf("remote head after the refused push = %s, want %s untouched", got, remoteHead)
 	}
 
-	done, err := st.DowngradeAndHold(ctx, max-1)
+	done, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
@@ -698,7 +698,7 @@ func TestTheHoldMovesWithTheHeadAndNeverRises(t *testing.T) {
 	if err := st.setMeta(ctx, nil, schemaHoldKey, strconv.FormatInt(max-4, 10)); err != nil {
 		t.Fatalf("leave the hold row uncommitted: %v", err)
 	}
-	done, err = st.DowngradeAndHold(ctx, max-4)
+	done, err = st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-4)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) over the stranded row = %v", max-4, err)
 	}
@@ -742,7 +742,7 @@ func TestADivergedRemoteLoweringPulledAndRunAgainLandsAHeldHead(t *testing.T) {
 	commitTitled(t, ctx, rootB, epicID, "B's ticket")
 	pushSyncFrom(t, ctx, rootB, "", "B's push")
 
-	done, err := a.DowngradeAndHold(ctx, max-1)
+	done, err := a.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
@@ -770,7 +770,7 @@ func TestADivergedRemoteLoweringPulledAndRunAgainLandsAHeldHead(t *testing.T) {
 		t.Fatalf("A holds %d rows of B's ticket after the pull, want 1", n)
 	}
 
-	again, err := a.DowngradeAndHold(ctx, max-1)
+	again, err := a.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1)
 	if err != nil {
 		t.Fatalf("second DowngradeAndHold(%d) = %v", max-1, err)
 	}

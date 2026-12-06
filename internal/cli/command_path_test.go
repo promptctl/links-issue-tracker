@@ -22,7 +22,7 @@ func TestRunNestedInvalidPathsReturnUsageOutsideRepo(t *testing.T) {
 		{args: []string{"label", "bogus"}, wantErr: "usage: lit label <add|rm> ..."},
 		{args: []string{"parent", "bogus"}, wantErr: "usage: lit parent <set|clear> ..."},
 		{args: []string{"dep", "unknown"}, wantErr: "usage: lit dep <add|rm|ls> ..."},
-		{args: []string{"sync", "unknown"}, wantErr: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile> ..."},
+		{args: []string{"sync", "unknown"}, wantErr: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile|forget-writer> ..."},
 		{args: []string{"hooks"}, wantErr: "usage: lit hooks install"},
 		{args: []string{"bulk"}, wantErr: bulkFamily.usage},
 		{args: []string{"backup", "prune"}, wantErr: "usage: lit backup <create|list|restore> ..."},

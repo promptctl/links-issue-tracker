@@ -120,7 +120,7 @@ func runLitIn(t *testing.T, dir string, env []string, budget time.Duration, args
 	if err != nil {
 		t.Fatalf("read the released-schema stamp: %v", err)
 	}
-	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin), "perfbench")
+	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin), "perfbench", version.History{})
 	if err != nil {
 		t.Fatalf("compose the run's facts: %v", err)
 	}

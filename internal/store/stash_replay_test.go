@@ -230,6 +230,19 @@ func TestAReadOpenHandsAnInterruptedStepToTheWriteOpen(t *testing.T) {
 	requireReplayed(t, reader, stashed, plan)
 }
 
+// TestADowngradePlansFromTheVersionAnInterruptedStepIsUndoneTo: the downgrade
+// undoes the step before it reads the version it plans from, so it starts at
+// v10, where the store stands once the step is gone, not at the v11 the half
+// step recorded.
+func TestADowngradePlansFromTheVersionAnInterruptedStepIsUndoneTo(t *testing.T) {
+	t.Parallel()
+	st, _, _ := interruptedAtV11(t, migratedDoltDir(t))
+	done, err := st.Downgrade(context.Background(), 10)
+	if err != nil || done.From != 10 || done.Reversed != 0 {
+		t.Fatalf("Downgrade(10) over the interrupted step = %+v, %v; want it from v10, reversing nothing", done, err)
+	}
+}
+
 // TestTheSyncOpenVersionsNoInterruptedStep: the sync open undoes the step
 // before any write of its own, so its stranded-write commit cannot make the
 // half step HEAD's, and the next migrating open runs it whole.

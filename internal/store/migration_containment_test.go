@@ -25,7 +25,7 @@ func newContainmentFixture(t *testing.T, ctx context.Context) (containmentFixtur
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	provider, err := newGooseProvider(st.db)
+	provider, err := st.newGooseProvider()
 	if err != nil {
 		t.Fatalf("newGooseProvider() error = %v", err)
 	}

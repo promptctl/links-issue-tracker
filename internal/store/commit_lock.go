@@ -256,7 +256,7 @@ func retryTransientGCContention(ctx context.Context, stderr io.Writer, d deadlin
 	}
 	runStart := time.Now()
 	err := classifyTransientGCError(operation(ctx))
-	if !errors.Is(err, ErrTransientGCContention) {
+	if !retryable(err) {
 		return err
 	}
 	firstRun := time.Since(runStart)
@@ -304,11 +304,13 @@ func (e WorkspaceWriteBlockedError) Unwrap() error { return e.Cause }
 // connection, so a manifest STILL read-only after the rotation is a foreign
 // writer holding the store — not a transient this process can clear. A
 // persistent GC-reset or any non-manifest error passes through unchanged, so
-// only the genuinely cross-process case is reclassified.
+// only the genuinely cross-process case is reclassified. It promotes only
+// what the classifier's verdict calls retryable, so a nonRetryableError (a
+// lost push answer) keeps its own headline.
 // [LAW:types-are-the-program] the accept/reject decision lives in the type the
 // surface dispatches on, not in message-string matching at the CLI.
 func exhaustedContentionError(err error) error {
-	if err != nil && isManifestReadOnlyError(err) {
+	if retryable(err) && isManifestReadOnlyError(err) {
 		return WorkspaceWriteBlockedError{Cause: err}
 	}
 	return err
@@ -515,17 +517,40 @@ func wrapCommitWorkingSetError(err error) error {
 	return transientGCContentionError{err: wrapped}
 }
 
+// nonRetryableError is a failure after the operation's effect may have left
+// this store: a leased edit whose push's answer was lost, which the remote
+// may have taken. Running the operation again would judge the remote afresh
+// on a view that push made stale, and report that judgment in place of the
+// effect, so it is never retried, whatever its text.
+type nonRetryableError struct{ err error }
+
+func (e nonRetryableError) Error() string { return e.err.Error() }
+
+func (e nonRetryableError) Unwrap() error { return e.err }
+
+// classifyTransientGCError is the retry's verdict on an operation's failure:
+// online-GC contention, typed or in Dolt's text, comes back as a
+// transientGCContentionError at its top, and anything else, a
+// nonRetryableError whatever its chain holds among them, comes back as it
+// was. [LAW:single-enforcer] the one place the marker is read.
 func classifyTransientGCError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, ErrTransientGCContention) {
+	switch {
+	case err == nil, errors.As(err, new(nonRetryableError)):
 		return err
-	}
-	if !isTransientGCContentionError(err) {
+	case retryable(err):
 		return err
+	case errors.Is(err, ErrTransientGCContention), isTransientGCContentionError(err):
+		return transientGCContentionError{err: err}
 	}
-	return transientGCContentionError{err: err}
+	return err
+}
+
+// retryable reads the verdict classifyTransientGCError returned: its type at
+// the top, never a transient class deeper in the chain, which a
+// nonRetryableError may wrap.
+func retryable(classified error) bool {
+	_, ok := classified.(transientGCContentionError)
+	return ok
 }
 
 // isTransientGCContentionError is the single predicate deciding whether a raw

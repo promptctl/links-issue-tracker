@@ -455,6 +455,15 @@ Every key is present exactly when the command ended in that refusal.
 | `schema_ahead.remote_schema` | The schema version of the remote branch's head. |
 | `schema_ahead.running_schema_max` | The highest schema version this lit supports. |
 
+## What `lit sync forget-writer` records
+
+`lit sync forget-writer <workspace id>` drops a gone checkout's row from the
+remote's writer record, on the remote's head by a leased push.
+
+| Key | Meaning |
+| --- | --- |
+| `writer_record.forgot` | The workspace id whose row the command dropped. Absent when it refused or failed. |
+
 ## What a sync-failure block records
 
 A command that ends on a sync-failure block — reason `sync_divergence`, or
@@ -652,8 +661,9 @@ carries the ones it had.
 
 | Key | Meaning |
 | --- | --- |
-| `upgrade.remote` | The remote named by `--remote`. |
-| `schema_hold.lifted` | The schema hold the lift removed, or `0` when the backlog held none and nothing was committed. |
+| `upgrade.remote` | The remote the lift pushed to. |
+| `schema_hold.lifted` | The schema hold the lift removed, or `0` when the backlog held none. |
+| `contract_hold.lifted` | The contract hold the lift removed, or `0` when the backlog held none. Nothing was committed when both are `0`. |
 | `writer_record` | What the lift's commit did with this checkout's entry in the writer record, as the open's `writer_record` spells it; `not_reached` when the lift committed nothing. |
 
 ## What `lit downgrade` records
@@ -678,9 +688,11 @@ the ones it had.
 | `counts.downgrade.reversed` | The down-migrations applied. `0` when none ran; on a reverse that failed part-way, those applied before it stopped. |
 | `downgrade.snapshot_prune_error` | Why lit's older recovery snapshots could not be removed after the reverse, or `null`. The downgrade prints the failure as a `warning:` line and still installs the `--to` release. |
 | `downgrade.installed_path` | The path the `--to` release was installed to. Absent when nothing was installed. |
+| `counts.downgrade.contracts_reverted` | The contracts the downgrade stepped back. |
+| `downgrade.contract_hold` | The contract hold the remote form left (no contract above it lands until `lit upgrade --remote`), or `0`: set when it stepped contracts back, which then reversed no forward migration. |
 | `downgrade.schema_hold` | The schema hold the reverse left the workspace with: the target under `--remote`; under `--to`, the workspace's existing hold moved to the target, or `0` when it held none. Set with `downgrade.workspace_schema`. |
 
-`lit downgrade --schema <v> --remote <name>` resolves no release and installs nothing: it steps this backlog to `v`, holds it there, and pushes the held head. It records `downgrade.target_schema_max` as `v`, the running schema range, the reverse's keys above, and `downgrade.remote`, the remote named by `--remote`; the push's own keys ride beside them. `downgrade.tag` and `downgrade.installed_path` are absent.
+`lit downgrade --schema <v> [--remote <name>]` resolves no release and installs nothing: when the backlog holds contracts above `v` it steps those back and holds them there, and otherwise it steps this backlog to `v` and holds it there; then it pushes. It records `downgrade.target_schema_max` as `v`, the running schema range, the reverse's keys above, and `downgrade.remote`, the remote it pushed to: the one `--remote` named, or the sync remote; the push's own keys ride beside them. `downgrade.tag` and `downgrade.installed_path` are absent.
 
 ## What `lit unquarantine` records
 

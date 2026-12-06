@@ -10,7 +10,8 @@ const (
 	// already the one pushed, and now names the one pushed.
 	LeaseHeld LeaseOutcome = "held"
 	// LeaseStale: the remote branch named neither the commit the lease
-	// expected nor the one pushed, or did not exist, and the push left it
+	// expected nor the one pushed, or did not exist, or, for a lease on its
+	// absence, existed at a head the push does not hold, and the push left it
 	// there. It is the verdict of the push's last transport attempt, and an
 	// earlier attempt may have landed the pushed commit before a peer built
 	// on it, so whether the remote carries the pushed commit is answered by a fetch, as

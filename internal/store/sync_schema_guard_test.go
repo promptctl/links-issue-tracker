@@ -139,7 +139,7 @@ func TestGuardRemoteSchemaAheadDetects(t *testing.T) {
 	err := syncB.refuseTrackingHeadAhead(ctx, remoteName(t, "origin"), "master")
 	var ahead *RemoteSchemaAheadError
 	if !errors.As(err, &ahead) {
-		t.Fatalf("refuseSchemaAhead(tracking head) = %v, want *RemoteSchemaAheadError", err)
+		t.Fatalf("s.refuseSchemaAhead(tracking head) = %v, want *RemoteSchemaAheadError", err)
 	}
 	if ahead.RemoteVersion != future || ahead.BinarySupportedMax != registryMax {
 		t.Fatalf("refusal = %+v, want RemoteVersion=%d Max=%d", ahead, future, registryMax)
@@ -185,7 +185,7 @@ func (s *Store) refuseTrackingHeadAhead(ctx context.Context, remote storage.Remo
 	if err != nil {
 		return err
 	}
-	return refuseSchemaAhead(remote, branch, remoteHead)
+	return s.refuseSchemaAhead(remote, branch, remoteHead)
 }
 
 // TestAPushAtTheRemotesOwnSchemaLands is the push-path acceptance of the

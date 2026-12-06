@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
-	"github.com/dolthub/dolt/go/libraries/doltcore/env/actions"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/dolthub/dolt/go/store/hash"
@@ -313,7 +312,7 @@ func TestAFailedForkPointMoveKeepsAnEarlierDebt(t *testing.T) {
 	}
 	bravo.owesCollection = true
 	bravo.moveForkPointsHookForTest = func() error { return errors.New("injected fork-point failure") }
-	if _, _, err := bravo.moveOntoRemoteReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryBound); err == nil {
+	if _, err := bravo.moveOntoRemoteReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryBound); err == nil {
 		t.Fatal("moveOntoRemoteReRoot(bravo) error = nil; want the fork-point move's failure")
 	}
 	if c := bravo.collectOwedCut(ctx, storage.SyncEntryPush); !c.Ran || c.Entry != storage.SyncEntryPush {
@@ -503,8 +502,8 @@ func TestSyncPushFollowsAReRootedRemote(t *testing.T) {
 		if err == nil {
 			t.Fatalf("SyncPush(bravo) landed over alpha's concurrent edit")
 		}
-		if !errors.Is(err, actions.ErrCantFF) {
-			t.Fatalf("the push was not refused as non-fast-forward after following: %v", err)
+		if refusal := (pushRefusedError{}); !errors.As(err, &refusal) || refusal.refusal != refusedBehind {
+			t.Fatalf("the push was not refused as behind after following: %v", err)
 		}
 		r.assertFollowed(t, bravo, storage.SyncEntryPush)
 		pulled, err := bravo.SyncPull(ctx, remoteName(t, "origin"), "master")
@@ -736,7 +735,7 @@ func TestSyncDoesNotFollowARemoteRootMatchedByMetadataAlone(t *testing.T) {
 // and give its engine up, as its follow does before the hold waits for LOCK;
 // gap then runs, as another process would in that wait, and the store's hold
 // opens after it. It returns the store, open, and what the hold returned.
-func probeThenGap(t *testing.T, ctx context.Context, r reRootedRemote, gap func()) (*Store, storage.FollowedReRoot, bool) {
+func probeThenGap(t *testing.T, ctx context.Context, r reRootedRemote, gap func()) (*Store, storage.FollowedReRoot) {
 	t.Helper()
 	origin := remoteName(t, "origin")
 	first := openSyncOrFatal(t, ctx, r.bravo)
@@ -755,11 +754,11 @@ func probeThenGap(t *testing.T, ctx context.Context, r reRootedRemote, gap func(
 	if err := first.reopenEngine(ctx); err != nil {
 		t.Fatalf("reopenEngine error = %v", err)
 	}
-	followed, crossed, err := first.followUnderHold(ctx, origin, "master", storage.SyncEntryFetch)
+	followed, err := first.followUnderHold(ctx, origin, "master", storage.SyncEntryFetch)
 	if err != nil {
 		t.Fatalf("the hold error = %v", err)
 	}
-	return first, followed, crossed
+	return first, followed
 }
 
 // assertCutNotFound fails unless st's one hold found no cut, for reason, and
@@ -786,19 +785,19 @@ func TestAFollowReadsTheRelationUnderItsHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newReRootedRemote(t, ctx, false)
-	first, followed, crossed, acrossTheCut := followInTheGap(t, ctx, r)
+	first, followed, acrossTheCut := followInTheGap(t, ctx, r)
 	assertCutNotFound(t, first, followed, storage.CutNotFoundSharedHistory)
-	if head := headCommit(t, ctx, first); head != acrossTheCut || !crossed {
-		t.Fatalf("bravo's head after the first follow's hold = %s, crossed %t; want %s where the second follow left it, crossed", head, crossed, acrossTheCut)
+	if head := headCommit(t, ctx, first); head != acrossTheCut {
+		t.Fatalf("bravo's head after the first follow's hold = %s; want %s where the second follow left it", head, acrossTheCut)
 	}
 }
 
 // followInTheGap is probeThenGap with a second store following the re-root
 // on bravo in the gap. It also returns the head the second follow left.
-func followInTheGap(t *testing.T, ctx context.Context, r reRootedRemote) (*Store, storage.FollowedReRoot, bool, string) {
+func followInTheGap(t *testing.T, ctx context.Context, r reRootedRemote) (*Store, storage.FollowedReRoot, string) {
 	t.Helper()
 	var acrossTheCut string
-	first, followed, crossed := probeThenGap(t, ctx, r, func() {
+	first, followed := probeThenGap(t, ctx, r, func() {
 		second := openSyncOrFatal(t, ctx, r.bravo)
 		defer func() { _ = second.Close() }()
 		if err := second.SyncFollowReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryFetch); err != nil {
@@ -807,13 +806,13 @@ func followInTheGap(t *testing.T, ctx context.Context, r reRootedRemote) (*Store
 		r.assertFollowed(t, second, storage.SyncEntryFetch)
 		acrossTheCut = headCommit(t, ctx, second)
 	})
-	return first, followed, crossed, acrossTheCut
+	return first, followed, acrossTheCut
 }
 
 // TestARefusedPushIsRetriedWhenAnotherFollowCrossedInTheGap has bravo's push
 // refused over the re-root, and another store follow it between the
 // refused push's probe and its hold. The hold moves nothing, but the branch
-// is across the cut, so the refusal was the re-root's and the retry lands.
+// is across the cut, so the retry lands.
 func TestARefusedPushIsRetriedWhenAnotherFollowCrossedInTheGap(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -828,8 +827,8 @@ func TestARefusedPushIsRetriedWhenAnotherFollowCrossedInTheGap(t *testing.T) {
 	if !errors.As(pushErr, &refusal) {
 		t.Fatalf("bravo's push over the re-root error = %v, want a refusal", pushErr)
 	}
-	first, _, crossed, _ := followInTheGap(t, ctx, r)
-	pushed, err := first.retryOverFollow(ctx, origin, "master", false, crossed, pushErr)
+	first, _, _ := followInTheGap(t, ctx, r)
+	pushed, err := first.retryOverFollow(ctx, origin, "master", false)
 	if err != nil || pushed.Head != headCommit(t, ctx, first) {
 		t.Fatalf("the retry = %+v, error %v; want bravo's head %s pushed", pushed, err, headCommit(t, ctx, first))
 	}
@@ -855,7 +854,7 @@ func TestAFollowReadsARemoteWithTwoRootsAsNoCut(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			r := newReRootedRemote(t, ctx, false)
-			first, followed, crossed := probeThenGap(t, ctx, r, func() {
+			first, followed := probeThenGap(t, ctx, r, func() {
 				if tc.followFirst {
 					func() {
 						second := openSyncOrFatal(t, ctx, r.bravo)
@@ -868,9 +867,6 @@ func TestAFollowReadsARemoteWithTwoRootsAsNoCut(t *testing.T) {
 				withChunkStore(t, r.bravo, func(ddb *doltdb.DoltDB) { mergeASecondRoot(t, ctx, ddb, ref.NewRemoteRef("origin", "master")) })
 			})
 			assertCutNotFound(t, first, followed, tc.want)
-			if crossed != tc.followFirst {
-				t.Fatalf("the hold read crossed %t, want %t", crossed, tc.followFirst)
-			}
 		})
 	}
 }
@@ -915,7 +911,7 @@ func TestAFollowWhoseTrackingRefIsPrunedUnderItsHoldFollowsNothing(t *testing.T)
 	ctx := context.Background()
 	r := newReRootedRemote(t, ctx, false)
 	var before string
-	first, followed, crossed := probeThenGap(t, ctx, r, func() {
+	first, followed := probeThenGap(t, ctx, r, func() {
 		withChunkStore(t, r.bravo, func(ddb *doltdb.DoltDB) {
 			head, err := ddb.ResolveCommitRef(ctx, ref.NewBranchRef("master"))
 			if err != nil {
@@ -932,8 +928,8 @@ func TestAFollowWhoseTrackingRefIsPrunedUnderItsHoldFollowsNothing(t *testing.T)
 		})
 	})
 	assertCutNotFound(t, first, followed, storage.CutNotFoundNoTrackingRef)
-	if head := headCommit(t, ctx, first); head != before || crossed {
-		t.Fatalf("bravo's head after the hold = %s, crossed %t; want %s, unmoved and not crossed", head, crossed, before)
+	if head := headCommit(t, ctx, first); head != before {
+		t.Fatalf("bravo's head after the hold = %s; want %s, unmoved", head, before)
 	}
 }
 

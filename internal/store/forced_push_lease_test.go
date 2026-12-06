@@ -44,7 +44,7 @@ func TestAForcedPushOverARemoteThatMovedSinceTheFetchIsRefused(t *testing.T) {
 
 	// The remote moves after the consumer's fetch: lowered one schema and held
 	// there, the lowering the hold exists to make stick.
-	if _, err := seed.DowngradeAndHold(ctx, max-1); err != nil {
+	if _, err := seed.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1); err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
 	if _, err := seed.SyncPush(ctx, origin, "master", false, false); err != nil {
@@ -115,5 +115,54 @@ func TestAForcedPushWithNoTrackingRefSendsNothing(t *testing.T) {
 	}
 	if got := headAt(t, ctx, filepath.Join(base, "clone")); got != remoteHead {
 		t.Fatalf("remote head after the refused force = %s, want %s untouched", got, remoteHead)
+	}
+}
+
+// A forced push the remote took, whose answer came back as online-GC
+// contention, lands when the transient retry runs it again. The contention is
+// the failed write of the tracking ref, which still names the head the force
+// replaced, but the retry sends the same commit, which the remote already
+// holds, so it lands as a no-op whatever the lease names.
+func TestAForcedPushWhoseAnswerIsLostToContentionLandsOnItsRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := t.TempDir()
+	remoteURL := "file://" + filepath.Join(base, "remote")
+	origin := remoteName(t, "origin")
+
+	st := openSyncOrFatal(t, ctx, migratedDoltDir(t))
+	defer func() { _ = st.Close() }()
+	if err := st.SyncAddRemote(ctx, origin, remoteURL); err != nil {
+		t.Fatalf("SyncAddRemote = %v", err)
+	}
+	if _, err := st.SyncPush(ctx, origin, "master", true, false); err != nil {
+		t.Fatalf("SyncPush(seed) = %v", err)
+	}
+	// A second remote keeps the seed head, where the failed write of the
+	// tracking ref leaves origin's.
+	seed := remoteName(t, "seed")
+	if err := st.SyncAddRemote(ctx, seed, "file://"+filepath.Join(base, "seed")); err != nil {
+		t.Fatalf("SyncAddRemote(seed) = %v", err)
+	}
+	if _, err := st.SyncPush(ctx, seed, "master", false, false); err != nil {
+		t.Fatalf("SyncPush(seed copy) = %v", err)
+	}
+	if err := st.ExecRawForTest(ctx, `INSERT INTO meta (meta_key, meta_value) VALUES ('forced_after_the_seed', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.commitWorkingSet(ctx, "a commit the force sends"); err != nil {
+		t.Fatal(err)
+	}
+	forced := headCommit(t, ctx, st)
+	fired := loseTheNextPushAnswer(t, ctx, st, seed)
+	_, err := st.SyncPush(ctx, origin, "master", false, true)
+	if !*fired || err != nil {
+		t.Fatalf("forced SyncPush whose answer was lost = %v (answer lost: %v), want it landed on its retry", err, *fired)
+	}
+	if err := AdoptRemoteByClone(ctx, testEnv(), testStderr(), filepath.Join(base, "clone"), "ws", origin, remoteURL, "master"); err != nil {
+		t.Fatalf("clone after the force = %v", err)
+	}
+	if got := headAt(t, ctx, filepath.Join(base, "clone")); got != forced {
+		t.Fatalf("remote head after the force = %s, want %s, the head the remote took", got, forced)
 	}
 }

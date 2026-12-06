@@ -27,7 +27,7 @@ func TestRedirectTargetMigrationBackfill(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	provider, err := newGooseProvider(st.db)
+	provider, err := st.newGooseProvider()
 	if err != nil {
 		t.Fatalf("newGooseProvider() error = %v", err)
 	}
@@ -151,7 +151,7 @@ func TestRedirectTargetMigrationDownToleratesExistingManualEdge(t *testing.T) {
 		t.Fatalf("seed manual edge: %v", err)
 	}
 
-	provider, err := newGooseProvider(st.db)
+	provider, err := st.newGooseProvider()
 	if err != nil {
 		t.Fatalf("newGooseProvider() error = %v", err)
 	}

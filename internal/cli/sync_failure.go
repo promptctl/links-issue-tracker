@@ -264,8 +264,9 @@ func remoteSchemaAheadFailure(err error) (SyncFailure, bool) {
 
 // pushDivergedFailure builds the sync-failure contract for a push the remote
 // refused over a peer's commits, or ok=false when err is not one. The remote,
-// the branch and the cause all come off the store's refusal; the cause is the
-// remote's own refusal text, the one part of the error lit did not write.
+// the branch and the cause all come off the store's refusal; the cause says
+// why the push was refused: its head did not hold the remote's head, or the
+// remote's branch moved off the head the push leased.
 func pushDivergedFailure(err error) (SyncFailure, bool) {
 	var diverged storage.PushDivergedError
 	if !errors.As(err, &diverged) {

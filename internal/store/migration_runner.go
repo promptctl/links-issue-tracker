@@ -258,6 +258,11 @@ type UnsupportedSchemaVersionError struct {
 	// schema version. The minimum is then unknown, so this binary reads the
 	// workspace but does not write to it.
 	MinWriterSchemaErr error
+	// LockingContract is the lowest contract the workspace holds above
+	// MaxSupported, 0 for none: when the minimum writer schema refuses this binary, the
+	// refusal names the command that steps the shared remote back below it,
+	// which steps back every contract that can lock this binary out.
+	LockingContract int64
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -306,6 +311,11 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	fmt.Fprintf(&b,
 		"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)",
 		e.WorkspaceVersion)
+	if e.MinWriterSchema > e.MaxSupported && e.LockingContract > 0 {
+		fmt.Fprintf(&b,
+			"\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries that contract:\n  lit downgrade --schema %d",
+			e.LockingContract, e.LockingContract-1)
+	}
 	switch {
 	case e.SnapshotName != "":
 		fmt.Fprintf(&b,
@@ -638,12 +648,12 @@ func (s *Store) classify(ctx context.Context) (migrationState, operability, *Sch
 	return state, op, fail
 }
 
-// checkWritable classifies the workspace and applies the floor a write rule
-// sets, for every open whose engine writes: the migrating open and the sync
+// checkWritable classifies the workspace and applies the minimum writer
+// schema, for every open whose engine writes: the migrating open and the sync
 // open. [LAW:single-enforcer] one function, so both opens report a failure of
 // either step as the same step.
 //
-// An interrupted step is undone here, past the floor, so a binary refused
+// An interrupted step is undone here, past the minimum writer schema, so a binary refused
 // writes nothing, and before either open's first write, so neither versions
 // the half step: the sync open's stranded-write commit would make it HEAD's.
 // Undone, the workspace is classified again, and the step runs again through
@@ -692,7 +702,7 @@ func (s *Store) undoInterruptedLocked(ctx context.Context, state migrationState)
 	return nil
 }
 
-// classifyWritable is checkWritable's classify and floor, run once before an
+// classifyWritable is checkWritable's classify and minimum writer schema, run once before an
 // undo and once after it.
 func (s *Store) classifyWritable(ctx context.Context) (migrationState, operability, *SchemaConvergenceError) {
 	state, op, fail := s.classify(ctx)
@@ -921,6 +931,10 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if err != nil {
 		return nil, probeOutcome{}, err
 	}
+	minWriter, err := s.readMinWriterSchemaRow(ctx)
+	if err != nil {
+		return nil, probeOutcome{}, err
+	}
 	var probed probeOutcome
 	if probe, ok := probes[next]; ok {
 		probed.facts, probed.err = probe(ctx, s.db)
@@ -947,7 +961,7 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if probed.replayedStash, err = migrations.ReplayStash(ctx, s.db, result.Source.Version); err != nil {
 		return result, probed, &stashReplayError{err: err}
 	}
-	return result, probed, nil
+	return result, probed, s.refuseMinWriterSchemaWrite(ctx, result.Source.Version, minWriter)
 }
 
 // stashReplayError is a forward step whose stash settle failed before its Up,
@@ -1003,7 +1017,7 @@ func stepResult(result *goose.MigrationResult, err error) (*goose.MigrationResul
 // [LAW:dataflow-not-control-flow] the binding enters as a value; the lift runs
 // the same loop under whatever ceiling it is handed.
 func (s *Store) liftWorkingSetToRegistry(ctx context.Context, hold version.SchemaCeiling) error {
-	provider, err := newGooseProvider(s.db)
+	provider, err := s.newGooseProvider()
 	if err != nil {
 		return fmt.Errorf("construct schema-lift provider: %w", err)
 	}
@@ -1050,7 +1064,7 @@ func (s *Store) applyPendingMigrations(ctx context.Context, p snapshotted, ceili
 	// construction failure leaves no orphaned branch behind.
 	var provider *goose.Provider
 	if fail := p.attempt(stepMigrationProvider, func() (err error) {
-		provider, err = newGooseProvider(s.db)
+		provider, err = s.newGooseProvider()
 		return err
 	}); fail != nil {
 		return nil, fail
@@ -1476,10 +1490,7 @@ func (s *Store) recordQuarantine(ctx context.Context, q *QuarantineBlockError) e
 // the workspace; the runner reacts to them. No flags, no modes, no
 // "what kind of corruption is this" guessing.
 func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return migrationState{}, err
-	}
+	support := s.schemaSupport()
 	// The store's schema hold is read once, here, and rides the state to
 	// every raise the open decides on (migrationState.ceiling).
 	hold, err := s.schemaHold(ctx)
@@ -1595,17 +1606,15 @@ type migrationColumnAdds struct {
 // not necessarily what an older binary actually ran under that same version
 // number. That gap between "recorded applied" and "current registered
 // content" is exactly what verifyAppliedVersionsMatchRegistry checks for.
-func registryColumnAddsThroughVersion(maxVersion int64) ([]migrationColumnAdds, error) {
-	registry, err := migrations.Embedded()
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) registryColumnAddsThroughVersion(maxVersion int64) ([]migrationColumnAdds, error) {
+	set := s.env.Migrations()
+	registry := set.Registry()
 	var out []migrationColumnAdds
 	for _, m := range registry.Migrations() {
 		if m.Version <= baselineVersion || m.Version > maxVersion {
 			continue
 		}
-		data, err := migrations.FS.ReadFile(m.Name)
+		data, err := set.ReadFile(m.Name)
 		if err != nil {
 			return nil, fmt.Errorf("read migration %q: %w", m.Name, err)
 		}
@@ -1641,7 +1650,7 @@ type missingContentTarget struct {
 // each version should have produced; there is no second hand-maintained list
 // of per-version effects to drift from it.
 func (s *Store) missingVersionContent(ctx context.Context, appliedVersion int64) ([]missingContentTarget, error) {
-	adds, err := registryColumnAddsThroughVersion(appliedVersion)
+	adds, err := s.registryColumnAddsThroughVersion(appliedVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -1867,8 +1876,7 @@ func (s *Store) AppliedSchemaVersion(ctx context.Context) (int64, error) {
 // workspace every later open reads as managed, and no open drops it.
 func (s *Store) adoptPreGooseWorkspace(ctx context.Context, p snapshotted) *SchemaConvergenceError {
 	if fail := p.attempt(stepAdoptDropLegacyKey, func() error {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = 'schema_version'`)
-		return err
+		return s.clearMetaRows(ctx, nil, "schema_version")
 	}); fail != nil {
 		return fail
 	}
@@ -1995,12 +2003,6 @@ func (s *Store) tableExists(ctx context.Context, table string) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("probe table %q: %w", table, err)
-}
-
-// newGooseProvider builds a goose provider over the embedded registry. mysql
-// dialect: Dolt speaks the MySQL protocol.
-func newGooseProvider(db *sql.DB) (*goose.Provider, error) {
-	return goose.NewProvider(goose.DialectMySQL, db, migrations.FS)
 }
 
 // migrationCommitMessage is the one-line Dolt commit message for an applied

@@ -4,6 +4,7 @@
 #
 #     source scripts/release-tags.sh
 #     newest="$(git tag --list | newest_release_tag)"
+#     all="$(git tag --list | release_tags)"
 #
 # A release tag is exactly `vX.Y.Z` with each part a semver numeric identifier
 # (no leading zero), the shape release-validate.yml cuts — so every release tag
@@ -19,10 +20,18 @@ fi
 
 RELEASE_TAG_ERE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
+# release_tags reads tag names on stdin, one per line, and prints every release
+# tag among them, oldest first by version order, or nothing when none is a
+# release. grep's exit 1 is its "no lines matched", the real state of a list
+# with no release; every other grep status still fails the pipeline.
+# [LAW:no-silent-failure]
+release_tags() {
+    { grep -E "$RELEASE_TAG_ERE" || [ $? -eq 1 ]; } | sort -V
+}
+
 # newest_release_tag reads tag names on stdin, one per line, and prints the
-# newest release tag by version order, or nothing when none is a release. grep's
-# exit 1 is its "no lines matched", the real state of a list with no release;
-# every other grep status still fails the pipeline. [LAW:no-silent-failure]
+# newest release tag by version order (release_tags), or nothing when none is a
+# release.
 newest_release_tag() {
-    { grep -E "$RELEASE_TAG_ERE" || [ $? -eq 1 ]; } | sort -V | tail -1
+    release_tags | tail -1
 }

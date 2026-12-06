@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // The writer record is who writes a shared history and which lit each one
@@ -20,9 +19,11 @@ import (
 // and the day the entry was written (refreshed at most weekly). It is what a
 // schema change reads to know whether every writer still in use can follow a
 // contract. It lives in meta, a baseline table, so it raises no schema and
-// every released lit ignores the keys it does not read; only a row's own
-// checkout writes it, so two checkouts never write one row, and no row is ever
-// deleted.
+// every released lit ignores the keys it does not read. Only a row's own
+// checkout writes it, so two checkouts never write one row. The one delete is
+// `lit sync forget-writer` (SyncForgetWriter), for a checkout that is gone,
+// landed on the remote's head by a leased push; a forgotten checkout that
+// writes again records itself afresh at its next write.
 //
 // Every commit that carries this lit's own change records it: a write open, as
 // a commit of its own before any write (recordWriter); a reconcile, in the
@@ -195,12 +196,8 @@ type writerStamp struct {
 }
 
 // writerStamp is what a write by this run, now, records.
-func (s *Store) writerStamp() (writerStamp, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return writerStamp{}, err
-	}
-	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
+func (s *Store) writerStamp() writerStamp {
+	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: s.schemaSupport().Max, now: s.clock.Now()}
 }
 
 // key is the meta key of the checkout's entry.
@@ -260,12 +257,9 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 	if err := s.commitStandingWrites(ctx); err != nil {
 		return storage.WriterRecordNotReached, err
 	}
-	stamp, err := s.writerStamp()
-	if err != nil {
-		return storage.WriterRecordNotReached, err
-	}
+	stamp := s.writerStamp()
 	var outcome storage.WriterRecordOutcome
-	err = s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		outcome, err = s.recordOver(ctx, tx, stamp)
 		return err
@@ -274,4 +268,64 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 		return storage.WriterRecordNotReached, fmt.Errorf("commit this checkout's writer record entry: %w", err)
 	}
 	return outcome, nil
+}
+
+// SyncForgetWriter drops writer's row from the writer record of
+// remote/branch, for a checkout that is gone and so never rewrites its own
+// row: a row naming a lit behind a contract holds that contract until it ages
+// out, and a row the gate cannot judge holds it with no day the record trusts
+// to age it from, until its checkout writes it again. The delete is a leased edit of the
+// remote's head (leased_edit.go): a reconcile replays backlog content only,
+// so a delete made locally would be dropped the first time this checkout's
+// push reconciled. A lost lease is an error naming the race. This checkout's
+// own row is refused (its next write writes it again), and so is a row the
+// head does not hold. A forget the remote took is reported beside any error
+// after it, and a retry of the lock after it lands it and judges nothing
+// again; one whose push's answer was lost is reported as one the remote may
+// have taken. [LAW:no-silent-failure]
+func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName, branch string, writer string) (storage.SyncPushResult, error) {
+	branch, err := requireSyncArg("branch", branch)
+	if err != nil {
+		return storage.SyncPushResult{}, err
+	}
+	writer = strings.TrimSpace(writer)
+	if writer == "" || writer == s.workspaceID {
+		return storage.SyncPushResult{}, fmt.Errorf("forget writer %q: a checkout forgets only another, gone checkout; this checkout's own row is rewritten by its next write", writer)
+	}
+	key := writerKeyPrefix + writer
+	var pushed storage.SyncPushResult
+	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
+		if pushed.Head != "" {
+			return s.landLeased(ctx, pushed.Head, upstream{})
+		}
+		head, err := s.readTakenHead(ctx, remote, branch)
+		if err != nil {
+			return fmt.Errorf("forget writer %s: %w", writer, err)
+		}
+		at, err := atCommit(head.local)
+		if err != nil {
+			return err
+		}
+		var held int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+at.table("meta")+` WHERE meta_key = ?`, key).Scan(&held); err != nil {
+			return fmt.Errorf("read meta %s: %w", key, err)
+		}
+		if held == 0 {
+			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
+		}
+		lease, result, err := s.leasedEdit(ctx, head, upstream{}, noContractRaise, "writer record: forget "+writer, func() error {
+			return s.clearMetaRows(ctx, nil, key)
+		})
+		pushed = result
+		switch {
+		case lease == storage.LeaseUnsettled:
+			return fmt.Errorf("forget writer %s: %s/%s may have taken the forget, since the push's answer was lost, and running it again finds the row gone if it did: %w", writer, remote, branch, err)
+		case err != nil:
+			return err
+		case lease != storage.LeaseHeld:
+			return fmt.Errorf("forget writer %s: another push moved %s/%s first (%s); run it again", writer, remote, branch, lease)
+		}
+		return nil
+	})
+	return pushed, err
 }

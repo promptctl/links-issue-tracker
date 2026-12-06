@@ -139,12 +139,12 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if built.ws.WorkspaceID != ws.WorkspaceID || !reflect.DeepEqual(built.launched, launch) {
 		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.launched, ws.WorkspaceID, launch)
 	}
-	if built.env.Facts() != launcher.Facts() {
+	if !reflect.DeepEqual(built.env.Facts(), launcher.Facts()) {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
 			built.env.Deadlines().Figures(), built.env.ReleasedSchema(), built.env.RaisePolicy(), launcher.Deadlines().Figures(), launcher.ReleasedSchema(), launcher.RaisePolicy())
 	}
 	ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
-	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
+	if !reflect.DeepEqual(ev.Facts["run_facts"], launcher.Facts()) || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
 	if want := "launcher:" + launch.fact(); ev.Facts["config.project"] != want {
@@ -236,7 +236,7 @@ func TestAHandoffWithoutItsRunFactsIsRefused(t *testing.T) {
 				t.Fatalf("buildWorkerWorkspace(%s) = %+v; want a failed build naming %q", edited, failed, tc.want)
 			}
 			ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
-			if ev.Facts["run_facts"] != runEnv(t).Facts() || ev.Facts["run_facts.source"] != runFactsOwn {
+			if !reflect.DeepEqual(ev.Facts["run_facts"], runEnv(t).Facts()) || ev.Facts["run_facts.source"] != runFactsOwn {
 				t.Fatalf("the failed build's event records run facts %+v from %v; want its own process's, own", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 			}
 		})

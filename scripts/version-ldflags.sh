@@ -1,21 +1,24 @@
 # shellcheck shell=bash
 # version-ldflags.sh — single source of truth for the git commit, build
-# timestamp, provenance and released-schema ceiling every from-source build
-# stamps into internal/version.{Commit,Date,Origin,ReleasedSchema}.
+# timestamp, provenance, released-schema ceiling and release history every
+# from-source build stamps into
+# internal/version.{Commit,Date,Origin,ReleasedSchema,ReleaseHistory}.
 # Source it, then build with:
 #
 #     source scripts/version-ldflags.sh
-#     go build -ldflags "-X ${pkg}.Commit=$LIT_BUILD_COMMIT -X ${pkg}.Date=$LIT_BUILD_DATE -X ${pkg}.Origin=$LIT_BUILD_ORIGIN -X ${pkg}.ReleasedSchema=$LIT_BUILD_RELEASED_SCHEMA" ...
+#     go build -ldflags "-X ${pkg}.Commit=$LIT_BUILD_COMMIT -X ${pkg}.Date=$LIT_BUILD_DATE -X ${pkg}.Origin=$LIT_BUILD_ORIGIN -X ${pkg}.ReleasedSchema=$LIT_BUILD_RELEASED_SCHEMA -X ${pkg}.ReleaseHistory=$LIT_BUILD_RELEASE_HISTORY" ...
 #
-# None of the four needs the network: Commit and Date come from local commands
+# None of the five needs the network: Commit and Date come from local commands
 # (git rev-parse --short HEAD, the local system clock), Origin is a literal,
-# and ReleasedSchema is read from the local release tags by
-# `go run ./tools/schema-release-check`, which needs Go and this module's
+# ReleasedSchema is read from the local release tags by
+# `go run ./tools/schema-release-check`, and ReleaseHistory from the same tags
+# by `go run ./tools/release-history`, which needs Go and this module's
 # dependencies in the local module cache (a from-source build needs both
 # anyway). So a from-source build stamps identically on a restricted or
 # air-gapped machine. [LAW:one-source-of-truth] the Justfile's `build` recipe
-# and scripts/install.sh's source mode both source this and nowhere else
-# computes these strings, so they cannot drift apart.
+# and scripts/install.sh's source mode both source this, so they cannot drift
+# apart. A release build is goreleaser's, which release-validate.yml hands the
+# release history it computes the same way.
 #
 # Deliberately does NOT set Version, and TestOnlyTheJustfileOmitsVersion pins
 # that. internal/version.Version == "" is the IsDev discriminator
@@ -61,10 +64,20 @@ _lit_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Only this checkout's own tags count: a tree with no .git of its own (a source
 # tarball, even one unpacked inside another repo) has none, and stamps 0@none,
 # as install.sh's guard reads it.
-_lit_newest_tag=""
+# The tags are listed once, and a listing that fails stops the build: its
+# empty output would read as "no release", which stamps ceiling 0 and no
+# release history, a build that passes for a normal one. [LAW:no-silent-failure]
+_lit_tags=""
 if [ -e "$_lit_root/.git" ]; then
-    _lit_newest_tag="$(git -C "$_lit_root" tag --list | newest_release_tag)"
+    if ! _lit_all_tags="$(git -C "$_lit_root" tag --list)"; then
+        echo "version-ldflags: could not list this checkout's tags" >&2
+        unset _lit_root _lit_all_tags
+        return 1
+    fi
+    _lit_tags="$(printf '%s\n' "$_lit_all_tags" | release_tags)"
+    unset _lit_all_tags
 fi
+_lit_newest_tag="$(printf '%s\n' "$_lit_tags" | tail -1)"
 if ! _lit_released="$(cd "$_lit_root" && GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false" go run ./tools/schema-release-check -released-schema "$_lit_newest_tag")"; then
     echo "version-ldflags: could not read the released schema of tag '${_lit_newest_tag}'" >&2
     unset _lit_root _lit_newest_tag _lit_released
@@ -73,5 +86,13 @@ fi
 # <version>@<tag it was read from>, or @none with no release tag, so `lit
 # version` and a refusal can say where the ceiling came from.
 LIT_BUILD_RELEASED_SCHEMA="${_lit_released}@${_lit_newest_tag:-none}"
-unset _lit_root _lit_newest_tag _lit_released
-export LIT_BUILD_COMMIT LIT_BUILD_DATE LIT_BUILD_ORIGIN LIT_BUILD_RELEASED_SCHEMA
+# The release history: every local release tag's version, day and forward
+# schema (tools/release-history), which a contract's minimum wait is counted
+# on. With no release tag it is empty, and no contract's wait has passed.
+if ! LIT_BUILD_RELEASE_HISTORY="$(cd "$_lit_root" && printf '%s\n' "$_lit_tags" | GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false" go run ./tools/release-history)"; then
+    echo "version-ldflags: could not read the release history of this checkout's tags" >&2
+    unset _lit_root _lit_tags _lit_newest_tag _lit_released LIT_BUILD_RELEASE_HISTORY
+    return 1
+fi
+unset _lit_root _lit_tags _lit_newest_tag _lit_released
+export LIT_BUILD_COMMIT LIT_BUILD_DATE LIT_BUILD_ORIGIN LIT_BUILD_RELEASED_SCHEMA LIT_BUILD_RELEASE_HISTORY

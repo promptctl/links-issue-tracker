@@ -27,14 +27,18 @@ type Facts struct {
 	releasedSchema version.SchemaCeiling
 	raisePolicy    version.RaisePolicy
 	lit            string
+	releases       version.History
 }
 
-// Of is the run facts d, released, policy and lit give, or why they give none:
+// Of is the run facts d, released, policy, lit and releases give, or why they
+// give none:
 // a run's deadlines must be built (deadline.Of or deadline.Shipped), its
 // ceiling must be the released bound a build stamp or a suite names, since that
 // is the one bound a run is composed with (a store's hold lowers it later), and
-// it must name the lit it runs as. [LAW:parse-dont-validate]
-func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy, lit string) (Facts, error) {
+// it must name the lit it runs as. releases is every published release the
+// run's build knew, none for a build that read no release tag.
+// [LAW:parse-dont-validate]
+func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy, lit string, releases version.History) (Facts, error) {
 	if d.IsZero() {
 		return Facts{}, errors.New("the run facts carry no deadlines")
 	}
@@ -44,11 +48,12 @@ func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.Rai
 	if strings.TrimSpace(lit) == "" {
 		return Facts{}, errors.New("the run facts name no lit version")
 	}
-	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy, lit: lit}, nil
+	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy, lit: lit, releases: releases}, nil
 }
 
-// IsZero reports whether f is the zero Facts, which Of never builds.
-func (f Facts) IsZero() bool { return f == Facts{} }
+// IsZero reports whether f is the zero Facts, which Of never builds: Of
+// refuses facts with no deadlines.
+func (f Facts) IsZero() bool { return f.deadlines.IsZero() }
 
 // facts is f, read through the one check that f is a run's.
 // [LAW:single-enforcer]
@@ -74,6 +79,10 @@ func (f Facts) RaisePolicy() version.RaisePolicy { return f.facts().raisePolicy 
 // write records in the remote's writer record.
 func (f Facts) Lit() string { return f.facts().lit }
 
+// Releases is every published release of lit the run's build knew, oldest
+// first: what a contract's minimum wait is counted on.
+func (f Facts) Releases() version.History { return f.facts().releases }
+
 // wire is Facts as a command hands them to the worker it spawns. Every field
 // is a pointer, so a key the bytes leave out reads back as absent and Parse
 // refuses it, where a value field would read back as its zero: a missing
@@ -83,6 +92,10 @@ type wire struct {
 	ReleasedSchema *wireCeiling        `json:"released_schema"`
 	RaisePolicy    *wirePolicy         `json:"raise_policy"`
 	Lit            *string             `json:"lit_version"`
+	// Releases is the release history as its stamp, read back through
+	// version.ParseReleaseHistory, so a handed history keeps the proof of its
+	// order. "" is no release; only a missing key is no history.
+	Releases *string `json:"release_history"`
 }
 
 type wireCeiling struct {
@@ -103,6 +116,7 @@ func (f Facts) MarshalJSON() ([]byte, error) {
 		ReleasedSchema: &wireCeiling{Max: &f.releasedSchema.Max, Source: &f.releasedSchema.Source, Bound: &f.releasedSchema.Bound},
 		RaisePolicy:    &wirePolicy{Release: &f.raisePolicy.Release},
 		Lit:            &f.lit,
+		Releases:       ptr(f.releases.String()),
 	})
 }
 
@@ -156,11 +170,22 @@ func Parse(data []byte) (Facts, error) {
 	if w.Lit == nil {
 		missing = append(missing, "lit_version")
 	}
+	if w.Releases == nil {
+		missing = append(missing, "release_history")
+	}
 	if len(missing) > 0 {
 		return Facts{}, fmt.Errorf("the run facts carry no %s", strings.Join(missing, ", "))
+	}
+	releases, err := version.ParseReleaseHistory(*w.Releases)
+	if err != nil {
+		return Facts{}, fmt.Errorf("read the run facts: %w", err)
 	}
 	return Of(*w.Deadlines,
 		version.SchemaCeiling{Max: *w.ReleasedSchema.Max, Source: *w.ReleasedSchema.Source, Bound: *w.ReleasedSchema.Bound},
 		version.RaisePolicy{Release: *w.RaisePolicy.Release},
-		*w.Lit)
+		*w.Lit,
+		releases)
 }
+
+// ptr is the address of a copy of v.
+func ptr[T any](v T) *T { return &v }

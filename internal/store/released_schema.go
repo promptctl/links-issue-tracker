@@ -7,7 +7,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
@@ -237,11 +236,7 @@ func (s *Store) nextStepWithinCeiling(ctx context.Context, raise SchemaRaise, ce
 	if err != nil {
 		return 0, err
 	}
-	registry, err := migrations.Embedded()
-	if err != nil {
-		return 0, err
-	}
-	for _, m := range registry.Migrations() {
+	for _, m := range s.env.Migrations().Registry().Migrations() {
 		if applied[m.Version] {
 			continue
 		}

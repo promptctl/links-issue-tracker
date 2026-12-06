@@ -6,13 +6,15 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// minWriterSchemaKey is the meta row a migration that changes a write rule
-// sets to its own version: the oldest schema version a lit must support to
-// write to the store. A lit whose registry stops below it reads the store but
-// refuses to write, because its writes would not obey the newer rule — the
-// read-only compatible feature of ext4, where a kernel that lacks the feature
-// may mount the filesystem read-only. No row means no migration declared one.
-// internal/store/migrations/README.md says how a migration declares it.
+// minWriterSchemaKey is the meta row holding the store's minimum writer
+// schema: the oldest schema version a lit must support to write to the store,
+// the highest expand any contract the store holds declares. A lit whose
+// registry stops below it reads the store but refuses to write, because its
+// writes would not obey the contract's rule — the read-only compatible
+// feature of ext4, where a kernel that lacks the feature may mount the
+// filesystem read-only. No row means no contract the store holds declares
+// one. Only the store writes it, from the contract level; a contract names
+// its expand as internal/store/migrations/README.md says.
 const minWriterSchemaKey = "min_writer_schema"
 
 // operability is what a lit whose registry tops out at maxSupported may do
@@ -34,6 +36,13 @@ type operability struct {
 	// so it may still read, and `lit upgrade` can still read the workspace's
 	// schema version to fetch a lit that writes it.
 	minWriterSchemaErr error
+	// lockingContract is the lowest contract the store holds above
+	// maxSupported (the contract table), 0 for none: the contract a refused
+	// writer's remote owner steps back below. A contract at or below
+	// maxSupported declares an expand below it, which this lit carries, so
+	// stepping back below lockingContract clears every contract that can lock
+	// this lit out. Read beside minWriterSchema, on the same terms.
+	lockingContract int64
 }
 
 func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
@@ -77,6 +86,10 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 		return op, nil
 	}
 	op.minWriterSchema, op.minWriterSchemaErr, err = s.minWriterSchema(ctx)
+	if err != nil {
+		return op, err
+	}
+	op.lockingContract, err = s.lowestContractAbove(ctx, maxSupported)
 	return op, err
 }
 
@@ -120,7 +133,7 @@ func (s *Store) assessOperability(ctx context.Context) (migrationState, operabil
 	return state, op, nil
 }
 
-// refuseUnwritable is the floor a write rule sets, applied by every open whose
+// refuseUnwritable is the minimum writer schema, applied by every open whose
 // engine writes: the migrating open and the sync open. A read open serves the
 // same workspace, since reading obeys no write rule. [LAW:single-enforcer]
 func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {
@@ -141,6 +154,7 @@ func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *Unsuppo
 		MissingBaseline:     op.missingBaseline,
 		MinWriterSchema:     op.minWriterSchema,
 		MinWriterSchemaErr:  op.minWriterSchemaErr,
+		LockingContract:     op.lockingContract,
 		SnapshotName:        search.snapshot,
 		SnapshotLookupErr:   search.err,
 		SnapshotsExamined:   search.examined,

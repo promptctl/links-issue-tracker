@@ -229,8 +229,9 @@ type Info struct {
 // migration. Both are derived from internal/store/migrations at call time.
 //
 // [LAW:one-source-of-truth] These bounds are the same numbers the migration
-// runner uses to decide forward-compat; every holder of this binary's support
-// gets it from CarriedSchemaSupport, never from a parallel construction.
+// runner uses to decide forward-compat; SupportOf is their one construction,
+// of the embedded registry for this binary (CarriedSchemaSupport) and of the
+// registry a store migrates by for the store.
 // [LAW:single-enforcer] Covers is the one answer to whether a binary can
 // reverse a span: `lit downgrade` refuses on it and `lit upgrade` picks its
 // remedy on it.
@@ -276,17 +277,23 @@ func (i Info) Name() string {
 }
 
 // CarriedSchemaSupport is the schema support of the migrations compiled into
-// this binary: the registry's baseline through its highest migration. It is
-// the one place a SchemaSupport is built from the registry, so every holder
-// of this binary's support — `lit version`, a release manifest, and the
-// store's own forward-compat and downgrade checks — holds the same range.
+// this binary: the registry's baseline through its highest migration, as
+// `lit version` and a release manifest report it. A store's own checks read
+// the registry it migrates by, which is the embedded one outside tests.
 // [LAW:one-source-of-truth]
 func CarriedSchemaSupport() (SchemaSupport, error) {
-	max, err := migrations.MaxVersion()
+	registry, err := migrations.Embedded()
 	if err != nil {
 		return SchemaSupport{}, err
 	}
-	return SchemaSupport{Min: migrations.Baseline, Max: max}, nil
+	return SupportOf(registry), nil
+}
+
+// SupportOf is the schema support of registry: its baseline through its
+// highest forward migration. CarriedSchemaSupport is it of the embedded
+// registry, and a store derives its own from the registry it migrates by.
+func SupportOf(registry migrations.Registry) SchemaSupport {
+	return SchemaSupport{Min: migrations.Baseline, Max: registry.MaxVersion()}
 }
 
 // BuildAge reports how long ago i.Date was stamped, relative to now. ok is

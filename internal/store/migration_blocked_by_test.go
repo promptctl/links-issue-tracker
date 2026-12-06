@@ -92,7 +92,7 @@ func TestAnOpenThatAppliesV8SaysWhatItRenamedAndDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	provider, err := newGooseProvider(st.db)
+	provider, err := st.newGooseProvider()
 	if err != nil {
 		t.Fatalf("newGooseProvider() error = %v", err)
 	}

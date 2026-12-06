@@ -298,7 +298,7 @@ func TestSyncRemoteValidation(t *testing.T) {
 // busy or canceled.
 func TestAFailedCheckAfterARefusalDoesNotReclassifyIt(t *testing.T) {
 	t.Parallel()
-	refusal := pushRefusedError{remote: "origin", cause: errors.New("permission denied")}
+	refusal := pushRefusedError{remote: "origin", refusal: refusedLeaseStale}
 	for _, check := range []error{
 		fmt.Errorf("fetch: %w", ErrWorkspaceBusy),
 		fmt.Errorf("fetch: %w", context.Canceled),

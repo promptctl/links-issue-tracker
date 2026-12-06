@@ -61,7 +61,11 @@ func processInvocation() (cli.Invocation, error) {
 	if err != nil {
 		return cli.Invocation{}, err
 	}
-	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin), info.Name())
+	releases, err := version.ReadReleaseHistory()
+	if err != nil {
+		return cli.Invocation{}, err
+	}
+	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin), info.Name(), releases)
 	if err != nil {
 		return cli.Invocation{}, fmt.Errorf("compose the run's facts: %w", err)
 	}

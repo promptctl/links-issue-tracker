@@ -359,9 +359,7 @@ func (s *Store) captureReconcilePlan(ctx context.Context, remote storage.RemoteN
 	if plan.remoteSchema, err = s.freshnessHeadSchema(ctx, fresh, remote, branch); err != nil {
 		return reconcilePlan{}, err
 	}
-	if plan.schemaAhead, err = judgeSchemaAhead(plan.remoteSchema); err != nil {
-		return reconcilePlan{}, err
-	}
+	plan.schemaAhead = s.judgeSchemaAhead(plan.remoteSchema)
 	if fresh.State() != storage.SyncDiverged {
 		// Only a divergence needs a reconcile; every other state is the receive/push
 		// side's job. [LAW:dataflow-not-control-flow] the freshness value selects the
@@ -494,7 +492,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 // a refusal would discard. [LAW:one-source-of-truth] one read of the hold per
 // reconcile, however many attempts and branches lift the head.
 func (s *Store) replayUnderGuard(ctx context.Context, remote storage.RemoteName, branch string, plan reconcilePlan, body func(ctx context.Context, guard *snapshotGuard, scratchBranch reconcileScratch, head fetchedHead) error) error {
-	if err := refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
+	if err := s.refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
 		return err
 	}
 	head := fetchedHead{hash: plan.remoteHead, hold: plan.remoteSchema.hold}
@@ -824,10 +822,7 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 	if err != nil {
 		return nil, fmt.Errorf("read reconcile spine base state: %w", err)
 	}
-	stamp, err := s.writerStamp()
-	if err != nil {
-		return nil, err
-	}
+	stamp := s.writerStamp()
 	held, err := s.getMeta(ctx, nil, stamp.key())
 	if err != nil {
 		return nil, fmt.Errorf("read this checkout's writer record entry on the spine: %w", err)
