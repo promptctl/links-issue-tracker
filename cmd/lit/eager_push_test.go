@@ -9,7 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
 // TestEagerPushOnDefaultCadenceReachesRemoteWithoutExplicitPush is the
@@ -31,12 +32,13 @@ import (
 // observer reads the ticket itself on another machine's workspace, which is
 // what a teammate sees. [LAW:behavior-not-structure]
 //
-// It polls the observer with a bounded timeout instead of a fixed
-// sleep, since the mirror is a detached background process with no other
-// completion signal available to a caller. [LAW:no-ambient-temporal-coupling]
-// If eager push never fired, this single local mutation reaches the remote by
-// no other means (nothing else pushes in this test), so the poll exhausts its
-// deadline and fails — a real regression signal, not a vacuous pass.
+// The mutation hands its push to a detached mirror worker, and joining the
+// store's detached workers is the completion signal: once the join returns,
+// the push has landed or failed, and the observer looks once.
+// [LAW:no-ambient-temporal-coupling] If eager push never fired, this single
+// local mutation reaches the remote by no other means (nothing else pushes in
+// this test), so the observer finds nothing and the test fails — a real
+// regression signal, not a vacuous pass.
 func TestEagerPushOnDefaultCadenceReachesRemoteWithoutExplicitPush(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
@@ -61,7 +63,7 @@ func TestEagerPushOnDefaultCadenceReachesRemoteWithoutExplicitPush(t *testing.T)
 	// config dir instead, as an explicit per-call override (isolatedEnv) rather
 	// than a t.Setenv mutation of this process — the env var is consumed only
 	// by the children, and keeping it out of the test process's environment is
-	// what lets this test run in parallel. [LAW:no-ambient-temporal-coupling]
+	// what lets this test run in parallel. [LAW:no-shared-mutable-globals]
 	xdgConfigHome := filepath.Join(base, "xdg-config")
 	if err := os.Mkdir(xdgConfigHome, 0o755); err != nil {
 		t.Fatalf("mkdir xdg config home: %v", err)
@@ -111,18 +113,12 @@ func TestEagerPushOnDefaultCadenceReachesRemoteWithoutExplicitPush(t *testing.T)
 		t.Fatalf("lit new: %v\noutput:\n%s", err, out)
 	}
 
-	const pollTimeout = 15 * time.Second
-	const pollInterval = 300 * time.Millisecond
-	deadline := time.Now().Add(pollTimeout)
-	var arrived int
-	var lastErr error
-	for time.Now().Before(deadline) {
-		if arrived, lastErr = observer.count(epic, "eager-push"); lastErr == nil && arrived == 1 {
-			return
-		}
-		time.Sleep(pollInterval)
+	if err := workersJoined(t, workspacetest.Resolved(t, testEnv(), root).StorageDir); err != nil {
+		t.Fatalf("the mutation's detached workers did not end: %v", err)
 	}
-	t.Fatalf("mutation never reached the remote without an explicit push, %s after lit new returned (default cadence should be on-change); last observation: %d arrived, error %v", pollTimeout, arrived, lastErr)
+	if arrived, err := observer.count(epic, "eager-push"); err != nil || arrived != 1 {
+		t.Fatalf("mutation did not reach the remote without an explicit push once its workers ended (default cadence should be on-change): %d arrived, error %v", arrived, err)
+	}
 }
 
 // isolatedEnv builds the child-env overrides for a test whose claim is about
