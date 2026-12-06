@@ -6,13 +6,15 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// minWriterSchemaKey is the meta row a migration that changes a write rule
-// sets to its own version: the oldest schema version a lit must support to
-// write to the store. A lit whose registry stops below it reads the store but
-// refuses to write, because its writes would not obey the newer rule — the
-// read-only compatible feature of ext4, where a kernel that lacks the feature
-// may mount the filesystem read-only. No row means no migration declared one.
-// internal/store/migrations/README.md says how a migration declares it.
+// minWriterSchemaKey is the meta row naming the oldest schema version a lit
+// must support to write to the store. A lit whose registry stops below it
+// reads the store but refuses to write, because its writes would not obey the
+// newer rule — the read-only compatible feature of ext4, where a kernel that
+// lacks the feature may mount the filesystem read-only. The store is its one
+// writer (settleContractRows, schema_contract.go): the version below the
+// contract that governs the store's schema, and no row when none does. A
+// migration's SQL never names it; migrations.NewSet refuses one that does.
+// [LAW:single-enforcer]
 const minWriterSchemaKey = "min_writer_schema"
 
 // operability is what a lit whose registry tops out at maxSupported may do

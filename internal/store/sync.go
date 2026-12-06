@@ -1186,6 +1186,10 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		return storage.SyncPushResult{}, err
 	}
 	step := plan.reported()
+	// decided is whether the second stage decided step, and raised the push
+	// its raise sent.
+	decided := false
+	var raised storage.SyncPushResult
 	if plan.kind == planDue {
 		if err := s.SyncFetch(ctx, remote); err != nil {
 			return storage.SyncPushResult{}, err
@@ -1210,17 +1214,23 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		// that raised the remote is not undone by one that finds it raised.
 		// The second stage decides once: an attempt retried after it decided
 		// keeps that outcome, and one that failed before deciding runs it
-		// again.
-		if plan.kind == planDue && step.Outcome == storage.ContractNone {
-			decided, contracted, stepErr := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
+		// again. A raise is decided once the remote took it, so a retry
+		// after a failed landing lands the raised head and reports it.
+		if plan.kind == planDue && !decided {
+			judged, contracted, stepErr := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
+			if stepErr == nil || judged.Outcome == storage.ContractRaised {
+				step, raised, decided = judged, contracted, true
+			}
 			if stepErr != nil {
 				return stepErr
 			}
-			step = decided
-			if step.Outcome == storage.ContractRaised {
-				result = contracted
-				return nil
+		}
+		if step.Outcome == storage.ContractRaised {
+			if err := s.landRaised(ctx, raised.Head); err != nil {
+				return err
 			}
+			result = raised
+			return nil
 		}
 		var pushErr error
 		result, pushErr = s.pushWithinLock(ctx, remote, branch, setUpstream, force)

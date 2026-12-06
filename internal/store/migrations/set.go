@@ -28,15 +28,18 @@ const contractDeclaration = "-- lit:contract"
 // applies. [LAW:no-silent-failure]
 const contractNameMark = "_contract_"
 
-// addClause is an ALTER TABLE's ADD clause and the word after it, across any
-// whitespace, in any case.
-var addClause = regexp.MustCompile(`(?i)\bADD\s+([A-Za-z_]+)`)
-
-// constraintForms are the words an ADD clause in a contract may begin with:
-// every form that adds a constraint or an index, and none that adds a column.
-// MySQL's ADD takes a column with or without the COLUMN keyword, so a clause
-// is judged by what it names, never by the absence of COLUMN.
+// constraintForms are the words the one ADD of a contract's ALTER TABLE may
+// begin with: every form that adds a constraint or an index.
 var constraintForms = map[string]bool{"constraint": true, "check": true, "index": true, "key": true, "unique": true, "foreign": true, "primary": true, "fulltext": true, "spatial": true}
+
+// alterTable is an ALTER TABLE statement, normalized: its table, backquoted or
+// not, and the rest.
+var alterTable = regexp.MustCompile("^alter table `?[a-z_][a-z0-9_]*`? (.*)$")
+
+// storeOwnedMetaKeys are the meta rows only the store writes
+// (internal/store, settleContractRows): a migration's SQL that names one
+// would set a write floor the store then clears.
+var storeOwnedMetaKeys = []string{"min_writer_schema", "contract_schema"}
 
 // Contract is a contract migration: its own version, and the version of the
 // expand it contracts.
@@ -93,9 +96,16 @@ func NewSet(fsys fs.FS) (Set, error) {
 		if named := strings.HasPrefix(strings.TrimLeft(m.Name, "0123456789"), contractNameMark); named != declared {
 			return Set{}, fmt.Errorf("migration %q: a contract is named <version>%s<name>.sql and declares %q on its first line, and this one does only one of the two", m.Name, contractNameMark, contractDeclaration+" expand=<version>")
 		}
+		for _, key := range storeOwnedMetaKeys {
+			if strings.Contains(strings.ToLower(string(data)), key) {
+				return Set{}, fmt.Errorf("migration %q names meta %s, which only the store writes, from a contract's declaration", m.Name, key)
+			}
+		}
 		if declared {
-			if clause, adds := addsAColumn(UpSQL(data)); adds {
-				return Set{}, fmt.Errorf("contract %q adds a column (%q); a contract holds constraints only", m.Name, clause)
+			for _, stmt := range statements(UpSQL(data)) {
+				if !constraintStatement(stmt) {
+					return Set{}, fmt.Errorf("contract %q holds %q, which is no constraint statement; a contract holds only an UPDATE backfill, CREATE [UNIQUE] INDEX, and ALTER TABLE with one ADD of a constraint or an index", m.Name, stmt)
+				}
 			}
 			set.contracts = append(set.contracts, contract)
 		}
@@ -131,23 +141,89 @@ func declaredContract(m Migration, data []byte) (Contract, bool, error) {
 	return Contract{Version: m.Version, Expand: expand}, true, nil
 }
 
-// addsAColumn reports the first ADD clause in up, comment lines left out,
-// that names no constraint form: a column, with or without COLUMN. Text in a
-// string literal that reads as an ADD clause is judged as one, which refuses
-// rather than admits.
-func addsAColumn(up string) (string, bool) {
+// statements is sql's statements, comment lines left out, each trimmed and
+// with its whitespace collapsed to one space: split at the semicolons outside
+// a quoted string or identifier.
+func statements(sql string) []string {
 	var code []string
-	for _, line := range strings.Split(up, "\n") {
+	for _, line := range strings.Split(sql, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
 			code = append(code, line)
 		}
 	}
-	for _, match := range addClause.FindAllStringSubmatch(strings.Join(code, "\n"), -1) {
-		if !constraintForms[strings.ToLower(match[1])] {
-			return match[0], true
+	var out []string
+	var current strings.Builder
+	var quote rune
+	flush := func() {
+		if stmt := strings.Join(strings.Fields(current.String()), " "); stmt != "" {
+			out = append(out, stmt)
+		}
+		current.Reset()
+	}
+	for _, r := range strings.Join(code, "\n") {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote == 0 && (r == '\'' || r == '"' || r == '`'):
+			quote = r
+		case quote == 0 && r == ';':
+			flush()
+			continue
+		}
+		current.WriteRune(r)
+	}
+	flush()
+	return out
+}
+
+// constraintStatement reports whether stmt is one a contract may hold, an
+// allowlist over whole statements, so anything that is not one of them is
+// refused: an UPDATE backfill of any table but meta; CREATE [UNIQUE] INDEX;
+// and ALTER TABLE with exactly one specification, an ADD of a constraint or an
+// index. Every way to add, drop, rename or retype a column, and every new
+// table, is outside it. [LAW:parse-dont-validate]
+func constraintStatement(stmt string) bool {
+	lower := strings.ToLower(stmt)
+	switch {
+	case strings.HasPrefix(lower, "update "):
+		table := strings.Trim(strings.Fields(lower)[1], "`")
+		return table != "meta"
+	case strings.HasPrefix(lower, "create index "), strings.HasPrefix(lower, "create unique index "):
+		return true
+	}
+	match := alterTable.FindStringSubmatch(lower)
+	if match == nil {
+		return false
+	}
+	words := strings.Fields(match[1])
+	if len(words) < 2 || words[0] != "add" || !constraintForms[words[1]] {
+		return false
+	}
+	return !hasTopLevelComma(match[1])
+}
+
+// hasTopLevelComma reports whether s has a comma outside parentheses and
+// quotes: an ALTER TABLE with more than one specification.
+func hasTopLevelComma(s string) bool {
+	depth := 0
+	var quote rune
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"' || r == '`':
+			quote = r
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+		case r == ',' && depth == 0:
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 // shippedSet is the set this binary embeds, read once.

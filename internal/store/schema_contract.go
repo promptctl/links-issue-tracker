@@ -175,7 +175,8 @@ func (s *Store) planContract(ctx context.Context, force bool) (contractPlan, err
 // pushes that branch with a lease on the head it judged. Only a held lease
 // moves the data branch onto it. It holds c when the remote is not at the
 // version below c, holds its schema lower, or is not a head this store has
-// taken, or when the writer record holds it.
+// taken, or when the writer record holds it. A raise whose landing failed is
+// returned raised, with the push and the landing's error: the remote took it.
 func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, c migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
 	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: c.Version, Expand: c.Expand}
 	none := storage.SyncPushResult{}
@@ -273,15 +274,35 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		if err != nil || lease != storage.LeaseHeld {
 			return err
 		}
+		// The remote took the contract: the step is decided here, where
+		// the effect happened, so a landing that fails below reports the
+		// raise beside its error, and a retry lands, never judges again.
+		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, s.env.Facts().Releases())
 		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
 	})
+	if step.Outcome == storage.ContractRaised {
+		return step, pushed, err
+	}
 	if err != nil {
 		return step, none, err
 	}
 	if lease != storage.LeaseHeld {
 		step.Outcome = storage.ContractRaceLost
-		return step, none, nil
 	}
-	step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, s.env.Facts().Releases())
-	return step, pushed, nil
+	return step, none, nil
+}
+
+// landRaised moves the data branch onto head, the contract a push raised the
+// remote to, when a landing that failed left it below: a retry after a raise
+// lands it, and never judges the remote again. [LAW:no-ambient-temporal-coupling]
+func (s *Store) landRaised(ctx context.Context, head string) error {
+	local, err := s.headCommitWithinLock(ctx)
+	if err != nil || local == head {
+		return err
+	}
+	home, err := activeBranch(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	return s.landScratch(ctx, home, head, attemptOnce)
 }

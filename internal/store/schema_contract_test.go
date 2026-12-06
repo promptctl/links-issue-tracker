@@ -28,7 +28,7 @@ func probeVersions(t *testing.T) (expand, contract int64) {
 
 // probeSet is the shipped registry plus a synthetic expand that adds a table
 // with a nullable column, and, when withContract, the contract that backfills
-// it and makes it NOT NULL.
+// it and checks it is set.
 func probeSet(t *testing.T, withContract bool) migrations.Set {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -63,11 +63,11 @@ DROP TABLE contract_probe;
 UPDATE contract_probe SET v = '' WHERE v IS NULL;
 -- +goose StatementEnd
 -- +goose StatementBegin
-ALTER TABLE contract_probe MODIFY v VARCHAR(8) NOT NULL DEFAULT '';
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT NULL);
 -- +goose StatementEnd
 -- +goose Down
 -- +goose StatementBegin
-ALTER TABLE contract_probe MODIFY v VARCHAR(8) NULL;
+ALTER TABLE contract_probe DROP CHECK contract_probe_v_set;
 -- +goose StatementEnd
 `, expand))}
 	}
@@ -728,5 +728,41 @@ func TestARefusalNamesAnUnreadableContract(t *testing.T) {
 		if !strings.Contains(refused.Error(), want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, refused.Error())
 		}
+	}
+}
+
+// A raise whose landing fails once, after the remote took it, is still
+// reported as a raise: the retry lands the raised head and never judges the
+// remote it already raised.
+func TestARaiseWhoseLandingFailsOnceIsStillReported(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, contract := probeVersions(t)
+	full := probeEnv(t, probeSet(t, true), waitedHistory(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	openProbe(t, ctx, full, root, "ws-a")
+	pushProbe(t, ctx, full, root, "ws-a")
+	st, err := OpenSync(ctx, full, testStderr(), root, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SyncForgetWriter(ctx, templateWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	st.landHookForTest = failOnFire(1, gcContention())
+	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	st.landHookForTest = nil
+	if err != nil || result.Contract.Outcome != storage.ContractRaised {
+		_ = st.Close()
+		t.Fatalf("a raise whose landing failed once = %+v, %v; want it reported raised", result.Contract, err)
+	}
+	applied, err := st.recordedMigrationVersion(ctx)
+	_ = st.Close()
+	if err != nil || applied != contract {
+		t.Fatalf("after the retried landing this store stands at %d (%v), want %d", applied, err, contract)
+	}
+	if got, _ := remoteSchemaOf(t, ctx, full, root); got != contract {
+		t.Fatalf("the remote is at %d, want %d", got, contract)
 	}
 }
