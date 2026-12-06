@@ -68,7 +68,7 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err != nil {
 		return "", none, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, raise); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, true, raise); err != nil {
 		return "", none, err
 	}
 	args := lease
