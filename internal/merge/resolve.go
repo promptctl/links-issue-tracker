@@ -223,8 +223,8 @@ func (r *resolver) resolveStatus(merged model.Issue) model.Issue {
 	merged.Assignee = twoTier(r.hasBase, baseAssignee, r.ours.AssigneeValue(), r.theirs.AssigneeValue(), typedTiebreak[model.Text](r))
 
 	// The close is settled on every merge, and the merged status decides
-	// whether it stays: HydrateStatus keeps it on a finished or an undefined
-	// status and drops it on any other. The symmetric tiebreak makes both
+	// whether it stays: HydrateStatus keeps it on a finished status and drops
+	// it on any other. The symmetric tiebreak makes both
 	// machines pick the same winner when each side closed with a different
 	// payload; a side with no resolution (a `done`, a legacy close, or a ticket
 	// that never closed) contributes the empty payload, which loses to any real

@@ -216,4 +216,3 @@ func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, d
 	defer func() { err = errors.Join(err, s.Close()) }()
 	return s.ConfigInForce(ctx)
 }
-

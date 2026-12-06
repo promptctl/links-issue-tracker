@@ -485,6 +485,10 @@ func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet, at time.Time)
 	if err != nil {
 		return Issue{}, err
 	}
+	target, err := action.Target(set)
+	if err != nil {
+		return Issue{}, err
+	}
 	if _, ok := root.(lifecycle.Container); ok {
 		// Every status action on a container is refused, including one whose
 		// target the children already establish: a container has no transition
@@ -505,7 +509,7 @@ func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet, at time.Time)
 		return Issue{}, ContainerActionError{
 			ID:       i.ID,
 			Action:   action.Name(),
-			Target:   action.Target(set),
+			Target:   target,
 			Category: root.Category(),
 			Progress: root.Progress(),
 		}

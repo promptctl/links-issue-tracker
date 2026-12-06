@@ -9,17 +9,16 @@ import (
 // The leaf lifecycle of a single issue is a sum type: one variant per
 // category, each carrying the status name it is in and exactly the fields
 // meaningful in that category — the close timestamp, resolution and redirect
-// target only when finished — and one for a status the set in force does not
-// define, whose category is unknown, so it keeps whatever its row holds.
+// target only when finished.
 //
-// [LAW:types-are-the-program] A close timestamp on a ticket the set calls
-// unfinished is unrepresentable: only finishedState and undefinedState have
-// the field, so the illegal state cannot be constructed. Ownership (assignee) is deliberately absent here — it
+// [LAW:types-are-the-program] A close timestamp on an unfinished ticket is
+// unrepresentable: only finishedState has the field, so the illegal state
+// cannot be constructed. Ownership (assignee) is deliberately absent here — it
 // is orthogonal to the status state machine and lives on the issue itself, not
 // in the lifecycle. [LAW:decomposition]
 
 // StatusPrimitive is the sealed leaf lifecycle carrying a single issue's status.
-// Its only implementations are the four variants below; AllOf (a
+// Its only implementations are the three variants below; AllOf (a
 // container, whose category derives from children) is deliberately not one,
 // since it does not satisfy Actionable.
 // [LAW:one-type-per-behavior] One contract identifies "this lifecycle is an
@@ -125,59 +124,41 @@ func (f finishedState) Apply(action StatusAction, set StatusSet, at time.Time) (
 	return applyStatusAction(f, action, set, at)
 }
 
-// undefinedState is a ticket in a status the set in force does not define,
-// which only a source written outside lit holds (a recovery rebuild writes its
-// source as it was). Its category is unknown, so it keeps the close its row
-// records, whatever that is, and lit doctor names it. It reads as not
-// started, so it stands in the backlog, where it is seen. A carry leaves it
-// where it stands (Carried), so a config that defines its status restores it
-// whole; a move to any status the set defines, or a verb, repairs it.
-type undefinedState struct {
-	name StatusName
-	closeFields
-}
-
-func (undefinedState) Category() Category { return NotStarted }
-func (undefinedState) Progress() Progress { return progressOf(NotStarted) }
-func (u undefinedState) Name() StatusName { return u.name }
-
-// CarriedBy is where the ticket stands: a carry keeps a ticket's category,
-// and this one has none to keep.
-func (u undefinedState) CarriedBy(StatusCarrier) StatusName { return u.name }
-
-// Apply repairs the ticket. A move enters the status it names in whatever
-// category the set gives that status, keeping the row's close where that
-// category is finished (NewStatus); a verb enters the first status of its
-// category, as it would from anywhere else in another category.
-func (u undefinedState) Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
-	if move, ok := action.(Move); ok {
-		if !set.Defines(move.To) {
-			return nil, UnknownStatusError{Name: move.To, Set: set}
-		}
-		return NewStatus(move.To, set, u.closedAt, u.resolution, u.redirectTarget), nil
-	}
-	return enter(action, set, at), nil
-}
-
-// NewStatus builds the leaf variant for status name under set: the category
-// set gives the name decides the variant, and closedAt, resolution and
-// redirectTarget attach only to a finished one, or to an undefined one, whose
-// category nobody knows, so it loses nothing its row holds.
+// NewStatus builds the leaf variant for status name under set: the row's
+// category (rowCategory) decides the variant, and closedAt, resolution and
+// redirectTarget attach only to a finished one.
 // [LAW:single-enforcer] The one place flat (name, closedAt, resolution,
 // redirectTarget) row data becomes a typed leaf lifecycle, so no caller can
 // mint a variant with a field meaningless in its category.
 func NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive {
-	category, defined := set.CategoryOf(name)
-	switch {
-	case !defined:
-		return undefinedState{name: name, closeFields: closeFieldsOf(closedAt, resolution, redirectTarget)}
-	case category == Finished:
-		return finishedState{name: name, closeFields: closeFieldsOf(closedAt, resolution, redirectTarget)}
-	case category == Active:
+	fields := closeFieldsOf(closedAt, resolution, redirectTarget)
+	switch rowCategory(name, set, fields) {
+	case Finished:
+		return finishedState{name: name, closeFields: fields}
+	case Active:
 		return activeState{name: name}
 	default:
 		return notStartedState{name: name}
 	}
+}
+
+// rowCategory is the category a row puts its ticket in under set: the one set
+// gives its status. A status set does not define, which only a source written
+// outside lit holds, has none there, so the row's close is the evidence left:
+// a row that records a close was closed and is finished, and any other is not
+// started, where the backlog shows it. It keeps its name, lit doctor names it,
+// and the next apply carries it onto a status of that category
+// (StatusSet.Carry), as it carries a status the apply drops.
+// [LAW:types-are-the-program] Every ticket reads in exactly one category, so
+// no reader meets a closed ticket that reads as live work.
+func rowCategory(name StatusName, set StatusSet, fields closeFields) Category {
+	if c, defined := set.CategoryOf(name); defined {
+		return c
+	}
+	if fields.closedAt != nil || fields.resolution != nil {
+		return Finished
+	}
+	return NotStarted
 }
 
 // applyStatusAction is the transition shared by every leaf. A move names the
@@ -192,19 +173,22 @@ func NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *
 // [LAW:one-source-of-truth] The action→category mapping is the variant's
 // Target; this function maintains no parallel table.
 func applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet, at time.Time) (Lifecycle, error) {
-	if move, ok := action.(Move); ok {
-		return applyMove(current, move, set)
+	target, err := action.Target(set)
+	if err != nil {
+		return nil, err
 	}
-	if current.Category() == action.Target(set) {
+	if move, ok := action.(Move); ok {
+		return applyMove(current, move, target)
+	}
+	if current.Category() == target {
 		return current, nil
 	}
-	return enter(action, set, at), nil
+	return enter(action, target, set, at), nil
 }
 
-// enter is a ticket action moves into the category it targets, at that
-// category's first status in set.
-func enter(action StatusAction, set StatusSet, at time.Time) StatusPrimitive {
-	target := action.Target(set)
+// enter is a ticket action moves into target, the category it targets, at
+// that category's first status in set.
+func enter(action StatusAction, target Category, set StatusSet, at time.Time) StatusPrimitive {
 	name := set.First(target)
 	switch target {
 	case Finished:
@@ -217,15 +201,11 @@ func enter(action StatusAction, set StatusSet, at time.Time) StatusPrimitive {
 	}
 }
 
-// applyMove moves current to the status move names, inside its category: the
-// category and, for a finished ticket, its close fields are kept, so only the
-// name changes. A name set does not define, and one in another category, are
+// applyMove moves current to the status move names, whose category is to,
+// inside its category: the category and, for a finished ticket, its close
+// fields are kept, so only the name changes. A status in another category is
 // refused; the same name is the no-op.
-func applyMove(current StatusPrimitive, move Move, set StatusSet) (Lifecycle, error) {
-	to, defined := set.CategoryOf(move.To)
-	if !defined {
-		return nil, UnknownStatusError{Name: move.To, Set: set}
-	}
+func applyMove(current StatusPrimitive, move Move, to Category) (Lifecycle, error) {
 	if to != current.Category() {
 		return nil, CategoryMoveError{From: current.Name(), To: move.To, FromCategory: current.Category(), ToCategory: to}
 	}

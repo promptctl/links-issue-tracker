@@ -79,7 +79,8 @@ type HealthReport struct {
 	OutsideEpic  int `json:"outside_epic"`
 	UnderNonEpic int `json:"under_non_epic"`
 	// UndefinedStatuses counts the tickets holding a status the statuses in
-	// force do not define, which read as not started. Every write settles what
+	// force do not define, which read in the category their row's close gives
+	// them. Every write settles what
 	// it lands, so these are what a rebuild brought in. A column read, so a
 	// looped hierarchy does not stop it.
 	UndefinedStatuses int `json:"undefined_statuses"`

@@ -26,7 +26,7 @@ type StatusCriterion interface {
 
 type categoryCriterion struct{ category model.Category }
 
-func (c categoryCriterion) String() string                { return string(c.category) }
+func (c categoryCriterion) String() string                 { return string(c.category) }
 func (c categoryCriterion) matches(issue model.Issue) bool { return issue.Category() == c.category }
 func (categoryCriterion) check(model.StatusSet) error      { return nil }
 func (c categoryCriterion) finishedOnly(model.StatusSet) bool {

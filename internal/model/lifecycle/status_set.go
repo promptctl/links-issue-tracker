@@ -177,7 +177,7 @@ func (s StatusSet) First(c Category) StatusName { return s.In(c)[0] }
 // CategoryOf is the category name holds in this set, and whether this set
 // defines name at all. A name it does not define has no category here: only
 // a source written outside lit holds one, since a carry never writes one, and
-// NewStatus hydrates its ticket as undefined.
+// its row's close decides where its ticket reads (rowCategory).
 func (s StatusSet) CategoryOf(name StatusName) (Category, bool) {
 	c, ok := s.category[name]
 	return c, ok
@@ -237,6 +237,16 @@ func (s StatusSet) CarryBack(name StatusName, c Category, older StatusSet) Statu
 		}
 	}
 	return older.First(c)
+}
+
+// RenamedTo is the status this set declares renamed from old, if any.
+func (s StatusSet) RenamedTo(old StatusName) (StatusName, bool) {
+	for _, target := range s.names {
+		if slices.Contains(s.renamedFrom[target], old) {
+			return target, true
+		}
+	}
+	return "", false
 }
 
 // CheckRenamesOver names every rename this set declares that prior, the set
