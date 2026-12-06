@@ -248,15 +248,18 @@ func TestMigratingOpenReportsAFailedSnapshotPrune(t *testing.T) {
 	ctx := context.Background()
 	doltRoot := migratedDoltDir(t)
 	// Leave one more than a full retention budget of migration snapshots, the
-	// oldest of which cannot be removed: the open's own snapshot pushes it and
-	// the one behind it out, and the prune fails on the oldest but must still
-	// retire the next.
+	// oldest of which cannot be removed whole: the open's own snapshot pushes
+	// it and the one behind it out, and the prune fails part-way through the
+	// oldest but must still retire the next. The fault is a denied directory
+	// inside the oldest, so the snapshot itself is retired by its rename on
+	// every platform (macOS refuses to rename a directory whose own write
+	// permission is off) and its removal fails after.
 	dir := dbsnapshot.DirFor(doltRoot)
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatalf("clear snapshots: %v", err)
 	}
 	const base = int64(1700000000000000000)
-	var stuck, behind string
+	var stuck, frozen, behind string
 	for i := int64(0); i < automaticSnapshotsPerKind+1; i++ {
 		path := filepath.Join(dir, fmt.Sprintf("%d-%s-%d", base+i, migrationSnapshotLabel, base+i))
 		if err := os.MkdirAll(path, 0o755); err != nil {
@@ -268,11 +271,18 @@ func TestMigratingOpenReportsAFailedSnapshotPrune(t *testing.T) {
 		switch i {
 		case 0:
 			stuck = path
+			frozen = filepath.Join(path, "frozen")
+			if err := os.MkdirAll(frozen, 0o755); err != nil {
+				t.Fatalf("plant frozen directory: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(frozen, "held"), nil, 0o644); err != nil {
+				t.Fatalf("plant frozen file: %v", err)
+			}
 		case 1:
 			behind = path
 		}
 	}
-	fsperm.Deny(t, stuck, fsperm.RemoveAll)
+	fsperm.Deny(t, frozen, fsperm.RemoveAll)
 	fsperm.RestoreTree(t, dir)
 	withGooseHistoryDropped(t, ctx, doltRoot)
 
