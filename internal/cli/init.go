@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -265,43 +266,85 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 }
 
 // applyOnInit carries out what init decided about the project config, on the
-// store init just created or adopted: an apply goes in over the defaults, so
-// only into a store with nothing applied — a store that already holds one
-// (an adopted backlog, or another init that won) refuses it inside the
-// write, and keeps its config. It returns the report's lines: what was put
-// in force or why nothing was, then how the file stands against the config
-// in force.
+// store init just created or adopted. It reads the config in force without
+// opening the store to write, and opens it to write only to apply: a write
+// open records this checkout as a writer, a commit a clone that applies
+// nothing would push for no change. An apply goes in over the defaults, so
+// only into a store with nothing applied: one that already holds an apply
+// keeps it, and the write's transaction refuses an apply another init made
+// since. It returns the report's lines: what was put in force or why nothing
+// was, then how the file stands against the config in force.
 func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision applyDecision) ([]string, error) {
-	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessWriteRoutine)
+	held, err := initConfigInForce(ctx, inv, ws)
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
+	switch d := decideInitOver(decision, held).(type) {
+	case applyRefused:
+		lines = append(lines, projectFileRel+" was not put in force: "+strings.Join(d.faults, "; "))
+	case applyKept:
+		lines = append(lines, keptByInit(d.held))
+	case applyContent:
+		var line string
+		if held, line, err = applyInitContent(ctx, inv, ws, d.content); err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
+	recordConfigInForce(ctx, inv.Stderr, inv.Env, held, nil)
+	if sentence := standingOf(file, held).sentence(); sentence != "" {
+		lines = append(lines, sentence)
+	}
+	return lines, nil
+}
+
+// initConfigInForce is the config in force of the store init made or
+// adopted, read without opening it to write.
+func initConfigInForce(ctx context.Context, inv Invocation, ws workspace.Info) (model.ConfigInForce, error) {
+	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessRead)
+	if err != nil {
+		return nil, err
+	}
+	var held model.ConfigInForce
 	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
-		switch d := decision.(type) {
-		case applyRefused:
-			lines = append(lines, projectFileRel+" was not put in force: "+strings.Join(d.faults, "; "))
-		case applyContent:
-			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveIdentity(inv.Env, ""), Over: model.ConfigDefaults{}})
-			var changed storage.ConfigChangedError
-			switch {
-			case errors.As(err, &changed):
-				lines = append(lines, "this store already holds a config in force ("+changed.Held.Fact()+"); init left it as it was")
-			case err != nil:
-				return err
-			default:
-				lines = append(lines, projectFileRel+" is in force ("+applied.Fact()+")")
-			}
-		}
-		held, err := ap.Store.ConfigInForce(ctx)
-		if err != nil {
+		var err error
+		if held, err = ap.Store.ConfigInForce(ctx); err != nil {
 			return fmt.Errorf("read the config in force: %w", err)
-		}
-		recordConfigInForce(ctx, inv.Stderr, inv.Env, held, nil)
-		if sentence := standingOf(file, held).sentence(); sentence != "" {
-			lines = append(lines, sentence)
 		}
 		return nil
 	})
-	return lines, err
+	return held, err
+}
+
+// applyInitContent puts content in force over the defaults, and says what is
+// in force after and the report's line for it: the apply, or the apply the
+// write found the store already holding, which it keeps.
+func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, content config.Checked) (model.ConfigInForce, string, error) {
+	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessWriteRoutine)
+	if err != nil {
+		return nil, "", err
+	}
+	var held model.ConfigInForce
+	var line string
+	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
+		applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Over: model.ConfigDefaults{}})
+		var changed storage.ConfigChangedError
+		switch {
+		case errors.As(err, &changed):
+			held, line = changed.Held, keptByInit(changed.Held)
+		case err != nil:
+			return err
+		default:
+			held, line = applied, projectFileRel+" is in force ("+applied.Fact()+")"
+		}
+		return nil
+	})
+	return held, line, err
+}
+
+// keptByInit is the report's line for a store whose config in force init
+// kept rather than apply the checkout's file over it.
+func keptByInit(held model.ConfigInForce) string {
+	return "this store already holds a config in force (" + held.Fact() + "); init left it as it was"
 }

@@ -120,9 +120,14 @@ type applyAlreadyInForce struct{}
 // applyContent is checked content to put in force.
 type applyContent struct{ content config.Checked }
 
+// applyKept is init's checked content left out of force because the store
+// already holds an apply, which init keeps whatever the file says.
+type applyKept struct{ held model.ConfigApplied }
+
 func (applyRefused) applyDecision()        {}
 func (applyAlreadyInForce) applyDecision() {}
 func (applyContent) applyDecision()        {}
+func (applyKept) applyDecision()           {}
 
 // decideApply decides an apply of file against the config in force held. A
 // refusal names every fault: the file missing, not committed or changed since
@@ -168,4 +173,17 @@ func decideInit(file configFile) applyDecision {
 		return applyAlreadyInForce{}
 	}
 	return decideApply(file, model.ConfigDefaults{})
+}
+
+// decideInitOver is init's decision on the store it made or adopted, holding
+// held: content to apply is kept out of force when the store already holds
+// an apply, so init opens the store to write only when it will write. The
+// write's own transaction still refuses an apply some other init made since.
+// [LAW:effects-at-boundaries] pure; applyOnInit reads and writes around it.
+func decideInitOver(decision applyDecision, held model.ConfigInForce) applyDecision {
+	applied, holds := held.(model.ConfigApplied)
+	if _, content := decision.(applyContent); content && holds {
+		return applyKept{held: applied}
+	}
+	return decision
 }

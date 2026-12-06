@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
 
@@ -106,5 +108,29 @@ func TestDecideInit(t *testing.T) {
 	}
 	if got, ok := decideInit(configFile{working: true}).(applyRefused); !ok || len(got.faults) != 1 {
 		t.Fatalf("decideInit(an uncommitted file) = %#v, want it refused", got)
+	}
+}
+
+// Init applies content only into a store holding no apply: a store that holds
+// one keeps it, and every other decision stands whatever the store holds.
+func TestDecideInitOver(t *testing.T) {
+	content := applyContent{content: configtest.Project(t, "[sync]\nreceive = false\n")}
+	refused := applyRefused{faults: []string{"a fault"}}
+	held := model.ConfigApplied{Apply: model.ConfigApply{ID: "cfg-held", Content: "[sync]\nreceive = true\n"}}
+	for _, tc := range []struct {
+		name     string
+		decision applyDecision
+		held     model.ConfigInForce
+		want     applyDecision
+	}{
+		{"content over an apply is kept out", content, held, applyKept{held: held}},
+		{"content over the defaults is applied", content, model.ConfigDefaults{}, content},
+		{"content over a schema predating applies is applied", content, model.ConfigPredatesApplies{}, content},
+		{"a refusal over an apply stands", refused, held, refused},
+		{"no file over an apply stands", applyAlreadyInForce{}, held, applyAlreadyInForce{}},
+	} {
+		if got := decideInitOver(tc.decision, tc.held); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: decideInitOver = %#v, want %#v", tc.name, got, tc.want)
+		}
 	}
 }
