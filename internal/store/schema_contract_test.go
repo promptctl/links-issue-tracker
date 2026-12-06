@@ -409,6 +409,9 @@ func TestARaiseWhoseLandingFailsIsStillReported(t *testing.T) {
 		if _, level := remoteAt(t, ctx, st); level != p.contract {
 			t.Errorf("%s: origin holds contract level %d, want %d", tc.name, level, p.contract)
 		}
+		if local, err := st.contractLevel(ctx); tc.name == "once, retried" && (err != nil || local != p.contract) {
+			t.Errorf("%s: this store holds contract level %d (%v) after the retried landing, want %d", tc.name, local, err, p.contract)
+		}
 	}
 }
 

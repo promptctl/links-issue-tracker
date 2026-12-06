@@ -961,6 +961,7 @@ lit sync reconcile resolve --resolve FINGERPRINT=TEXT …         # finalize wit
 lit sync reconcile abort                                        # leave the clone diverged for now
 lit sync reconcile combine                                      # unrelated histories: union both backlogs, keeping every issue
 lit sync reconcile take local|remote [--owner-approved TOKEN]   # unrelated histories: adopt one side wholesale — DESTRUCTIVE, refuses without owner approval
+lit sync forget-writer <workspace id> [--remote <name>]          # drop a gone checkout from the remote's writer record
 ```
 
 Mirrors issue data through git remotes so one backlog is shared across clones — see
@@ -969,6 +970,17 @@ upstream remote, then to the single configured remote. A merge conflict exits 5.
 `push --force` replaces only the remote head this checkout last fetched: a
 remote that moved since, or a branch never fetched here, refuses it. Fetch, then
 force again; a plain push creates a branch the remote lacks.
+
+A `lit sync push` (or the pre-push hook) from a release lit that carries a
+schema contract the remote has not taken raises the remote to it by itself,
+once the contract's expand has shipped in 5 releases and the first of them is
+a week old, and every writer in the remote's writer record runs a lit that
+carries the expand. It prints the schema it raised the remote to, which lit
+versions can no longer write to it, and the undo, `lit downgrade --schema
+<N-1>`. A writer record row the gate cannot judge, and a contract that does
+not apply, print on every push; `--verbose` prints every other hold. The
+background mirror never raises a remote to a contract. `lit sync
+forget-writer <workspace id>` drops a checkout that is gone from the record.
 
 `compact` reclaims local storage and contacts no remote, so a solo workspace can
 run it. Two depths: the default collects recent history, while `--full` also
@@ -1225,7 +1237,7 @@ the workspace schema: the installed binary migrates the workspace forward on its
 next run if it trails.
 
 `lit upgrade --remote <name>` installs nothing: it lifts the schema hold a
-`lit downgrade --schema <v> --remote <name>` left on this backlog, in one commit, and
+`lit downgrade --schema <v>` left on this backlog (and its contract hold), in one commit, and
 pushes that head to the remote. The pushed head is at the hold's schema, so the push
 is no raise; the remote rises when a lit at a higher schema opens this backlog and a
 release's `lit sync push` sends it. The remote is resolved before the hold is lifted,
@@ -1239,7 +1251,7 @@ holds the backlog there again before the lift. `--remote` and `--to` do not comb
 
 ```text
 lit downgrade --to <vX.Y.Z>
-lit downgrade --schema <v> --remote <name>
+lit downgrade --schema <v> [--remote <name>]
 ```
 
 Reverses schema migrations and atomically installs the prior `lit` binary for the given
@@ -1248,7 +1260,11 @@ target is always explicit: a backward move stays deliberate, so there is no "lat
 to resolve. Both forms open the backlog without migrating it, so `--to` runs on a
 backlog held below this lit's schema, which is the remedy a hold's refusal names.
 
-`lit downgrade --schema <v> --remote <name>` lowers a shared remote to schema `v` and
+When the backlog holds schema contracts above `v`, `lit downgrade --schema <v>
+[--remote <name>]` steps back only those, holds them off (`meta.contract_hold =
+v`), and pushes: the backlog's schema is untouched, so every lit that wrote to
+the remote before still writes. Otherwise it lowers a shared remote (the sync
+remote when `--remote` is left out) to schema `v` and
 makes it stay lowered: it steps this backlog down to `v`, writes the schema hold
 (`meta.schema_hold = v`) in the same commit as the last reversed migration, and pushes
 that head to the remote. Every lit that reads the hold migrates no store past `v`,
@@ -1256,8 +1272,8 @@ lifts no fetched head past it, and pushes no head above it, until
 `lit upgrade --remote <name>` lifts it. It installs nothing; the binary that works a
 held backlog is the release at the hold, which `--to` installs. The form opens the
 backlog without migrating it, so it runs again on a backlog already held at `v` — a
-re-run after a failed push commits nothing and pushes. `--schema` and `--remote` go
-together, and neither combines with `--to`. A push that would lower a remote with a
+re-run after a failed push commits nothing and pushes. `--remote` goes with
+`--schema`, and neither combines with `--to`. A push that would lower a remote with a
 head that holds no schema hold is refused: a remote is lowered only this way.
 
 ### `lit version`

@@ -91,6 +91,35 @@ func TestASetRefusesABadContract(t *testing.T) {
 	}
 }
 
+// A store's next contract is the lowest above its level, and its write floor
+// is the highest expand any contract at or below its level declares, whatever
+// order the expands come in.
+func TestASetsPendingContractAndFloorFollowTheLevel(t *testing.T) {
+	t.Parallel()
+	s, err := NewSet(dir(map[string]string{
+		"00001_a.sql": "", "00002_b.sql": "", "00003_c.sql": "",
+		"00004_contract_c.sql": "-- lit:contract expand=3\n",
+		"00005_contract_a.sql": "-- lit:contract expand=1\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		level, pending, floor int64
+	}{
+		{0, 4, 0},
+		{3, 4, 0},
+		{4, 5, 3},
+		{5, 0, 3},
+	} {
+		c, ok := s.PendingAbove(tc.level)
+		floor, governed := s.FloorAt(tc.level)
+		if c.Version != tc.pending || ok != (tc.pending != 0) || floor != tc.floor || governed != (tc.floor != 0) {
+			t.Errorf("at level %d: PendingAbove = %+v, %v; FloorAt = %d, %v; want %d and %d", tc.level, c, ok, floor, governed, tc.pending, tc.floor)
+		}
+	}
+}
+
 // The shipped set reads.
 func TestTheShippedSetReads(t *testing.T) {
 	t.Parallel()

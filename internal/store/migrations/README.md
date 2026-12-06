@@ -68,28 +68,41 @@ A column that holds new user data needs a stash in its Down; see below.
 
 A migration can change what may be written: v7 put every ticket inside a
 container, and a lit older than v7 still creates tickets with no parent in a
-store v7 migrated. Such a migration declares itself the store's **minimum
-writer schema**. A lit whose registry stops below that version refuses to
-write to the store, naming `lit upgrade`; it still reads the store
-(`operability`, `internal/store/schema_operability.go`).
+store v7 migrated. Such a change is split in two.
 
-The Up section records the migration's own version:
+- The **expand**, an ordinary forward migration, makes every writer write the
+  new shape while the store still accepts the old one.
+- The **contract**, a later file, enforces the new shape with constraints. It
+  is named `<version>_contract_<name>.sql`, numbered in the same space as
+  forward migrations, and names its expand on its first line:
 
-```sql
--- +goose StatementBegin
-INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '12')
-ON DUPLICATE KEY UPDATE meta_value = '12';
--- +goose StatementEnd
-```
+  ```sql
+  -- lit:contract expand=12
+  -- +goose Up
+  ...
+  -- +goose Down
+  ...
+  ```
 
-The Down section restores the version the previous declaring migration
-recorded, or, when no earlier migration declared one, deletes the row:
+No open applies a contract: the forward chain runs on every open without it,
+so a contract a remote has not taken never makes a later migration wait. A
+contract reaches a store through its own goose provider and version table
+(`lit_contract_version`), applied by a `lit sync push` from a release lit once
+its gate passes, and reverted by `lit downgrade` (`internal/store/schema_contract.go`).
 
-```sql
--- +goose StatementBegin
-DELETE FROM meta WHERE meta_key = 'min_writer_schema';
--- +goose StatementEnd
-```
+A contract changes no column, since a lit that carries its expand syncs onto
+a contracted store by replaying the columns it knows. That is judged by what
+it does, never by its text: applying it compares every table's columns and
+types before and after, and a contract that changes one is held on every push
+and never sent. `TestEveryShippedContractChangesNoColumnAndCommutes` runs the
+same check over every shipped contract, so CI fails one before it ships.
+Express a NOT NULL as a `CHECK (col IS NOT NULL)` constraint.
+
+The store writes the **minimum writer schema** (`meta.min_writer_schema`): the
+highest expand any contract it holds declares. A lit whose registry stops
+below it refuses to write to the store, naming `lit upgrade`; it still reads
+the store (`operability`, `internal/store/schema_operability.go`). No
+migration's SQL writes the row: a step that changes it fails, naming it.
 
 Only a lit that reads the row is held to it. A lit built before the row
 existed writes regardless, whatever its registry: every release through
