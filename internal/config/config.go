@@ -14,6 +14,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/historywindow"
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/pathspec"
 )
 
@@ -245,10 +246,15 @@ var settings = map[string]any{
 // ready.required_fields list by mergeConfigFile.
 const legacyRequiredFieldsKey = "required_fields"
 
-// isSetting reports whether a key a config layer sets is one Load reads.
+// statusesPrefix starts every key of the [statuses] section, which
+// model.StatusesOf judges, unknown keys included: it is workspace truth read
+// off the config in force, never a setting Load decodes.
+const statusesPrefix = "statuses."
+
+// isSetting reports whether a key a config layer sets is one lit reads.
 func isSetting(key string) bool {
 	_, ok := settings[key]
-	return ok || key == legacyRequiredFieldsKey
+	return ok || key == legacyRequiredFieldsKey || strings.HasPrefix(key, statusesPrefix)
 }
 
 // UnknownKey is a key a config file sets that is no setting of lit's, so
@@ -295,6 +301,9 @@ func Load(env environ.Env, project Checked) (Config, error) {
 	global, err := readGlobal(env)
 	if err != nil {
 		return Config{}, err
+	}
+	if slices.ContainsFunc(global.AllKeys(), func(key string) bool { return strings.HasPrefix(key, statusesPrefix) }) {
+		return Config{}, fmt.Errorf("the global config %s sets [statuses]; the statuses are the workspace's, so they go in %s and `lit config apply` puts them in force", globalConfigPath(env), ProjectPath)
 	}
 	projectFile, err := parseLayer(project.content)
 	if err != nil {
@@ -365,7 +374,11 @@ func Check(content []byte) (Checked, *Faults) {
 		return Checked{}, &Faults{Faults: []error{err}}
 	}
 	unknown := unknownIn(file)
-	if _, faults := settle(v, layerRequiredFields(file)); len(faults) > 0 {
+	_, faults := settle(v, layerRequiredFields(file))
+	if _, err := model.StatusesOf(content); err != nil {
+		faults = append(faults, fmt.Errorf("config: %w", err))
+	}
+	if len(faults) > 0 {
 		return Checked{}, &Faults{Faults: faults, Unknown: unknown}
 	}
 	return Checked{content: slices.Clone(content), unknown: unknown}, nil

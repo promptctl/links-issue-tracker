@@ -48,6 +48,10 @@ type ConfigInForce interface {
 	// Fact names the config in force for a command's event:
 	// applied:<digest>, defaults, or predates-applies. [LAW:nothing-unseen]
 	Fact() string
+	// Statuses is the status set this config puts in force: the default set
+	// for the defaults and for a store that predates applies, and an apply's
+	// [statuses] (StatusesOf) otherwise.
+	Statuses() (StatusSet, error)
 	// identity is the arm, and for an apply which apply: two applies of one
 	// content are two configs in force.
 	identity() string
@@ -67,6 +71,10 @@ type ConfigPredatesApplies struct{}
 func (ConfigDefaults) Fact() string        { return "defaults" }
 func (c ConfigApplied) Fact() string       { return "applied:" + string(c.Apply.Digest()) }
 func (ConfigPredatesApplies) Fact() string { return "predates-applies" }
+
+func (ConfigDefaults) Statuses() (StatusSet, error)        { return DefaultStatuses(), nil }
+func (c ConfigApplied) Statuses() (StatusSet, error)       { return StatusesOf([]byte(c.Apply.Content)) }
+func (ConfigPredatesApplies) Statuses() (StatusSet, error) { return DefaultStatuses(), nil }
 
 func (c ConfigDefaults) identity() string        { return c.Fact() }
 func (c ConfigApplied) identity() string         { return "applied:" + c.Apply.ID.Raw() }
