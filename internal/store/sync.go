@@ -1382,10 +1382,14 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 		return storage.SyncPushResult{}, storage.ForcedPushLeaseError{Remote: remote, Branch: branch}
 	}
 	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream, noContractRaise)
-	if err != nil {
+	switch {
+	case outcome == storage.LeaseUnsettled:
+		// A retry would lease on the head this push may have replaced and
+		// report the force it landed as a remote that moved.
+		return storage.SyncPushResult{}, nonRetryableError{err: err}
+	case err != nil:
 		return storage.SyncPushResult{}, err
-	}
-	if outcome == storage.LeaseStale {
+	case outcome == storage.LeaseStale:
 		return storage.SyncPushResult{}, storage.ForcedPushLeaseError{Remote: remote, Branch: branch, Expected: expected}
 	}
 	return result, nil

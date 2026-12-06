@@ -21,7 +21,11 @@ import (
 // is reserved for a push that reached no verdict. Where it stopped is the
 // outcome beside it: none for a push refused before it reached the remote,
 // LeaseUnsettled for one whose transport ran, since an attempt before the
-// last may have landed. The caller holds the commit lock (via
+// last may have landed. An unsettled push is run again by the transient
+// retry only for a caller that asks the remote before it judges again: the
+// plain push's follow, the re-root's reading. Every other caller returns its
+// error as nonRetryableError, so the retry never judges the remote over a
+// tracking ref the lost push made stale. The caller holds the commit lock (via
 // runSyncMutation), as it does for pushWithinLock. setUpstream is `lit sync
 // push --set-upstream`, passed through as DOLT_PUSH's flag; the history
 // bound's re-root never sets one. raise is the contract the push may carry
