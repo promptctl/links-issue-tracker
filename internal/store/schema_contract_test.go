@@ -937,6 +937,32 @@ func TestAForgetWhoseAnswerIsLostIsReportedAsPossiblyTaken(t *testing.T) {
 	}
 }
 
+// A retry refused on its lease met a remote that moved after the follow's
+// fetch, so it is judged on the remote as it stands now: a peer's push that
+// diverged from this checkout's commits is reported as divergence, never as
+// a bare refusal read off the fetch before it. The peer pushes in the window
+// between that fetch and the retry.
+func TestARetryRefusedOnItsLeaseIsJudgedOnTheRemoteAsItStandsNow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := testEnv()
+	origin := remoteName(t, "origin")
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, remoteURL)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	peer := peerOf(t, ctx, env, remoteURL, "ws-p")
+	if _, err := peer.pushMutation(ctx, origin, "master", false, false); err != nil {
+		t.Fatalf("the peer's push = %v", err)
+	}
+	_, err := st.retryOverFollow(ctx, origin, "master", false)
+	var refusal pushRefusedError
+	if !errors.As(err, &refusal) || refusal.refusal != refusedLeaseStale || !errors.Is(err, storage.ErrPushDiverged) {
+		t.Fatalf("the retry over the peer's push = %v, want its stale lease judged as divergence", err)
+	}
+}
+
 // A plain push lands only on the remote head its verdicts judged: the
 // tracking ref's head as of the last fetch, R. Here the remote moved since,
 // back to a head this checkout holds, which takes any fast-forward of it. A
