@@ -359,15 +359,14 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Holds = append(step.Holds, storage.ContractHold{Kind: kind, Reason: fmt.Sprintf(format, args...)})
 		return step, none, nil
 	}
-	head, err := s.readTakenHead(ctx, remote, branch)
-	var notTaken *RemoteHeadNotTakenError
-	if errors.As(err, &notTaken) {
-		return held(storage.ContractRemoteNotReady, "%v", notTaken)
-	}
+	hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
 	if err != nil {
 		return step, none, err
 	}
-	remoteLevel, err := s.contractLevelAt(ctx, head.hash)
+	if !synced {
+		return held(storage.ContractRemoteNotReady, "%v", &RemoteHeadNotTakenError{Remote: remote, Branch: branch, Unfetched: true})
+	}
+	remoteLevel, err := s.contractLevelAt(ctx, hash)
 	if err != nil {
 		return step, none, err
 	}
@@ -377,6 +376,14 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	set := s.env.Migrations()
 	if next, ok := set.PendingAbove(remoteLevel); !ok || next.Version != c.Version {
 		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is not v%d", remote, branch, remoteLevel, c.Version)
+	}
+	head, err := s.takenHeadAt(ctx, remote, branch, hash)
+	var notTaken *RemoteHeadNotTakenError
+	if errors.As(err, &notTaken) {
+		return held(storage.ContractRemoteNotReady, "%v", notTaken)
+	}
+	if err != nil {
+		return step, none, err
 	}
 	localLevel, err := s.contractLevel(ctx)
 	if err != nil {

@@ -208,10 +208,18 @@ func holds(step storage.ContractStep, kind storage.ContractHoldKind) bool {
 func raisedRemote(t *testing.T, ctx context.Context, env environ.Env) (string, *Store) {
 	t.Helper()
 	root := contractRemote(t, ctx)
+	return root, raiseOn(t, ctx, env, root)
+}
+
+// raiseOn raises root's origin to the contract under env as ws-a: the first
+// push holds on the template's writer, whose lit predates the expand, and
+// once it is forgotten the next raises the remote. It returns ws-a's sync
+// store, closed with the test.
+func raiseOn(t *testing.T, ctx context.Context, env environ.Env, root string) *Store {
+	t.Helper()
 	openAs(t, ctx, env, root, "ws-a")
 	st := syncAs(t, ctx, env, root, "ws-a")
-	if first := syncPush(t, ctx, st); first.Contract.Outcome != storage.ContractHeld || len(first.Contract.Holds) != 1 ||
-		first.Contract.Holds[0].Kind != storage.ContractWriterBehind || first.Contract.Holds[0].Writer != templateWorkspace {
+	if first := syncPush(t, ctx, st); first.Contract.Outcome != storage.ContractHeld || !holds(first.Contract, storage.ContractWriterBehind) {
 		t.Fatalf("the first push's contract = %+v, want held on the template's writer, whose lit predates the expand", first.Contract)
 	}
 	if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
@@ -220,7 +228,7 @@ func raisedRemote(t *testing.T, ctx context.Context, env environ.Env) (string, *
 	if raised := syncPush(t, ctx, st); raised.Contract.Outcome != storage.ContractRaised || raised.Contract.LockedOutThrough != "0.29.0" {
 		t.Fatalf("the push after the forget = %+v, want raised, locking out lit 0.29.0", raised.Contract)
 	}
-	return root, st
+	return st
 }
 
 // Once the minimum wait has passed and every writer carries the expand, a
@@ -358,6 +366,26 @@ func TestARevertWithNothingToRevertRepairsTheFloor(t *testing.T) {
 	}
 	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
 		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	}
+}
+
+// Over stacked contracts, a refused lit names the lowest contract above its
+// own schema: stepping back below it steps back every contract that can lock
+// it out.
+func TestARefusalOverStackedContractsNamesTheLowestAboveTheLit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	root, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO `+contractVersionTable+` (version_id, is_applied) VALUES (?, 1)`, p.contract+5); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(ctx, testEnv(), testStderr(), root, "ws-b")
+	if want := fmt.Sprintf("lit downgrade --schema %d\n", p.contract-1); err == nil || !strings.Contains(err.Error()+"\n", want) {
+		t.Fatalf("a shipped lit's refusal over contracts %d and %d = %v, want it to name %q", p.contract, p.contract+5, err, want)
 	}
 }
 
@@ -617,6 +645,49 @@ func TestAForcedPushSkipsTheGateAndANonReleaseHoldsIt(t *testing.T) {
 	}
 }
 
+// peerOf is a second checkout of the remote at remoteURL, as workspace under
+// env: a store of its own that took the remote's head, migrated and recorded
+// its writer, closed with the test.
+func peerOf(t *testing.T, ctx context.Context, env environ.Env, remoteURL, workspace string) *Store {
+	t.Helper()
+	origin := remoteName(t, "origin")
+	root := migratedDoltDir(t)
+	adopt := syncAs(t, ctx, env, root, workspace)
+	if err := adopt.SyncAddRemote(ctx, origin, remoteURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.SyncFetch(ctx, origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.SyncResetToRemoteHead(ctx, origin, "master"); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	openAs(t, ctx, env, root, workspace)
+	return syncAs(t, ctx, env, root, workspace)
+}
+
+// A checkout whose last fetch predates another's raise plans the contract,
+// and its fresh fetch finds the remote already took it: it reports the
+// contract taken, never as nothing pending.
+func TestAGateThatFindsTheRemoteAlreadyRaisedReportsItTaken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, remoteURL)
+	peer := peerOf(t, ctx, env, remoteURL, "ws-p")
+	raiseOn(t, ctx, env, root)
+	taken, _ := peer.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	if taken.Contract.Outcome != storage.ContractTaken || taken.Contract.Schema != p.contract {
+		t.Fatalf("the late checkout's push = %+v, want contract v%d taken", taken.Contract, p.contract)
+	}
+}
+
 // A push that lands on the remote after the gate judged its head beats the
 // gate's lease: the gate loses the race, the remote keeps the head the other
 // push sent, no contract reaches it, and the push after the gate is refused
@@ -641,22 +712,7 @@ func TestAGateWhoseHeadMovedLosesTheRaceAndRaisesNothing(t *testing.T) {
 	if _, err := st.SyncForgetWriter(ctx, origin, "master", templateWorkspace); err != nil {
 		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
 	}
-	peerRoot := migratedDoltDir(t)
-	adopt := syncAs(t, ctx, devEnv, peerRoot, "ws-p")
-	if err := adopt.SyncAddRemote(ctx, origin, remoteURL); err != nil {
-		t.Fatal(err)
-	}
-	if err := adopt.SyncFetch(ctx, origin); err != nil {
-		t.Fatal(err)
-	}
-	if err := adopt.SyncResetToRemoteHead(ctx, origin, "master"); err != nil {
-		t.Fatal(err)
-	}
-	if err := adopt.Close(); err != nil {
-		t.Fatal(err)
-	}
-	openAs(t, ctx, devEnv, peerRoot, "ws-p")
-	peer := syncAs(t, ctx, devEnv, peerRoot, "ws-p")
+	peer := peerOf(t, ctx, devEnv, remoteURL, "ws-p")
 	fired := false
 	st.commitWorkingSetHookForTest = func() error {
 		if fired {

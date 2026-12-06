@@ -21,7 +21,7 @@ const leasedScratchPrefix = "lit-leased/"
 
 // takenHead is remote/branch's fetched head, which this store's head holds:
 // the premise every leased edit of it stands on. [LAW:parse-dont-validate]
-// only readTakenHead builds one.
+// only takenHeadAt builds one.
 type takenHead struct {
 	remote storage.RemoteName
 	branch string
@@ -57,6 +57,14 @@ func (s *Store) readTakenHead(ctx context.Context, remote storage.RemoteName, br
 	if !synced {
 		return takenHead{}, &RemoteHeadNotTakenError{Remote: remote, Branch: branch, Unfetched: true}
 	}
+	return s.takenHeadAt(ctx, remote, branch, hash)
+}
+
+// takenHeadAt is remote/branch's fetched head hash, which the caller read, as
+// a taken head: refused unless this store's head is a fast-forward of it. A
+// caller that judged the remote at hash takes it here, so the lease names
+// the head it judged. [LAW:one-source-of-truth]
+func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, branch, hash string) (takenHead, error) {
 	local, err := s.headCommitWithinLock(ctx)
 	if err != nil {
 		return takenHead{}, err
