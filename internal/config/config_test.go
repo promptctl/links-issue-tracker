@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -706,5 +707,66 @@ func TestAFileLayerAndItsHandedBytesReadAlike(t *testing.T) {
 		if !cfg.Quickstart.SoilMode {
 			t.Fatalf("Load(%s) did not read soil_mode", layer)
 		}
+	}
+}
+
+// Check names every fault a layer holds, so a person fixing a refused file
+// fixes it once: a TOML decode fault, and each illegal setting beside the
+// others.
+func TestCheckNamesEveryFault(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"a decode fault", "[sync\ncadence = 1", []string{"toml"}},
+		{"three illegal settings", "[snapshot]\nretention_budget = 0\n[sync]\ncadence = \"hourly\"\n[claims]\nfreshness_window = \"72\"", []string{
+			"snapshot.retention_budget must be > 0",
+			"sync.cadence must be one of",
+			"claims.freshness_window must be a duration",
+		}},
+		{"both history counts", "[sync.history_bound]\nre_root_at = -1\nkeep = \"x\"", []string{
+			"sync.history_bound.re_root_at must be a whole number",
+			"sync.history_bound.keep must be a whole number",
+		}},
+		{"a setting that does not decode", "[quickstart]\nsoil_mode = [1]\n[snapshot]\nretention_budget = -2", []string{
+			"quickstart.soil_mode",
+			"snapshot.retention_budget must be > 0",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Check([]byte(tc.body))
+			var faults Faults
+			if !errors.As(err, &faults) {
+				t.Fatalf("Check() error = %v, want Faults", err)
+			}
+			if len(faults.Faults) != len(tc.want) {
+				t.Fatalf("Check() faults = %v, want %d naming %q", faults.Faults, len(tc.want), tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(faults.Faults[i].Error(), want) {
+					t.Errorf("fault %d = %q, want it to name %q", i, faults.Faults[i], want)
+				}
+			}
+		})
+	}
+}
+
+// A layer Check accepts keeps its bytes and the keys it sets that this lit
+// does not read, which its callers judge: refused by an apply, warned of when
+// read back from a store.
+func TestCheckKeepsContentAndUnknownKeys(t *testing.T) {
+	body := "zeta = 1\n[sync]\ncadence = \"on-push\"\nfuture_setting = true\n"
+	checked, err := Check([]byte(body))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if string(checked.Content()) != body {
+		t.Fatalf("Content() = %q, want %q", checked.Content(), body)
+	}
+	if got, want := checked.UnknownKeys(), []string{"sync.future_setting", "zeta"}; !slices.Equal(got, want) {
+		t.Fatalf("UnknownKeys() = %v, want %v", got, want)
+	}
+	if empty, err := Check(nil); err != nil || len(empty.UnknownKeys()) != 0 {
+		t.Fatalf("Check(nil) = %v, %v; want an empty layer this lit can run on", empty.UnknownKeys(), err)
 	}
 }

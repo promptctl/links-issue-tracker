@@ -87,26 +87,25 @@ func parseFreshnessWindow(raw string) (time.Duration, error) {
 // parseHistoryWindow is sync.history_bound as the window it names, refused
 // when either count is not a whole number of commits or the pair keeps none
 // or drops none. A TOML integer, and the default, are int64; anything else is
-// a value the user did not mean as a count. [LAW:parse-dont-validate]
-func parseHistoryWindow(v *viper.Viper) (historywindow.Window, error) {
-	count := func(key string) (uint64, error) {
+// a value the user did not mean as a count. Both counts are judged, so a file
+// with two bad counts names both. [LAW:parse-dont-validate]
+func parseHistoryWindow(v *viper.Viper) (historywindow.Window, []error) {
+	var faults []error
+	count := func(key string) uint64 {
 		n, ok := v.Get(key).(int64)
 		if !ok || n < 0 {
-			return 0, fmt.Errorf("config: %s must be a whole number of commits, got %#v (%T)", key, v.Get(key), v.Get(key))
+			faults = append(faults, fmt.Errorf("config: %s must be a whole number of commits, got %#v (%T)", key, v.Get(key), v.Get(key)))
+			return 0
 		}
-		return uint64(n), nil
+		return uint64(n)
 	}
-	reRootAt, err := count("sync.history_bound.re_root_at")
-	if err != nil {
-		return historywindow.Window{}, err
-	}
-	keep, err := count("sync.history_bound.keep")
-	if err != nil {
-		return historywindow.Window{}, err
+	reRootAt, keep := count("sync.history_bound.re_root_at"), count("sync.history_bound.keep")
+	if len(faults) > 0 {
+		return historywindow.Window{}, faults
 	}
 	window, err := historywindow.New(reRootAt, keep)
 	if err != nil {
-		return historywindow.Window{}, fmt.Errorf("config: sync.history_bound: %w", err)
+		return historywindow.Window{}, []error{fmt.Errorf("config: sync.history_bound: %w", err)}
 	}
 	return window, nil
 }
@@ -279,12 +278,8 @@ func UnknownKeys(env environ.Env, project ProjectLayer) ([]UnknownKey, error) {
 			errs = append(errs, err)
 			continue
 		}
-		keys := file.AllKeys()
-		slices.Sort(keys)
-		for _, key := range keys {
-			if !isSetting(key) {
-				unknown = append(unknown, UnknownKey{Key: key, File: layer.String()})
-			}
+		for _, key := range unknownIn(file) {
+			unknown = append(unknown, UnknownKey{Key: key, File: layer.String()})
 		}
 	}
 	return unknown, errors.Join(errs...)
@@ -398,59 +393,119 @@ func (l layers) merge(v *viper.Viper) ([]string, error) {
 
 // Load reads config from ~/.config/links-issue-tracker/config.toml and from
 // the project layer above it. A missing file is not an error; defaults are
-// returned.
+// returned. A refused config names every fault in it.
 func Load(env environ.Env, project ProjectLayer) (Config, error) {
-	v := viper.New()
-	for key, value := range settings {
-		v.SetDefault(key, value)
-	}
-
+	v := withDefaults()
 	required, err := configLayers(env, project).merge(v)
 	if err != nil {
 		return Config{}, err
 	}
-
-	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
-		return Config{}, fmt.Errorf("decode config: %w", err)
+	cfg, faults := settle(v, required)
+	if len(faults) > 0 {
+		return Config{}, errors.Join(faults...)
 	}
+	return cfg, nil
+}
+
+// Checked is one config layer's content that this lit can run on: content
+// only Check makes, so holding one is the proof it parsed and every setting
+// it sets is legal. It keeps the keys it sets that this lit does not read,
+// which a caller judges for itself: a file being applied refuses them, and a
+// config read back from a store, likely written by a newer lit, warns.
+// [LAW:parse-dont-validate]
+type Checked struct {
+	content []byte
+	unknown []string
+}
+
+// Content is the layer's bytes.
+func (c Checked) Content() []byte { return slices.Clone(c.content) }
+
+// UnknownKeys is every key the layer sets that is no setting of this lit's,
+// alphabetically.
+func (c Checked) UnknownKeys() []string { return slices.Clone(c.unknown) }
+
+// Faults is a config layer this lit cannot run on: every fault in it, a TOML
+// decode fault included. [LAW:no-silent-failure]
+type Faults struct{ Faults []error }
+
+func (f Faults) Error() string {
+	return errors.Join(f.Faults...).Error()
+}
+
+// Check parses content as one config layer over the built-in defaults and
+// names every fault in it: a file that does not decode as TOML is one fault,
+// and every setting it sets with an illegal value is one more. It is the one
+// judge of whether content is a config this lit can run on, for a file being
+// applied and for an apply read back from a store alike. [LAW:single-enforcer]
+func Check(content []byte) (Checked, error) {
+	file, err := parseLayer(content)
+	if err != nil {
+		return Checked{}, Faults{Faults: []error{err}}
+	}
+	v := withDefaults()
+	if err := v.MergeConfigMap(file.AllSettings()); err != nil {
+		return Checked{}, Faults{Faults: []error{err}}
+	}
+	if _, faults := settle(v, layerRequiredFields(file)); len(faults) > 0 {
+		return Checked{}, Faults{Faults: faults}
+	}
+	return Checked{content: slices.Clone(content), unknown: unknownIn(file)}, nil
+}
+
+// withDefaults is a config with every setting at its built-in value.
+func withDefaults() *viper.Viper {
+	v := viper.New()
+	for key, value := range settings {
+		v.SetDefault(key, value)
+	}
+	return v
+}
+
+// settle is the config v holds, or every fault in it: each setting is read
+// and judged on its own, so one bad value hides no other. required is the
+// layers' required-field contributions in precedence order; none leaves the
+// default. [LAW:single-enforcer] every legality rule a config's settings obey
+// is judged here, once, so the trusted values downstream are never
+// re-checked: snapshot.retention_budget is > 0 for every caller of
+// dbsnapshot.Prune; sync.cadence is a legal cadence the one owner of sync
+// scheduling switches on; claims.freshness_window is a positive duration
+// (GetString, not GetDuration, since viper's cast would repeat the weak decode
+// parseFreshnessWindow exists to refuse); sync.history_bound is a window that
+// keeps and drops. [LAW:no-silent-failure] an illegal value fails loudly here
+// rather than silently falling back.
+func settle(v *viper.Viper, required []string) (Config, []error) {
+	var cfg Config
+	var faults []error
+	decode := func(key string, into any) bool {
+		if err := v.UnmarshalKey(key, into); err != nil {
+			faults = append(faults, fmt.Errorf("config: %s: %w", key, err))
+			return false
+		}
+		return true
+	}
+	decode("quickstart.soil_mode", &cfg.Quickstart.SoilMode)
+	decode("sync.receive", &cfg.Sync.Receive)
+	decode("sync.owner_notify_cmd", &cfg.Sync.OwnerNotifyCmd)
+	decode("ready.required_fields", &cfg.Ready.RequiredFields)
 	if len(required) > 0 {
 		cfg.Ready.RequiredFields = required
 	}
-	// [LAW:single-enforcer] snapshot.retention_budget is validated once at the
-	// trust boundary; downstream callers (lit snapshots new, future migration
-	// callers of dbsnapshot.Prune) trust the value is > 0.
-	if cfg.Snapshot.RetentionBudget <= 0 {
-		return Config{}, fmt.Errorf("config: snapshot.retention_budget must be > 0, got %d", cfg.Snapshot.RetentionBudget)
+	if decode("snapshot.retention_budget", &cfg.Snapshot.RetentionBudget) && cfg.Snapshot.RetentionBudget <= 0 {
+		faults = append(faults, fmt.Errorf("config: snapshot.retention_budget must be > 0, got %d", cfg.Snapshot.RetentionBudget))
 	}
-	// [LAW:single-enforcer] sync.cadence is validated once at the trust
-	// boundary; the one owner of sync scheduling trusts the value is a legal
-	// cadence and switches on it without re-checking. [LAW:no-silent-failure]
-	// An unknown value fails loudly here rather than silently falling back.
-	if !cfg.Sync.Cadence.valid() {
-		return Config{}, fmt.Errorf("config: sync.cadence must be one of %s, got %q", syncCadenceValues(), cfg.Sync.Cadence)
+	if decode("sync.cadence", &cfg.Sync.Cadence) && !cfg.Sync.Cadence.valid() {
+		faults = append(faults, fmt.Errorf("config: sync.cadence must be one of %s, got %q", syncCadenceValues(), cfg.Sync.Cadence))
 	}
-	// [LAW:single-enforcer] claims.freshness_window becomes a duration once, here,
-	// so claim derivation reads the window as a trusted positive duration and
-	// never re-checks it. A window that survived as zero, negative, or
-	// nanosecond-scale would not fail — it would quietly age out every claim the
-	// instant it was made, leaving a tool that behaves as though the feature were
-	// off. GetString rather than GetDuration: viper's cast would repeat the weak
-	// decode this exists to refuse. [LAW:no-silent-failure]
 	window, err := parseFreshnessWindow(v.GetString("claims.freshness_window"))
 	if err != nil {
-		return Config{}, err
+		faults = append(faults, err)
 	}
 	cfg.Claims.FreshnessWindow = window
-	// [LAW:single-enforcer] sync.history_bound becomes a historywindow.Window
-	// once, here, so the push path is handed a window that keeps and drops and
-	// never re-checks it.
-	historyWindow, err := parseHistoryWindow(v)
-	if err != nil {
-		return Config{}, err
-	}
+	historyWindow, historyFaults := parseHistoryWindow(v)
+	faults = append(faults, historyFaults...)
 	cfg.Sync.HistoryWindow = historyWindow
-	return cfg, nil
+	return cfg, faults
 }
 
 func globalConfigPath(env environ.Env) pathspec.PathSpec {
@@ -474,9 +529,26 @@ func mergeConfigFile(v *viper.Viper, layer layer) ([]string, error) {
 	if err := v.MergeConfigMap(fileConfig.AllSettings()); err != nil {
 		return nil, fmt.Errorf("merge config %s: %w", layer, err)
 	}
-	required := fileConfig.GetStringSlice("ready.required_fields")
-	required = append(required, fileConfig.GetStringSlice(legacyRequiredFieldsKey)...)
-	return required, nil
+	return layerRequiredFields(fileConfig), nil
+}
+
+// layerRequiredFields is the required fields one layer contributes: its
+// ready.required_fields, then the top-level spelling's.
+func layerRequiredFields(file *viper.Viper) []string {
+	return append(file.GetStringSlice("ready.required_fields"), file.GetStringSlice(legacyRequiredFieldsKey)...)
+}
+
+// unknownIn is every key file sets that is no setting, alphabetically. Keys
+// are as viper reads them, lowercased, which is also how settings are matched.
+func unknownIn(file *viper.Viper) []string {
+	unknown := []string{}
+	for _, key := range file.AllKeys() {
+		if !isSetting(key) {
+			unknown = append(unknown, key)
+		}
+	}
+	slices.Sort(unknown)
+	return unknown
 }
 
 // readLayer parses one config layer's content as TOML, the format every
@@ -488,10 +560,19 @@ func readLayer(l layer) (*viper.Viper, error) {
 	if err != nil {
 		return nil, err
 	}
+	file, err := parseLayer(content)
+	if err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", l, err)
+	}
+	return file, nil
+}
+
+// parseLayer is content decoded as TOML.
+func parseLayer(content []byte) (*viper.Viper, error) {
 	file := viper.New()
 	file.SetConfigType("toml")
 	if err := file.ReadConfig(bytes.NewReader(content)); err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", l, err)
+		return nil, err
 	}
 	return file, nil
 }
