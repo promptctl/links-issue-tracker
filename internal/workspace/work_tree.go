@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -35,8 +36,10 @@ func (i Info) WorkTree() (WorkTree, error) {
 	return WorkTree{gitDir: i.PrivateGitDir, root: i.RootDir}, nil
 }
 
-func (w WorkTree) git(ctx context.Context, env environ.Env, args ...string) (string, error) {
-	return gitStdout(ctx, env.Without(localRepoEnv...), w.root, append([]string{"--git-dir", w.gitDir, "--work-tree", w.root}, args...)...)
+// git runs one question of the checkout in its root, stdin (nil is none) its
+// input.
+func (w WorkTree) git(ctx context.Context, env environ.Env, stdin io.Reader, args ...string) (string, error) {
+	return gitAt(ctx, env, w.gitDir, w.root, w.root, stdin, args...)
 }
 
 // Committed is the content HEAD holds at rel, a path relative to the root,
@@ -44,8 +47,7 @@ func (w WorkTree) git(ctx context.Context, env environ.Env, args ...string) (str
 // The content is the blob git stores, its clean form after eol conversion and
 // filters. One git answers it: a batch read of HEAD's commit and of rel in it.
 func (w WorkTree) Committed(ctx context.Context, env environ.Env, rel string) ([]byte, bool, error) {
-	out, err := gitStdoutIn(ctx, env.Without(localRepoEnv...), w.root, strings.NewReader("HEAD^{commit}\nHEAD:"+rel+"\n"),
-		"--git-dir", w.gitDir, "--work-tree", w.root, "cat-file", "--batch")
+	out, err := w.git(ctx, env, strings.NewReader("HEAD^{commit}\nHEAD:"+rel+"\n"), "cat-file", "--batch")
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s at HEAD in %s: %w", rel, w.root, err)
 	}
@@ -106,25 +108,13 @@ func parseCatFileBatch(out []byte, n int) ([]catFileObject, error) {
 // converts changed forever. A file HEAD does not hold is not compared here;
 // Committed says so.
 func (w WorkTree) DiffersFromHead(ctx context.Context, env environ.Env, rel string) (bool, error) {
-	_, err := w.git(ctx, env, "diff", "--quiet", "HEAD", "--", rel)
-	switch exitCode(err) {
-	case 0:
+	_, err := w.git(ctx, env, nil, "diff", "--quiet", "HEAD", "--", rel)
+	var exited *exec.ExitError
+	switch {
+	case err == nil:
 		return false, nil
-	case 1:
+	case errors.As(err, &exited) && exited.ExitCode() == 1:
 		return true, nil
 	}
 	return false, fmt.Errorf("compare %s with HEAD: %w", rel, err)
-}
-
-// exitCode is git's exit status: 0 for no error, -1 for an error that is no
-// exit (git did not run).
-func exitCode(err error) int {
-	if err == nil {
-		return 0
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
-	}
-	return -1
 }
