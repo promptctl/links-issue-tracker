@@ -86,14 +86,14 @@ func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, bran
 	return head, nil
 }
 
-// leasedEdit runs edit on a scratch branch off head.local, commits it with
-// stamp, pushes it to head's remote with a lease on head.hash, which may
+// leasedEdit runs edit on a scratch branch off head.local, commits it as
+// message (nothing, for an edit that changed nothing), pushes it to head's remote with a lease on head.hash, which may
 // carry the remote to raise, and on a held lease lands the data branch on
 // what it pushed. It reports the lease and the push beside any error: a held
 // lease means the remote took the edit, so a landing that failed after it
 // still reports what landed. A stale lease is no error: the caller decides
 // what losing the race means.
-func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, stamp commitStamp, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	home, err := activeBranch(ctx, s.db)
 	if err != nil {
 		return "", storage.SyncPushResult{}, err
@@ -105,8 +105,8 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 		if err := edit(); err != nil {
 			return err
 		}
-		if err := s.commitWorkingSetOnce(ctx, s.db, stamp); err != nil {
-			return fmt.Errorf("commit %q: %w", stamp.Message, err)
+		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: message}); err != nil {
+			return fmt.Errorf("commit %q: %w", message, err)
 		}
 		var err error
 		lease, pushed, err = s.pushLeasedWithinLock(ctx, head.remote, scratch, head.branch, head.hash, setUpstream, raise)

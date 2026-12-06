@@ -484,6 +484,40 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 	}
 }
 
+// The undo of a contract numbered above the forward schema steps it back
+// alone: `lit downgrade --schema <N-1>` names a target above the store's
+// forward schema, which the undo leaves where it is, so it is no forward move.
+func TestTheUndoStepsBackAContractNumberedAboveTheForwardSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	upper := p.contract + 1
+	set := replacing(t, probeSet(t, "", probeContractUp, false), fmt.Sprintf("%05d_contract_probe_meta.sql", upper), fmt.Sprintf(`-- lit:contract expand=%d
+-- +goose Up
+-- +goose StatementBegin
+ALTER TABLE meta ADD CONSTRAINT contract_probe_meta_key_set CHECK (meta_key IS NOT NULL);
+-- +goose StatementEnd
+-- +goose Down
+-- +goose StatementBegin
+ALTER TABLE meta DROP CHECK contract_probe_meta_key_set;
+-- +goose StatementEnd
+`, p.expand-1))
+	st := raiseOn(t, ctx, probeEnv(set, waited(t)), contractRemote(t, ctx))
+	if second := syncPush(t, ctx, st); second.Contract.Outcome != storage.ContractRaised || second.Contract.Schema != upper {
+		t.Fatalf("the push after the first raise = %+v, want raised to contract v%d", second.Contract, upper)
+	}
+	done, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", upper-1)
+	if err != nil {
+		t.Fatalf("DowngradeAndHold(%d) on a store at forward schema %d = %v", upper-1, p.expand, err)
+	}
+	if done.ContractsReverted != 1 || done.ContractHold != upper-1 || done.Reversed != 0 {
+		t.Fatalf("the undo = %+v, want contract v%d stepped back and held, no forward migration reversed", done, upper)
+	}
+	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
+		t.Fatalf("after the undo the store holds contract level %d (%v), want %d", level, err, p.contract)
+	}
+}
+
 // A downgrade it refuses steps no contract back: a release's downgrade below
 // the baseline, which would revert the contract its target cannot carry, is
 // refused with the store still holding it.

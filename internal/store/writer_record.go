@@ -310,7 +310,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if held == 0 {
 			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
 		}
-		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, commitStamp{Message: "writer record: forget " + writer}, func() error {
+		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, "writer record: forget "+writer, func() error {
 			return s.clearMetaRows(ctx, nil, key)
 		})
 		switch {

@@ -363,15 +363,14 @@ func (sp contractSpan) binding() migrations.Contract {
 }
 
 // judgeWait is every hold on span that needs no read of the remote: the
-// minimum wait (judgeReleases) of each contract it carries the remote
-// through, and whether this lit is a release, the only kind that raises a
-// remote. Both gate stages run it: the first so a held push fetches nothing,
-// the second on the span the fetch revealed. [LAW:single-enforcer]
+// minimum wait (judgeReleases) of its binding contract, and whether this lit
+// is a release, the only kind that raises a remote. A release carrying the
+// binding expand carries every lower one, so the binding contract's wait is
+// the last of the span's to pass. Both gate stages run it: the first so a
+// held push fetches nothing, the second on the span the fetch revealed.
+// [LAW:single-enforcer]
 func (s *Store) judgeWait(span contractSpan) []storage.ContractHold {
-	var holds []storage.ContractHold
-	for _, c := range span.judged {
-		holds = append(holds, judgeReleases(c, s.env.Facts().Releases(), s.clock.Now())...)
-	}
+	holds := judgeReleases(span.binding(), s.env.Facts().Releases(), s.clock.Now())
 	if !s.env.RaisePolicy().Release {
 		holds = append(holds, storage.ContractHold{Kind: storage.ContractNotRelease,
 			Reason: fmt.Sprintf("this lit is no release, and only a release raises a remote to contract v%d", span.to.Version)})
@@ -491,11 +490,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Holds = holds
 		return step, none, nil
 	}
-	// A raise to the backlog's own level applies nothing and may find this
-	// checkout's entry current, so its commit may change nothing: it is the
-	// raise's record in the history all the same.
-	edit := commitStamp{Message: fmt.Sprintf("contract: schema %d", span.to.Version), AllowEmpty: true}
-	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: span.to.Version}, edit, func() error {
+	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: span.to.Version}, fmt.Sprintf("contract: schema %d", span.to.Version), func() error {
 		for _, c := range span.applied {
 			if err := s.applyContract(ctx, c); err != nil {
 				return err
