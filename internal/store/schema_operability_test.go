@@ -62,8 +62,8 @@ func TestWriteOpenRefusesAWorkspaceWhoseWriteRulesItPredates(t *testing.T) {
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError", err, err)
 	}
-	if unsupported.WorkspaceVersion != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingBaseline) != 0 {
-		t.Errorf("refusal = %+v, want workspace v%d, max v%d, min writer v%d, no missing baseline", unsupported, ahead, registryMax, ahead)
+	if unsupported.WorkspaceVersion != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingShape) != 0 {
+		t.Errorf("refusal = %+v, want workspace v%d, max v%d, min writer v%d, no missing shape", unsupported, ahead, registryMax, ahead)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it", ahead),

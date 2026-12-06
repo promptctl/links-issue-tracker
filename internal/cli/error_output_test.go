@@ -484,7 +484,7 @@ func TestWriteCommandErrorUninitializedWorkspace(t *testing.T) {
 // schemaAheadError is the ticket's reproduction: a workspace at schema 999
 // whose baseline is broken, opened by a binary that supports up to 5.
 func schemaAheadError() *store.UnsupportedSchemaVersionError {
-	return &store.UnsupportedSchemaVersionError{WorkspaceVersion: 999, MaxSupported: 5, MissingBaseline: []string{"issues.title"}}
+	return &store.UnsupportedSchemaVersionError{WorkspaceVersion: 999, MaxSupported: 5, MissingShape: []string{"issues.title"}}
 }
 
 // remoteSchemaAheadError is a push or reconcile against a remote whose head is

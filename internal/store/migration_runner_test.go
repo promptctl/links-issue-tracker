@@ -284,11 +284,9 @@ func assertIssuesQueryable(t *testing.T, ctx context.Context, st *Store) {
 }
 
 // TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt pins the refusal branch:
-// when goose is ahead AND the live baseline shape is genuinely missing
-// (e.g. a baseline column was dropped), Open MUST refuse with the
-// MissingBaseline field populated so the operator can see what the binary
-// cannot operate against. This is the only path that surfaces
-// UnsupportedSchemaVersionError.
+// when goose is ahead AND a column this binary reads is gone (here a baseline
+// column was dropped), Open MUST refuse with the MissingShape field populated
+// so the operator can see what the binary cannot operate against.
 func TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -316,18 +314,49 @@ func TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt(t *testing.T) {
 	if unsupported.MaxSupported != registryMax {
 		t.Errorf("MaxSupported = %d, want %d", unsupported.MaxSupported, registryMax)
 	}
-	if len(unsupported.MissingBaseline) == 0 {
-		t.Error("MissingBaseline empty; want at least one entry naming the dropped column")
+	if len(unsupported.MissingShape) == 0 {
+		t.Error("MissingShape empty; want at least one entry naming the dropped column")
 	}
 	found := false
-	for _, m := range unsupported.MissingBaseline {
+	for _, m := range unsupported.MissingShape {
 		if strings.Contains(m, "issues.title") {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("MissingBaseline = %v, want an entry naming issues.title", unsupported.MissingBaseline)
+		t.Errorf("MissingShape = %v, want an entry naming issues.title", unsupported.MissingShape)
+	}
+}
+
+// TestOpenRefusesAheadOfRegistryMissingALaterColumn pins that readability is
+// judged against the shape this binary reads, not the baseline: a newer
+// migration that drops or renames a column a later migration of this binary
+// added leaves the store unreadable here, named in the refusal.
+func TestOpenRefusesAheadOfRegistryMissingALaterColumn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	doltRoot := migratedDoltDir(t)
+
+	registryMax, err := migrations.MaxVersion()
+	if err != nil {
+		t.Fatalf("migrations.MaxVersion() error = %v", err)
+	}
+	// One commit, as a newer lit's migration leaves it: an open at this
+	// binary's own schema would restore the column a migration of its added.
+	withStore(t, ctx, doltRoot, func(st *Store) {
+		mustExec(t, ctx, st, `ALTER TABLE issues RENAME COLUMN work_plan TO plan_text`)
+		mustExec(t, ctx, st, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, registryMax+1)
+		mustCommit(t, ctx, st, "test: a newer lit renames a column this binary reads")
+	})
+
+	_, err = Open(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id")
+	var unsupported *UnsupportedSchemaVersionError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError", err, err)
+	}
+	if !slices.Equal(unsupported.MissingShape, []string{"issues.work_plan"}) {
+		t.Errorf("MissingShape = %v, want [issues.work_plan]", unsupported.MissingShape)
 	}
 }
 
@@ -337,7 +366,7 @@ func TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt(t *testing.T) {
 // Every refusal states the schema version a binary must support and routes to
 // bare `lit upgrade`, never to a build identity: a named build can be one no
 // release feed resolves, and then the printed instruction fails when followed.
-// When MissingBaseline is populated, the message additionally surfaces the
+// When MissingShape is populated, the message additionally surfaces the
 // schema gaps so the operator can diagnose the genuine-incompatibility branch.
 func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	t.Parallel()
@@ -365,18 +394,18 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	}
 	assertForbiddenAbsent(t, bare)
 
-	// MissingBaseline: gap names surface inside the parenthetical alongside
+	// MissingShape: gap names surface inside the parenthetical alongside
 	// the upgrade phrase.
 	withGaps := (&UnsupportedSchemaVersionError{
 		WorkspaceVersion: 7,
 		MaxSupported:     3,
-		MissingBaseline:  []string{"issues.title", "comments"},
+		MissingShape:     []string{"issues.title", "comments"},
 	}).Error()
 	if !strings.HasPrefix(withGaps, upgradeHead) {
-		t.Errorf("MissingBaseline message lost the forward-only remediation phrasing: %q", withGaps)
+		t.Errorf("MissingShape message lost the forward-only remediation phrasing: %q", withGaps)
 	}
 	if !strings.Contains(withGaps, "issues.title") || !strings.Contains(withGaps, "comments") {
-		t.Errorf("MissingBaseline message did not name the schema gaps: %q", withGaps)
+		t.Errorf("MissingShape message did not name the schema gaps: %q", withGaps)
 	}
 	assertForbiddenAbsent(t, withGaps)
 
