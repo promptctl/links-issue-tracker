@@ -331,3 +331,18 @@ func TestAWriterUnseenForFourWeeksDropsOut(t *testing.T) {
 		t.Error("an entry dated the day after the reader's is not in the record, want it in")
 	}
 }
+
+// A row a released lit wrote, before the field existed, says its lit does not
+// follow contracts; a row this lit writes says it does.
+func TestARowWithoutFollowsContractsReadsAsNotFollowing(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{
+		`{"lit_version":"0.29.0","schema_max":11,"seen":"2026-12-01"}`:                          false,
+		`{"lit_version":"0.30.0","schema_max":12,"follows_contracts":true,"seen":"2026-12-06"}`: true,
+	} {
+		entry, err := parseWriterEntry(writerKeyPrefix+"ws-b", raw)
+		if err != nil || entry.followsContracts != want {
+			t.Errorf("parseWriterEntry(%s) = %+v, %v; want followsContracts %v", raw, entry, err, want)
+		}
+	}
+}
