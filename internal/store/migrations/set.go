@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,23 @@ import (
 // one misspelled after it is never read as an ordinary migration, which every
 // open would apply, a contract with no gate. [LAW:no-silent-failure]
 const contractDeclaration = "-- lit:contract"
+
+// contractNameMark follows the version in every contract file's name,
+// `<version>_contract_<name>.sql`. A contract is named so and declared so on
+// its first line, and the two must agree: a misspelling in either reads as
+// the other's disagreement, never as an ordinary migration every open
+// applies. [LAW:no-silent-failure]
+const contractNameMark = "_contract_"
+
+// addClause is an ALTER TABLE's ADD clause and the word after it, across any
+// whitespace, in any case.
+var addClause = regexp.MustCompile(`(?i)\bADD\s+([A-Za-z_]+)`)
+
+// constraintForms are the words an ADD clause in a contract may begin with:
+// every form that adds a constraint or an index, and none that adds a column.
+// MySQL's ADD takes a column with or without the COLUMN keyword, so a clause
+// is judged by what it names, never by the absence of COLUMN.
+var constraintForms = map[string]bool{"constraint": true, "check": true, "index": true, "key": true, "unique": true, "foreign": true, "primary": true, "fulltext": true, "spatial": true}
 
 // Contract is a contract migration: its own version, and the version of the
 // expand it contracts.
@@ -72,11 +90,12 @@ func NewSet(fsys fs.FS) (Set, error) {
 		if err != nil {
 			return Set{}, err
 		}
+		if named := strings.HasPrefix(strings.TrimLeft(m.Name, "0123456789"), contractNameMark); named != declared {
+			return Set{}, fmt.Errorf("migration %q: a contract is named <version>%s<name>.sql and declares %q on its first line, and this one does only one of the two", m.Name, contractNameMark, contractDeclaration+" expand=<version>")
+		}
 		if declared {
-			// Every ADD COLUMN in an Up is a column add: the store's parser
-			// refuses one it cannot parse, so the literal is the test.
-			if strings.Contains(strings.ToLower(UpSQL(data)), "add column") {
-				return Set{}, fmt.Errorf("contract %q adds a column; a contract holds constraints only", m.Name)
+			if clause, adds := addsAColumn(UpSQL(data)); adds {
+				return Set{}, fmt.Errorf("contract %q adds a column (%q); a contract holds constraints only", m.Name, clause)
 			}
 			set.contracts = append(set.contracts, contract)
 		}
@@ -110,6 +129,25 @@ func declaredContract(m Migration, data []byte) (Contract, bool, error) {
 		return Contract{}, false, fmt.Errorf("migration %q declares expand v%d, which is not below the contract itself", m.Name, expand)
 	}
 	return Contract{Version: m.Version, Expand: expand}, true, nil
+}
+
+// addsAColumn reports the first ADD clause in up, comment lines left out,
+// that names no constraint form: a column, with or without COLUMN. Text in a
+// string literal that reads as an ADD clause is judged as one, which refuses
+// rather than admits.
+func addsAColumn(up string) (string, bool) {
+	var code []string
+	for _, line := range strings.Split(up, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			code = append(code, line)
+		}
+	}
+	for _, match := range addClause.FindAllStringSubmatch(strings.Join(code, "\n"), -1) {
+		if !constraintForms[strings.ToLower(match[1])] {
+			return match[0], true
+		}
+	}
+	return "", false
 }
 
 // shippedSet is the set this binary embeds, read once.

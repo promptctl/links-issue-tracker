@@ -880,7 +880,7 @@ Builders (`convergence.go`): `attempt(step, work)` = `failAt(step, atFailpoint(s
 8. `applySnapshotted(ctx, snapshotted{snap}, guard, state)`, whose every failure is built from the snapshot. If `phaseAdopt` (`migration_runner.go`):
     a. `p.attempt(stepReconcile, reconcileToBaseline(ctx, guard))`. Idempotent probe-driven forward migrator; explicitly a historical artifact to which no new operations get added (`migration_runner.go`).
     b. `p.attempt(stepVerifyReconciledShape, verifyBaselineShape(ctx))`. If any gaps remain → `p.failAt(stepReconciledShapeDiffers, "post-reconcile workspace shape still differs from baseline (remaining gaps: %s); reconcile cannot bring this workspace to v1 — the shape is structurally beyond what pre-goose reconcile can recover")` (`migration_runner.go`).
-    c. `s.adoptPreGooseWorkspace(ctx, p)`: `p.attempt(stepAdoptDropLegacyKey, DELETE FROM meta WHERE meta_key = 'schema_version')`; `p.attempt(stepAdoptVersionTable, …)` (construct the goose store, `"construct goose store: %w"`, then `CreateVersionTable`); `p.attempt(stepAdoptStamp, store.Insert(…baselineVersion))`.
+    c. `s.adoptPreGooseWorkspace(ctx, p)`: `p.attempt(stepAdoptDropLegacyKey, clearMetaRows("schema_version"))` (`store.go`); `p.attempt(stepAdoptVersionTable, …)` (construct the goose store, `"construct goose store: %w"`, then `CreateVersionTable`); `p.attempt(stepAdoptStamp, store.Insert(…baselineVersion))`.
     d. `p.attempt(stepCommitAdoptionStamp, commitWorkingSet(ctx, fmt.Sprintf("migrate: adopt pre-goose workspace at v%d", baselineVersion)))`.
 9. `s.applyPendingMigrations(ctx, p)`.
 
@@ -1038,7 +1038,7 @@ Tests: `TestOpenToleratesAheadOfRegistryWhenBaselineIntact` (`migration_runner_t
 1. `database.NewStore(goose.DialectMySQL, "goose_db_version")`; error `"adopt: construct goose store: %w"`.
 2. `store.CreateVersionTable(ctx, s.db)`; error `"adopt: create version table: %w"`.
 3. `store.Insert(ctx, s.db, database.InsertRequest{Version: baselineVersion})`; error `"adopt: stamp baseline version: %w"`.
-4. `DELETE FROM meta WHERE meta_key = 'schema_version'`; error `"adopt: drop legacy schema_version key: %w"`.
+4. `clearMetaRows(ctx, nil, "schema_version")` (`store.go`); error `"adopt: drop legacy schema_version key: %w"`.
 
 Tests: `TestPreGooseAdoptionStampsWithoutRerunningBaseline` (`migration_runner_test.go`), `TestAdoptionDeletesLegacySchemaVersionKey`.
 

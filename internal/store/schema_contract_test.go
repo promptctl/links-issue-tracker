@@ -78,6 +78,17 @@ ALTER TABLE contract_probe MODIFY v VARCHAR(8) NULL;
 	return set
 }
 
+// historyOf is releases as a History, built through the stamp's parser as a
+// build's is.
+func historyOf(t *testing.T, releases []version.Release) version.History {
+	t.Helper()
+	history, err := version.ParseReleaseHistory(version.FormatReleaseHistory(releases))
+	if err != nil {
+		t.Fatalf("history %v = %v", releases, err)
+	}
+	return history
+}
+
 // waitedHistory is a release history whose expand shipped two weeks ago and
 // is carried by five releases, after one that predates it.
 func waitedHistory(t *testing.T) []version.Release {
@@ -101,7 +112,7 @@ func probeEnv(t *testing.T, set migrations.Set, releases []version.Release) envi
 	_, contract := probeVersions(t)
 	return envWith(func(p *suiteenv.FactParts) {
 		p.ReleasedSchema = ceilingAt(contract)
-		p.Releases = releases
+		p.Releases = historyOf(t, releases)
 	}).WithSchemaRegistry(set)
 }
 
@@ -269,7 +280,7 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 		{"a row the gate cannot judge", waited, writerRecord{malformed: []malformedWriterRow{{writer: "c", err: errors.New("not json")}}}, []storage.ContractHoldKind{storage.ContractMalformed}},
 		{"an entry dated ahead of the reader", waited, writerRecord{ahead: []writerEntry{{writer: "d", litVersion: "0.34.0", schemaMax: contract, seen: dayOf(now).Add(72 * time.Hour)}}}, []storage.ContractHoldKind{storage.ContractWriterAhead}},
 	} {
-		holds := append(judgeReleases(c, tc.releases, now), judgeWriters(c, tc.record)...)
+		holds := append(judgeReleases(c, historyOf(t, tc.releases), now), judgeWriters(c, tc.record)...)
 		var got []storage.ContractHoldKind
 		for _, hold := range holds {
 			got = append(got, hold.Kind)
@@ -659,7 +670,7 @@ func TestALitThatMayNotRaiseHoldsTheContractBeforeTheFetch(t *testing.T) {
 	env := envWith(func(p *suiteenv.FactParts) {
 		p.ReleasedSchema = ceilingAt(expand)
 		p.RaisePolicy = version.RaisePolicy{Release: false}
-		p.Releases = waitedHistory(t)
+		p.Releases = historyOf(t, waitedHistory(t))
 	}).WithSchemaRegistry(set)
 	root := migratedDoltDir(t)
 	if got := openProbe(t, ctx, env, root, "ws-a"); got != expand {
@@ -674,7 +685,48 @@ func TestALitThatMayNotRaiseHoldsTheContractBeforeTheFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.fetches() || plan.step.RecordRead || !holdsKind(plan.step, storage.ContractCeilingBelow) || !holdsKind(plan.step, storage.ContractNotRelease) {
-		t.Fatalf("the plan of a lit that may not raise = %+v, want held on its ceiling and on being no release, with no fetch", plan.step)
+	if step := plan.reported(); plan.kind != planHeld || step.RecordRead || !holdsKind(step, storage.ContractCeilingBelow) || !holdsKind(step, storage.ContractNotRelease) {
+		t.Fatalf("the plan of a lit that may not raise = %+v, want held on its ceiling and on being no release, with no fetch", plan)
+	}
+}
+
+// The second stage re-reads its premise under the lock: a store that has not
+// applied every version below the contract holds it, naming the version, and
+// applies nothing.
+func TestTheContractStepHoldsAStoreNotAtTheVersionBelowIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	expand, contract := probeVersions(t)
+	full := probeEnv(t, probeSet(t, true), waitedHistory(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	st, err := OpenSync(ctx, full, testStderr(), root, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var step storage.ContractStep
+	err = st.runSyncMutation(ctx, func(ctx context.Context) error {
+		var err error
+		step, _, err = st.contractWithinLock(ctx, remoteName(t, "origin"), "master", false, migrations.Contract{Version: contract, Expand: expand})
+		return err
+	})
+	if err != nil || step.Outcome != storage.ContractHeld || !holdsKind(step, storage.ContractRemoteNotReady) || !strings.Contains(step.Holds[0].Reason, fmt.Sprintf("has not applied v%d", expand)) {
+		t.Fatalf("the contract step on a store at v%d = %+v, %v; want held, naming the version below the contract it has not applied", expand-1, step, err)
+	}
+	if applied, err := st.recordedMigrationVersion(ctx); err != nil || applied != expand-1 {
+		t.Fatalf("after the held step the store stands at %d (%v), want %d", applied, err, expand-1)
+	}
+}
+
+// A workspace whose contract row cannot be read is refused with the floor's
+// remedy and a word that the schema to step back below is unknown.
+func TestARefusalNamesAnUnreadableContract(t *testing.T) {
+	t.Parallel()
+	refused := &UnsupportedSchemaVersionError{WorkspaceVersion: 13, MaxSupported: 11, MinWriterSchema: 12, ContractSchemaErr: errors.New(`meta contract_schema = "x" is not a schema version`)}
+	for _, want := range []string{"lit upgrade", "cannot be read", `"x"`} {
+		if !strings.Contains(refused.Error(), want) {
+			t.Errorf("the refusal does not name %q:\n%s", want, refused.Error())
+		}
 	}
 }

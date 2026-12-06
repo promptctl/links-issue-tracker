@@ -20,9 +20,11 @@ import (
 // and the day the entry was written (refreshed at most weekly). It is what a
 // schema change reads to know whether every writer still in use can follow a
 // contract. It lives in meta, a baseline table, so it raises no schema and
-// every released lit ignores the keys it does not read; only a row's own
-// checkout writes it, so two checkouts never write one row, and no row is ever
-// deleted.
+// every released lit ignores the keys it does not read. Only a row's own
+// checkout writes it, so two checkouts never write one row, and the one delete
+// is `lit sync forget-writer` (SyncForgetWriter), for a checkout that is gone:
+// a forgotten checkout that writes again records itself afresh at its next
+// write, and so rejoins the record.
 //
 // Every commit that carries this lit's own change records it: a write open, as
 // a commit of its own before any write (recordWriter); a reconcile, in the

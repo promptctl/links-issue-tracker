@@ -22,10 +22,11 @@ const (
 // holds the releases this lit knows put on it, which cost no read of any
 // remote. The expand's first release is the oldest release whose schema
 // reaches c's expand, and the wait runs from its day; the releases carrying
-// the expand are counted by that predicate, not by position. The history is
-// in version order (version.ReadReleaseHistory refuses any other).
+// the expand are counted by that predicate, not by position. A History is in
+// version order by construction (version.ParseReleaseHistory).
 // [LAW:effects-at-boundaries] a pure verdict on values.
-func judgeReleases(c migrations.Contract, releases []version.Release, now time.Time) []storage.ContractHold {
+func judgeReleases(c migrations.Contract, history version.History, now time.Time) []storage.ContractHold {
+	releases := history.Releases()
 	var holds []storage.ContractHold
 	carrying := 0
 	var first *version.Release
@@ -52,7 +53,9 @@ func judgeReleases(c migrations.Contract, releases []version.Release, now time.T
 }
 
 // judgeWriters is the second stage of the gate on contract c: the holds the
-// writer record read at the remote's head puts on it. A writer supports c
+// writer record puts on it, read at the head this push sends, which
+// fast-forwards the remote's head, so it is the remote's record and this
+// checkout's own commits on it. A writer supports c
 // when its lit carries everything below c, since that lit syncs onto the
 // contracted remote (contractOnlyGap). A row the gate cannot judge holds c,
 // and so does an entry dated ahead of the reader, until its day comes.
@@ -78,9 +81,9 @@ func judgeWriters(c migrations.Contract, record writerRecord) []storage.Contract
 
 // lockedOutThrough is the newest release c's write floor refuses: the newest
 // whose schema is below c's version - 1, "" when none is.
-func lockedOutThrough(c migrations.Contract, releases []version.Release) string {
+func lockedOutThrough(c migrations.Contract, history version.History) string {
 	var through string
-	for _, r := range releases {
+	for _, r := range history.Releases() {
 		if r.Schema < c.Version-1 {
 			through = r.Version
 		}

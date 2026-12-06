@@ -84,7 +84,7 @@ type FactParts struct {
 	ReleasedSchema version.SchemaCeiling
 	RaisePolicy    version.RaisePolicy
 	Lit            string
-	Releases       []version.Release
+	Releases       version.History
 }
 
 // Parts is the suite's run facts: a released-schema ceiling at this tree's own

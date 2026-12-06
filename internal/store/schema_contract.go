@@ -96,20 +96,41 @@ func (s *Store) contractSendBound(remoteHead remoteSchema, admit contractAdmissi
 	}
 }
 
-// contractPlan is what a push does about the contract its lit carries
-// pending, decided before it reads the remote: the contract, and the step the
-// push reports unless it goes on to the gate's second stage, which it does
-// only when the step is held with no hold yet (fetches).
+// contractPlanKind is what the gate's first stage decided for a push.
+type contractPlanKind int
+
+const (
+	// planNone: the store stands at the version below no contract.
+	planNone contractPlanKind = iota
+	// planSkipped: a forced push, which replaces the remote's head and runs
+	// no gate.
+	planSkipped
+	// planHeld: held before the remote is read, by the holds the plan names.
+	planHeld
+	// planDue: the second stage fetches the remote and judges it.
+	planDue
+)
+
+// contractPlan is what the gate's first stage decided for a push: its kind,
+// the contract, and, held, the holds. [LAW:types-are-the-program] a due plan
+// carries no step: the step it reports is the second stage's to decide.
 type contractPlan struct {
+	kind     contractPlanKind
 	contract migrations.Contract
-	step     storage.ContractStep
+	holds    []storage.ContractHold
 }
 
-// fetches reports whether the push goes on to the gate's second stage, which
-// fetches the remote and judges its writer record: the first stage held
-// nothing.
-func (p contractPlan) fetches() bool {
-	return p.step.Outcome == storage.ContractHeld && len(p.step.Holds) == 0
+// reported is the step a push reports for a plan the first stage decided,
+// and none for a due plan, whose step the second stage decides.
+func (p contractPlan) reported() storage.ContractStep {
+	switch p.kind {
+	case planSkipped:
+		return storage.ContractStep{Outcome: storage.ContractSkipped, Schema: p.contract.Version, Expand: p.contract.Expand}
+	case planHeld:
+		return storage.ContractStep{Outcome: storage.ContractHeld, Schema: p.contract.Version, Expand: p.contract.Expand, Holds: p.holds}
+	default:
+		return storage.ContractStep{}
+	}
 }
 
 // planContract is the gate's first stage for a push from this store: no
@@ -129,21 +150,22 @@ func (s *Store) planContract(ctx context.Context, force bool) (contractPlan, err
 	if !pending || applied != contract.Version-1 {
 		return contractPlan{}, nil
 	}
-	plan := contractPlan{contract: contract, step: storage.ContractStep{Outcome: storage.ContractHeld, Schema: contract.Version, Expand: contract.Expand}}
 	if force {
-		plan.step.Outcome = storage.ContractSkipped
-		return plan, nil
+		return contractPlan{kind: planSkipped, contract: contract}, nil
 	}
-	plan.step.Holds = judgeReleases(contract, s.env.Facts().Releases(), s.clock.Now())
+	holds := judgeReleases(contract, s.env.Facts().Releases(), s.clock.Now())
 	if released := s.env.ReleasedSchema(); released.Max < contract.Version {
-		plan.step.Holds = append(plan.step.Holds, storage.ContractHold{Kind: storage.ContractCeilingBelow,
+		holds = append(holds, storage.ContractHold{Kind: storage.ContractCeilingBelow,
 			Reason: fmt.Sprintf("this lit's released-schema ceiling is %d (%s), below contract v%d", released.Max, released.Source, contract.Version)})
 	}
 	if !s.env.RaisePolicy().Release {
-		plan.step.Holds = append(plan.step.Holds, storage.ContractHold{Kind: storage.ContractNotRelease,
+		holds = append(holds, storage.ContractHold{Kind: storage.ContractNotRelease,
 			Reason: fmt.Sprintf("this lit is no release, and only a release raises a remote to contract v%d", contract.Version)})
 	}
-	return plan, nil
+	if len(holds) > 0 {
+		return contractPlan{kind: planHeld, contract: contract, holds: holds}, nil
+	}
+	return contractPlan{kind: planDue, contract: contract}, nil
 }
 
 // contractWithinLock is the gate's second stage, under the commit lock the
@@ -160,6 +182,21 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	notReady := func(format string, args ...any) (storage.ContractStep, storage.SyncPushResult, error) {
 		step.Holds = append(step.Holds, storage.ContractHold{Kind: storage.ContractRemoteNotReady, Reason: fmt.Sprintf(format, args...)})
 		return step, none, nil
+	}
+	// The plan read the store before the lock; under it, the store must still
+	// stand at the version just below c, with every version below c applied,
+	// or the step would apply another migration than the one it judged.
+	applied, highest, err := s.appliedVersions(ctx)
+	if err != nil {
+		return step, none, err
+	}
+	for _, m := range s.env.SchemaRegistry().Registry().Migrations() {
+		if m.Version < c.Version && !applied[m.Version] {
+			return notReady("this store has not applied v%d, below contract v%d", m.Version, c.Version)
+		}
+	}
+	if highest != c.Version-1 {
+		return notReady("this store stands at v%d, and contract v%d is applied from v%d", highest, c.Version, c.Version-1)
 	}
 	remoteHash, synced, err := s.trackingHeadHash(ctx, remote, branch)
 	if err != nil {
@@ -214,8 +251,12 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.upByOne(ctx, provider, RaiseContract, s.env.ReleasedSchema(), nil); err != nil {
+		result, _, err := s.upByOne(ctx, provider, RaiseContract, s.env.ReleasedSchema(), nil)
+		if err != nil {
 			return fmt.Errorf("apply contract v%d: %w", c.Version, err)
+		}
+		if result.Source.Version != c.Version {
+			return fmt.Errorf("the contract step applied v%d where it judged contract v%d", result.Source.Version, c.Version)
 		}
 		if _, err := s.recordOver(ctx, nil, stamp); err != nil {
 			return err

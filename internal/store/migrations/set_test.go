@@ -20,11 +20,11 @@ func set(files map[string]string) fstest.MapFS {
 func TestASetReadsItsContracts(t *testing.T) {
 	t.Parallel()
 	s, err := NewSet(set(map[string]string{
-		"00001_baseline.sql": "-- +goose Up\n",
-		"00002_expand.sql":   "-- +goose Up\n",
-		"00003_contract.sql": "-- lit:contract expand=2\n-- +goose Up\n",
-		"00004_expand.sql":   "-- +goose Up\n",
-		"00005_contract.sql": "-- lit:contract expand=4\n-- +goose Up\n",
+		"00001_baseline.sql":   "-- +goose Up\n",
+		"00002_expand.sql":     "-- +goose Up\n",
+		"00003_contract_a.sql": "-- lit:contract expand=2\n-- +goose Up\n",
+		"00004_expand.sql":     "-- +goose Up\n",
+		"00005_contract_b.sql": "-- lit:contract expand=4\n-- +goose Up\n",
 	}))
 	if err != nil {
 		t.Fatalf("NewSet = %v", err)
@@ -58,13 +58,16 @@ func TestASetRefusesABadContractDeclaration(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		"no expand named":               {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract\n"}, "expand=<version>"},
-		"a malformed expand":            {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=x\n"}, "expand=<version>"},
-		"a misspelled declaration":      {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contracts expand=1\n"}, "expand=<version>"},
-		"an expand not below":           {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=2\n"}, "not below the contract"},
-		"an expand the registry lacks":  {map[string]string{"00001_a.sql": "", "00003_c.sql": "-- lit:contract expand=2\n"}, "does not hold"},
-		"an expand that is a contract":  {map[string]string{"00001_a.sql": "", "00002_b.sql": "-- lit:contract expand=1\n", "00003_c.sql": "-- lit:contract expand=2\n"}, "itself a contract"},
-		"a contract that adds a column": {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=1\n-- +goose Up\nALTER TABLE issues ADD COLUMN probe text;\n-- +goose Down\n"}, "adds a column"},
+		"no expand named":                              {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contract\n"}, "expand=<version>"},
+		"a malformed expand":                           {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contract expand=x\n"}, "expand=<version>"},
+		"a misspelled declaration":                     {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contracts expand=1\n"}, "expand=<version>"},
+		"an expand not below":                          {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contract expand=2\n"}, "not below the contract"},
+		"an expand the registry lacks":                 {map[string]string{"00001_a.sql": "", "00003_contract_c.sql": "-- lit:contract expand=2\n"}, "does not hold"},
+		"an expand that is a contract":                 {map[string]string{"00001_a.sql": "", "00002_contract_b.sql": "-- lit:contract expand=1\n", "00003_contract_c.sql": "-- lit:contract expand=2\n"}, "itself a contract"},
+		"a contract that adds a column":                {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contract expand=1\n-- +goose Up\nALTER TABLE issues ADD COLUMN probe text;\n-- +goose Down\n"}, "adds a column"},
+		"a contract that adds a column without COLUMN": {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "-- lit:contract expand=1\n-- +goose Up\nALTER TABLE issues\n  ADD probe text;\n-- +goose Down\n"}, "adds a column"},
+		"a contract named so that declares nothing":    {map[string]string{"00001_a.sql": "", "00002_contract_c.sql": "--lit:contract expand=1\n"}, "does only one of the two"},
+		"a declared contract not named so":             {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=1\n"}, "does only one of the two"},
 	} {
 		if _, err := NewSet(set(tc.files)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: NewSet = %v, want refused with %q", name, err, tc.want)
@@ -82,5 +85,18 @@ func TestTheShippedSetIsTheEmbeddedRegistry(t *testing.T) {
 	}
 	if got := Shipped().Registry().MaxVersion(); got != embedded.MaxVersion() {
 		t.Fatalf("Shipped() reaches v%d, the embedded registry v%d", got, embedded.MaxVersion())
+	}
+}
+
+// A contract that adds only constraints and indexes, with comments and a
+// backfill, is admitted.
+func TestASetAdmitsAContractOfConstraintsOnly(t *testing.T) {
+	t.Parallel()
+	_, err := NewSet(set(map[string]string{
+		"00001_a.sql":          "",
+		"00002_contract_c.sql": "-- lit:contract expand=1\n-- +goose Up\n-- we add nothing a replay would reset\nUPDATE t SET v = '' WHERE v IS NULL;\nALTER TABLE t ADD CONSTRAINT t_v CHECK (v <> 'x');\nALTER TABLE t ADD UNIQUE KEY t_u (v);\nALTER TABLE t MODIFY v VARCHAR(8) NOT NULL;\n-- +goose Down\nALTER TABLE t ADD COLUMN whatever INT;\n",
+	}))
+	if err != nil {
+		t.Fatalf("NewSet(a constraints-only contract) = %v", err)
 	}
 }

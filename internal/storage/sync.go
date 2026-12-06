@@ -620,7 +620,7 @@ type SyncPushResult struct {
 	// pending: ContractNone when it carries none.
 	Contract ContractStep `json:"contract"`
 	Status   int64        `json:"status"`
-	Message string `json:"message"`
+	Message  string       `json:"message"`
 
 	// Head is the commit the push sent as HEAD — the pushing store's HEAD,
 	// read under the same lock the push ran under, so it is exactly what the

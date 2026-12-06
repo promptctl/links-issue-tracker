@@ -10,10 +10,11 @@ import (
 // release.
 func TestAReleaseHistoryStampReadsAsItsReleases(t *testing.T) {
 	t.Parallel()
-	got, err := parseReleaseHistory("0.28.0:2026-11-23:11,0.29.0:2026-12-06:11")
+	history, err := ParseReleaseHistory("0.28.0:2026-11-23:11,0.29.0:2026-12-06:11")
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := history.Releases()
 	want := []Release{
 		{Version: "0.28.0", Date: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), Schema: 11},
 		{Version: "0.29.0", Date: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC), Schema: 11},
@@ -21,8 +22,8 @@ func TestAReleaseHistoryStampReadsAsItsReleases(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("parseReleaseHistory = %+v, want %+v", got, want)
 	}
-	if none, err := parseReleaseHistory(""); err != nil || len(none) != 0 {
-		t.Fatalf("parseReleaseHistory(\"\") = %v, %v; want no releases", none, err)
+	if none, err := ParseReleaseHistory(""); err != nil || len(none.Releases()) != 0 {
+		t.Fatalf("ParseReleaseHistory(\"\") = %v, %v; want no releases", none, err)
 	}
 }
 
@@ -31,13 +32,13 @@ func TestAReleaseHistoryStampReadsAsItsReleases(t *testing.T) {
 func TestAMalformedReleaseHistoryStampIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, stamp := range []string{"0.28.0", "0.28.0:2026-11-23", ":2026-11-23:11", "0.28.0:23 Nov:11", "0.28.0:2026-11-23:x", "0.28.0:2026-11-23:0", "0.28.0:2026-11-23:11:extra"} {
-		if _, err := parseReleaseHistory(stamp); err == nil || !strings.Contains(err.Error(), "<version>:<YYYY-MM-DD>:<schema>") {
-			t.Errorf("parseReleaseHistory(%q) = %v, want refused", stamp, err)
+		if _, err := ParseReleaseHistory(stamp); err == nil || !strings.Contains(err.Error(), "<version>:<YYYY-MM-DD>:<schema>") {
+			t.Errorf("ParseReleaseHistory(%q) = %v, want refused", stamp, err)
 		}
 	}
-	for _, stamp := range []string{"x.y:2026-11-23:11", "0.29.0:2026-12-06:11,0.28.0:2026-11-23:11", "0.28.0:2026-11-23:11,0.28.0:2026-11-23:11"} {
-		if _, err := parseReleaseHistory(stamp); err == nil {
-			t.Errorf("parseReleaseHistory(%q) succeeded, want refused: a release version listed once each, oldest first", stamp)
+	for _, stamp := range []string{"x.y:2026-11-23:11", "1.0.0-rc1:2026-11-23:11", "0.29.0:2026-12-06:11,0.28.0:2026-11-23:11", "0.28.0:2026-11-23:11,0.28.0:2026-11-23:11"} {
+		if _, err := ParseReleaseHistory(stamp); err == nil {
+			t.Errorf("ParseReleaseHistory(%q) succeeded, want refused: a release version listed once each, oldest first", stamp)
 		}
 	}
 }
@@ -49,8 +50,9 @@ func TestAFormattedHistoryReadsBack(t *testing.T) {
 		{Version: "0.28.0", Date: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), Schema: 11},
 		{Version: "0.29.0", Date: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC), Schema: 12},
 	}
-	got, err := parseReleaseHistory(FormatReleaseHistory(releases))
+	history, err := ParseReleaseHistory(FormatReleaseHistory(releases))
+	got := history.Releases()
 	if err != nil || len(got) != 2 || got[0] != releases[0] || got[1] != releases[1] {
-		t.Fatalf("parseReleaseHistory(FormatReleaseHistory) = %+v, %v; want %+v", got, err, releases)
+		t.Fatalf("ParseReleaseHistory(FormatReleaseHistory) = %+v, %v; want %+v", got, err, releases)
 	}
 }

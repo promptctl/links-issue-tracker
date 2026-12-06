@@ -316,7 +316,7 @@ func downgradeLeafWith(
 		return err
 	}
 	return downgradeDeclaration{
-		leaf:   downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> [--remote <name>]", work: work},
+		leaf: downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> [--remote <name>]", work: work},
 		remote: func() (remoteDowngradeRequest, error) {
 			return parseRemoteDowngrade(*schema, *remote, fs.Changed("remote"))
 		},

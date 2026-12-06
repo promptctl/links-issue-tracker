@@ -17,6 +17,8 @@ package version
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -174,55 +176,84 @@ func ReadReleasedSchemaCeiling() (SchemaCeiling, error) {
 	return SchemaCeiling{Max: n, Source: "stamped at build time from release tag " + label + " in the checkout this lit was built from", Bound: BoundReleased}, nil
 }
 
-// Release is one published release of lit: its version, the UTC day it was
-// tagged, and the highest schema its registry carries.
+// releaseTagPattern is scripts/release-tags.sh's RELEASE_TAG_ERE: a release
+// tag is exactly vMAJOR.MINOR.PATCH with no leading zero in any part, the
+// shape release-validate.yml cuts, so every release tag is valid semver.
+//
+// [LAW:one-source-of-truth] exception: release-tags.sh is the definition; Go
+// cannot source it, so this is its one Go copy (internal/release.ParseTag and
+// the release history read it), and TestReleaseTagParsesExactlyTheReleaseTags
+// (scripts/install_test.go) holds the copy to the same accept-set.
+var releaseTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// IsReleaseTag reports whether s is a release tag, vX.Y.Z exactly.
+func IsReleaseTag(s string) bool { return releaseTagPattern.MatchString(s) }
+
+// Release is one published release of lit: its version (the release tag
+// without its v), the UTC day it was tagged, and the highest schema its
+// registry carries.
 type Release struct {
 	Version string
 	Date    time.Time
 	Schema  int64
 }
 
-// ReadReleaseHistory reads the ReleaseHistory stamp: no releases when it is
-// empty (a bare `go build`, or a checkout with no release tag), so nothing
-// this binary decides on release history passes. Any other stamp that is not
-// `<version>:<YYYY-MM-DD>:<schema>` entries, each a release version listed
-// once, oldest first, is a broken producer, reported rather than read as some
-// history. [LAW:parse-dont-validate]
-// [LAW:no-silent-failure] cmd/lit reads it once and hands it down on the
-// run's facts.
-func ReadReleaseHistory() ([]Release, error) {
-	return parseReleaseHistory(ReleaseHistory)
+// History is a release history: release versions, each once, oldest first.
+// [LAW:parse-dont-validate] ParseReleaseHistory is the only way to make a
+// non-empty one, so holding a History is the proof of its order, and the
+// zero History is no release at all.
+type History struct {
+	releases []Release
 }
 
-func parseReleaseHistory(stamp string) ([]Release, error) {
+// Releases is the history's releases, oldest first.
+func (h History) Releases() []Release { return slices.Clone(h.releases) }
+
+// String is the history as its stamp: FormatReleaseHistory's grammar.
+func (h History) String() string { return FormatReleaseHistory(h.releases) }
+
+// ReadReleaseHistory reads the ReleaseHistory stamp (ParseReleaseHistory).
+// cmd/lit reads it once and hands it down on the run's facts.
+func ReadReleaseHistory() (History, error) {
+	return ParseReleaseHistory(ReleaseHistory)
+}
+
+// ParseReleaseHistory reads a release history stamp: no releases when it is
+// empty (a bare `go build`, or a checkout with no release tag), so nothing
+// decided on release history passes. Any other stamp that is not
+// `<version>:<YYYY-MM-DD>:<schema>` entries, each a release version
+// (IsReleaseTag) listed once, oldest first, is a broken producer, reported
+// rather than read as some history. [LAW:parse-dont-validate]
+// [LAW:no-silent-failure]
+func ParseReleaseHistory(stamp string) (History, error) {
 	if stamp == "" {
-		return nil, nil
+		return History{}, nil
 	}
 	var releases []Release
 	for _, entry := range strings.Split(stamp, ",") {
 		parts := strings.Split(entry, ":")
 		if len(parts) != 3 {
-			return nil, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
+			return History{}, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
 		}
 		date, dateErr := time.Parse(time.DateOnly, parts[1])
 		schema, schemaErr := strconv.ParseInt(parts[2], 10, 64)
 		if parts[0] == "" || dateErr != nil || schemaErr != nil || schema < 1 {
-			return nil, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
+			return History{}, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
 		}
 		release := Release{Version: parts[0], Date: date, Schema: schema}
-		if !semver.IsValid("v" + release.Version) {
-			return nil, fmt.Errorf("this lit was built with release history entry %q, whose version is not a release version", entry)
+		if !IsReleaseTag("v" + release.Version) {
+			return History{}, fmt.Errorf("this lit was built with release history entry %q, whose version is not a release version (X.Y.Z)", entry)
 		}
 		if n := len(releases); n > 0 && semver.Compare("v"+releases[n-1].Version, "v"+release.Version) >= 0 {
-			return nil, fmt.Errorf("this lit was built with release history %q, which does not list its releases once each, oldest first", stamp)
+			return History{}, fmt.Errorf("this lit was built with release history %q, which does not list its releases once each, oldest first", stamp)
 		}
 		releases = append(releases, release)
 	}
-	return releases, nil
+	return History{releases: releases}, nil
 }
 
 // FormatReleaseHistory is releases as the ReleaseHistory stamp, the grammar
-// ReadReleaseHistory reads: `<version>:<YYYY-MM-DD>:<schema>` entries joined
+// ParseReleaseHistory reads: `<version>:<YYYY-MM-DD>:<schema>` entries joined
 // by commas. [LAW:one-source-of-truth] the stamp's one writer, beside its
 // one reader.
 func FormatReleaseHistory(releases []Release) string {

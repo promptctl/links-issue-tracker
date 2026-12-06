@@ -69,8 +69,8 @@ A column that holds new user data needs a stash in its Down; see below.
 A migration that would stop an older lit from writing is split in two. The
 **expand** teaches every writer the new shape while still accepting the old
 one. The **contract**, a later migration, tightens what may be written
-(constraints) and holds constraints only: it adds no column. It names its
-expand on its first line:
+(constraints) and holds constraints only: it adds no column. It is named
+`<version>_contract_<name>.sql` and names its expand on its first line:
 
 ```sql
 -- lit:contract expand=12
@@ -78,9 +78,12 @@ expand on its first line:
 ...
 ```
 
-`migrations.NewSet` reads the declaration, and refuses a malformed one, an
-expand that is not below the contract or not in the registry, an expand that
-is itself a contract, and a contract whose Up adds a column.
+`migrations.NewSet` reads the declaration, and refuses a malformed one, a file
+named a contract that declares none or one that declares a contract under
+another name, an expand that is not below the contract or not in the registry,
+an expand that is itself a contract, and a contract whose Up has an `ADD`
+clause that names no constraint form (`CONSTRAINT`, `CHECK`, `INDEX`, `KEY`,
+`UNIQUE`, `FOREIGN`, `PRIMARY`, `FULLTEXT`, `SPATIAL`).
 
 A contract's SQL writes no meta row. The store sets them after every step, up
 or down (`settleContractRows`, `internal/store/schema_contract.go`): the

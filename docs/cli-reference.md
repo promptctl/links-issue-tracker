@@ -960,6 +960,7 @@ lit sync reconcile resolve --resolve FINGERPRINT=TEXT …         # finalize wit
 lit sync reconcile abort                                        # leave the clone diverged for now
 lit sync reconcile combine                                      # unrelated histories: union both backlogs, keeping every issue
 lit sync reconcile take local|remote [--owner-approved TOKEN]   # unrelated histories: adopt one side wholesale — DESTRUCTIVE, refuses without owner approval
+lit sync forget-writer <workspace id> [--remote <name>]          # drop a gone checkout from the remote's writer record, then push
 ```
 
 Mirrors issue data through git remotes so one backlog is shared across clones — see
@@ -968,6 +969,14 @@ upstream remote, then to the single configured remote. A merge conflict exits 5.
 `push --force` replaces only the remote head this checkout last fetched: a
 remote that moved since, or a branch never fetched here, refuses it. Fetch, then
 force again; a plain push creates a branch the remote lacks.
+
+A push from a lit that carries a pending schema contract gates it: once its
+expand has shipped in 5 releases and a week, and every writer in the remote's
+writer record runs a lit that can sync onto it, the push applies the contract
+and raises the remote, printing the schema, the lit versions that can no longer
+write to it, and the command that undoes it (`lit downgrade --schema <N-1>`).
+A writer record row the gate cannot judge prints on every push; `lit sync
+forget-writer <workspace id>` drops a checkout that is gone from the record.
 
 `compact` reclaims local storage and contacts no remote, so a solo workspace can
 run it. Two depths: the default collects recent history, while `--full` also
@@ -1224,7 +1233,7 @@ the workspace schema: the installed binary migrates the workspace forward on its
 next run if it trails.
 
 `lit upgrade --remote <name>` installs nothing: it lifts the schema hold a
-`lit downgrade --schema <v> --remote <name>` left on this backlog, in one commit, and
+`lit downgrade --schema <v>` left on this backlog, in one commit, and
 pushes that head to the remote. The pushed head is at the hold's schema, so the push
 is no raise; the remote rises when a lit at a higher schema opens this backlog and a
 release's `lit sync push` sends it. The remote is resolved before the hold is lifted,
@@ -1238,7 +1247,7 @@ holds the backlog there again before the lift. `--remote` and `--to` do not comb
 
 ```text
 lit downgrade --to <vX.Y.Z>
-lit downgrade --schema <v> --remote <name>
+lit downgrade --schema <v> [--remote <name>]
 ```
 
 Reverses schema migrations and atomically installs the prior `lit` binary for the given
@@ -1247,7 +1256,8 @@ target is always explicit: a backward move stays deliberate, so there is no "lat
 to resolve. Both forms open the backlog without migrating it, so `--to` runs on a
 backlog held below this lit's schema, which is the remedy a hold's refusal names.
 
-`lit downgrade --schema <v> --remote <name>` lowers a shared remote to schema `v` and
+`lit downgrade --schema <v> [--remote <name>]` lowers a shared remote (the sync remote
+`lit sync push` uses when `--remote` is left out) to schema `v` and
 makes it stay lowered: it steps this backlog down to `v`, writes the schema hold
 (`meta.schema_hold = v`) in the same commit as the last reversed migration, and pushes
 that head to the remote. Every lit that reads the hold migrates no store past `v`,
@@ -1255,8 +1265,8 @@ lifts no fetched head past it, and pushes no head above it, until
 `lit upgrade --remote <name>` lifts it. It installs nothing; the binary that works a
 held backlog is the release at the hold, which `--to` installs. The form opens the
 backlog without migrating it, so it runs again on a backlog already held at `v` — a
-re-run after a failed push commits nothing and pushes. `--schema` and `--remote` go
-together, and neither combines with `--to`. A push that would lower a remote with a
+re-run after a failed push commits nothing and pushes. `--remote` goes with
+`--schema`, and neither combines with `--to`. A push that would lower a remote with a
 head that holds no schema hold is refused: a remote is lowered only this way.
 
 ### `lit version`

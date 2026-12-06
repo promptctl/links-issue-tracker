@@ -1767,7 +1767,6 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DEALLOCATE PREPARE drop_relations_check;", Src: "internal/store/migrations/00008_blocked_by_edge.sql"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM issues", Src: "DELETE FROM issues WHERE id = ?"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM meta WHERE meta_key = 'producer_binary_version';", Src: "internal/store/migrations/00010_history_can_be_re_rooted.sql"},
-	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM meta WHERE meta_key = 'schema_version'", Src: "DELETE FROM meta WHERE meta_key = 'schema_version'"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM migration_quarantine WHERE version = ?", Src: "DELETE FROM migration_quarantine WHERE version = ?"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM relations", Src: "DELETE FROM relations WHERE src_id = ? AND type = ?"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = 'parent-child'", Src: "DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = 'parent-child'"},

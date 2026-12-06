@@ -155,8 +155,11 @@ builds:
       - -X github.com/promptctl/links-issue-tracker/internal/version.ReleasedSchema={{ if .IsSnapshot }}0@snapshot{{ else }}carried{{ end }}
       # Every release tag's version, day and schema (tools/release-history),
       # computed by release-validate.yml from the checkout's tags, this
-      # release's ephemeral one included. A build given none stamps no history.
-      - -X github.com/promptctl/links-issue-tracker/internal/version.ReleaseHistory={{ index .Env "LIT_RELEASE_HISTORY" }}
+      # release's ephemeral one included. A release fails to build without it
+      # (`.Env` refuses an unset key), since a release stamped with no history
+      # holds every contract on "0 releases" with nothing saying why; a
+      # snapshot, which raises nothing, stamps what it is given.
+      - -X github.com/promptctl/links-issue-tracker/internal/version.ReleaseHistory={{ if .IsSnapshot }}{{ index .Env "LIT_RELEASE_HISTORY" }}{{ else }}{{ .Env.LIT_RELEASE_HISTORY }}{{ end }}
 
 archives:
   - id: lit

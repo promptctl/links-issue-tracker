@@ -35,8 +35,11 @@ type operability struct {
 	// schema version to fetch a lit that writes it.
 	minWriterSchemaErr error
 	// contractSchema is the contract the write floor comes from
-	// (contractSchemaKey), 0 when the store records none.
-	contractSchema int64
+	// (contractSchemaKey), 0 when the store records none; contractSchemaErr is
+	// why its row is not a schema version. The row only names the refusal's
+	// second remedy, so a malformed one is reported there, never a refused read.
+	contractSchema    int64
+	contractSchemaErr error
 }
 
 func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
@@ -87,10 +90,7 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 	if err != nil {
 		return op, err
 	}
-	if contract.malformed != nil {
-		return op, contract.malformed
-	}
-	op.contractSchema = contract.version
+	op.contractSchema, op.contractSchemaErr = contract.version, contract.malformed
 	return op, nil
 }
 
@@ -156,6 +156,7 @@ func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *Unsuppo
 		MinWriterSchema:     op.minWriterSchema,
 		MinWriterSchemaErr:  op.minWriterSchemaErr,
 		ContractSchema:      op.contractSchema,
+		ContractSchemaErr:   op.contractSchemaErr,
 		SnapshotName:        search.snapshot,
 		SnapshotLookupErr:   search.err,
 		SnapshotsExamined:   search.examined,

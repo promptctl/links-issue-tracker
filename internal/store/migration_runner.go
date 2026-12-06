@@ -262,6 +262,9 @@ type UnsupportedSchemaVersionError struct {
 	// (contractSchemaKey), 0 when it records none: whoever owns the remote
 	// steps it back below it to let this binary write again.
 	ContractSchema int64
+	// ContractSchemaErr is why the workspace's contract row is not a schema
+	// version, so the refusal cannot name the schema to step back below.
+	ContractSchemaErr error
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -327,6 +330,9 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	if e.MinWriterSchema > e.MaxSupported && e.ContractSchema > 0 {
 		fmt.Fprintf(&b, "\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries schema %d:\n  lit downgrade --schema %d",
 			e.ContractSchema, e.ContractSchema, e.ContractSchema-1)
+	}
+	if e.ContractSchemaErr != nil {
+		fmt.Fprintf(&b, "\n\nthe contract this workspace's write floor comes from cannot be read (%v), so the schema to step the shared remote back below is unknown", e.ContractSchemaErr)
 	}
 	return b.String()
 }
@@ -454,8 +460,9 @@ type migrationState struct {
 // own, or the version below the lowest contract above the store, since an
 // open never applies a contract; a push applies it once its gate passes
 // (schema_contract.go). A store already past every contract has none pending.
-// [LAW:single-enforcer] the one statement of where an open stops; the step
-// loop's stop (nextStepWithinCeiling) asks the same set the same question.
+// The step loop stops at a contract on its own (nextStepWithinCeiling), and
+// this target lets the open's trailing check stop there too, so a store at the
+// version below a contract is current.
 func (st migrationState) target() int64 {
 	if pending, ok := st.schema.Pending(st.appliedVersion); ok {
 		return min(st.support.Max, pending.Version-1)
@@ -1878,8 +1885,7 @@ func (s *Store) AppliedSchemaVersion(ctx context.Context) (int64, error) {
 // workspace every later open reads as managed, and no open drops it.
 func (s *Store) adoptPreGooseWorkspace(ctx context.Context, p snapshotted) *SchemaConvergenceError {
 	if fail := p.attempt(stepAdoptDropLegacyKey, func() error {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = 'schema_version'`)
-		return err
+		return s.clearMetaRows(ctx, nil, "schema_version")
 	}); fail != nil {
 		return fail
 	}

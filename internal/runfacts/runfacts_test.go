@@ -2,10 +2,8 @@ package runfacts
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/version"
@@ -19,18 +17,18 @@ const lit = "0.1.0"
 // named lit version.
 func TestOfRefusesARunMissingAFact(t *testing.T) {
 	t.Parallel()
-	if _, err := Of(deadline.Deadlines{}, released, version.RaisePolicy{}, lit, nil); err == nil || !strings.Contains(err.Error(), "no deadlines") {
+	if _, err := Of(deadline.Deadlines{}, released, version.RaisePolicy{}, lit, version.History{}); err == nil || !strings.Contains(err.Error(), "no deadlines") {
 		t.Errorf("Of(zero deadlines) = %v, want it refused as carrying none", err)
 	}
 	for _, bound := range []version.SchemaBound{"", version.BoundHold, version.BoundNone} {
 		ceiling := released
 		ceiling.Bound = bound
-		if _, err := Of(deadline.Shipped(), ceiling, version.RaisePolicy{}, lit, nil); err == nil || !strings.Contains(err.Error(), `must be the "released" bound`) {
+		if _, err := Of(deadline.Shipped(), ceiling, version.RaisePolicy{}, lit, version.History{}); err == nil || !strings.Contains(err.Error(), `must be the "released" bound`) {
 			t.Errorf("Of(bound %q) = %v, want it refused as not the released bound", bound, err)
 		}
 	}
 	for _, name := range []string{"", "  "} {
-		if _, err := Of(deadline.Shipped(), released, version.RaisePolicy{}, name, nil); err == nil || !strings.Contains(err.Error(), "no lit version") {
+		if _, err := Of(deadline.Shipped(), released, version.RaisePolicy{}, name, version.History{}); err == nil || !strings.Contains(err.Error(), "no lit version") {
 			t.Errorf("Of(lit %q) = %v, want it refused as naming no lit version", name, err)
 		}
 	}
@@ -40,15 +38,18 @@ func TestOfRefusesARunMissingAFact(t *testing.T) {
 // policy and a release history included.
 func TestHandedFactsReadBackWhole(t *testing.T) {
 	t.Parallel()
-	history := []version.Release{{Version: "0.28.0", Date: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), Schema: 11}}
-	for _, releases := range [][]version.Release{nil, history} {
+	history, err := version.ParseReleaseHistory("0.28.0:2026-11-23:11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, releases := range []version.History{{}, history} {
 		for _, policy := range []version.RaisePolicy{{Release: true}, {Release: false}} {
 			roundTrip(t, policy, releases)
 		}
 	}
 }
 
-func roundTrip(t *testing.T, policy version.RaisePolicy, releases []version.Release) {
+func roundTrip(t *testing.T, policy version.RaisePolicy, releases version.History) {
 	t.Helper()
 	{
 		facts, err := Of(deadline.Shipped(), released, policy, lit, releases)
@@ -60,11 +61,11 @@ func roundTrip(t *testing.T, policy version.RaisePolicy, releases []version.Rele
 			t.Fatal(err)
 		}
 		got, err := Parse(data)
-		if err != nil || !reflect.DeepEqual(got.Releases(), facts.Releases()) || got.Lit() != facts.Lit() || got.RaisePolicy() != facts.RaisePolicy() || got.ReleasedSchema() != facts.ReleasedSchema() || got.Deadlines() != facts.Deadlines() {
+		if err != nil || got.Releases().String() != facts.Releases().String() || got.Lit() != facts.Lit() || got.RaisePolicy() != facts.RaisePolicy() || got.ReleasedSchema() != facts.ReleasedSchema() || got.Deadlines() != facts.Deadlines() {
 			t.Errorf("Parse(%s) = %+v, %v; want %+v", data, got, err, facts)
 		}
 		var decoded Facts
-		if err := json.Unmarshal(data, &decoded); err != nil || !reflect.DeepEqual(decoded.Releases(), facts.Releases()) || decoded.Lit() != facts.Lit() {
+		if err := json.Unmarshal(data, &decoded); err != nil || decoded.Releases().String() != facts.Releases().String() || decoded.Lit() != facts.Lit() {
 			t.Errorf("json.Unmarshal(%s) = %+v, %v; want %+v", data, decoded, err, facts)
 		}
 	}
@@ -94,7 +95,7 @@ func TestParseRefusesNoFacts(t *testing.T) {
 // releases it was built knowing.
 func TestParseRefusesFactsWithoutALitVersionOrReleaseHistory(t *testing.T) {
 	t.Parallel()
-	facts, err := Of(deadline.Shipped(), released, version.RaisePolicy{Release: true}, lit, nil)
+	facts, err := Of(deadline.Shipped(), released, version.RaisePolicy{Release: true}, lit, version.History{})
 	if err != nil {
 		t.Fatal(err)
 	}
