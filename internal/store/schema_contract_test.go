@@ -333,7 +333,7 @@ func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
 	p := probeVersions()
 	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
 	_, st := raisedRemote(t, ctx, env)
-	done, err := st.DowngradeAndHold(ctx, p.contract-1)
+	done, err := st.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", p.contract-1)
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", p.contract-1, err)
 	}
@@ -375,6 +375,95 @@ func TestADowngradeBelowTheExpandRevertsTheContractFirst(t *testing.T) {
 	}
 	if level, err := st.contractLevel(ctx); err != nil || level != 0 {
 		t.Fatalf("after the downgrade the store holds contract level %d (%v), want 0", level, err)
+	}
+}
+
+// The remote downgrade steps contracts back while the remote holds any above
+// the target: a re-run after a push that failed steps back nothing more and
+// writes nothing, and a re-run once the undo landed is the forward step-back.
+func TestARerunOfTheUndoStepsTheForwardChainBackOnceTheUndoLanded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, true), waited(t)))
+	origin := remoteName(t, "origin")
+	if done, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1); err != nil || done.ContractsReverted != 1 || done.Reversed != 0 {
+		t.Fatalf("the undo = %+v, %v; want the contract stepped back and no forward migration", done, err)
+	}
+	head, err := st.headCommitWithinLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1)
+	if err != nil || again.ContractsReverted != 0 || again.ContractHold != p.contract-1 || again.Reversed != 0 {
+		t.Fatalf("the re-run before the push = %+v, %v; want the contract undo again, stepping back nothing", again, err)
+	}
+	if rerun, err := st.headCommitWithinLock(ctx); err != nil || rerun != head {
+		t.Fatalf("the re-run before the push moved the head from %s to %s (%v)", head, rerun, err)
+	}
+	syncPush(t, ctx, st)
+	forward, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1)
+	if err != nil || forward.ContractHold != 0 || forward.Reversed != 1 || forward.Hold != p.contract-1 {
+		t.Fatalf("the re-run after the undo landed = %+v, %v; want the later migration reversed and the schema held at %d", forward, err, p.contract-1)
+	}
+}
+
+// A push sends the remote's own contract level: a local downgrade that
+// stepped the contract back holds no contract hold, so its push is refused
+// and the remote keeps the contract.
+func TestAnUnheldContractStepBackIsNeverSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if done, err := st.Downgrade(ctx, p.contract-1); err != nil || done.ContractsReverted != 1 || done.Reversed != 0 {
+		t.Fatalf("Downgrade(%d) = %+v, %v; want the contract stepped back", p.contract-1, done, err)
+	}
+	_, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	var refused *ContractSendRefusedError
+	if !errors.As(err, &refused) || refused.RemoteLevel != p.contract || refused.CommitLevel != 0 {
+		t.Fatalf("the push of the unheld step-back = %v, want refused from contract level %d to 0", err, p.contract)
+	}
+	if _, level := remoteAt(t, ctx, st); level != p.contract {
+		t.Fatalf("origin's contract level = %d, want %d kept", level, p.contract)
+	}
+}
+
+// The send verdict on a head's contract level, against the remote head's.
+func TestRefuseContractSend(t *testing.T) {
+	t.Parallel()
+	at := func(level int64) remoteSchema {
+		r := knownRemoteSchema(9)
+		r.contract = level
+		return r
+	}
+	none := metaSchemaVersion{}
+	heldAt := func(v int64) metaSchemaVersion { return metaSchemaVersion{version: v, present: true} }
+	cases := []struct {
+		name    string
+		remote  remoteSchema
+		commit  int64
+		hold    metaSchemaVersion
+		raise   contractRaise
+		refused bool
+	}{
+		{"at the remote's level", at(7), 7, none, noContractRaise, false},
+		{"above it, unadmitted", at(7), 8, none, noContractRaise, true},
+		{"above it, the gate's contract", at(7), 8, none, contractRaise{to: 8}, false},
+		{"above the gate's contract", at(7), 9, none, contractRaise{to: 8}, true},
+		{"below it, unheld", at(7), 5, none, noContractRaise, true},
+		{"below it, held at its level", at(7), 5, heldAt(5), noContractRaise, false},
+		{"below it, held above its level", at(7), 5, heldAt(6), noContractRaise, false},
+		{"below it, held under its level", at(7), 5, heldAt(4), noContractRaise, true},
+		{"below it, a hold the remote has since passed", at(7), 5, heldAt(7), noContractRaise, true},
+		{"a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, false},
+	}
+	for _, c := range cases {
+		err := refuseContractSend(remoteName(t, "origin"), "master", c.remote, c.commit, c.hold, c.raise)
+		var refused *ContractSendRefusedError
+		if got := errors.As(err, &refused); got != c.refused || (!got && err != nil) {
+			t.Errorf("%s: refuseContractSend = %v, want refused %v", c.name, err, c.refused)
+		}
 	}
 }
 

@@ -127,7 +127,7 @@ func withDowngradeAcquisition(declare func() downgradeDeclaration) wsLeafFn {
 						return err
 					}
 					request.remote = target.remote.String()
-					return remoteDowngradeWork(ctx, inv, request, remoteDowngradeScope{schema: migrator, current: current, push: func(ctx context.Context, inv Invocation) error {
+					return remoteDowngradeWork(ctx, inv, request, remoteDowngradeScope{schema: migrator, current: current, target: target, push: func(ctx context.Context, inv Invocation) error {
 						return pushLiveStore(ctx, inv, ws, session, request.remote, livePushOptions{command: command})
 					}})
 				})
@@ -164,7 +164,7 @@ type schemaDowngrader interface {
 // schemaHolder is the schema-side dependency the remote form calls: the
 // reverse that leaves the store held at its target.
 type schemaHolder interface {
-	DowngradeAndHold(ctx context.Context, targetSchemaVersion int64) (*storage.Downgraded, error)
+	DowngradeAndHold(ctx context.Context, remote storage.RemoteName, branch string, targetSchemaVersion int64) (*storage.Downgraded, error)
 }
 
 // downgradeScope is what the release form's work runs against: the store's
@@ -181,7 +181,10 @@ type downgradeScope struct {
 type remoteDowngradeScope struct {
 	schema  schemaHolder
 	current version.Info
-	push    func(ctx context.Context, inv Invocation) error
+	// target is the remote and branch the push lands on, fetched: the
+	// downgrade reads the contracts its head holds.
+	target syncTarget
+	push   func(ctx context.Context, inv Invocation) error
 }
 
 // remoteDowngradeRequest is the remote form's parsed flags: a schema version
@@ -334,7 +337,7 @@ func remoteDowngradeWork(ctx context.Context, inv Invocation, request remoteDown
 	telemetry.Set(ctx, "downgrade.running_schema_min", scope.current.Schema.Min)
 	telemetry.Set(ctx, "downgrade.running_schema_max", scope.current.Schema.Max)
 
-	done, err := scope.schema.DowngradeAndHold(ctx, request.schema)
+	done, err := scope.schema.DowngradeAndHold(ctx, scope.target.remote, scope.target.branch, request.schema)
 	if done != nil {
 		facts, counts := done.EventRecord()
 		telemetry.Record(ctx, facts, counts)

@@ -421,7 +421,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 			}
 		}
 		var err error
-		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, setUpstream)
+		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, setUpstream, contractRaise{to: c.Version})
 		if err != nil || lease != storage.LeaseHeld {
 			return err
 		}

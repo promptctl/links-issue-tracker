@@ -341,7 +341,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 			if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: "writer record: forget " + writer}); err != nil {
 				return err
 			}
-			lease, result, err := s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, false)
+			lease, result, err := s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, false, noContractRaise)
 			if err != nil {
 				return err
 			}

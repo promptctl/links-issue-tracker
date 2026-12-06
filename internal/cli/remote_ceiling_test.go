@@ -123,7 +123,7 @@ type stubHolder struct {
 	target int64
 }
 
-func (s *stubHolder) DowngradeAndHold(_ context.Context, target int64) (*storage.Downgraded, error) {
+func (s *stubHolder) DowngradeAndHold(_ context.Context, _ storage.RemoteName, _ string, target int64) (*storage.Downgraded, error) {
 	s.target = target
 	return s.done, s.err
 }

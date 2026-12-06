@@ -44,7 +44,7 @@ func TestAForcedPushOverARemoteThatMovedSinceTheFetchIsRefused(t *testing.T) {
 
 	// The remote moves after the consumer's fetch: lowered one schema and held
 	// there, the lowering the hold exists to make stick.
-	if _, err := seed.DowngradeAndHold(ctx, max-1); err != nil {
+	if _, err := seed.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", max-1); err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
 	if _, err := seed.SyncPush(ctx, origin, "master", false, false); err != nil {

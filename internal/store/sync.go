@@ -1314,7 +1314,7 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head, noContractRaise); err != nil {
 		return storage.SyncPushResult{}, err
 	}
 	args := []string{}
@@ -1359,7 +1359,7 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 	if !synced {
 		return storage.SyncPushResult{}, storage.ForcedPushLeaseError{Remote: remote, Branch: branch}
 	}
-	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream)
+	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream, noContractRaise)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
@@ -1369,23 +1369,31 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 	return result, nil
 }
 
-// refuseSchemaSend is the three verdicts on the schema of the head a push
-// sends, H, against the remote head it read, R: a raise above the ceiling
-// never leaves this store (refuseSchemaAboveCeiling), where the ceiling is
-// the lower of this lit's released-schema ceiling and the hold R carries; a
-// schema above R is a raise only a release makes (refuseSchemaRaise); and a
-// schema below R is a lowering only a held head makes
-// (refuseSchemaLowering). A head at R passes all three: it is judged against
-// R alone, whatever this binary's own schema or ceiling. One read of H and of
-// the hold H carries serves all three. Every DOLT_PUSH runs it: the plain
-// push here and the leased push in push_lease.go. [LAW:single-enforcer]
-// [LAW:one-source-of-truth]
-func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string) error {
+// refuseSchemaSend is the four verdicts on the head a push sends, H, against
+// the remote head it read, R: a raise above the ceiling never leaves this
+// store (refuseSchemaAboveCeiling), where the ceiling is the lower of this
+// lit's released-schema ceiling and the hold R carries; a schema above R is a
+// raise only a release makes (refuseSchemaRaise); a schema below R is a
+// lowering only a held head makes (refuseSchemaLowering); and H's contract
+// level differs from R's only by raise, the gate's contract, or by a held
+// step-back (refuseContractSend). A head at R passes all four: it is judged
+// against R alone, whatever this binary's own schema or ceiling. Every
+// DOLT_PUSH runs it: the plain push here and the leased push in
+// push_lease.go. [LAW:single-enforcer] [LAW:one-source-of-truth]
+func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string, raise contractRaise) error {
 	commitSchema, err := s.remoteHeadSchema(ctx, commitHash)
 	if err != nil {
 		return err
 	}
 	commitHold, err := s.schemaHoldAt(ctx, commitHash, "the head this push sends")
+	if err != nil {
+		return err
+	}
+	commitContract, err := s.contractLevelAt(ctx, commitHash)
+	if err != nil {
+		return err
+	}
+	commitContractHold, err := s.contractHoldAt(ctx, commitHash)
 	if err != nil {
 		return err
 	}
@@ -1396,7 +1404,10 @@ func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName,
 	if err := refuseSchemaRaise(remote, branch, remoteHead, commitSchema, s.env.RaisePolicy()); err != nil {
 		return err
 	}
-	return refuseSchemaLowering(remote, branch, remoteHead, commitSchema, commitHold)
+	if err := refuseSchemaLowering(remote, branch, remoteHead, commitSchema, commitHold); err != nil {
+		return err
+	}
+	return refuseContractSend(remote, branch, remoteHead, commitContract, commitContractHold, raise)
 }
 
 // headCommitWithinLock reads HEAD's hash under the commit lock the caller

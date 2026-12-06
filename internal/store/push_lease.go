@@ -24,7 +24,8 @@ import (
 // last may have landed. The caller holds the commit lock (via
 // runSyncMutation), as it does for pushWithinLock. setUpstream is `lit sync
 // push --set-upstream`, passed through as DOLT_PUSH's flag; the history
-// bound's re-root never sets one.
+// bound's re-root never sets one. raise is the contract the push may carry
+// the remote to: the gate's, and none for every other leased push.
 //
 // Beside the outcome is the push as the engine reported it, with Head the
 // source's commit read under the lock, as pushWithinLock reports a plain push:
@@ -37,7 +38,7 @@ import (
 // (Patch 9 in FORKS.md). The verdict is the last attempt's, so a peer that
 // built on a landed attempt before the retry reached the remote makes it
 // stale (see storage.LeaseStale).
-func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteName, source string, branch string, expected string, setUpstream bool) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteName, source string, branch string, expected string, setUpstream bool, raise contractRaise) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	none := storage.SyncPushResult{}
 	trimmedSource, err := requireSyncArg("source", source)
 	if err != nil {
@@ -64,7 +65,7 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err != nil {
 		return "", none, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, raise); err != nil {
 		return "", none, err
 	}
 	args := []string{"--force-with-lease=" + trimmedBranch + ":" + trimmedExpected}

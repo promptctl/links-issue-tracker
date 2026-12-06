@@ -324,7 +324,9 @@ type SchemaMigrator interface {
 	// its schema hold is set in the same commit as the last reversed
 	// migration, so no binary that reads the hold raises the store, or a
 	// remote it is pushed to, past the target again until LiftSchemaHold.
-	DowngradeAndHold(ctx context.Context, targetSchemaVersion int64) (*Downgraded, error)
+	// While remote/branch's fetched head, or the store, holds contracts above
+	// the target, it steps back only those and holds them off instead.
+	DowngradeAndHold(ctx context.Context, remote RemoteName, branch string, targetSchemaVersion int64) (*Downgraded, error)
 
 	// LiftSchemaHold removes the store's schema hold in one commit and reports
 	// the hold it lifted; a store with no hold lifts nothing and commits

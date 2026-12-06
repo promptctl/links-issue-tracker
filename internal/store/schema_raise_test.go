@@ -275,7 +275,7 @@ func TestALeasedPushFromASourceBuildNeverRaisesARemote(t *testing.T) {
 	var outcome storage.LeaseOutcome
 	err = st.runSyncMutation(ctx, func(ctx context.Context) error {
 		var err error
-		outcome, _, err = st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", olderHead, false)
+		outcome, _, err = st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", olderHead, false, noContractRaise)
 		return err
 	})
 	var refused *SchemaRaiseRequiresReleaseError
