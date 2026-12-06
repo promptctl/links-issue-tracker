@@ -41,7 +41,9 @@ const (
 	// push the remote refused, or a writer that died before pushing.
 	localRefNamespace = "refs/dolt/blobstore/"
 	// legacyAnchorNamespace is where an older lit kept each remote ref's
-	// anchor, followed by `<remote>/<ref>`.
+	// anchor, followed by `<remote>/<ref>`. lit v0.29.0 and earlier write it
+	// into the same mirror root, so it is read for as long as such a lit may
+	// open one; after that it and refLegacyAnchor can go.
 	legacyAnchorNamespace = "refs/dolt/last-known/"
 )
 
@@ -51,39 +53,36 @@ func anchorRef(remoteRef string) string {
 }
 
 // mirrorRefKind is what a ref under refs/dolt/ in a mirror is, read off its
-// name.
-type mirrorRefKind int
+// name, with the two facts the sweep acts on. [LAW:types-are-the-program] a
+// kind is its facts, so none exists without stating both.
+type mirrorRefKind struct {
+	name string
+	// orphaned: the sweep deletes a ref of this kind once no blobstore is
+	// open on its mirror.
+	orphaned bool
+	// heldByRemote: a ref of this kind names a state the remote really held,
+	// so it can stand as its remote ref's anchor.
+	heldByRemote bool
+}
 
-const (
+var (
 	// refUnknown is a name none of the shapes below matches. It is not a ref
 	// this code is unsure about; it is not one lit or the blobstore writes, so
 	// nothing here copies or deletes it.
-	refUnknown mirrorRefKind = iota
+	refUnknown = mirrorRefKind{name: "unknown"}
 	// refAnchor is the one ref a mirror keeps per remote ref between
 	// operations.
-	refAnchor
-	// refTrackingInstance is an instance's view of the remote.
-	refTrackingInstance
-	// refLocalInstance is an instance's local working ref.
-	refLocalInstance
+	refAnchor = mirrorRefKind{name: "anchor"}
+	// refTrackingInstance is the view of the remote of an instance whose store
+	// was never torn down.
+	refTrackingInstance = mirrorRefKind{name: "tracking instance", orphaned: true, heldByRemote: true}
+	// refLocalInstance is the local working ref of such an instance, which can
+	// name a commit the remote never received.
+	refLocalInstance = mirrorRefKind{name: "local instance", orphaned: true}
 	// refLegacyAnchor is the anchor an older lit kept per remote ref,
-	// `<legacyAnchorNamespace><remote>/<ref>`.
-	refLegacyAnchor
+	// `<legacyAnchorNamespace><remote>/<ref>`, which the anchor replaced.
+	refLegacyAnchor = mirrorRefKind{name: "legacy anchor", orphaned: true, heldByRemote: true}
 )
-
-// orphaned reports whether a ref of kind k is the sweep's to delete once no
-// blobstore is open on its mirror: an instance ref whose store was never torn
-// down, or an older lit's anchor that the anchor replaced.
-func (k mirrorRefKind) orphaned() bool {
-	return k == refTrackingInstance || k == refLocalInstance || k == refLegacyAnchor
-}
-
-// heldByRemote reports whether a ref of kind k names a state the remote really
-// held, so it can stand as its remote ref's anchor. A local ref can name a
-// commit the remote never received.
-func (k mirrorRefKind) heldByRemote() bool {
-	return k == refTrackingInstance || k == refLegacyAnchor
-}
 
 // classifiedRef is a mirror ref with what its name says it is.
 type classifiedRef struct {
@@ -222,7 +221,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 	var orphans []classifiedRef
 	for _, listed := range refs {
 		present[listed.name] = true
-		if ref := classifyMirrorRef(listed); ref.kind.orphaned() {
+		if ref := classifyMirrorRef(listed); ref.kind.orphaned {
 			orphans = append(orphans, ref)
 		}
 	}
@@ -232,7 +231,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 
 	var transaction strings.Builder
 	for _, ref := range orphans {
-		if ref.kind.heldByRemote() && !present[ref.anchor] {
+		if ref.kind.heldByRemote && !present[ref.anchor] {
 			// `create` fails if the ref exists, and the whole transaction
 			// with it, so nothing is deleted. An anchor appearing since the
 			// listing means a store was torn down on this mirror mid-sweep,
