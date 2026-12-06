@@ -108,24 +108,35 @@ func writeConfigStatus(w io.Writer, file configFile, held model.ConfigInForce, r
 
 // configStandingLines is `lit backlog`'s one line when the working file, the
 // committed file and the config in force are not all the same, and none when
-// they agree. A file git cannot answer for is that line too, naming why, and
-// config.standing_error on the event: the line is beside the backlog, which
-// still prints. [LAW:no-silent-failure] [LAW:dataflow-not-control-flow] the
-// standing decides the lines; the caller prints them whatever they are.
-func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) ([]string, error) {
-	held, err := ap.Store.ConfigInForce(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read the config in force: %w", err)
-	}
-	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+// they agree. A standing lit cannot tell, because git cannot answer for the
+// file or the store cannot read the config in force, is that line too, naming
+// why, and config.standing_error on the event: the line is beside the
+// backlog, which still prints. [LAW:no-silent-failure]
+// [LAW:dataflow-not-control-flow] the standing decides the lines; the caller
+// prints them whatever they are.
+func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) []string {
+	standing, err := configStandingOf(ctx, inv, ap)
 	telemetry.Set(ctx, "config.standing_error", telemetry.ErrorText(err))
 	if err != nil {
-		return []string{"config: could not tell how " + config.ProjectPath + " stands against the config in force: " + err.Error()}, nil
+		return []string{"config: could not tell how " + config.ProjectPath + " stands against the config in force: " + err.Error()}
 	}
-	standing := file.standing(held)
 	telemetry.Set(ctx, "config.standing", standing.name())
 	if sentence := standing.sentence(); sentence != "" {
-		return []string{"config: " + sentence}, nil
+		return []string{"config: " + sentence}
 	}
-	return nil, nil
+	return nil
+}
+
+// configStandingOf is how the project config file stands against the config
+// in force of ap's store.
+func configStandingOf(ctx context.Context, inv Invocation, ap *app.App) (standing, error) {
+	held, err := ap.Store.ConfigInForce(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the config in force: %w", err)
+	}
+	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+	if err != nil {
+		return 0, err
+	}
+	return file.standing(held), nil
 }

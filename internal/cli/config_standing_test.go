@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -132,5 +137,25 @@ func TestDecideInitOver(t *testing.T) {
 		if got := decideInitOver(tc.decision, tc.held); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: decideInitOver = %#v, want %#v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// unreadableConfigStore is a store whose config in force cannot be read.
+type unreadableConfigStore struct{ storage.Store }
+
+func (unreadableConfigStore) ConfigInForce(context.Context) (model.ConfigInForce, error) {
+	return nil, errors.New("the store went away")
+}
+
+// A config in force the store cannot read is the backlog's config line,
+// naming why, and config.standing_error on the event, not a failed backlog.
+func TestTheBacklogLineNamesAConfigInForceTheStoreCannotRead(t *testing.T) {
+	recorder := telemetry.Begin(telemetry.Event{})
+	lines := configStandingLines(telemetry.With(context.Background(), recorder), Invocation{}, &app.App{Store: unreadableConfigStore{}})
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "config: could not tell how ") || !strings.Contains(lines[0], "the store went away") {
+		t.Fatalf("lines = %q; want the one line naming the read that failed", lines)
+	}
+	if got, _ := recorder.Finish(telemetry.End{}).Facts["config.standing_error"].(*string); got == nil || !strings.Contains(*got, "the store went away") {
+		t.Fatalf("config.standing_error = %v; want the read's error", got)
 	}
 }

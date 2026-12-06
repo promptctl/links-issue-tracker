@@ -61,6 +61,25 @@ func TestInitRunsOnTheApplyTheStoreItAdoptedCarries(t *testing.T) {
 	}
 }
 
+// The store a fresh init creates is not opened to write until a command
+// needs it, and the readers that never migrate answer for it as it stands:
+// nothing was applied to it, so they run on the defaults.
+func TestTheReadersThatDoNotMigrateRunOnTheStoreAFreshInitLeft(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	stdout, stderr, err := runCLIInDirSplit(t, repo, "quickstart")
+	if err != nil || stderr != "" {
+		t.Fatalf("quickstart after a fresh init: err = %v, stderr = %q, stdout = %q; want it to run cleanly", err, stderr, stdout)
+	}
+	if ev := lastEvent(t); ev.Facts["config.project"] != (model.ConfigDefaults{}).Fact() {
+		t.Fatalf("quickstart recorded config %v; want the defaults", ev.Facts["config.project"])
+	}
+	if out, err := runCLIInDirAllowError(t, repo, "snapshots", "new"); err != nil {
+		t.Fatalf("snapshots new after a fresh init: %v\n%s", err, out)
+	}
+}
+
 // One clone applies, both sync, and both run on the applied config, whatever
 // each one's working file says: the other clone never pulled the file through
 // git, and a working file it edits changes nothing until it is applied.

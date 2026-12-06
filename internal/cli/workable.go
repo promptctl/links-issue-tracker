@@ -169,11 +169,7 @@ func workableLeaf(view workableView) appLeaf {
 		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, time.Now()); err != nil {
 			return err
 		}
-		standingLines, err := configStandingLines(ctx, inv, ap)
-		if err != nil {
-			return err
-		}
-		for _, line := range standingLines {
+		for _, line := range configStandingLines(ctx, inv, ap) {
 			if _, err := fmt.Fprintln(inv.Stdout, line); err != nil {
 				return err
 			}

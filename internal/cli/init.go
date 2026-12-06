@@ -10,6 +10,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/config"
+	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -130,8 +131,6 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		// that already exists reports created=false. [LAW:dataflow-not-control-flow]
 		// the create runs on a single value (did we adopt?), not a scatter of cases.
 		dbCreated := true
-		// An adopted store carries the remote's applies with it.
-		var made initStore = storeFound{}
 		if syncOutcome.State != initSyncAdopted {
 			bootstrap, err := store.EnsureDatabase(ctx, inv.Env, inv.Stderr, ws.DatabasePath, ws.WorkspaceID)
 			if err != nil {
@@ -141,11 +140,10 @@ func initLeaf() (wsLeaf, wsAcquire) {
 			// the bootstrap of the one call here that can build.
 			telemetry.Record(ctx, bootstrap.EventRecord(), nil)
 			dbCreated = bootstrap.Built()
-			made = initStoreOf(bootstrap)
 		}
 		telemetry.Set(ctx, "init.db_created", dbCreated)
 
-		configLines, err := applyOnInit(ctx, inv, ws, made, file, decision)
+		configLines, err := applyOnInit(ctx, inv, ws, file, decision)
 		if err != nil {
 			return err
 		}
@@ -269,18 +267,19 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 }
 
 // applyOnInit carries out what init decided about the project config, on the
-// store init just created or adopted. It learns the config in force from how
-// init came by the store (initStore), and opens it to write only to apply: a
-// write open records this checkout as a writer, a commit a clone that applies
+// store init just created or adopted. It reads the config in force without
+// migrating the store (engine.PeekConfigInForce), and opens it to write only
+// to apply: a store init created is migrated by its first write open, a
+// write open records this checkout as a writer, and a commit a clone that applies
 // nothing would push for no change. An apply goes in over the defaults, so
 // only into a store with nothing applied: one that already holds an apply
 // keeps it, and the write's transaction refuses an apply another init made
 // since. It returns the report's lines: what was put in force or why nothing
 // was, then how the file stands against the config in force.
-func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, made initStore, file configFile, decision initDecision) ([]string, error) {
-	held, err := made.configInForce(ctx, inv, ws)
+func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision initDecision) ([]string, error) {
+	held, err := engine.PeekConfigInForce(ctx, inv.Env, inv.Stderr, ws.DatabasePath, ws.WorkspaceID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the config in force: %w", err)
 	}
 	var lines []string
 	switch d := decideInitOver(decision, held).(type) {
@@ -313,56 +312,6 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, made in
 		lines = append(lines, sentence)
 	}
 	return lines, nil
-}
-
-// initStore is how init came by the store it leaves, which is what it knows
-// of that store's config in force before any read.
-type initStore interface {
-	configInForce(ctx context.Context, inv Invocation, ws workspace.Info) (model.ConfigInForce, error)
-}
-
-// storeCreated is a store this init created. Nothing is applied to a store
-// before it exists, so the defaults are in force, and init opens it only to
-// apply: a store that nothing opens is not built until the first command
-// that needs it.
-type storeCreated struct{}
-
-// storeFound is a store init adopted from a remote or found already in
-// place, which may hold an apply.
-type storeFound struct{}
-
-func (storeCreated) configInForce(context.Context, Invocation, workspace.Info) (model.ConfigInForce, error) {
-	return model.ConfigDefaults{}, nil
-}
-
-func (storeFound) configInForce(ctx context.Context, inv Invocation, ws workspace.Info) (model.ConfigInForce, error) {
-	return initConfigInForce(ctx, inv, ws)
-}
-
-// initStoreOf is the store a bootstrap left: one it built, or one it found.
-func initStoreOf(bootstrap storage.Bootstrap) initStore {
-	if bootstrap.Built() {
-		return storeCreated{}
-	}
-	return storeFound{}
-}
-
-// initConfigInForce is the config in force of a store init found or
-// adopted, read without opening it to write.
-func initConfigInForce(ctx context.Context, inv Invocation, ws workspace.Info) (model.ConfigInForce, error) {
-	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessRead)
-	if err != nil {
-		return nil, err
-	}
-	var held model.ConfigInForce
-	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
-		var err error
-		if held, err = ap.Store.ConfigInForce(ctx); err != nil {
-			return fmt.Errorf("read the config in force: %w", err)
-		}
-		return nil
-	})
-	return held, err
 }
 
 // applyInitContent puts content in force over the defaults, and says what is
