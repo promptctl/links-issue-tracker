@@ -30,7 +30,8 @@ import (
 //     Error() carries the operator restore instruction; resolve the running
 //     binary's real path and atomically install the prior binary there; print.
 //     The user's next shell prompt invokes the prior binary; no re-exec.
-//   - `--schema <v> --remote <name>` lowers a shared remote and holds it there:
+//   - `--schema <v> [--remote <name>]` lowers a shared remote (the sync remote
+//     when --remote is left out) and holds it there:
 //     Store.DowngradeAndHold(v) steps this backlog to v with the schema hold in
 //     the last reversed commit, and the one live-store push sends that head
 //     (design-docs/schema-reversibility.md, "Lowering a remote, and making it
@@ -74,10 +75,10 @@ func downgradeFormOf(fs *cobraFlagSet) (downgradeForm, error) {
 	switch {
 	case to && !schema && !remote:
 		return downgradeToRelease, nil
-	case !to && schema && remote:
+	case !to && schema:
 		return downgradeRemote, nil
 	}
-	return 0, model.ValidationError{Message: "downgrade: give --to <version> to install a release and step this backlog down to its schema, or --schema <v> --remote <name> to lower a remote and hold it there; the two forms do not combine, and --schema and --remote go together"}
+	return 0, model.ValidationError{Message: "downgrade: give --to <version> to install a release and step this backlog down to its schema, or --schema <v> [--remote <name>] to lower a remote (the sync remote when --remote is left out) and hold it there; the two forms do not combine, and --remote goes with --schema"}
 }
 
 // downgradeLeaf is the production command: the real release seam, the real
@@ -181,16 +182,24 @@ type remoteDowngradeScope struct {
 }
 
 // remoteDowngradeRequest is the remote form's parsed flags: a schema version
-// at or above 1 and a named remote. [LAW:parse-dont-validate]
+// at or above 1, and the remote --remote named, or "" when it named none, which
+// the push resolves to the sync remote as `lit sync push` does
+// (resolveSyncTarget). [LAW:parse-dont-validate]
 type remoteDowngradeRequest struct {
 	schema int64
 	remote string
 }
 
-// parseRemoteDowngrade is the remote form's checkpoint on its two values.
-func parseRemoteDowngrade(schema int, remote string) (remoteDowngradeRequest, error) {
+// parseRemoteDowngrade is the remote form's checkpoint on its values: the
+// schema, and the remote when --remote was given (named). Left out, the
+// remote is the sync remote, so `lit downgrade --schema <v>`, the command a
+// contracting push prints, runs as printed.
+func parseRemoteDowngrade(schema int, remote string, named bool) (remoteDowngradeRequest, error) {
 	if schema < 1 {
 		return remoteDowngradeRequest{}, model.ValidationError{Message: fmt.Sprintf("downgrade: --schema %d is not a schema version, an integer at or above 1", schema)}
+	}
+	if !named {
+		return remoteDowngradeRequest{schema: int64(schema)}, nil
 	}
 	name, err := requireRemoteFlag("downgrade", remote)
 	if err != nil {
@@ -236,8 +245,8 @@ func downgradeLeafWith(
 ) downgradeDeclaration {
 	fs := newCobraFlagSet("downgrade")
 	to := fs.String("to", "", "Target binary version (release tag vX.Y.Z, e.g. v0.4.1): install it and step this backlog down to its schema")
-	schema := fs.Int("schema", 0, "With --remote: the schema version to lower the remote to and hold it at")
-	remote := fs.String("remote", "", "With --schema: the remote to lower; this backlog steps down, holds itself there, and pushes")
+	schema := fs.Int("schema", 0, "The schema version to lower the remote to and hold it at; this backlog steps down, holds itself there, and pushes")
+	remote := fs.String("remote", "", "With --schema: the remote to lower (default: the sync remote `lit sync push` uses)")
 	// --to is required by its form, and the derived sentence cannot say so:
 	// "values are passed as flags: --to" reads exactly like a flag you may omit.
 	// Requiredness is the leaf's own knowledge. [LAW:one-source-of-truth]
@@ -305,8 +314,10 @@ func downgradeLeafWith(
 		return err
 	}
 	return downgradeDeclaration{
-		leaf:   downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> --remote <name>", work: work},
-		remote: func() (remoteDowngradeRequest, error) { return parseRemoteDowngrade(*schema, *remote) },
+		leaf:   downgradeLeafShape{fs: fs, positionals: 0, usage: "usage: lit downgrade --to <version> | --schema <v> [--remote <name>]", work: work},
+		remote: func() (remoteDowngradeRequest, error) {
+			return parseRemoteDowngrade(*schema, *remote, fs.Changed("remote"))
+		},
 	}
 }
 

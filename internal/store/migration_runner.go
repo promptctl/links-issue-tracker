@@ -258,6 +258,10 @@ type UnsupportedSchemaVersionError struct {
 	// schema version. The minimum is then unknown, so this binary reads the
 	// workspace but does not write to it.
 	MinWriterSchemaErr error
+	// ContractSchema is the contract the workspace's write floor comes from
+	// (contractSchemaKey), 0 when it records none: whoever owns the remote
+	// steps it back below it to let this binary write again.
+	ContractSchema int64
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -316,6 +320,13 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	}
 	if e.SnapshotLookupErr != nil {
 		fmt.Fprintf(&b, "\n\nsome snapshots could not be read while looking for one to roll this workspace back to: %v", e.SnapshotLookupErr)
+	}
+	// A contract set the write floor: the shared remote's owner can step it
+	// back below the contract, with a lit that carries it, so this binary
+	// writes again. [LAW:nothing-unseen] the second remedy rule 7 names.
+	if e.MinWriterSchema > e.MaxSupported && e.ContractSchema > 0 {
+		fmt.Fprintf(&b, "\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries schema %d:\n  lit downgrade --schema %d",
+			e.ContractSchema, e.ContractSchema, e.ContractSchema-1)
 	}
 	return b.String()
 }

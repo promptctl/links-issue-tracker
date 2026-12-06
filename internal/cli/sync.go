@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -227,7 +228,7 @@ func runWithSyncSession(ctx context.Context, inv Invocation, ws workspace.Info, 
 }
 
 var syncFamily = commandFamily[wsSubcommand]{
-	usage: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile> ...",
+	usage: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile|forget-writer> ...",
 	subcommands: []subcommandRow[wsSubcommand]{
 		{name: "status", payload: wsSubcommand{declare: withSyncStore(syncStatusLeaf)}},
 		{name: "remote", nestedUsage: syncRemoteFamily.usage, payload: wsSubcommand{nested: &syncRemoteFamily}},
@@ -235,6 +236,7 @@ var syncFamily = commandFamily[wsSubcommand]{
 		{name: "pull", payload: wsSubcommand{declare: withSyncStore(syncPullLeaf)}},
 		{name: "push", payload: wsSubcommand{declare: withSyncStore(syncPushLeaf)}},
 		{name: "compact", payload: wsSubcommand{declare: withSyncStore(syncCompactLeaf)}},
+		{name: "forget-writer", payload: wsSubcommand{declare: withSyncStore(syncForgetWriterLeaf)}},
 		// The bare `lit sync reconcile` is the reconcile action itself; a
 		// subcommand name routes into the family instead.
 		{name: "reconcile", nestedUsage: reconcileFamily.usage, payload: wsSubcommand{
@@ -551,6 +553,32 @@ func syncPushLeaf() syncLeaf {
 	}}
 }
 
+// syncForgetWriterLeaf is `lit sync forget-writer <workspace id>`: it deletes
+// a checkout that is gone from the remote's writer record and pushes, so a
+// contract its row holds is judged without it. The remote is resolved and
+// fetched before the delete, so a remote the push would skip leaves the
+// record as it was.
+func syncForgetWriterLeaf() syncLeaf {
+	fs := newCobraFlagSet("sync forget-writer")
+	remote := fs.String("remote", "", "Remote name (defaults to upstream remote, then single configured remote)")
+	return syncLeaf{fs: fs, positionals: 1, usage: "usage: lit sync forget-writer <workspace id> [--remote <name>]", work: func(ctx context.Context, inv Invocation, scope syncScope, positional []string) error {
+		writer := strings.TrimSpace(positional[0])
+		named := strings.TrimSpace(*remote)
+		command := []string{"sync", "forget-writer", writer}
+		if err := requireLivePushTarget(ctx, inv, scope.ws, scope.session, named, command); err != nil {
+			return err
+		}
+		if err := scope.session.syncer.SyncForgetWriter(ctx, writer); err != nil {
+			return err
+		}
+		telemetry.Set(ctx, "writer_record.forgot", writer)
+		if _, err := fmt.Fprintf(inv.Stdout, "forgot writer %s; pushing\n", writer); err != nil {
+			return err
+		}
+		return pushLiveStore(ctx, inv, scope.ws, scope.session, named, livePushOptions{command: command})
+	}}
+}
+
 // syncPushCommand is `lit sync push`'s own argv after `lit`, as its traces
 // and the on-change mirror's name it.
 var syncPushCommand = []string{"sync", "push"}
@@ -673,6 +701,9 @@ type syncPushOutcome struct {
 	// push output. [LAW:one-source-of-truth]
 	maintenance string
 	head        string // the commit the push sent as HEAD; empty on a skip or a failure
+	// contract is what the push did about the contract its lit carries
+	// pending (SyncPushResult.Contract); ContractNone when it carries none.
+	contract storage.ContractStep
 	// reRoot is how far the push's history bound got its re-root toward the
 	// remote (SyncPushResult.Bound.Publication); ReRootNotPushed when the
 	// bound wrote none.
@@ -738,10 +769,54 @@ func syncPushTraceMetadata(remoteName storage.RemoteName, syncBranch string, res
 	if bound := result.Bound; bound.Publication != storage.ReRootNotPushed {
 		metadata["after_push"] = fmt.Sprintf("the history bound wrote re-root %s of %s after the push: %s", bound.ReRooted.Head, bound.Head, bound.Publication)
 	}
+	// The contract's outcome reaches the trace as well as stdout, for the
+	// reason the prune's report does: a hook swallows stdout. [LAW:nothing-unseen]
+	if contract := result.Contract; contract.Outcome != storage.ContractNone {
+		metadata["contract"] = string(contract.Outcome)
+		metadata["contract_schema"] = strconv.FormatInt(contract.Schema, 10)
+		reasons := make([]string, len(contract.Holds))
+		for i, hold := range contract.Holds {
+			reasons[i] = hold.Reason
+		}
+		metadata["contract_holds"] = strings.Join(reasons, "; ")
+	}
 	if pushErr != nil {
 		metadata["error"] = pushErr.Error()
 	}
 	return metadata
+}
+
+// contractLines is what a push prints about the contract its lit carries
+// pending. A raise prints in every mode, as the owner's rules require: the
+// schema it raised the remote to, which lit versions can no longer write to
+// it, and the command that undoes it. A row the gate cannot judge prints on
+// every push, naming the row and the command that clears it, since only its
+// own checkout rewrites it. Every other hold, and a race lost to another
+// push, prints under --verbose. [LAW:effects-at-boundaries] a pure rendering.
+func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, verbose bool) []string {
+	var lines []string
+	switch step.Outcome {
+	case storage.ContractRaised:
+		lines = append(lines, fmt.Sprintf("raised %s/%s to schema %d", remote, branch, step.Schema))
+		if step.LockedOutThrough != "" {
+			lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
+		}
+		lines = append(lines, fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1))
+	case storage.ContractHeld:
+		for _, hold := range step.Holds {
+			switch {
+			case hold.Kind == storage.ContractMalformed:
+				lines = append(lines, fmt.Sprintf("contract v%d is held: %s; `lit sync forget-writer %s` clears a row whose checkout is gone", step.Schema, hold.Reason, hold.Writer))
+			case verbose:
+				lines = append(lines, fmt.Sprintf("contract v%d is held: %s", step.Schema, hold.Reason))
+			}
+		}
+	case storage.ContractRaceLost:
+		if verbose {
+			lines = append(lines, fmt.Sprintf("contract v%d: another push moved %s/%s first; the next push gates it again", step.Schema, remote, branch))
+		}
+	}
+	return lines
 }
 
 // performSyncPush reconciles Dolt remotes from git, resolves the remote and
@@ -889,6 +964,7 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 		message:     result.Message,
 		maintenance: result.Maintenance,
 		head:        result.Head,
+		contract:    result.Contract,
 		reRoot:      result.Bound.Publication,
 		proven:      proven,
 		// The workspace's config, not this process's kill switch: the marker
@@ -1182,6 +1258,11 @@ func printSyncPushOutcome(w io.Writer, o syncPushOutcome, verbose bool) error {
 	// so an ordinary push gains no line. [LAW:no-silent-failure]
 	if maintenance := strings.TrimSpace(o.maintenance); maintenance != "" {
 		if _, err := fmt.Fprintln(w, maintenance); err != nil {
+			return err
+		}
+	}
+	for _, line := range contractLines(o.contract, o.remote, o.branch, verbose) {
+		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
 	}

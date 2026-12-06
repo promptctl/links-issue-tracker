@@ -55,6 +55,11 @@ import (
 // two apart is what lets an engine whose arrivals cannot conflict offer this
 // and stop.
 type Syncer interface {
+	// SyncForgetWriter deletes writer's row from the writer record in one
+	// commit, for a checkout that will never write again, so a contract its
+	// row holds is judged without it. It refuses this checkout's own id and
+	// an id the record holds no row for.
+	SyncForgetWriter(ctx context.Context, writer string) error
 	SyncAddRemote(ctx context.Context, name RemoteName, url string) error
 	// SyncRemoveRemote takes any name the engine holds, as SyncListRemotes
 	// lists it, not only a RemoteName: an older lit wrote names a RemoteName

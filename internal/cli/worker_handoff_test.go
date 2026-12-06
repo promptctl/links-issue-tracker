@@ -125,12 +125,12 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if built.ws.WorkspaceID != ws.WorkspaceID || built.ws.Project.Source() != "handed" {
 		t.Fatalf("built workspace id %q source %q; want %q handed", built.ws.WorkspaceID, built.ws.Project.Source(), ws.WorkspaceID)
 	}
-	if built.env.Facts() != launcher.Facts() {
+	if !reflect.DeepEqual(built.env.Facts(), launcher.Facts()) {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
 			built.env.Deadlines().Figures(), built.env.ReleasedSchema(), built.env.RaisePolicy(), launcher.Deadlines().Figures(), launcher.ReleasedSchema(), launcher.RaisePolicy())
 	}
 	ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
-	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
+	if !reflect.DeepEqual(ev.Facts["run_facts"], launcher.Facts()) || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
 	reHanded, err := handoffOf(ctx, built.ws, built.env)
@@ -195,7 +195,7 @@ func TestAHandoffWithoutItsRunFactsIsRefused(t *testing.T) {
 				t.Fatalf("buildWorkerWorkspace(%s) = %+v; want a failed build naming %q", edited, failed, tc.want)
 			}
 			ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
-			if ev.Facts["run_facts"] != runEnv(t).Facts() || ev.Facts["run_facts.source"] != runFactsOwn {
+			if !reflect.DeepEqual(ev.Facts["run_facts"], runEnv(t).Facts()) || ev.Facts["run_facts.source"] != runFactsOwn {
 				t.Fatalf("the failed build's event records run facts %+v from %v; want its own process's, own", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 			}
 		})

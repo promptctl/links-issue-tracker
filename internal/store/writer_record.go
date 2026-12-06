@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
@@ -284,4 +285,36 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 		return storage.WriterRecordNotReached, fmt.Errorf("commit this checkout's writer record entry: %w", err)
 	}
 	return outcome, nil
+}
+
+// SyncForgetWriter deletes writer's row from the writer record, in one commit
+// of its own, so a contract a gone checkout's row holds is judged without it:
+// only a row's own checkout rewrites it, and a checkout that is gone never
+// will. This checkout's own row is refused, since its next write writes it
+// again, as is an id the record holds no row for. Writes standing in the
+// working set are versioned first (commitStrandedWrites), as the hold lift's
+// are, so the commit holds the delete alone. [LAW:single-enforcer]
+func (s *Store) SyncForgetWriter(ctx context.Context, writer string) error {
+	if writer == s.workspaceID {
+		return model.ValidationError{Message: fmt.Sprintf("sync forget-writer: %s is this checkout, whose next write records it again; forget a checkout that is gone", writer)}
+	}
+	key := writerKeyPrefix + writer
+	return s.withCommitLock(ctx, func(ctx context.Context) error {
+		if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
+			return err
+		}
+		return s.withMutation(ctx, "writer record: forget "+writer, func(ctx context.Context, tx *sql.Tx) error {
+			held, err := s.getMeta(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if !held.found {
+				return model.ValidationError{Message: fmt.Sprintf("sync forget-writer: the writer record holds no row for %s", writer)}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, key); err != nil {
+				return fmt.Errorf("delete meta %s: %w", key, err)
+			}
+			return nil
+		})
+	})
 }

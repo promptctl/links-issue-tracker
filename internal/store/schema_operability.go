@@ -34,6 +34,9 @@ type operability struct {
 	// so it may still read, and `lit upgrade` can still read the workspace's
 	// schema version to fetch a lit that writes it.
 	minWriterSchemaErr error
+	// contractSchema is the contract the write floor comes from
+	// (contractSchemaKey), 0 when the store records none.
+	contractSchema int64
 }
 
 func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
@@ -77,6 +80,11 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 		return op, nil
 	}
 	op.minWriterSchema, op.minWriterSchemaErr, err = s.minWriterSchema(ctx)
+	if err != nil {
+		return op, err
+	}
+	contract, err := metaSchemaVersionRow(contractSchemaKey, s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, contractSchemaKey))
+	op.contractSchema = contract.version
 	return op, err
 }
 
@@ -141,6 +149,7 @@ func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *Unsuppo
 		MissingBaseline:     op.missingBaseline,
 		MinWriterSchema:     op.minWriterSchema,
 		MinWriterSchemaErr:  op.minWriterSchemaErr,
+		ContractSchema:      op.contractSchema,
 		SnapshotName:        search.snapshot,
 		SnapshotLookupErr:   search.err,
 		SnapshotsExamined:   search.examined,
