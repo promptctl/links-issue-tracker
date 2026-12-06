@@ -597,10 +597,7 @@ const insertIssueStmt = `INSERT INTO issues(id, title, description, agent_prompt
 // comparison over export values stay faithful to the normalized rows on disk:
 // equal inputs normalize equally, so an unchanged row is never missed.
 func issueRowValues(issue model.Issue) []any {
-	var closedAt any
-	if value := issue.ClosedAtValue(); value != nil {
-		closedAt = value.Format(time.RFC3339Nano)
-	}
+	closedAt, resolution, redirectTarget := closeColumns(issue)
 	// [LAW:single-enforcer] statusForStorage owns the container-vs-leaf
 	// decision; the import path inherits it instead of inventing its own
 	// default for containers.
@@ -617,8 +614,7 @@ func issueRowValues(issue model.Issue) []any {
 		issue.ID, issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, status, priority,
 		issue.IssueType, issueid.NormalizeSlug(issue.Topic.Raw()), issue.AssigneeValue(), issue.Rank, issue.Lane, nullableString(issue.FollowsUp.Raw()),
 		issue.CreatedAt.Format(time.RFC3339Nano), issue.UpdatedAt.Format(time.RFC3339Nano), closedAt,
-		nullableResolution(issue.ResolutionValue()), nullableStringPtr(issue.RedirectTargetValue()),
-		archivedCol, deletedCol,
+		resolution, redirectTarget, archivedCol, deletedCol,
 	}
 }
 

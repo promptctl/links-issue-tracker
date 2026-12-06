@@ -113,8 +113,7 @@ Test evidence: a foreign holder of `<doltRoot>/links/.dolt/noms/LOCK` makes `Ope
 - `scanNullableTime(sql.NullString) (*time.Time, error)` — invalid → `(nil, nil)` (`store.go`).
 - `nullableTime(*time.Time) any` — nil → `nil`, else `RFC3339Nano` string (`store.go`).
 - `nullableString(string) any` — `""` → SQL `NULL`, else the string (`store.go`).
-- `nullableResolution(*model.Resolution) any` — nil → `NULL` (`store.go`).
-- `nullableStringPtr(*string) any` — nil → `NULL` (`store.go`).
+- `closeColumns(model.Issue) (closedAt, resolution, redirectTarget any)` — the close payload as the columns store it, each nil → `NULL`, `closedAt` as RFC3339Nano; every write of a status, and the import row, projects it here (`store.go`).
 - `formatNullableTime(*time.Time) string` — nil → `""` (`store.go`).
 - `formatNullableResolution(*model.Resolution) string` — nil → `""` (`store.go`).
 - `formatNullableString(*string) string` — nil → `""` (`store.go`).
@@ -3612,9 +3611,7 @@ Value-by-value (`import_export.go`):
 | `follows_up` | `nullableString(issue.FollowsUp)` | `""` → SQL NULL (`store.go`) |
 | `created_at` | `issue.CreatedAt.Format(time.RFC3339Nano)` | |
 | `updated_at` | `issue.UpdatedAt.Format(time.RFC3339Nano)` | |
-| `closed_at` | RFC3339Nano of `issue.ClosedAtValue()`, else nil | (`import_export.go`) |
-| `resolution` | `nullableResolution(issue.ResolutionValue())` | nil → NULL, else the string (`store.go`) |
-| `redirect_target` | `nullableStringPtr(issue.RedirectTargetValue())` | nil → NULL (`store.go`) |
+| `closed_at`, `resolution`, `redirect_target` | `closeColumns(issue)` | RFC3339Nano of `issue.ClosedAtValue()`, the resolution's string, the redirect target; each nil → NULL (`store.go`) |
 | `archived_at`, `deleted_at` | `retentionColumns(issue)` | projected from the sealed Retention; archived-and-deleted is unrepresentable (`store.go`) |
 
 `insertIssueTx` error text: `"restore issue %s: %w"` (`import_export.go`).

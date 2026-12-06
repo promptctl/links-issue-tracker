@@ -3098,16 +3098,6 @@ func retentionColumns(issue model.Issue) (archivedAt, deletedAt any) {
 	return nullableTime(a), nullableTime(d)
 }
 
-// nullableResolution stores a nil resolution as SQL NULL so a closed-without-
-// resolution row (a `done` close, legacy, or merged) reads back as the absent
-// state, never the empty string.
-func nullableResolution(value *model.Resolution) any {
-	if value == nil {
-		return nil
-	}
-	return string(*value)
-}
-
 // nullableString stores empty strings as SQL NULL so the agent_prompt column reads
 // back as "" via sql.NullString.String regardless of whether the row predates
 // the column add.
@@ -3119,7 +3109,8 @@ func nullableString(value string) any {
 }
 
 // closeColumns is issue's close payload as the columns store it: closed_at,
-// resolution and redirect_target, SQL NULL for each the leaf does not carry.
+// resolution and redirect_target, SQL NULL for each the leaf does not carry,
+// so a close without a resolution reads back absent, never the empty string.
 // [LAW:single-enforcer] every write of a status projects the close payload
 // here.
 func closeColumns(issue model.Issue) (closedAt, resolution, redirectTarget any) {
@@ -3133,15 +3124,6 @@ func closeColumns(issue model.Issue) (closedAt, resolution, redirectTarget any) 
 		redirectTarget = *value
 	}
 	return closedAt, resolution, redirectTarget
-}
-
-// nullableStringPtr stores a nil optional string as SQL NULL, the pointer
-// counterpart of nullableResolution.
-func nullableStringPtr(value *string) any {
-	if value == nil {
-		return nil
-	}
-	return *value
 }
 
 // ensureDoltDatabase makes the workspace's database exist. A database comes
