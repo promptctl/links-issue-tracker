@@ -42,13 +42,14 @@ func unfiredBound(t *testing.T) storage.BoundWindow {
 	return storage.BoundWindowRead(windowOf(t, 2000, 1000), nil)
 }
 
-// compactPush files a ticket under epic at root and pushes it the way `lit
-// sync push` and the pre-push hook do, keeping bound as every landed push
-// does, and returns what the bound did and the push's collection below the
-// cut, zero when it ran none.
+// compactPush files a ticket under epic at root, as the checkout that built
+// the template, so the ticket is the one commit it adds, and pushes it the
+// way `lit sync push` and the pre-push hook do, keeping bound as every landed
+// push does, and returns what the bound did and the push's collection below
+// the cut, zero when it ran none.
 func compactPush(t *testing.T, ctx context.Context, root string, epic model.ID, title string, bound historywindow.Window) (storage.HistoryBound, storage.Collection) {
 	t.Helper()
-	st, err := Open(ctx, testEnv(), testStderr(), root, "ws")
+	st, err := Open(ctx, testEnv(), testStderr(), root, templateWorkspace)
 	if err != nil {
 		t.Fatalf("Open(%s) error = %v", root, err)
 	}

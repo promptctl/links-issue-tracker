@@ -1,9 +1,10 @@
 // Package runfacts is the facts one lit run is composed with: the deadlines its
 // work runs under, the released-schema ceiling it migrates and pushes below,
-// and whether it may raise a remote's schema. They are one value, built once
+// whether it may raise a remote's schema, and the version of lit it runs as.
+// They are one value, built once
 // per run — by cmd/lit from its build stamps, by a test suite from suiteenv,
 // by a worker from its spawner's handoff — and carried whole on the run's
-// environ.Env, so a run has all three or none, never some.
+// environ.Env, so a run has all four or none, never some.
 // [LAW:types-are-the-program] [LAW:one-source-of-truth]
 package runfacts
 
@@ -25,21 +26,25 @@ type Facts struct {
 	deadlines      deadline.Deadlines
 	releasedSchema version.SchemaCeiling
 	raisePolicy    version.RaisePolicy
+	lit            string
 }
 
-// Of is the run facts d, released and policy give, or why they give none: a
-// run's deadlines must be built (deadline.Of or deadline.Shipped), and its
+// Of is the run facts d, released, policy and lit give, or why they give none:
+// a run's deadlines must be built (deadline.Of or deadline.Shipped), its
 // ceiling must be the released bound a build stamp or a suite names, since that
-// is the one bound a run is composed with; a store's hold lowers it later.
-// [LAW:parse-dont-validate]
-func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy) (Facts, error) {
+// is the one bound a run is composed with (a store's hold lowers it later), and
+// it must name the lit it runs as. [LAW:parse-dont-validate]
+func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy, lit string) (Facts, error) {
 	if d.IsZero() {
 		return Facts{}, errors.New("the run facts carry no deadlines")
 	}
 	if released.Bound != version.BoundReleased {
 		return Facts{}, fmt.Errorf("the run's released-schema ceiling must be the %q bound, got %q", version.BoundReleased, released.Bound)
 	}
-	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy}, nil
+	if strings.TrimSpace(lit) == "" {
+		return Facts{}, errors.New("the run facts name no lit version")
+	}
+	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy, lit: lit}, nil
 }
 
 // IsZero reports whether f is the zero Facts, which Of never builds.
@@ -65,6 +70,10 @@ func (f Facts) ReleasedSchema() version.SchemaCeiling { return f.facts().release
 // RaisePolicy is whether the run may raise a remote's schema.
 func (f Facts) RaisePolicy() version.RaisePolicy { return f.facts().raisePolicy }
 
+// Lit is the version of lit the run is, as version.Info.Name names it: what a
+// write records in the remote's writer record.
+func (f Facts) Lit() string { return f.facts().lit }
+
 // wire is Facts as a command hands them to the worker it spawns. Every field
 // is a pointer, so a key the bytes leave out reads back as absent and Parse
 // refuses it, where a value field would read back as its zero: a missing
@@ -73,6 +82,7 @@ type wire struct {
 	Deadlines      *deadline.Deadlines `json:"deadlines"`
 	ReleasedSchema *wireCeiling        `json:"released_schema"`
 	RaisePolicy    *wirePolicy         `json:"raise_policy"`
+	Lit            *string             `json:"lit_version"`
 }
 
 type wireCeiling struct {
@@ -92,6 +102,7 @@ func (f Facts) MarshalJSON() ([]byte, error) {
 		Deadlines:      &f.deadlines,
 		ReleasedSchema: &wireCeiling{Max: &f.releasedSchema.Max, Source: &f.releasedSchema.Source, Bound: &f.releasedSchema.Bound},
 		RaisePolicy:    &wirePolicy{Release: &f.raisePolicy.Release},
+		Lit:            &f.lit,
 	})
 }
 
@@ -142,10 +153,14 @@ func Parse(data []byte) (Facts, error) {
 	} else if w.RaisePolicy.Release == nil {
 		missing = append(missing, "raise_policy.release")
 	}
+	if w.Lit == nil {
+		missing = append(missing, "lit_version")
+	}
 	if len(missing) > 0 {
 		return Facts{}, fmt.Errorf("the run facts carry no %s", strings.Join(missing, ", "))
 	}
 	return Of(*w.Deadlines,
 		version.SchemaCeiling{Max: *w.ReleasedSchema.Max, Source: *w.ReleasedSchema.Source, Bound: *w.ReleasedSchema.Bound},
-		version.RaisePolicy{Release: *w.RaisePolicy.Release})
+		version.RaisePolicy{Release: *w.RaisePolicy.Release},
+		*w.Lit)
 }

@@ -76,19 +76,21 @@ func WithHold(hold time.Duration) deadline.Deadlines {
 	return d
 }
 
-// FactParts are a suite run's facts as the three values runfacts.Of builds
+// FactParts are a suite run's facts as the four values runfacts.Of builds
 // them from, for a test that hands its runs one of its own: it changes the
 // part its subject is and builds the whole (Facts).
 type FactParts struct {
 	Deadlines      deadline.Deadlines
 	ReleasedSchema version.SchemaCeiling
 	RaisePolicy    version.RaisePolicy
+	Lit            string
 }
 
 // Parts is the suite's run facts: a released-schema ceiling at this tree's own
 // highest migration, so a suite exercises every migration the tree carries; a
 // release's raise policy, so a suite's stores raise as a released lit's would;
-// and the suite's deadlines (Deadlines).
+// the lit version "suite", which a store records in its writer record; and the
+// suite's deadlines (Deadlines).
 func Parts() FactParts {
 	max, err := maxVersion()
 	if err != nil {
@@ -98,13 +100,14 @@ func Parts() FactParts {
 		Deadlines:      Deadlines(),
 		ReleasedSchema: version.SchemaCeiling{Max: max, Bound: version.BoundReleased, Source: "the test suite runs every migration this tree carries"},
 		RaisePolicy:    version.RaisePolicy{Release: true},
+		Lit:            "suite",
 	}
 }
 
 // Facts is p built into a run's facts. Parts that runfacts.Of refuses panic,
 // as Deadlines does: they are the test's own constants.
 func (p FactParts) Facts() runfacts.Facts {
-	facts, err := runfacts.Of(p.Deadlines, p.ReleasedSchema, p.RaisePolicy)
+	facts, err := runfacts.Of(p.Deadlines, p.ReleasedSchema, p.RaisePolicy, p.Lit)
 	if err != nil {
 		panic("build a suite run's facts: " + err.Error())
 	}

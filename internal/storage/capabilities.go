@@ -365,6 +365,10 @@ type Migrated struct {
 	// Probed is what the migrations the open committed read before they ran,
 	// as event facts under their own keys; empty when none had a probe.
 	Probed map[string]any
+	// WriterRecorded is whether the open wrote this checkout's entry in the
+	// writer record: a write open whose entry named another lit or another
+	// schema, or was a week old. A read or sync open records nothing.
+	WriterRecorded bool
 }
 
 // Failures is every failure the open survived, each saying what the open
@@ -518,6 +522,7 @@ func (m Migrated) EventRecord() map[string]any {
 	maps.Copy(facts, MigrationRecoveryFacts(m.Snapshot, m.PruneErr))
 	maps.Copy(facts, m.SchemaAhead.EventRecord())
 	facts["migration.schema_hold"] = m.SchemaHold
+	facts["writer_record.written"] = m.WriterRecorded
 	maps.Copy(facts, m.TempTableFiles.EventRecord())
 	maps.Copy(facts, m.Probed)
 	return facts

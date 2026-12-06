@@ -11,17 +11,25 @@ import (
 
 var released = version.SchemaCeiling{Max: 7, Source: "stamped", Bound: version.BoundReleased}
 
-// Of builds a run's facts only from built deadlines and the released bound.
+const lit = "0.1.0"
+
+// Of builds a run's facts only from built deadlines, the released bound, and a
+// named lit version.
 func TestOfRefusesARunMissingAFact(t *testing.T) {
 	t.Parallel()
-	if _, err := Of(deadline.Deadlines{}, released, version.RaisePolicy{}); err == nil || !strings.Contains(err.Error(), "no deadlines") {
+	if _, err := Of(deadline.Deadlines{}, released, version.RaisePolicy{}, lit); err == nil || !strings.Contains(err.Error(), "no deadlines") {
 		t.Errorf("Of(zero deadlines) = %v, want it refused as carrying none", err)
 	}
 	for _, bound := range []version.SchemaBound{"", version.BoundHold, version.BoundNone} {
 		ceiling := released
 		ceiling.Bound = bound
-		if _, err := Of(deadline.Shipped(), ceiling, version.RaisePolicy{}); err == nil || !strings.Contains(err.Error(), `must be the "released" bound`) {
+		if _, err := Of(deadline.Shipped(), ceiling, version.RaisePolicy{}, lit); err == nil || !strings.Contains(err.Error(), `must be the "released" bound`) {
 			t.Errorf("Of(bound %q) = %v, want it refused as not the released bound", bound, err)
+		}
+	}
+	for _, name := range []string{"", "  "} {
+		if _, err := Of(deadline.Shipped(), released, version.RaisePolicy{}, name); err == nil || !strings.Contains(err.Error(), "no lit version") {
+			t.Errorf("Of(lit %q) = %v, want it refused as naming no lit version", name, err)
 		}
 	}
 }
@@ -31,7 +39,7 @@ func TestOfRefusesARunMissingAFact(t *testing.T) {
 func TestHandedFactsReadBackWhole(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []version.RaisePolicy{{Release: true}, {Release: false}} {
-		facts, err := Of(deadline.Shipped(), released, policy)
+		facts, err := Of(deadline.Shipped(), released, policy, lit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,6 +74,32 @@ func TestParseRefusesNoFacts(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &into); err == nil {
 			t.Errorf("json.Unmarshal(%s) succeeded with %+v; want it refused as Parse refuses it", data, into.Facts)
 		}
+	}
+}
+
+// Handed facts that leave out the lit version are refused by name, never run
+// as a lit that names no version.
+func TestParseRefusesFactsWithoutALitVersion(t *testing.T) {
+	t.Parallel()
+	facts, err := Of(deadline.Shipped(), released, version.RaisePolicy{Release: true}, lit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "lit_version")
+	stripped, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(stripped); err == nil || !strings.Contains(err.Error(), "lit_version") {
+		t.Errorf("Parse(%s) = %v, want it refused as carrying no lit_version", stripped, err)
 	}
 }
 

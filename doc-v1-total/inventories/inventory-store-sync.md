@@ -161,7 +161,7 @@ Converge sequence (`sync.go`):
    - `SyncReceiveFastForwarded` → `SyncPullFastForwarded`
    - `SyncReceiveAhead` → `SyncPullAhead`
    - `SyncReceiveNeverSynced` → `SyncPullNeverSynced`
-   - `SyncReceiveDiverged` → run `s.reconcile(ctx, remote, branch, autonomousSettle, detectOnly)` (the core behind `SyncReconcile`, without its follow), copy its `Ahead`, `Behind` and `Landing`, and map its state:
+   - `SyncReceiveDiverged` → run `s.reconcile(ctx, remote, branch, autonomousSettle, detectOnly)` (the core behind `SyncReconcile`, without its follow), copy its `Ahead`, `Behind`, `Landing` and `WriterRecorded`, and map its state:
      - `SyncReconcileLinearized` → `SyncPullLinearized`, then **re-read** `SyncFreshness` and overwrite `Ahead`, `Behind`, `OldestDivergedUnix` from it (`sync.go`).
      - `SyncReconcileProsePending` → `SyncPullProsePending`, `result.Pending = rec.Pending` (`sync.go`).
      - `SyncReconcileUnrelated` → `SyncPullUnrelated`, `result.Unrelated = rec.Unrelated`; the receive's ahead/behind and fork timestamp ride along unchanged (`sync.go`).
@@ -592,7 +592,7 @@ Only ever run on a scratch branch.
 6. `chain = readFoldedChain(ctx, s.db, localHead, remoteSide...)`.
 7. `stepper = foldStepper{store, readBranch: scratch.read, chain, base, theirs}`.
 8. `landing = commitReplayAndAdvance(guard, dataBranch, scratch, remoteHead, message, export, stepper, oursCut)`.
-9. `result.State = settledState`; `result.Pending = nil`; `result.Replayed = landing.replayed`; `result.Landing = landing.landing`.
+9. `result.State = settledState`; `result.Pending = nil`; `landing.report(result)`, which sets `Replayed`, `Landing` and `WriterRecorded` from the landing.
 
 `reconcileFromAnchors` (`sync_reconcile.go`) = `runOnScratch` + `base := exportAtCommit(scratch.read, baseCommit)` (its cuts discarded: what lands is read from the two heads) + `mergeAndReplay(..., []string{remoteHead, baseCommit}, base, reconcileCommitMessage, SyncReconcileLinearized)`.
 
@@ -623,13 +623,13 @@ Errors: `"read folded chain of %s excluding %v: %w"`, `"scan folded chain commit
 
 `newSpineWriter(ctx, branch)` (`sync_reconcile.go`): `s.checkout(branch)` (error `"switch to reconcile spine branch %q: %w"`), then `s.Export(ctx)` to seed `landed` from a real read (error `"read reconcile spine base state: %w"`).
 
-`land(ctx, next, stamp) (storage.Landing, error)` (`sync_reconcile.go`): unconditional `s.checkout(w.branch)` first, then `landed, landing, err := landExport(next)` (`rank_collisions.go`: `storage.BreakParentCycles`, then `storage.HomeStranded`, then `separateRankCollisions`; `01-data-model.md`, `04-store-operations.md`), a separation error returned as is, then `replayDeltaOnScratch(diffExports(w.landed, landed), stamp)`; `w.landed = landed` **only on success**, and `landing` is returned. Every sync write lands here, so no landing commits a parent loop, a ticket outside an epic or a rank key two issues hold. Test evidence: `TestALandingThatCutsAMergedParentCycleStrandsNothing` (`internal/storage/rehome_test.go`); `TestSyncReconcileHomesAChildOfAnEpicPurgedOnTheOtherSide` (`rehome_test.go`); `TestSyncReconcileSeparatesTheKeyTwoReplicasMintedAlike` (`rank_collisions_test.go`).
+`land(ctx, next, stamp) (storage.Landing, error)` (`sync_reconcile.go`) is `landBeside(ctx, next, stamp, writeNothing)`. `settle(ctx, next, message) (storage.Landing, bool, error)` lands the marker: `landBeside` with `commitStamp{Message: message, AllowEmpty: true}` and the side write `setWriterEntry(ctx, tx)` (`writer_record.go`), returning whether that set this checkout's writer record entry. `landBeside(ctx, next, stamp, beside)`: unconditional `s.checkout(w.branch)` first, then `landed, landing, err := landExport(next)` (`rank_collisions.go`: `storage.BreakParentCycles`, then `storage.HomeStranded`, then `separateRankCollisions`; `01-data-model.md`, `04-store-operations.md`), a separation error returned as is, then `replayDeltaOnScratch(diffExports(w.landed, landed), stamp, beside)`; `w.landed = landed` **only on success**, and `landing` is returned. Every sync write lands here, so no landing commits a parent loop, a ticket outside an epic or a rank key two issues hold. Test evidence: `TestALandingThatCutsAMergedParentCycleStrandsNothing` (`internal/storage/rehome_test.go`); `TestSyncReconcileHomesAChildOfAnEpicPurgedOnTheOtherSide` (`rehome_test.go`); `TestSyncReconcileSeparatesTheKeyTwoReplicasMintedAlike` (`rank_collisions_test.go`).
 
-`replayDeltaOnScratch(ctx, delta, stamp)` (`sync_reconcile.go`): inside `withCommitLock` (re-entrant): one `attemptMutation` (`commit_lock.go`) whose body is `applyExportDelta(ctx, tx, delta)`. **A single attempt, deliberately without the self-rotating transient retry** — an inner retry would rotate a second time inside the outer retry's attempt, past the one rotation its budget is sized for (`sync_reconcile.go`). A transient failure bubbles to `replayUnderGuard`'s outer retry, the replay's one rotation, whose next attempt re-creates both scratch branches as its first op and rebuilds the whole spine from the fixed anchors. Error: `"begin %s tx: %w"`. Test evidence: `TestSyncReconcileCombineRecoversFromTransientFailureMidReplay` (`sync_unrelated_test.go`).
+`replayDeltaOnScratch(ctx, delta, stamp, beside)` (`sync_reconcile.go`): inside `withCommitLock` (re-entrant): one `attemptMutation` (`commit_lock.go`) whose body is `applyExportDelta(ctx, tx, delta)`, then `beside(ctx, tx)`. **A single attempt, deliberately without the self-rotating transient retry** — an inner retry would rotate a second time inside the outer retry's attempt, past the one rotation its budget is sized for (`sync_reconcile.go`). A transient failure bubbles to `replayUnderGuard`'s outer retry, the replay's one rotation, whose next attempt re-creates both scratch branches as its first op and rebuilds the whole spine from the fixed anchors. Error: `"begin %s tx: %w"`. Test evidence: `TestSyncReconcileCombineRecoversFromTransientFailureMidReplay` (`sync_unrelated_test.go`).
 
 ### 5.16 `commitReplayAndAdvance` — the safe replay, step by step
 
-`commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, message, export, stepper, localCut) (replayLanding, error)` (`sync_reconcile.go`), where `replayLanding{replayed int; landing storage.Landing}`:
+`commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, message, export, stepper, localCut) (replayLanding, error)` (`sync_reconcile.go`), where `replayLanding{replayed int; landing storage.Landing; writerRecorded bool}`:
 
 1. `s.checkout(scratch.spine)`; error `"switch to reconcile spine branch %q: %w"`.
 2. `remoteCut = s.resetAndLift(ctx, remoteHead.read())`; error `"adopt on spine branch %q: %w"`. This is the spine's **one and only** reset.
@@ -637,14 +637,14 @@ Errors: `"read folded chain of %s excluding %v: %w"`, `"scan folded chain commit
 4. `liftedBase = readDoltHead(ctx, s.db)`; error `"read lifted base: %w"`.
 5. `writer = newSpineWriter(ctx, scratch.spine)` — constructed **after** the lift commit.
 6. Loop `i = 0 .. stepper.len()-1`: `step = stepper.step(ctx, i)`; `writer.land(step.export, step.stamp)`, its landing discarded; landing error wrapped `"replay folded commit %q: %w"` naming the step's message (`sync_reconcile.go`). One step is read and landed before the next is read — bounded memory.
-7. `landing = writer.land(ctx, export, commitStamp{Message: message, AllowEmpty: true})` — the marker commit is **unconditional** (`sync_reconcile.go`). Then `landing.Unlooped = unionUnlooped(localCut, remoteCut, landing.Unlooped)`: each edge once, at its first sighting, compared by `IssueID` and `Parent`.
+7. `landing, writerRecorded = writer.settle(ctx, export, message)` — the marker commit is **unconditional**, and carries this checkout's writer record entry when the remote head holds it not current (`sync_reconcile.go`). Then `landing.Unlooped = unionUnlooped(localCut, remoteCut, landing.Unlooped)`: each edge once, at its first sighting, compared by `IssueID` and `Parent`.
 8. `replayedCommit = readDoltHead(ctx, s.db)`; error `"read replayed commit: %w"`.
 9. `landed = countCommitsInRange(ctx, s.db, liftedBase, replayedCommit)`; `replayed = landed - 1` (subtracting the marker) (`sync_reconcile.go`). `countCommitsInRange` (`sync_reconcile.go`) = `foldedChainQuery("COUNT(*)", head, exclusiveBase)`; error `"count replayed commits %s..%s: %w"`.
 10. **Snapshot-first**: `guard.ensure(ctx)`; failure → `"snapshot before reconcile: %w"`, aborting **before** the data branch moves (`sync_reconcile.go`).
 11. `s.checkout(dataBranch)`; error `"return to data branch %q: %w"`.
 12. `CALL DOLT_RESET('--hard', replayedCommit)` — **the single atomic advance of the data branch**; error `"advance %q to replayed commit: %w"` (`sync_reconcile.go`).
 13. `s.pruneAfterLanding(ctx)`: `s.pruneAutomaticSnapshots(ctx)` (§3.8), recorded on `SnapshotPrunes`; a failure is **not** promoted — the replay already committed — and the sync session's close prints it and puts it on `reconcile.snapshot_prunes` (`sync_reconcile.go`, `internal/cli/sync.go`).
-14. Return `replayLanding{replayed, landing}`.
+14. Return `replayLanding{replayed, landing, writerRecorded}`.
 
 Invariant: the data branch is at its pre-reconcile head before step 12 and at the complete replayed spine after — never in between.
 
@@ -744,7 +744,7 @@ Idempotent under retry (cached snapshot, fixed ref). The session's working set i
 1. `local = exportAtCommit(scratch.read, localHead)`; `theirs = exportAtCommit(scratch.read, remoteHead)` (each lifted to the current schema; both reads' cuts discarded, since only local's purge records land).
 2. `terminal = theirs.ApplyPurges(model.UnionPurges(theirs.Purges, local.Purges))`.
 3. `commitReplayAndAdvance(ctx, guard, dataBranch, scratch, remoteHead, takeRemotePurgesCommitMessage, terminal, foldStepper{store: s, readBranch: scratch.read, base: model.Export{}, theirs: theirs}, nil)` — an empty chain, so the spine is the lift commit (none on a current-schema head) and the marker.
-4. `result.State = SyncReconcileTookRemote`; `result.Landing = landing.landing`.
+4. `result.State = SyncReconcileTookRemote`; `landing.report(result)`.
 Tests `TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge`, `TestSyncResolveUnrelatedTakeRemoteAdoptsAPrePurgeRemote` "a purge to carry" (`sync_unrelated_purge_test.go`).
 
 `purgesMissingAt(ctx, commit)` (`sync_unrelated_take.go`): `listPurges(ctx, s.db)` (error returned as is), then `purgesAtCommit(ctx, s.db, commit)` (error → `"read the remote head's purge records: %w"`; a head with no `purges` table holds none); returns the local records whose `Key()` none of the commit's records has.
@@ -757,7 +757,7 @@ Tests `TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge`, `TestSyncResolve
 3. `chain = readFoldedChain(localHead, remoteHead)`.
 4. `stepper = foldStepper{base: model.Export{}, theirs: theirs...}` — the **same no-base union projection combine uses**, so mid-chain history stays a whole backlog (`sync_unrelated_take.go`).
 5. `commitReplayAndAdvance(guard, dataBranch, scratch, remoteHead, takeLocalCommitMessage, terminal, stepper, localCut)` with `terminal = local.ApplyPurges(model.UnionPurges(local.Purges, theirs.Purges))` — the terminal export is **local's content, not the union**, cut by both sides' purge records and carrying them, so the marker commit holds the remote's records and no row they name, and its diff is the discard of the remote-only issues (`sync_unrelated_take.go`).
-6. `result.State = SyncReconcileTookLocal`; `result.Replayed = landing.replayed`; `result.Landing = landing.landing`.
+6. `result.State = SyncReconcileTookLocal`; `landing.report(result)`.
 
 Tests: `TestSyncResolveUnrelatedTakeLocal` (`sync_unrelated_test.go`), `TestSyncResolveUnrelatedTakeLocalPreservesFoldedProvenance` (`sync_unrelated_test.go`), `TestSyncResolveUnrelatedTakeLocalKeepsTheRemotesPurge` (`sync_unrelated_purge_test.go`).
 

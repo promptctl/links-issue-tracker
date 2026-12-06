@@ -184,6 +184,7 @@ func TestAHandoffWithoutItsRunFactsIsRefused(t *testing.T) {
 		{"a ceiling of another bound", []string{"facts", "released_schema", "bound"}, json.RawMessage(`"hold"`), `must be the "released" bound`},
 		{"no raise policy", []string{"facts", "raise_policy"}, nil, "carry no raise_policy"},
 		{"a raise policy that says nothing", []string{"facts", "raise_policy", "release"}, nil, "carry no raise_policy.release"},
+		{"no lit version", []string{"facts", "lit_version"}, nil, "carry no lit_version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			edited := editJSON(t, payload, tc.path, tc.set)

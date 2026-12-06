@@ -46,10 +46,10 @@ func main() {
 
 // processInvocation is the run this process is: everything the run would
 // otherwise read from the process, read here, once. [LAW:effects-at-boundaries]
-// The run's facts are built here, once: the released-schema ceiling and the
-// raise policy from this binary's build stamp, read nowhere below, and the
-// shipped deadlines. They ride the run's Env whole to every store open, and
-// the run hands them to each worker it spawns. The workers are started as this
+// The run's facts are built here, once: the released-schema ceiling, the
+// raise policy and the version this binary goes by from its build stamp, read
+// nowhere below, and the shipped deadlines. They ride the run's Env whole to
+// every store open, and the run hands them to each worker it spawns. The workers are started as this
 // binary, so a process that cannot name its own executable fails here, before
 // the run, rather than at its first spawn.
 func processInvocation() (cli.Invocation, error) {
@@ -57,7 +57,11 @@ func processInvocation() (cli.Invocation, error) {
 	if err != nil {
 		return cli.Invocation{}, err
 	}
-	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin))
+	info, err := version.Get()
+	if err != nil {
+		return cli.Invocation{}, err
+	}
+	facts, err := runfacts.Of(deadline.Shipped(), released, version.RaisePolicyOf(version.Origin), info.Name())
 	if err != nil {
 		return cli.Invocation{}, fmt.Errorf("compose the run's facts: %w", err)
 	}

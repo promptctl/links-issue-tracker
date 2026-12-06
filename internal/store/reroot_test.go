@@ -355,7 +355,7 @@ func commitsReachedFromHead(t *testing.T, ctx context.Context, ddb *doltdb.DoltD
 // count, not the re-root's.
 func logLength(t *testing.T, ctx context.Context, root, rev string) int {
 	t.Helper()
-	st, err := Open(ctx, testEnv(), testStderr(), root, "ws")
+	st, err := OpenForRead(ctx, testEnv(), testStderr(), root, "ws")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func logLength(t *testing.T, ctx context.Context, root, rev string) int {
 
 func exportOf(t *testing.T, ctx context.Context, root string) model.Export {
 	t.Helper()
-	st, err := Open(ctx, testEnv(), testStderr(), root, "ws")
+	st, err := OpenForRead(ctx, testEnv(), testStderr(), root, "ws")
 	if err != nil {
 		t.Fatal(err)
 	}

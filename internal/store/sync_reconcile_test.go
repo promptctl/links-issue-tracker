@@ -438,10 +438,12 @@ func strptr(s string) *string { return &s }
 // seedReconcileRemote creates one epic at root, adds the remote, pushes it, and
 // returns the epic's id. An epic, because the collision tests file children
 // under it and only an epic contains tickets; every caller edits fields an
-// epic carries (title, lane, priority, labels).
+// epic carries (title, lane, priority, labels). It writes as the checkout that
+// built the template, so the seed is one commit on the template's history,
+// never a writer record entry before it.
 func seedReconcileRemote(t *testing.T, ctx context.Context, root, remoteURL string) model.ID {
 	t.Helper()
-	st, err := Open(ctx, testEnv(), testStderr(), root, "ws")
+	st, err := Open(ctx, testEnv(), testStderr(), root, templateWorkspace)
 	if err != nil {
 		t.Fatalf("Open(seed %s): %v", root, err)
 	}

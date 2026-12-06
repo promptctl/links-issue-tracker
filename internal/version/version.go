@@ -265,6 +265,16 @@ func Get() (Info, error) {
 	}, nil
 }
 
+// Name is the version this binary goes by: the stamped Version, or "dev" for a
+// build with none. `lit version` prints it, and a push records it in the
+// remote's writer record. [LAW:one-source-of-truth]
+func (i Info) Name() string {
+	if i.IsDev {
+		return "dev"
+	}
+	return i.Version
+}
+
 // CarriedSchemaSupport is the schema support of the migrations compiled into
 // this binary: the registry's baseline through its highest migration. It is
 // the one place a SchemaSupport is built from the registry, so every holder

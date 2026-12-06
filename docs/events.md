@@ -224,6 +224,7 @@ working directory's.
 | `migration.min_writer_schema_error` | Why that minimum is not a schema version, or `null`. A read open serves the workspace; a write open refuses it. |
 | `migration.read_only` | `true` when the open served the newer workspace for reading only, because its minimum is above this lit or cannot be read; `false` otherwise. |
 | `migration.schema_hold` | The schema version the store's schema hold (`meta.schema_hold`, written by a remote downgrade) keeps it at, as the open read it, or `0` when the store holds none. A migrating open raises no held store past its hold. |
+| `writer_record.written` | Whether the open wrote this checkout's entry in the writer record, the `meta` row `writer:<workspace id>` that names the lit version it writes with, the highest schema that lit carries, and the day the entry was written: `true` when the entry it held named another lit or another schema, or was a week old or more. A read or sync open records `false`. |
 | `migration.v8_rows_renamed` | Recorded only when the open applied migration 8, which renames the dependency edge from `blocks` to `blocked-by`: how many edges it renamed. |
 | `migration.v8_dropped_check` | Recorded with `migration.v8_rows_renamed`: the name of the CHECK constraint migration 8 dropped from the relations table, `relations_type_check`, or the name the database engine gave it (`relations_chk_<suffix>`) on a store created before lit versioned its schema. |
 | `migration.probe_error` | Recorded instead of those two when the open applied migration 8 but could not read them first: why. |
@@ -398,7 +399,7 @@ under, the released-schema ceiling, and the raise policy.
 
 | Key | Meaning |
 | --- | --- |
-| `run_facts` | The facts the worker ran under, as `{"deadlines": {…}, "released_schema": {"max": …, "source": …, "bound": "released"}, "raise_policy": {"release": …}}`. Each deadline is in nanoseconds, under the name the handoff carries it by. |
+| `run_facts` | The facts the worker ran under, as `{"deadlines": {…}, "released_schema": {"max": …, "source": …, "bound": "released"}, "raise_policy": {"release": …}, "lit_version": …}`. Each deadline is in nanoseconds, under the name the handoff carries it by. |
 | `run_facts.source` | `handed`, facts the spawning command handed the worker, or `own`, the worker's own, when its handoff could not be read and it did no work. |
 
 ## What a schema-ahead refusal records

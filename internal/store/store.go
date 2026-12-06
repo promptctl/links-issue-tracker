@@ -327,6 +327,17 @@ func openWrite(ctx context.Context, env environ.Env, stderr io.Writer, doltRootD
 		migrated, err := s.migrate(ctx)
 		migrated.Bootstrap = bootstrap
 		s.migrated = migrated
+		if err != nil {
+			return err
+		}
+		// A write open records this checkout in the writer record
+		// (writer_record.go). The migrate committed whatever stood in the
+		// working set, so the record's commit holds its entry alone. It runs
+		// out on a context the caller cannot cancel: the migration run has
+		// settled the open's outcome, and a caller that gives up now cannot
+		// turn a migrated workspace into a failed open.
+		// [LAW:no-ambient-temporal-coupling]
+		s.migrated.WriterRecorded, err = s.recordWriter(context.WithoutCancel(ctx))
 		return err
 	}); err != nil {
 		if closeErr := s.closeEngine(); closeErr != nil {

@@ -766,13 +766,26 @@ func (f foldStepper) step(ctx context.Context, i int) (replayStep, error) {
 // [LAW:single-enforcer] the commit lock still wraps it (re-entrant under the
 // reconcile's held lock), and the write body is the same applyExportDelta the
 // ordinary import pipeline bottoms out in.
-func (s *Store) replayDeltaOnScratch(ctx context.Context, delta exportDelta, stamp commitStamp) error {
+//
+// beside is what the commit writes besides the delta, in the same transaction.
+func (s *Store) replayDeltaOnScratch(ctx context.Context, delta exportDelta, stamp commitStamp, beside sideWrite) error {
 	return s.withCommitLock(ctx, func(ctx context.Context) error {
 		return s.attemptMutation(ctx, stamp, func(ctx context.Context, tx *sql.Tx) error {
-			return applyExportDelta(ctx, tx, delta)
+			if err := applyExportDelta(ctx, tx, delta); err != nil {
+				return err
+			}
+			return beside(ctx, tx)
 		})
 	})
 }
+
+// sideWrite is a write a spine landing makes beside its backlog delta, in the
+// delta's own commit.
+type sideWrite func(ctx context.Context, tx *sql.Tx) error
+
+// writeNothing is the side write of a replay step: a step's commit carries
+// its folded commit's backlog change and nothing else.
+func writeNothing(context.Context, *sql.Tx) error { return nil }
 
 // spineWriter lands successive projected exports on the replay's spine branch,
 // each written as the DIFFERENCE from the one it landed before — so a folded
@@ -827,6 +840,27 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 // the epic a ticket on the other side was filed under, and two sides that each
 // ranked a different pair can merge two rows onto one key. [LAW:single-enforcer]
 func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitStamp) (storage.Landing, error) {
+	return w.landBeside(ctx, next, stamp, writeNothing)
+}
+
+// settle lands the settling export as the reconcile's marker commit, which
+// commits even when it changes nothing and carries this checkout's writer
+// record entry: the head it settles on is this checkout's to push, and the
+// steps before it carried backlog changes only. It reports whether it set the
+// entry, which it leaves alone when the remote's head already holds it
+// current.
+func (w *spineWriter) settle(ctx context.Context, next model.Export, message string) (storage.Landing, bool, error) {
+	var recorded bool
+	landing, err := w.landBeside(ctx, next, commitStamp{Message: message, AllowEmpty: true}, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		recorded, err = w.store.setWriterEntry(ctx, tx)
+		return err
+	})
+	return landing, recorded, err
+}
+
+// landBeside is land, with beside written in the landing's commit.
+func (w *spineWriter) landBeside(ctx context.Context, next model.Export, stamp commitStamp, beside sideWrite) (storage.Landing, error) {
 	if err := w.store.checkout(ctx, w.branch); err != nil {
 		return storage.Landing{}, fmt.Errorf("switch to reconcile spine branch %q: %w", w.branch, err)
 	}
@@ -834,7 +868,7 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 	if err != nil {
 		return storage.Landing{}, err
 	}
-	if err := w.store.replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp); err != nil {
+	if err := w.store.replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp, beside); err != nil {
 		return storage.Landing{}, err
 	}
 	w.landed = landed
@@ -929,8 +963,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 	}
 	result.State = settledState
 	result.Pending = nil
-	result.Replayed = landing.replayed
-	result.Landing = landing.landing
+	landing.report(result)
 	result.ProseRecorded = settled.proseRecorded
 	return nil
 }
@@ -1021,7 +1054,7 @@ func (s *Store) commitReplayAndAdvance(ctx context.Context, guard *snapshotGuard
 			return replayLanding{}, fmt.Errorf("replay folded commit %q: %w", step.stamp.Message, err)
 		}
 	}
-	landing, err := writer.land(ctx, export, commitStamp{Message: message, AllowEmpty: true})
+	landing, writerRecorded, err := writer.settle(ctx, export, message)
 	if err != nil {
 		return replayLanding{}, err
 	}
@@ -1076,7 +1109,7 @@ func (s *Store) commitReplayAndAdvance(ctx context.Context, guard *snapshotGuard
 	// command to report. [LAW:no-silent-failure] loud, but not a false failure over a
 	// durable success.
 	s.pruneAfterLanding(ctx)
-	return replayLanding{replayed: replayed, landing: landing}, nil
+	return replayLanding{replayed: replayed, landing: landing, writerRecorded: writerRecorded}, nil
 }
 
 // pruneAfterLanding rolls the recovery snapshots off once a reconcile's outcome
@@ -1113,10 +1146,20 @@ func unionUnlooped(sets ...[]storage.Unlooped) []storage.Unlooped {
 }
 
 // replayLanding is what a replay landed: how many of the folded side's commits
-// landed ahead of the marker, and what landing the settling export changed.
+// landed ahead of the marker, what landing the settling export changed, and
+// whether the marker set this checkout's writer record entry.
 type replayLanding struct {
-	replayed int
-	landing  storage.Landing
+	replayed       int
+	landing        storage.Landing
+	writerRecorded bool
+}
+
+// report records what the replay landed on the reconcile's result.
+// [LAW:single-enforcer] every replaying reconcile reports through here.
+func (l replayLanding) report(result *storage.SyncReconcileResult) {
+	result.Replayed = l.replayed
+	result.Landing = l.landing
+	result.WriterRecorded = l.writerRecorded
 }
 
 // countCommitsInRange counts the commits reachable from head but not from
