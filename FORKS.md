@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261106033214-4216d67d99fb` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261206034354-f6e22fbe3a9f` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20260821032251-ab5cb9ec3b69` |
 | `github.com/dolthub/driver` | [dolthub/driver](https://github.com/dolthub/driver) | [`internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v0.2.1-0.20260314000741-0fe74e7ee31a` |
 
@@ -685,6 +685,73 @@ the patch.
 marker only for a gc that completed, and the `require` line moves past that
 change. Dropping it without that hides a failing gc again and skips the next
 one for a day.
+
+#### Patch 21 — a git remote's object metadata comes from one listing, not one git per object
+
+`go/store/blobstore/git_blobstore.go`,
+`go/store/blobstore/internal/git/{api,impl,errors,tree_oid}.go` (`temp_index.go`
+deleted), and the blobstore tests.
+
+Upstream's GitBlobstore started a git per object: `cat-file -s` for every blob
+read whole, every chunk part on every read and every Concatenate source;
+`rev-parse`+`cat-file -t` per committed table; one `update-index` per written
+path. A lit sync pull ran over six minutes. Now the cache-filling `ls-tree -r -t
+-l -z` carries blob sizes. A write lists its parent once, and that listing fills
+the cache, answers CheckAndPut's version check, and is the base of a tree
+written through one `update-index -z --index-info` (WriteTree refuses a listing
+no tree can hold). A chunked key's tree id is computed in process
+(`git.TreeOID`, SHA-1 or SHA-256), so a write knows its version before it
+pushes, and nothing after a landed push can fail it. The cache takes remote
+heads in the order its syncs looked (`cacheEpoch`), so an older head never
+undoes a newer one, and reads still never wait for a push. Close publishes the
+head the cache last took. Only a key of one path segment waits in the
+deferred-write queue. Ranged reads of chunked parts come from materialized
+copies, as Patch 1 does for inline blobs.
+
+TestGitBlobstore_GitProcessesBesidesBlobBytesDoNotGrowWithObjects (37 vs 98 → 13
+at both sizes) and
+TestGitBlobstore_RangedReadsOfAChunkedObject_MaterializeEachPartOnce (66 → 3
+part streams) fail without the patch. In lit,
+`TestAdoptingAGitRemoteStartsGitProcessesThatDoNotGrowWithItsObjectCount` in
+`cmd/lit` fails without it: adopting a remote one push deep starts 4 `cat-file
+-s`, four pushes deep 10.
+
+**Retire it when** upstream's git blobstore answers sizes and types without a
+git per object, writes a commit's index in one process, and serves ranged reads
+of chunked objects without re-streaming parts, and the require line moves past
+that change. Dropping it without that brings back a pull whose git processes
+grow with the remote's object count.
+
+#### Patch 22 — an embedder can keep a database's git remote cache repos outside its root
+
+`go/libraries/doltcore/dbfactory/git_remote.go`, `go/libraries/doltcore/env/remotes.go`,
+`go/libraries/doltcore/sqle/database_provider.go`,
+`go/cmd/dolt/commands/engine/sqlengine.go`, and their tests.
+
+Git refuses a GIT_DIR longer than PATH_MAX-40, 220 characters on Git for
+Windows. Upstream keeps a git remote's cache repo at
+`<root>/.dolt/git-remote-cache/<64 hex>/repo.git`, so from a database a few
+directories deep no git remote opens on Windows.
+
+- `dbfactory.GitCacheBaseParam` (`git_cache_base`), when present, is the
+  directory cache repos live in, in place of
+  `<git_cache_root>/.dolt/git-remote-cache`. Unset, Dolt behaves as upstream.
+- `engine.SqlEngineConfig.GitCacheBaseFor` names the base for a database's
+  root and reaches `DoltDatabaseProvider.WithGitCacheBaseFor`; the provider's
+  git dialer carries it, and `env.Remote` passes it as the param.
+
+lit keeps every store's mirrors in its base under the mirror root,
+`<user cache dir>/lit/m/<16 hex>/` (`internal/store/mirrorbase.go`), naming it
+through the driver's `Config.GitCacheBaseFor` and through `GitCacheBaseParam`
+where it opens a remote itself (`internal/store/remote_gc.go`). lit does not
+build without the patch;
+`TestASyncFromADeepRepositoryKeepsItsMirrorUnderTheMirrorRoot` in
+`internal/store` checks where the mirror lands.
+
+**Retire it when** upstream lets an embedder place a database's git remote
+cache repos outside its root, and the `require` line moves past that change.
+Dropping it without that puts the mirrors back inside the repository, where
+sync fails on Windows from any repository a few directories deep.
 
 ### promptctl/go-mysql-server
 
