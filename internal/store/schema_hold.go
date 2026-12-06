@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/version"
@@ -189,8 +190,16 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err != nil {
 			return err
 		}
-		if err := s.commitWorkingSet(ctx, "upgrade: lift the schema holds"); err != nil {
-			return fmt.Errorf("commit the lift of the schema holds: %w", err)
+		var holds []string
+		if read.present {
+			holds = append(holds, fmt.Sprintf("the schema hold at %d", read.version))
+		}
+		if contracts.present {
+			holds = append(holds, fmt.Sprintf("the contract hold at %d", contracts.version))
+		}
+		message := "upgrade: lift " + strings.Join(holds, " and ")
+		if err := s.commitWorkingSet(ctx, message); err != nil {
+			return fmt.Errorf("commit %q: %w", message, err)
 		}
 		lifted.Lifted, lifted.ContractHoldLifted, lifted.WriterRecord = read.version, contracts.version, recorded
 		return nil
