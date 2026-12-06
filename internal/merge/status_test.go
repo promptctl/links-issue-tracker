@@ -133,8 +133,8 @@ func TestThreeWayStatusWrittenUnderARenamedConfigLandsInTheNewName(t *testing.T)
 	if merged.StatusName() != "review" || merged.Category() != model.CategoryActive {
 		t.Fatalf("merged = %q (%s), want review (active)", merged.StatusName(), merged.Category())
 	}
-	if want := []model.StatusSettle{{IssueID: "i1", From: "qa", To: "review"}}; !reflect.DeepEqual(result.StatusSettles, want) {
-		t.Fatalf("StatusSettles = %+v, want %+v", result.StatusSettles, want)
+	if want := []model.StatusSettle{{IssueID: "i1", From: "qa", To: "review"}}; !reflect.DeepEqual(model.SettleRecords(result.StatusSettles), want) {
+		t.Fatalf("StatusSettles = %+v, want %+v", model.SettleRecords(result.StatusSettles), want)
 	}
 }
 
@@ -183,8 +183,8 @@ func TestThreeWayStatusUnderConcurrentAppliesLandsInTheWinnersName(t *testing.T)
 			if got := mergedStatuses(t, result); !reflect.DeepEqual(got, tc.wantStatuses) {
 				t.Fatalf("merged statuses = %v, want %v", got, tc.wantStatuses)
 			}
-			if !reflect.DeepEqual(result.StatusSettles, tc.wantSettles) {
-				t.Fatalf("StatusSettles = %+v, want %+v", result.StatusSettles, tc.wantSettles)
+			if !reflect.DeepEqual(model.SettleRecords(result.StatusSettles), tc.wantSettles) {
+				t.Fatalf("StatusSettles = %+v, want %+v", model.SettleRecords(result.StatusSettles), tc.wantSettles)
 			}
 		})
 	}

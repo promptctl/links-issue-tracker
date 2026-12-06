@@ -29,9 +29,8 @@ func writeLanding(w io.Writer, backlog string, landing storage.Landing) error {
 
 // writeSettled reports the tickets a landing carried onto the statuses the
 // landed config puts in force, a header with the count, then one line each
-// with the status it left and the one it entered, as lit config apply prints
-// the tickets its apply carried. Ids may have arrived from a remote, so each
-// is quoted like every remote-authored id.
+// (describeSettles). Ids may have arrived from a remote, so each is quoted
+// like every remote-authored id.
 func writeSettled(w io.Writer, backlog string, settled []model.StatusSettle) error {
 	if len(settled) == 0 {
 		return nil
@@ -39,12 +38,23 @@ func writeSettled(w io.Writer, backlog string, settled []model.StatusSettle) err
 	if _, err := fmt.Fprintf(w, "carried %d ticket(s) in %s onto the statuses its config puts in force:\n", len(settled), backlog); err != nil {
 		return err
 	}
-	for _, settle := range settled {
-		if _, err := fmt.Fprintf(w, "  %s moved %s -> %s\n", quoteRemote(settle.IssueID.Raw()).inline(), settle.From, settle.To); err != nil {
+	for _, line := range describeSettles(settled, func(id model.ID) string { return quoteRemote(id.Raw()).inline() }) {
+		if _, err := fmt.Fprintf(w, "  %s\n", line); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// describeSettles is each settle as one line, the ticket spelled by id, the
+// status it left and the one it entered. [LAW:single-enforcer] an apply and a
+// landing print and trace every settle through here.
+func describeSettles(settled []model.StatusSettle, id func(model.ID) string) []string {
+	lines := make([]string, len(settled))
+	for i, settle := range settled {
+		lines[i] = fmt.Sprintf("%s moved %s -> %s", id(settle.IssueID), settle.From, settle.To)
+	}
+	return lines
 }
 
 // writeUnlooped reports the parent edges a landing cut because each closed a
@@ -112,11 +122,7 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 	metadata["rekeyed"] = strconv.Itoa(len(landing.Rekeyed))
 	metadata["rekeyed_moves"] = strings.Join(describeRekeys(landing.Rekeyed), ", ")
 	metadata["settled"] = strconv.Itoa(len(landing.Settled))
-	settles := make([]string, len(landing.Settled))
-	for i, settle := range landing.Settled {
-		settles[i] = fmt.Sprintf("%s %s -> %s", settle.IssueID.Raw(), settle.From, settle.To)
-	}
-	metadata["settled_moves"] = strings.Join(settles, ", ")
+	metadata["settled_moves"] = strings.Join(describeSettles(landing.Settled, identity), ", ")
 }
 
 // settleMetadata records what a reconcile's marker commit wrote on a trace

@@ -17,12 +17,14 @@ type statusRule struct {
 }
 
 // pick is the Tier-2 status join: the further category, then the newer status
-// event, then the symmetric tiebreak both machines agree on.
+// event, then the symmetric tiebreak both machines agree on. The categories
+// are each side's leaf's, carried onto the merged set, so a status that set
+// does not define ranks as its ticket reads.
 // [LAW:dataflow-not-control-flow] the category order and the event order are
 // the values that decide; the arms only read them in precedence.
 func (rule statusRule) pick(r *resolver, ours, theirs model.StatusName) model.StatusName {
-	oursRank := slices.Index(model.Categories(), rule.set.CategoryOf(ours))
-	theirsRank := slices.Index(model.Categories(), rule.set.CategoryOf(theirs))
+	oursRank := slices.Index(model.Categories(), r.ours.Category())
+	theirsRank := slices.Index(model.Categories(), r.theirs.Category())
 	switch {
 	case oursRank > theirsRank:
 		return ours
@@ -38,10 +40,10 @@ func (rule statusRule) pick(r *resolver, ours, theirs model.StatusName) model.St
 }
 
 // carriedSide is one side of a merge carried onto the merged config in force,
-// with the status each of its tickets stored before the carry.
+// with the carry of each of its leaves: as it stood, and as it lands.
 type carriedSide struct {
-	export model.Export
-	raw    map[model.ID]model.StatusName
+	export  model.Export
+	carries map[model.ID]model.Settle
 }
 
 // carryOnto carries every ticket of side onto set, from the config side ran
@@ -56,25 +58,23 @@ func carryOnto(side model.Export, applies []model.ConfigApply, to model.ConfigIn
 	if err != nil {
 		return carriedSide{}, err
 	}
-	out := carriedSide{export: side, raw: map[model.ID]model.StatusName{}}
+	out := carriedSide{export: side, carries: map[model.ID]model.Settle{}}
 	out.export.Issues = make([]model.Issue, len(side.Issues))
 	for i, issue := range side.Issues {
-		out.raw[issue.ID] = issue.StatusName()
 		if out.export.Issues[i], err = issue.Carried(carry, set); err != nil {
 			return carriedSide{}, err
 		}
+		out.carries[issue.ID] = model.Settle{Before: issue, After: out.export.Issues[i]}
 	}
 	return out, nil
 }
 
 // newestStatusEvents is each issue's newest event that moved its status by
-// someone's decision. A settle is no decision: an apply or a sync carried the
-// ticket onto a config's statuses, at whatever instant that happened to run,
-// so it never outranks a move another side made.
+// someone's decision (IssueEvent.Decided).
 func newestStatusEvents(events []model.IssueEvent) map[model.ID]model.IssueEvent {
 	newest := map[model.ID]model.IssueEvent{}
 	for _, event := range events {
-		if event.Action == model.ActionSettle || !slices.ContainsFunc(event.Changes, func(c model.FieldChange) bool { return c.Field == "status" }) {
+		if !event.Decided() || !slices.ContainsFunc(event.Changes, func(c model.FieldChange) bool { return c.Field == "status" }) {
 			continue
 		}
 		if prior, ok := newest[event.IssueID]; !ok || model.EventOrdering(prior, event) < 0 {

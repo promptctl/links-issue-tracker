@@ -272,7 +272,7 @@ func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 // refused here too, with the same exit code; a finished status, which no
 // workable row stands in, is refused as well.
 func (f workableFilterFlags) parse(ctx context.Context, st storage.Store) (workableFilter, error) {
-	status, err := parseStatusFlag(ctx, st, *f.status, storage.CheckUnfinishedCriteria)
+	status, err := parseUnfinishedStatusFlag(ctx, st, *f.status)
 	if err != nil {
 		return workableFilter{}, err
 	}

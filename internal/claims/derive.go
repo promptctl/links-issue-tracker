@@ -122,13 +122,12 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 // lane: its newest event, which is never older than the establishing one. The
 // events are ordered oldest first, so the last of the checkout's own is its
 // latest. Any session's activity in the checkout keeps the checkout's hold
-// fresh. A settle is not work in the lane: it is lit carrying the lane's
-// tickets onto a changed status set, whichever checkout's apply or sync wrote
-// it, so it keeps no hold fresh and revives none that expired.
+// fresh; an event nobody decided (IssueEvent.Decided) is no activity, so it
+// keeps no hold fresh and revives none that expired.
 func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent) time.Time {
 	last := establisher.CreatedAt
 	for _, event := range events {
-		if event.Attribution == establisher.Attribution && event.Action != model.ActionSettle {
+		if event.Attribution == establisher.Attribution && event.Decided() {
 			last = event.CreatedAt
 		}
 	}

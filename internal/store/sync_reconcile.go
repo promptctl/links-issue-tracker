@@ -245,13 +245,13 @@ func (s *Store) landProse(export model.Export, texts map[model.ID]merge.ProseTex
 const statusSettleActor = "lit sync"
 
 // landStatusSettles appends the event recording each ticket the merge carried
-// off the status its winning side stored (model.StatusSettle), stamped past
-// its lane family's events in the merged history, so the ticket's history
-// holds every status it stood in. The export's event slice is copied.
-func (s *Store) landStatusSettles(export model.Export, settles []model.StatusSettle) model.Export {
+// off the status its winning side stored (model.Settle), stamped past its lane
+// family's events in the merged history, so the ticket's history holds every
+// status it stood in. The export's event slice is copied.
+func (s *Store) landStatusSettles(export model.Export, settles []model.Settle) model.Export {
 	events := append([]model.IssueEvent(nil), export.Events...)
 	for _, settle := range settles {
-		family := model.LaneFamily(settle.IssueID, export.Relations)
+		family := model.LaneFamily(settle.After.ID, export.Relations)
 		var seen []model.IssueEvent
 		for _, event := range events {
 			if family[event.IssueID] {
@@ -259,8 +259,7 @@ func (s *Store) landStatusSettles(export model.Export, settles []model.StatusSet
 			}
 		}
 		at := s.stamps.Stamp(s.clock, model.NewestInstant(seen))
-		events = append(events, s.newEvent(settle.IssueID, model.ActionSettle, statusSettleReason, statusSettleActor, at,
-			[]model.FieldChange{{Field: "status", From: string(settle.From), To: string(settle.To)}}))
+		events = append(events, s.newEvent(settle.After.ID, model.ActionSettle, statusSettleReason, statusSettleActor, at, storage.StatusChanges(settle.Before, settle.After)))
 	}
 	export.Events = events
 	return export
@@ -1016,7 +1015,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 	}
 	result.State = settledState
 	result.Pending = nil
-	landing.landing.Settled = merged.StatusSettles
+	landing.landing.Settled = model.SettleRecords(merged.StatusSettles)
 	landing.report(result)
 	result.ProseRecorded = settled.proseRecorded
 	return nil

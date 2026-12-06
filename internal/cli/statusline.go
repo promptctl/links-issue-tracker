@@ -10,7 +10,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
-	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
@@ -100,13 +99,4 @@ func started(progress claims.LaneProgress, worked model.Issue) statusline.Starte
 // written; docs/statusline.md says when it goes stale. [LAW:one-source-of-truth]
 func statusRead(worked ticketState) statusline.StatusRead {
 	return statusline.StatusRead{ID: worked.issue.ID.Raw(), Status: string(worked.issue.StatusName())}
-}
-
-// statusesInForce is the status set the store's config in force puts in force.
-func statusesInForce(ctx context.Context, st storage.ConfigStore) (model.StatusSet, error) {
-	held, err := st.ConfigInForce(ctx)
-	if err != nil {
-		return model.StatusSet{}, err
-	}
-	return held.Statuses()
 }

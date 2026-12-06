@@ -108,10 +108,7 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 			return err
 		}
 		applied = model.ConfigApplied{Apply: apply}
-		records = make([]model.StatusSettle, 0, len(settles))
-		for _, settle := range settles {
-			records = append(records, settle.Record())
-		}
+		records = model.SettleRecords(settles)
 		return nil
 	})
 	if err != nil {
@@ -122,14 +119,14 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 
 // settleTx writes one ticket an apply carried: its status and close payload
 // as they land, and the settle event recording the move, at instant at.
-func (s *Store) settleTx(ctx context.Context, tx *sql.Tx, settle storage.Settle, at time.Time, reason, actor string) error {
+func (s *Store) settleTx(ctx context.Context, tx *sql.Tx, settle model.Settle, at time.Time, reason, actor string) error {
 	post := settle.After
 	closedAt, resolution, redirectTarget := closeColumns(post)
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET status_name = ?, closed_at = ?, resolution = ?, redirect_target = ?, updated_at = ? WHERE id = ?`,
 		statusForStorage(post), closedAt, resolution, redirectTarget, at.Format(time.RFC3339Nano), post.ID); err != nil {
 		return fmt.Errorf("settle the status of %s: %w", post.ID, err)
 	}
-	return s.recordEvent(ctx, tx, post.ID, string(model.ActionSettle), reason, actor, at, settle.Changes())
+	return s.recordEvent(ctx, tx, post.ID, string(model.ActionSettle), reason, actor, at, storage.StatusChanges(settle.Before, settle.After))
 }
 
 // ConfigInForce is the config this store's decisions run on now.
@@ -220,14 +217,3 @@ func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, d
 	return s.ConfigInForce(ctx)
 }
 
-// statusesInForce is the status set the store's config in force puts in force,
-// the set every read hydrates under and every write plans against. It reads
-// through the store's one connection, so a write reads it under its hold and
-// before its transaction, as it reads the rest of what it plans against.
-func (s *Store) statusesInForce(ctx context.Context) (model.StatusSet, error) {
-	held, err := s.ConfigInForce(ctx)
-	if err != nil {
-		return model.StatusSet{}, err
-	}
-	return held.Statuses()
-}

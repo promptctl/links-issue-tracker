@@ -174,20 +174,18 @@ func (s StatusSet) In(c Category) []StatusName {
 // First is the status a verb moving a ticket into category c enters.
 func (s StatusSet) First(c Category) StatusName { return s.In(c)[0] }
 
-// CategoryOf is the category name holds in this set. A name this set does
-// not define has no category here; it reads as not started, and lit doctor
-// reports every ticket holding one (a carry never writes one, so only a
-// source written outside lit can).
-func (s StatusSet) CategoryOf(name StatusName) Category {
-	if c, ok := s.category[name]; ok {
-		return c
-	}
-	return NotStarted
+// CategoryOf is the category name holds in this set, and whether this set
+// defines name at all. A name it does not define has no category here: only
+// a source written outside lit holds one, since a carry never writes one, and
+// NewStatus hydrates its ticket as undefined.
+func (s StatusSet) CategoryOf(name StatusName) (Category, bool) {
+	c, ok := s.category[name]
+	return c, ok
 }
 
 // Defines reports whether name is a status of this set.
 func (s StatusSet) Defines(name StatusName) bool {
-	_, ok := s.category[name]
+	_, ok := s.CategoryOf(name)
 	return ok
 }
 
@@ -195,6 +193,12 @@ func (s StatusSet) Defines(name StatusName) bool {
 // through them, then the set's declared order; a name the set does not define
 // sorts first.
 func (s StatusSet) Order(name StatusName) int { return slices.Index(s.names, name) + 1 }
+
+// StatusCarrier is where a ticket in a status of category c, written under one
+// config, stands under another: the composition of the steps along the path
+// between them (model.CarryBetween). Every step keeps the category
+// (StatusSet.Carry), so the composition does too.
+type StatusCarrier func(name StatusName, c Category) StatusName
 
 // Carry is where a ticket standing in status name, in category c, stands once
 // this set replaces the set it was written under, the one step every change of

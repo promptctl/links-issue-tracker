@@ -63,7 +63,6 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 		newest[i] = e.newestIn(model.LaneFamily(settle.After.ID, e.relations))
 	}
 	stamps := e.stamps.StampEach(e.clock, newest)
-	records := make([]model.StatusSettle, 0, len(settles))
 	for i, settle := range settles {
 		rec := e.issues[settle.After.ID]
 		now := stamps[i]
@@ -71,7 +70,7 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 			action:  model.ActionSettle,
 			reason:  storage.ConfigApplySettleReason(filed.Row().ID),
 			actor:   in.By,
-			changes: settle.Changes(),
+			changes: storage.StatusChanges(settle.Before, settle.After),
 		}}, now)
 		if err != nil {
 			return model.ConfigApplied{}, nil, err
@@ -80,9 +79,8 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 		post.UpdatedAt = now
 		e.writeIssue(rec, post)
 		e.recordEvents(events)
-		records = append(records, settle.Record())
 	}
-	return model.ConfigApplied{Apply: filed.Row().Clone()}, records, nil
+	return model.ConfigApplied{Apply: filed.Row().Clone()}, model.SettleRecords(settles), nil
 }
 
 // ConfigInForce is the config this engine's decisions run on now. The engine

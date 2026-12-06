@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -118,10 +119,6 @@ type Issue struct {
 
 	lifecycle        lifecycle.Lifecycle
 	pendingHydration bool
-	// decodedStatus is a leaf's status as JSON carried it, waiting for the
-	// status set its export puts in force, which decides its category
-	// (Export.UnmarshalJSON); nil once hydrated.
-	decodedStatus *StatusView
 }
 
 // Retention reports the issue's retention state. The zero value of the axis is
@@ -760,12 +757,36 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	})
 }
 
-func (i *Issue) UnmarshalJSON(data []byte) error {
-	var payload issueJSON
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return err
-	}
-	*i = Issue{
+// UnmarshalJSON refuses: a ticket's category is the status set its export's
+// config applies put in force, which one issue's JSON does not carry, so an
+// issue decodes only inside an Export (Export.UnmarshalJSON).
+// [LAW:no-silent-failure] decoding by field tags would leave a leaf with no
+// lifecycle for a later read to trip over.
+func (i *Issue) UnmarshalJSON([]byte) error {
+	return errors.New("an issue decodes only inside an export, whose config applies decide its status's category")
+}
+
+// IssueRow is one ticket of an export as a reader read it, before the
+// export's own config applies decide what its status means: an epic, whose
+// lifecycle needs no status set, or a leaf with the status its row holds.
+// Only Export.SetIssues makes an Issue of it, so no caller holds a leaf
+// before its category is known. [LAW:no-ambient-temporal-coupling]
+type IssueRow struct {
+	issue  Issue
+	status *StatusView
+}
+
+// EpicRow is an epic as a reader read it, its lifecycle already attached
+// (HydrateAllOf) or awaiting store hydration (a JSON decode).
+func EpicRow(epic Issue) IssueRow { return IssueRow{issue: epic} }
+
+// LeafRow is a leaf and the status its row holds.
+func LeafRow(leaf Issue, status StatusView) IssueRow { return IssueRow{issue: leaf, status: &status} }
+
+// row is the ticket payload carries, its status name parsed: a leaf without
+// one, or with a name no status could have, is a damaged record.
+func (payload issueJSON) row() (IssueRow, error) {
+	issue := Issue{
 		ID:          payload.ID,
 		Title:       payload.Title,
 		Description: payload.Description,
@@ -783,49 +804,39 @@ func (i *Issue) UnmarshalJSON(data []byte) error {
 		UpdatedAt:   payload.UpdatedAt,
 		retention:   lifecycle.RetentionFromTimestamps(payload.ArchivedAt, payload.DeletedAt),
 	}
-	switch {
-	case payload.IssueType.IsContainer():
+	if payload.IssueType.IsContainer() {
 		// [LAW:single-enforcer] JSON cannot synthesize derived container lifecycle; store hydration is the only boundary that may attach child state.
-		i.pendingHydration = true
-		i.lifecycle = nil
-	case payload.Status == nil:
+		issue.pendingHydration = true
+		return EpicRow(issue), nil
+	}
+	if payload.Status == nil {
 		// [LAW:no-silent-failure] every leaf holds a status, so a leaf without
 		// one is a damaged record, not a ticket that has not started.
-		return fmt.Errorf("issue %s: cannot hydrate lifecycle from JSON (missing status field on non-epic)", payload.ID)
-	default:
-		// A leaf's category is the status set's to say, and the set is the
-		// export's (its config applies), so the leaf waits for it.
-		*i = PendingStatus(*i, StatusView{
-			Value:          *payload.Status,
-			ClosedAt:       cloneTime(payload.ClosedAt),
-			Resolution:     cloneResolution(payload.Resolution),
-			RedirectTarget: cloneString(payload.RedirectTarget),
-		})
+		return IssueRow{}, fmt.Errorf("issue %s: a leaf without a status field", payload.ID)
 	}
-	return nil
+	name, err := ParseStatusName(string(*payload.Status))
+	if err != nil {
+		return IssueRow{}, fmt.Errorf("issue %s: %w", payload.ID, err)
+	}
+	return LeafRow(issue, StatusView{
+		Value:          name,
+		ClosedAt:       cloneTime(payload.ClosedAt),
+		Resolution:     cloneResolution(payload.Resolution),
+		RedirectTarget: cloneString(payload.RedirectTarget),
+	}), nil
 }
 
 // Carried is the issue with its status carried by carry onto set: the ticket
 // keeps its category, so its close fields stay as they are, and only its name
-// moves where carry puts it. An epic is returned as it is.
+// moves where carry puts it (StatusPrimitive.CarriedBy). An epic is returned
+// as it is.
 func (i Issue) Carried(carry StatusCarrier, set StatusSet) (Issue, error) {
-	status := i.Capabilities().Status
-	if status == nil {
+	if i.IsContainer() {
 		return i, nil
 	}
-	view := *status
-	view.Value = carry(view.Value, i.Category())
-	return HydrateStatus(i, view, set)
-}
-
-// resolveDecodedStatus hydrates a leaf decoded from JSON under set; any other
-// issue is returned as it is.
-func (i Issue) resolveDecodedStatus(set StatusSet) (Issue, error) {
-	if i.decodedStatus == nil {
-		return i, nil
-	}
-	view := *i.decodedStatus
-	i.decodedStatus = nil
+	leaf := i.mustLifecycle().(lifecycle.StatusPrimitive)
+	view := *capabilitiesFrom(leaf).Status
+	view.Value = leaf.CarriedBy(carry)
 	return HydrateStatus(i, view, set)
 }
 
@@ -1003,6 +1014,13 @@ const ActionCreated = "created"
 // drives it, and it takes no lane.
 const ActionSettle = "settle"
 
+// Decided reports whether someone chose the event. A settle is nobody's
+// choice: an apply or a sync carried the ticket onto a config's statuses at
+// whatever instant it happened to run, so it keeps no hold fresh and never
+// outranks a move a person made. [LAW:single-enforcer] every reader that
+// weighs events as activity or decisions asks here.
+func (e IssueEvent) Decided() bool { return e.Action != ActionSettle }
+
 type IssueDetail struct {
 	Issue     Issue      `json:"issue"`
 	Relations []Relation `json:"relations"`
@@ -1110,6 +1128,9 @@ func (e *Export) UnmarshalJSON(data []byte) error {
 	type current Export
 	var raw struct {
 		current
+		// Issues shadows current's: a ticket is read as a row until the
+		// applies below decide its status's category (SetIssues).
+		Issues  []issueJSON       `json:"issues"`
 		History []v1ExportHistory `json:"history"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -1145,17 +1166,29 @@ func (e *Export) UnmarshalJSON(data []byte) error {
 			})
 		}
 	}
-	if raw.Version < 7 {
-		e.UpgradeNamedStatuses()
+	var rows []IssueRow
+	if raw.Issues != nil {
+		rows = make([]IssueRow, len(raw.Issues))
 	}
-	return e.ResolveStatuses()
+	for i, payload := range raw.Issues {
+		var err error
+		if rows[i], err = payload.row(); err != nil {
+			return err
+		}
+	}
+	return e.SetIssues(rows, raw.Version < 7)
 }
 
-// ResolveStatuses hydrates every leaf read before its status set was known
-// (PendingStatus, a JSON decode) under the set the export's own applies put in
-// force: a ticket's category is that set's to say. [LAW:single-enforcer] every
-// reader that assembles an export from stored rows resolves its leaves here.
-func (e *Export) ResolveStatuses() error {
+// SetIssues is the export holding rows as its issues, in their order, each
+// leaf hydrated under the status set the export's own applies put in force:
+// a ticket's category is that set's to say. legacy is a source written before
+// statuses were named, whose rows and history are carried onto them first
+// (upgradeNamedStatuses). [LAW:single-enforcer] every reader that assembles
+// an export from rows (a JSON decode, a dump) mints its issues here.
+func (e *Export) SetIssues(rows []IssueRow, legacy bool) error {
+	if legacy {
+		e.upgradeNamedStatuses(rows)
+	}
 	held, err := InForce(e.ConfigApplies)
 	if err != nil {
 		return err
@@ -1164,20 +1197,20 @@ func (e *Export) ResolveStatuses() error {
 	if err != nil {
 		return fmt.Errorf("the export's config in force: %w", err)
 	}
-	for i := range e.Issues {
-		if e.Issues[i], err = e.Issues[i].resolveDecodedStatus(set); err != nil {
+	e.Issues = nil
+	if rows != nil {
+		// A decoded export whose issues were null keeps them nil, as it was
+		// written.
+		e.Issues = make([]Issue, len(rows))
+	}
+	for i, row := range rows {
+		if row.status == nil {
+			e.Issues[i] = row.issue
+			continue
+		}
+		if e.Issues[i], err = HydrateStatus(row.issue, *row.status, set); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// PendingStatus is issue, a leaf, holding the status view a reader read before
-// it knew the status set, until the export it joins resolves it
-// (Export.ResolveStatuses).
-func PendingStatus(issue Issue, view StatusView) Issue {
-	issue.pendingHydration = true
-	issue.lifecycle = nil
-	issue.decodedStatus = &view
-	return issue
 }

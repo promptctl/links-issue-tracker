@@ -11,6 +11,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
@@ -145,11 +146,12 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// cannot see: its lane may have been taken through a sibling since, and
 	// only the lane read below can tell.
 	self := ownAttribution(ap)
-	set, err := statusesInForce(ctx, ap.Store)
+	now := time.Now()
+	set, err := storage.StatusesInForce(ctx, ap.Store)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	records, err := landable(prior, action, self, set)
+	records, err := landable(prior, action, self, set, now)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
@@ -196,7 +198,7 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	takeover := ""
 	if relation == laneHeldForeign {
 		// relationOf answers laneHeldForeign for a Held standing and nothing else.
-		line := heldByLine(issueID, standing.(claims.Held), checkouts.addresses, time.Now())
+		line := heldByLine(issueID, standing.(claims.Held), checkouts.addresses, now)
 		if takeover, err = confirmFreshTakeover(inv.Stdin, inv.Stdout, line, crossingOf(action.Name()), take); err != nil {
 			return nil, holdReading{}, "", err
 		}
@@ -206,13 +208,12 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 
 // landable runs the issue's own refusal of action on the state the gate read —
 // claims.PlanStatus, the plan both engines run inside Apply — under the status
-// set in force, and reports whether the transition records anything when
-// taken by self. Whether it records is a question of statuses and claimants,
-// never of the instant, so the gate plans at its own clock reading.
-func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet) (records bool, err error) {
+// set in force, at the gate's instant, and reports whether the transition
+// records anything when taken by self.
+func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (records bool, err error) {
 	switch action := action.(type) {
 	case model.StatusAction:
-		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, time.Now().UTC(), self)
+		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
 		if err != nil {
 			return false, err
 		}

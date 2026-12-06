@@ -46,9 +46,10 @@ func TestNewStatusVariantFollowsTheSet(t *testing.T) {
 }
 
 // TestNewStatusClosedAtBelongsOnlyToFinished pins the sum-type invariant: a
-// close timestamp is carried only by the finished variant. The other variants
-// have no field to hold it, so ClosedAt() is nil regardless of what gets passed
-// in.
+// close timestamp is carried only by the finished variant, and by the
+// undefined one, whose category nobody knows, so it keeps what its row holds.
+// The other variants have no field to hold it, so ClosedAt() is nil regardless
+// of what gets passed in.
 func TestNewStatusClosedAtBelongsOnlyToFinished(t *testing.T) {
 	stamp := time.Unix(1_700_000_000, 0).UTC()
 	set := DefaultStatuses()
@@ -67,12 +68,16 @@ func TestNewStatusClosedAtBelongsOnlyToFinished(t *testing.T) {
 	if got := NewStatus("dropped", customSet(t), &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
 		t.Fatalf("custom dropped ClosedAt() = %v, want %v", got, stamp)
 	}
+	if got := NewStatus("shipped", set, &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
+		t.Fatalf("undefined shipped ClosedAt() = %v, want %v kept", got, stamp)
+	}
 }
 
 // TestApplyVerbMatrix exercises every (from, verb) pair: a verb moves a
 // ticket into its category's first status, and a ticket already in that
 // category stays in the status it holds. The custom set proves the rule is
 // by category: start on `icebox` enters `doing`, reopen on `icebox` keeps it.
+// A status the set does not define is in no category, so every verb moves it.
 func TestApplyVerbMatrix(t *testing.T) {
 	start, done, closeIt, reopen := Start{}, Done{}, Close{Outcome: Wontfix{}}, Reopen{}
 	cases := []struct {
@@ -86,7 +91,9 @@ func TestApplyVerbMatrix(t *testing.T) {
 		{DefaultStatuses(), "open", closeIt, "closed"},
 		{DefaultStatuses(), "open", reopen, "open"},
 		{DefaultStatuses(), "", start, "plan"},
-		{DefaultStatuses(), "", reopen, ""},
+		{DefaultStatuses(), "", reopen, "open"},
+		{DefaultStatuses(), "gone", reopen, "open"},
+		{DefaultStatuses(), "gone", done, "closed"},
 		{DefaultStatuses(), "plan", start, "plan"},
 		{DefaultStatuses(), "review", start, "review"},
 		{DefaultStatuses(), "review", done, "closed"},
@@ -283,10 +290,6 @@ func TestApplyMoveStaysInsideTheCategory(t *testing.T) {
 	}
 	if across != (CategoryMoveError{From: "plan", To: "closed", FromCategory: Active, ToCategory: Finished}) {
 		t.Fatalf("move plan->closed error = %#v", across)
-	}
-	_, err = NewStatus("", set, nil, nil, nil).Apply(Move{To: "review"}, set, testAt)
-	if !errors.As(err, &across) || across.FromCategory != NotStarted || across.ToCategory != Active {
-		t.Fatalf("move from no status to review error = %v, want CategoryMoveError not_started->active", err)
 	}
 
 	_, err = NewStatus("doing", custom, nil, nil, nil).Apply(Move{To: "review"}, custom, testAt)
@@ -786,5 +789,44 @@ func TestCloseStampsTheInstantItIsGiven(t *testing.T) {
 		if got == nil || !got.Equal(at) || got.Location() != time.UTC {
 			t.Errorf("Apply(%T) ClosedAt() = %v, want %v in UTC", action, got, at.UTC())
 		}
+	}
+}
+
+// A status the set does not define is in no category, so a move out of it is
+// a repair to any status the set defines: entering a finished one keeps the
+// close the row holds, entering any other drops it, and the set decides the
+// category, as it would have at hydration. A move to another undefined status
+// is refused.
+func TestApplyMoveRepairsAnUndefinedStatus(t *testing.T) {
+	set := DefaultStatuses()
+	closedAt := testAt.Add(-time.Hour)
+	resolution := ResolutionWontfix
+	undefined := NewStatus("shipped", set, &closedAt, &resolution, nil)
+	closed := mustApply(t, undefined, Move{To: "closed"}, set)
+	if closed.Category() != Finished || closed.ClosedAt() == nil || !closed.ClosedAt().Equal(closedAt) || closed.Resolution() == nil || *closed.Resolution() != resolution {
+		t.Fatalf("move shipped->closed = %s %v %v, want finished with the row's close", closed.Category(), closed.ClosedAt(), closed.Resolution())
+	}
+	review := mustApply(t, undefined, Move{To: "review"}, set)
+	if review.Category() != Active || review.ClosedAt() != nil || review.Resolution() != nil {
+		t.Fatalf("move shipped->review = %s %v %v, want active with no close", review.Category(), review.ClosedAt(), review.Resolution())
+	}
+	_, err := undefined.Apply(Move{To: "gone"}, set, testAt)
+	var unknown UnknownStatusError
+	if !errors.As(err, &unknown) || unknown.Name != "gone" {
+		t.Fatalf("move shipped->gone error = %v, want UnknownStatusError for gone", err)
+	}
+}
+
+// A carry keeps a ticket's category, and a ticket in a status the set does
+// not define has none, so a carry leaves it where it stands, close and all.
+func TestCarriedByLeavesAnUndefinedStatus(t *testing.T) {
+	set := DefaultStatuses()
+	closedAt := testAt
+	everywhere := func(StatusName, Category) StatusName { return "open" }
+	if got := NewStatus("shipped", set, &closedAt, nil, nil).CarriedBy(everywhere); got != "shipped" {
+		t.Fatalf("carry of undefined shipped = %q, want shipped", got)
+	}
+	if got := NewStatus("plan", set, nil, nil, nil).CarriedBy(func(name StatusName, c Category) StatusName { return StatusName(string(name) + "-" + string(c)) }); got != "plan-active" {
+		t.Fatalf("carry of plan = %q, want the carrier's answer for plan in active", got)
 	}
 }

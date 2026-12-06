@@ -57,7 +57,8 @@ func configApplyLeaf() appLeaf {
 			}
 			telemetry.Set(ctx, "config.applied", true)
 			telemetry.Set(ctx, "config.digest", string(applied.Apply.Digest()))
-			lines := append([]string{fmt.Sprintf("%s is in force (%s), over %s", config.ProjectPath, applied.Fact(), held.Fact())}, settledLines(ctx, settled)...)
+			recordSettled(ctx, settled)
+			lines := append([]string{fmt.Sprintf("%s is in force (%s), over %s", config.ProjectPath, applied.Fact(), held.Fact())}, settledLines(settled)...)
 			_, err = fmt.Fprintln(inv.Stdout, strings.Join(lines, "\n"))
 			return err
 		}
@@ -67,14 +68,20 @@ func configApplyLeaf() appLeaf {
 	}}
 }
 
-// settledLines reports the tickets an apply carried onto the statuses it puts
-// in force, one line each with the status it left and the one it entered, and
-// records how many, zero included.
-func settledLines(ctx context.Context, settled []model.StatusSettle) []string {
+// recordSettled records on the command's event the tickets an apply carried
+// onto the statuses it puts in force: how many, zero included, and which, as
+// a landing records its settles (landingMetadata). [LAW:nothing-unseen]
+func recordSettled(ctx context.Context, settled []model.StatusSettle) {
 	telemetry.Set(ctx, "config.settled", len(settled))
-	lines := make([]string, 0, len(settled))
-	for _, settle := range settled {
-		lines = append(lines, fmt.Sprintf("  %s moved %s -> %s", settle.IssueID, settle.From, settle.To))
+	telemetry.Set(ctx, "config.settled_moves", strings.Join(describeSettles(settled, model.ID.Raw), ", "))
+}
+
+// settledLines reports the tickets an apply carried onto the statuses it puts
+// in force, one line each (describeSettles).
+func settledLines(settled []model.StatusSettle) []string {
+	lines := describeSettles(settled, model.ID.Raw)
+	for i, line := range lines {
+		lines[i] = "  " + line
 	}
 	return lines
 }

@@ -85,12 +85,17 @@ func (Reopen) isAction()                 {}
 // moves between the steps of one stage of work, never across stages, so the
 // verbs that cross a category (start, done, close, open) stay its one door and
 // keep their claims and close fields. Its target category is the category of
-// the status it names.
+// the status it names. A status set does not define has none, so it reads as
+// the zero category, which equals no category a ticket stands in, and applyMove
+// refuses the move.
 type Move struct{ To StatusName }
 
-func (Move) Name() ActionName                { return ActionMove }
-func (m Move) Target(set StatusSet) Category { return set.CategoryOf(m.To) }
-func (Move) isAction()                       {}
+func (Move) Name() ActionName { return ActionMove }
+func (m Move) Target(set StatusSet) Category {
+	c, _ := set.CategoryOf(m.To)
+	return c
+}
+func (Move) isAction() {}
 
 type Archive struct{}
 

@@ -144,10 +144,11 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	report.Warnings = append(report.Warnings, containment.warnings...)
 	// Every write settles what it lands onto the statuses in force, so a ticket
 	// holding a name the set does not define is what no write was there to
-	// settle: a rebuild writes its source as it was. It reads as not started.
+	// settle: a rebuild writes its source as it was. It reads as not started
+	// and keeps the close its row holds (model's undefined leaf).
 	// A column read, so a looped hierarchy does not stop it, and a warning for
 	// the reason containment's is. [LAW:single-enforcer]
-	set, err := s.statusesInForce(ctx)
+	set, err := storage.StatusesInForce(ctx, s)
 	if err != nil {
 		return report, fmt.Errorf("status check: %w", err)
 	}
@@ -157,7 +158,7 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	}
 	report.UndefinedStatuses = len(undefined)
 	if len(undefined) > 0 {
-		report.Warnings = append(report.Warnings, fmt.Sprintf("tickets in a status the statuses in force do not define: %s (each reads as not started; move it to one with 'lit move <id> --to %s', or start it)", strings.Join(undefined, ", "), set.First(model.CategoryNotStarted)))
+		report.Warnings = append(report.Warnings, fmt.Sprintf("tickets in a status the statuses in force do not define: %s (each reads as not started and keeps the close its row holds; define the status in [statuses] and run 'lit config apply' to restore it whole, or move it with 'lit move <id> --to <status>')", strings.Join(undefined, ", ")))
 	}
 	// ORDERING IS LOAD-BEARING: this check must precede every hydrating read in
 	// Doctor, and the rank and dependency checks below are hydrating reads. Do

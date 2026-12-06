@@ -2,18 +2,6 @@ package storage
 
 import "github.com/promptctl/links-issue-tracker/internal/model"
 
-// Settle is one leaf an apply carries onto the statuses it puts in force: the
-// leaf as it stood, and as it lands.
-type Settle struct{ Before, After model.Issue }
-
-// Changes is the history rows of the carry.
-func (s Settle) Changes() []model.FieldChange { return StatusChanges(s.Before, s.After) }
-
-// Record is the carry as its caller reports it.
-func (s Settle) Record() model.StatusSettle {
-	return model.StatusSettle{IssueID: s.After.ID, From: s.Before.StatusName(), To: s.After.StatusName()}
-}
-
 // SettleOnto is every leaf of leaves, read under prior, that next carries
 // somewhere else (model.StatusSet.Carry): each keeps its category and its
 // close fields, and takes the status next renames its status to, or next's
@@ -22,11 +10,11 @@ func (s Settle) Record() model.StatusSettle {
 // next declares across categories is refused, since no carry could honor it.
 // [LAW:single-enforcer] both engines settle an apply's tickets by this one
 // rule, and each writes a settle event for every settle it returns.
-func SettleOnto(leaves []model.Issue, prior, next model.StatusSet) ([]Settle, error) {
+func SettleOnto(leaves []model.Issue, prior, next model.StatusSet) ([]model.Settle, error) {
 	if err := next.CheckRenamesOver(prior); err != nil {
 		return nil, err
 	}
-	var settles []Settle
+	var settles []model.Settle
 	for _, leaf := range leaves {
 		if leaf.IsContainer() {
 			continue
@@ -36,7 +24,7 @@ func SettleOnto(leaves []model.Issue, prior, next model.StatusSet) ([]Settle, er
 			return nil, err
 		}
 		if carried.StatusName() != leaf.StatusName() {
-			settles = append(settles, Settle{Before: leaf, After: carried})
+			settles = append(settles, model.Settle{Before: leaf, After: carried})
 		}
 	}
 	return settles, nil

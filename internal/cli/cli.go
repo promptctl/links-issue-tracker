@@ -731,7 +731,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		fs.Visit(func(f *pflag.Flag) { visited[f.Name] = true })
 		// A bad member of a set filter is a validation refusal: it repeats on
 		// every retry, so it must not draw retry advice. [LAW:no-silent-failure]
-		statuses, err := parseStatusFlag(ctx, st, *status, storage.CheckStatusCriteria)
+		statuses, err := parseStatusFlag(*status)
 		if err != nil {
 			return err
 		}
@@ -847,27 +847,36 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 
 const assigneeFlagUsage = "Filter by assignee, comma-separated or repeated"
 
-// parseStatusFlag is --status's criteria, each a category or a status of the
-// set in force, judged against that set by check: storage.CheckStatusCriteria
-// for a listing of every ticket, storage.CheckUnfinishedCriteria for the
-// backlog and next. The listing checks the names again for the terms a query
-// joins, by the same rule; checked here too, a refusal names the flag that
-// asked. [LAW:single-enforcer] one grammar for every --status.
-func parseStatusFlag(ctx context.Context, st storage.Store, values []string, check func(model.StatusSet, []storage.StatusCriterion) error) ([]storage.StatusCriterion, error) {
+// parseStatusFlag is --status's criteria, each a category or a status name.
+// Whether a name is a status of the workspace is the listing's to judge, as
+// it judges every criterion a query term adds (storage.CheckStatusCriteria).
+// [LAW:single-enforcer] one grammar for every --status.
+func parseStatusFlag(values []string) ([]storage.StatusCriterion, error) {
 	statuses, err := storage.ParseStatusCriteria(values...)
 	if err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
+	}
+	return statuses, nil
+}
+
+// parseUnfinishedStatusFlag is --status for a listing of unfinished work, the
+// backlog and next: it refuses as well a criterion only a finished ticket
+// meets under the set in force (storage.CheckUnfinishedCriteria).
+func parseUnfinishedStatusFlag(ctx context.Context, st storage.Store, values []string) ([]storage.StatusCriterion, error) {
+	statuses, err := parseStatusFlag(values)
+	if err != nil {
+		return nil, err
 	}
 	if len(statuses) == 0 {
 		// No criterion to judge, so no set to read: an absent flag reaches the
 		// command's own read of the config in force, which names its refusal.
 		return nil, nil
 	}
-	set, err := statusesInForce(ctx, st)
+	set, err := storage.StatusesInForce(ctx, st)
 	if err != nil {
 		return nil, err
 	}
-	if err := check(set, statuses); err != nil {
+	if err := storage.CheckUnfinishedCriteria(set, statuses); err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
 	}
 	return statuses, nil

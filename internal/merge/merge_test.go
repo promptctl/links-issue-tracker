@@ -31,17 +31,19 @@ func mustThreeWay(t *testing.T, records model.Registry, base, local, remote mode
 	return result
 }
 
+// jsonRoundTripIssue is issue marshaled inside a current export and decoded
+// back, the one path an issue decodes by.
 func jsonRoundTripIssue(t *testing.T, issue model.Issue) model.Issue {
 	t.Helper()
-	data, err := json.Marshal(issue)
+	data, err := json.Marshal(model.Export{Version: model.ExportVersion, Issues: []model.Issue{issue}})
 	if err != nil {
 		t.Fatalf("Marshal() error = %v", err)
 	}
-	var decoded model.Issue
+	var decoded model.Export
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	return decoded
+	return decoded.Issues[0]
 }
 
 func TestThreeWayEmitsProsePendingForConcurrentTitleRewrite(t *testing.T) {

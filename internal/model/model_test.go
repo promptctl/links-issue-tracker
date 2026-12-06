@@ -222,14 +222,7 @@ func TestIssueJSONRoundTripEpicRequiresStoreHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HydrateAllOf() error = %v", err)
 	}
-	data, err := json.Marshal(epic)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	var decoded Issue
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
+	decoded := roundTripIssue(t, epic)
 	if decoded.IssueType != "epic" {
 		t.Fatalf("IssueType = %q, want epic", decoded.IssueType)
 	}
@@ -254,7 +247,7 @@ func TestIssueJSONRoundTripLeafPreservesStatusFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
-	decoded := roundTripLeaf(t, leaf)
+	decoded := roundTripIssue(t, leaf)
 	if decoded.StatusName() != "closed" || decoded.Category() != CategoryFinished {
 		t.Fatalf("decoded status = %q (%s), want closed (finished)", decoded.StatusName(), decoded.Category())
 	}
@@ -278,15 +271,7 @@ func TestIssueJSONRoundTripPreservesPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
-	data, err := json.Marshal(leaf)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	var decoded Issue
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if decoded.Prompt != leaf.Prompt {
+	if decoded := roundTripIssue(t, leaf); decoded.Prompt != leaf.Prompt {
 		t.Fatalf("decoded.Prompt = %q, want %q", decoded.Prompt, leaf.Prompt)
 	}
 
@@ -310,11 +295,12 @@ func TestIssueJSONRoundTripPreservesPrompt(t *testing.T) {
 	}
 }
 
-// roundTripLeaf is leaf marshaled inside a current export and decoded back,
-// the path a leaf takes to reach the status set it is resolved under.
-func roundTripLeaf(t *testing.T, leaf Issue) Issue {
+// roundTripIssue is issue marshaled inside a current export and decoded back,
+// the one path an issue decodes by: a leaf reaches the status set it is
+// resolved under there.
+func roundTripIssue(t *testing.T, issue Issue) Issue {
 	t.Helper()
-	data, err := json.Marshal(Export{Version: ExportVersion, Issues: []Issue{leaf}})
+	data, err := json.Marshal(Export{Version: ExportVersion, Issues: []Issue{issue}})
 	if err != nil {
 		t.Fatalf("Marshal() error = %v", err)
 	}
@@ -328,59 +314,68 @@ func roundTripLeaf(t *testing.T, leaf Issue) Issue {
 	return decoded.Issues[0]
 }
 
-// A leaf decoded alone waits for the status set: its category is the set's to
-// say, so until an export resolves it the leaf is pending, and reading its
-// category fails loud rather than guessing.
-func TestIssueJSONLeafIsPendingUntilItsExportResolvesIt(t *testing.T) {
+// One issue's JSON does not carry the config that decides its status's
+// category, so decoding an issue alone is refused, and the same issue inside
+// an export decodes under the export's statuses.
+func TestIssueJSONDecodesOnlyInsideAnExport(t *testing.T) {
 	payload := `{"id":"task-1","title":"Leaf","issue_type":"task","status":"review","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`
 	var issue Issue
-	if err := json.Unmarshal([]byte(payload), &issue); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
+	if err := json.Unmarshal([]byte(payload), &issue); err == nil || !strings.Contains(err.Error(), "decodes only inside an export") {
+		t.Fatalf("Unmarshal(issue alone) error = %v, want the refusal naming the export", err)
 	}
-	if issue.IsHydrated() {
-		t.Fatal("a leaf decoded alone is hydrated; want it pending until its export's status set resolves it")
-	}
-	export := Export{Issues: []Issue{issue}}
-	if err := export.ResolveStatuses(); err != nil {
-		t.Fatalf("ResolveStatuses() error = %v", err)
+	var export Export
+	if err := json.Unmarshal([]byte(`{"version":7,"issues":[`+payload+`]}`), &export); err != nil {
+		t.Fatalf("Unmarshal(export) error = %v", err)
 	}
 	if got := export.Issues[0]; got.StatusName() != "review" || got.Category() != CategoryActive {
-		t.Fatalf("resolved leaf = %q (%s), want review (active)", got.StatusName(), got.Category())
+		t.Fatalf("decoded leaf = %q (%s), want review (active)", got.StatusName(), got.Category())
 	}
 }
 
-// Every leaf holds a status, so a leaf whose JSON carries none is a damaged
-// record and decoding refuses it.
-func TestIssueJSONRejectsLeafWithoutStatus(t *testing.T) {
-	payload := `{"version":7,"issues":[{"id":"task-1","title":"Leaf","issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`
-	var export Export
-	err := json.Unmarshal([]byte(payload), &export)
-	if err == nil || !strings.Contains(err.Error(), "missing status field on non-epic") {
-		t.Fatalf("Unmarshal() error = %v, want missing status field error", err)
+// Every leaf holds a status, and only a name a status could have: a leaf
+// whose JSON carries none, an empty one, or one no status could be named is a
+// damaged record, and decoding refuses it.
+func TestIssueJSONRejectsLeafWithoutAStatusName(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{``, "a leaf without a status field"},
+		{`"status":"",`, "must be lowercase"},
+		{`"status":"Open",`, "must be lowercase"},
+		{`"status":"in progress",`, "must be lowercase"},
+		{`"status":"finished",`, "is a category"},
+	} {
+		payload := `{"version":7,"issues":[{"id":"task-1","title":"Leaf","issue_type":"task",` + tc.status + `"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`
+		var export Export
+		if err := json.Unmarshal([]byte(payload), &export); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Unmarshal(%s) error = %v, want %q", tc.status, err, tc.want)
+		}
 	}
 }
 
 // The status set a leaf resolves under is the one its export's applies put in
 // force: `qa` is active under a config that defines it, and a name the set
-// lacks reads as not started while keeping its name.
+// lacks reads as not started while keeping its name and the close its row
+// holds.
 func TestExportResolvesLeavesUnderItsOwnConfig(t *testing.T) {
 	content := "[statuses]\nnot_started = [\"todo\"]\nactive = [\"doing\", \"qa\"]\nfinished = [\"shipped\"]\n"
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	export := Export{
-		Issues: []Issue{
-			PendingStatus(Issue{ID: "a", IssueType: "task"}, StatusView{Value: "qa"}),
-			PendingStatus(Issue{ID: "b", IssueType: "task"}, StatusView{Value: "review"}),
-		},
-		ConfigApplies: []ConfigApply{{ID: "apply-1", Content: content, CreatedAt: at, CreatedBy: "applier"}},
-	}
-	if err := export.ResolveStatuses(); err != nil {
-		t.Fatalf("ResolveStatuses() error = %v", err)
+	closedAt := at.Add(time.Hour)
+	resolution := Resolution("wontfix")
+	export := Export{ConfigApplies: []ConfigApply{{ID: "apply-1", Content: content, CreatedAt: at, CreatedBy: "applier"}}}
+	if err := export.SetIssues([]IssueRow{
+		LeafRow(Issue{ID: "a", IssueType: "task"}, StatusView{Value: "qa"}),
+		LeafRow(Issue{ID: "b", IssueType: "task"}, StatusView{Value: "review", ClosedAt: &closedAt, Resolution: &resolution}),
+	}, false); err != nil {
+		t.Fatalf("SetIssues() error = %v", err)
 	}
 	if got := export.Issues[0]; got.StatusName() != "qa" || got.Category() != CategoryActive {
 		t.Errorf("qa under its config = %q (%s), want qa (active)", got.StatusName(), got.Category())
 	}
-	if got := export.Issues[1]; got.StatusName() != "review" || got.Category() != CategoryNotStarted {
+	got := export.Issues[1]
+	if got.StatusName() != "review" || got.Category() != CategoryNotStarted {
 		t.Errorf("review under a config without it = %q (%s), want review (not_started)", got.StatusName(), got.Category())
+	}
+	if got.ClosedAtValue() == nil || !got.ClosedAtValue().Equal(closedAt) || got.ResolutionValue() == nil || *got.ResolutionValue() != resolution {
+		t.Errorf("review's close = %v %v, want the row's %s %s", got.ClosedAtValue(), got.ResolutionValue(), closedAt, resolution)
 	}
 }
 

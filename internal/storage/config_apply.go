@@ -20,6 +20,18 @@ type ConfigStore interface {
 	ConfigInForce(ctx context.Context) (model.ConfigInForce, error)
 }
 
+// StatusesInForce is the status set st's config in force puts in force, the
+// set every read hydrates under and every write plans against.
+// [LAW:one-source-of-truth] every reader of the statuses in force reads them
+// here.
+func StatusesInForce(ctx context.Context, st ConfigStore) (model.StatusSet, error) {
+	held, err := st.ConfigInForce(ctx)
+	if err != nil {
+		return model.StatusSet{}, err
+	}
+	return held.Statuses()
+}
+
 // ApplyConfigInput is an apply as its command decided it: content only
 // config.Check makes, who applies it, and the config in force the command
 // decided against.

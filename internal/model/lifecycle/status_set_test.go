@@ -34,9 +34,14 @@ func TestStatusSetFirstAndCategory(t *testing.T) {
 			t.Errorf("First(%s) = %q, want %q", c, got, want)
 		}
 	}
-	for name, want := range map[StatusName]Category{"icebox": NotStarted, "qa": Active, "dropped": Finished, "": NotStarted, "gone": NotStarted} {
-		if got := set.CategoryOf(name); got != want {
-			t.Errorf("CategoryOf(%q) = %s, want %s", name, got, want)
+	for name, want := range map[StatusName]Category{"icebox": NotStarted, "qa": Active, "dropped": Finished} {
+		if got, defined := set.CategoryOf(name); got != want || !defined {
+			t.Errorf("CategoryOf(%q) = %s, %t, want %s, true", name, got, defined, want)
+		}
+	}
+	for _, name := range []StatusName{"", "gone"} {
+		if got, defined := set.CategoryOf(name); defined {
+			t.Errorf("CategoryOf(%q) = %s, defined; want undefined", name, got)
 		}
 	}
 	if !(set.Order("todo") < set.Order("icebox") && set.Order("icebox") < set.Order("doing") && set.Order("qa") < set.Order("shipped")) {

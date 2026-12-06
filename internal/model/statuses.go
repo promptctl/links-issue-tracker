@@ -12,9 +12,10 @@ import (
 )
 
 type (
-	Category   = lifecycle.Category
-	StatusName = lifecycle.StatusName
-	StatusSet  = lifecycle.StatusSet
+	Category      = lifecycle.Category
+	StatusName    = lifecycle.StatusName
+	StatusSet     = lifecycle.StatusSet
+	StatusCarrier = lifecycle.StatusCarrier
 )
 
 const (

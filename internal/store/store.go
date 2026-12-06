@@ -838,7 +838,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		if err != nil {
 			return err
 		}
-		set, err := s.statusesInForce(ctx)
+		set, err := storage.StatusesInForce(ctx, s)
 		if err != nil {
 			return err
 		}
@@ -974,7 +974,7 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 	// The status filter therefore lives entirely past the hydration boundary;
 	// here we only check the requested names against the set in force, so a
 	// status nothing can be in fails before the query runs.
-	set, err := s.statusesInForce(ctx)
+	set, err := storage.StatusesInForce(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -1714,7 +1714,7 @@ func (s *Store) apply(ctx context.Context, id model.ID, plan storage.ChangePlan)
 			if err != nil {
 				return err
 			}
-			set, err := s.statusesInForce(ctx)
+			set, err := storage.StatusesInForce(ctx, s)
 			if err != nil {
 				return err
 			}
@@ -2817,7 +2817,16 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	// [LAW:single-enforcer] The decision "use StatusView vs derive from children"
 	// lives in hydrateIssues; here we just carry the row data as it appears.
 	issue.Assignee = assignee
-	statusView := model.StatusView{Value: model.StatusName(status.String)}
+	statusView := model.StatusView{}
+	if !issue.IssueType.IsContainer() {
+		// A row a sync landed was written by another clone, so its status is
+		// parsed like any text that crosses into lit: a name no status could
+		// have is a damaged row, refused before it reaches a reader or a
+		// terminal. [LAW:parse-dont-validate]
+		if statusView.Value, err = model.ParseStatusName(status.String); err != nil {
+			return issueRow{}, fmt.Errorf("issue %s: %w", issue.ID, err)
+		}
+	}
 	if closedAt.Valid {
 		t, err := scanTime(closedAt.String)
 		if err != nil {
@@ -2896,7 +2905,7 @@ func statusForStorage(issue model.Issue) sql.NullString {
 }
 
 func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow) ([]model.Issue, error) {
-	set, err := s.statusesInForce(ctx)
+	set, err := storage.StatusesInForce(ctx, s)
 	if err != nil {
 		return nil, err
 	}

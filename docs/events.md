@@ -399,6 +399,7 @@ key, naming the key and where it is set.
 | `config.applied` | On `lit config apply`: whether it put a config in force. |
 | `config.digest` | On a `lit config apply` that put a config in force: the digest of what it put there. |
 | `config.settled` | On a `lit config apply` or `lit init` that put a config in force: how many tickets the apply carried onto the statuses it puts in force, `0` included. |
+| `config.settled_moves` | Beside `config.settled`: each ticket the apply carried, as `<id> moved <from> -> <to>`, comma-separated, empty for none. |
 | `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
 | `config.standing_error` | On `lit backlog`: why git could not say how `.lit/config.toml` stands, or `null`. The backlog still prints, with a `config: could not tell how` line naming the reason. |
 

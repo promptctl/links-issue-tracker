@@ -11,10 +11,10 @@ const legacyInProgress = "in_progress"
 // can widen it.
 func legacyPhases() []string { return []string{"plan", "impl", "review", "merge"} }
 
-// UpgradeNamedStatuses carries an export written before statuses were named
-// onto them, as migration 00013 carries a store: each ticket in progress takes
-// the status its phase history puts it in, and history is rewritten so it
-// holds one status and no phase. The phase in force at an event is the newest
+// upgradeNamedStatuses carries an export written before statuses were named,
+// its rows and its history, onto them, as migration 00013 carries a store:
+// each ticket in progress takes the status its phase history puts it in, and
+// history is rewritten so it holds one status and no phase. The phase in force at an event is the newest
 // event at or before it that set one: a status move into in_progress entered
 // plan, a phase event entered the phase it names (one outside the four that
 // ever existed reads as plan).
@@ -22,7 +22,7 @@ func legacyPhases() []string { return []string{"plan", "impl", "review", "merge"
 // store (00013_statuses_are_named.sql) and here for an export decoded in Go,
 // because neither path can run the other; TestNamedStatusUpgradeAgreesWithTheMigration
 // holds the two to one answer.
-func (e *Export) UpgradeNamedStatuses() {
+func (e *Export) upgradeNamedStatuses(rows []IssueRow) {
 	setters := map[ID][]IssueEvent{}
 	for _, event := range e.Events {
 		if _, ok := phaseSetBy(event); ok {
@@ -44,10 +44,9 @@ func (e *Export) UpgradeNamedStatuses() {
 		}
 		return phase
 	}
-	for i := range e.Issues {
-		status := e.Issues[i].decodedStatus
-		if status != nil && status.Value == legacyInProgress {
-			status.Value = StatusName(phaseBefore(e.Issues[i].ID, nil))
+	for _, row := range rows {
+		if row.status != nil && row.status.Value == legacyInProgress {
+			row.status.Value = StatusName(phaseBefore(row.issue.ID, nil))
 		}
 	}
 	rewritten := make([]IssueEvent, len(e.Events))

@@ -334,7 +334,8 @@ func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, co
 		case err != nil:
 			return err
 		default:
-			held, lines = applied, append([]string{config.ProjectPath + " is in force (" + applied.Fact() + ")"}, settledLines(ctx, settled)...)
+			recordSettled(ctx, settled)
+			held, lines = applied, append([]string{config.ProjectPath + " is in force (" + applied.Fact() + ")"}, settledLines(settled)...)
 		}
 		return nil
 	})

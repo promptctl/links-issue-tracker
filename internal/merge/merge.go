@@ -31,8 +31,9 @@ type MergeResult struct {
 	// Empty on every ordinary merge.
 	Conflicts []model.Conflict
 	// StatusSettles is every ticket the merge moved off the status its winning
-	// side stored (model.StatusSettle), for the store to record.
-	StatusSettles []model.StatusSettle
+	// side stored: that side's carry of it (model.Settle), for the store to
+	// record.
+	StatusSettles []model.Settle
 }
 
 // Settled returns the merged export to commit autonomously, and ok=true ONLY
@@ -236,27 +237,22 @@ func newerSide(local, remote model.IssueEvent) side {
 	return 0
 }
 
-// statusSettles is every merged ticket standing in a status other than the one
-// the side its status came from stored. The local side's carried status wins
-// the attribution when it matches, since local history is the one the merge
-// lands on.
-func statusSettles(merged []model.Issue, local, remote carriedSide) []model.StatusSettle {
-	localStatus := map[model.ID]model.StatusName{}
-	for _, issue := range local.export.Issues {
-		localStatus[issue.ID] = issue.StatusName()
-	}
-	var settles []model.StatusSettle
+// statusSettles is the carry of every merged leaf that the side its status
+// came from moved off the status it stored. The local side wins the
+// attribution when its carried status matches, since local history is the one
+// the merge lands on.
+func statusSettles(merged []model.Issue, local, remote carriedSide) []model.Settle {
+	var settles []model.Settle
 	for _, issue := range merged {
 		if issue.IsContainer() {
 			continue
 		}
-		to := issue.StatusName()
-		from, ok := local.raw[issue.ID]
-		if status, held := localStatus[issue.ID]; !held || status != to {
-			from, ok = remote.raw[issue.ID]
+		side := remote
+		if carry, held := local.carries[issue.ID]; held && carry.After.StatusName() == issue.StatusName() {
+			side = local
 		}
-		if ok && from != to {
-			settles = append(settles, model.StatusSettle{IssueID: issue.ID, From: from, To: to})
+		if carry, held := side.carries[issue.ID]; held && carry.Before.StatusName() != carry.After.StatusName() {
+			settles = append(settles, carry)
 		}
 	}
 	return settles

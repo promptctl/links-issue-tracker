@@ -222,21 +222,18 @@ func (r *resolver) resolveStatus(merged model.Issue) model.Issue {
 	// StatusView.
 	merged.Assignee = twoTier(r.hasBase, baseAssignee, r.ours.AssigneeValue(), r.theirs.AssigneeValue(), typedTiebreak[model.Text](r))
 
-	var closedAt *time.Time
-	var resolution *model.Resolution
-	var redirectTarget *string
-	if r.status.set.CategoryOf(status) == model.CategoryFinished {
-		closedAt = earliestTime(r.ours.ClosedAtValue(), r.theirs.ClosedAtValue())
-		// The close payload (resolution + its redirect target) is settled only
-		// when the merged status is finished. The symmetric tiebreak makes both
-		// machines pick the same winner when each side closed with a different
-		// payload; a side with no resolution (a `done` or legacy close)
-		// contributes the empty payload, which loses to any real one. The target
-		// travels WITH its resolution as one atom — mixing one side's resolution
-		// with the other side's target could fabricate a close nobody performed.
-		// [LAW:one-source-of-truth]
-		resolution, redirectTarget = resolveClosePayload(r.ours, r.theirs, r.tiebreak)
-	}
+	// The close is settled on every merge, and the merged status decides
+	// whether it stays: HydrateStatus keeps it on a finished or an undefined
+	// status and drops it on any other. The symmetric tiebreak makes both
+	// machines pick the same winner when each side closed with a different
+	// payload; a side with no resolution (a `done`, a legacy close, or a ticket
+	// that never closed) contributes the empty payload, which loses to any real
+	// one. The target travels WITH its resolution as one atom — mixing one
+	// side's resolution with the other side's target could fabricate a close
+	// nobody performed.
+	// [LAW:dataflow-not-control-flow] [LAW:one-source-of-truth]
+	closedAt := earliestTime(r.ours.ClosedAtValue(), r.theirs.ClosedAtValue())
+	resolution, redirectTarget := resolveClosePayload(r.ours, r.theirs, r.tiebreak)
 
 	hydrated, err := model.HydrateStatus(merged, model.StatusView{Value: status, ClosedAt: closedAt, Resolution: resolution, RedirectTarget: redirectTarget}, r.status.set)
 	if err != nil {

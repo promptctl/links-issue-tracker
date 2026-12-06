@@ -17,17 +17,16 @@ func change(field, from, to string) model.FieldChange {
 	return model.FieldChange{Field: field, From: from, To: to}
 }
 
-func pendingLeaf(id string, status model.StatusName) model.Issue {
-	return model.PendingStatus(model.Issue{ID: model.ID(id), IssueType: "task"}, model.StatusView{Value: status})
+func pendingLeaf(id string, status model.StatusName) model.IssueRow {
+	return model.LeafRow(model.Issue{ID: model.ID(id), IssueType: "task"}, model.StatusView{Value: status})
 }
 
-// upgraded is export carried onto named statuses and resolved under its
-// config, as decoding an older file does.
-func upgraded(t *testing.T, export model.Export) model.Export {
+// upgraded is export holding rows, carried onto named statuses and resolved
+// under its config, as decoding an older file does.
+func upgraded(t *testing.T, export model.Export, rows ...model.IssueRow) model.Export {
 	t.Helper()
-	export.UpgradeNamedStatuses()
-	if err := export.ResolveStatuses(); err != nil {
-		t.Fatalf("ResolveStatuses() error = %v", err)
+	if err := export.SetIssues(rows, true); err != nil {
+		t.Fatalf("SetIssues() error = %v", err)
 	}
 	return export
 }
@@ -47,15 +46,15 @@ func statusesByID(issues []model.Issue) map[model.ID]model.StatusName {
 func TestUpgradeNamedStatusesPlacesInProgressByTheNewestPhaseSetter(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return t0.Add(time.Duration(minutes) * time.Minute) }
-	export := model.Export{
-		Issues: []model.Issue{
+	rows := []model.IssueRow{
 			pendingLeaf("phased", "in_progress"),
 			pendingLeaf("restarted", "in_progress"),
 			pendingLeaf("started", "in_progress"),
 			pendingLeaf("unknown-phase", "in_progress"),
 			pendingLeaf("waiting", "open"),
 			pendingLeaf("finished", "closed"),
-		},
+		}
+	export := model.Export{
 		Events: []model.IssueEvent{
 			// phased: start, then two phase moves; review is newest.
 			legacyEvent("p1", "phased", "start", at(1), change("status", "open", "in_progress")),
@@ -75,7 +74,7 @@ func TestUpgradeNamedStatusesPlacesInProgressByTheNewestPhaseSetter(t *testing.T
 			legacyEvent("u2", "unknown-phase", "phase", at(2), change("phase", "plan", "triage")),
 		},
 	}
-	got := statusesByID(upgraded(t, export).Issues)
+	got := statusesByID(upgraded(t, export, rows...).Issues)
 	want := map[model.ID]model.StatusName{
 		"phased":        "review",
 		"restarted":     "plan",
@@ -94,8 +93,8 @@ func TestUpgradeNamedStatusesPlacesInProgressByTheNewestPhaseSetter(t *testing.T
 // an instant, the higher id being the newer.
 func TestUpgradeNamedStatusesOrdersSettersByInstantThenID(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows := []model.IssueRow{pendingLeaf("a", "in_progress"), pendingLeaf("b", "in_progress")}
 	export := model.Export{
-		Issues: []model.Issue{pendingLeaf("a", "in_progress"), pendingLeaf("b", "in_progress")},
 		Events: []model.IssueEvent{
 			legacyEvent("a3", "a", "phase", t0.Add(2*time.Minute), change("phase", "impl", "merge")),
 			legacyEvent("a2", "a", "phase", t0.Add(time.Minute), change("phase", "plan", "impl")),
@@ -106,7 +105,7 @@ func TestUpgradeNamedStatusesOrdersSettersByInstantThenID(t *testing.T) {
 			legacyEvent("evt-z", "b", "start", t0, change("status", "open", "in_progress")),
 		},
 	}
-	got := statusesByID(upgraded(t, export).Issues)
+	got := statusesByID(upgraded(t, export, rows...).Issues)
 	if want := (map[model.ID]model.StatusName{"a": "merge", "b": "review"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("upgraded statuses = %v, want %v", got, want)
 	}
@@ -119,8 +118,8 @@ func TestUpgradeNamedStatusesOrdersSettersByInstantThenID(t *testing.T) {
 func TestUpgradeNamedStatusesRewritesHistory(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return t0.Add(time.Duration(minutes) * time.Minute) }
+	rows := []model.IssueRow{pendingLeaf("a", "in_progress")}
 	export := model.Export{
-		Issues: []model.Issue{pendingLeaf("a", "in_progress")},
 		Events: []model.IssueEvent{
 			legacyEvent("e0", "a", "created", at(0), change("status", "", "open")),
 			legacyEvent("e1", "a", "start", at(1), change("status", "open", "in_progress"), change("assignee", "", "dev")),
@@ -140,7 +139,7 @@ func TestUpgradeNamedStatusesRewritesHistory(t *testing.T) {
 		legacyEvent("e5", "a", "start", at(5), change("status", "open", "plan")),
 		legacyEvent("e6", "a", "update", at(6), change("title", "in_progress", "in_progress")),
 	}
-	got := upgraded(t, export)
+	got := upgraded(t, export, rows...)
 	if !reflect.DeepEqual(got.Events, want) {
 		t.Fatalf("rewritten history:\n got %+v\nwant %+v", got.Events, want)
 	}

@@ -678,16 +678,16 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any,
 	export := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: workspaceID,
-		Issues:      []model.Issue{},
 		Relations:   []model.Relation{},
 		Labels:      []model.Label{},
 	}
+	rows := make([]model.IssueRow, 0, len(records[collIssues]))
 	for _, rec := range records[collIssues] {
-		issue, err := buildIssue(rec, vocabulary)
+		row, err := buildIssue(rec, vocabulary)
 		if err != nil {
 			return model.Export{}, err
 		}
-		export.Issues = append(export.Issues, issue)
+		rows = append(rows, row)
 	}
 	for _, rec := range records[collRelations] {
 		createdAt, err := cellInstant("relations", "created_at", rec)
@@ -740,10 +740,7 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any,
 	// started ticket's phase in its history; it is carried onto named
 	// statuses as an export of that age is. Then every ticket's category is
 	// the status set the dump's own applies put in force.
-	if vocabulary == legacyStatuses {
-		export.UpgradeNamedStatuses()
-	}
-	if err := export.ResolveStatuses(); err != nil {
+	if err := export.SetIssues(rows, vocabulary == legacyStatuses); err != nil {
 		return model.Export{}, err
 	}
 	return export, nil
@@ -773,20 +770,20 @@ func recordCells(table model.Shape, records []map[string]any) ([]model.Cells, er
 	return out, nil
 }
 
-// buildIssue assembles one hydrated model.Issue from its mapped record. The
-// status/assignee/closed_at fields fold into the lifecycle through the same
-// model.HydrateRow boundary every write path uses: a leaf carries its status
-// value, a container (status NULL) hydrates as an empty AllOf — its derived state
-// is recomputed from restored parent-child relations and never written, so empty
-// members lose nothing durable. [LAW:single-enforcer]
-func buildIssue(rec map[string]any, vocabulary statusVocabulary) (model.Issue, error) {
+// buildIssue is one ticket's row from its mapped record: a leaf carries the
+// status its cell holds, parsed, for the export to hydrate under its own
+// applies (model.Export.SetIssues); a container (status NULL) hydrates as an
+// empty AllOf — its derived state is recomputed from restored parent-child
+// relations and never written, so empty members lose nothing durable.
+// [LAW:single-enforcer]
+func buildIssue(rec map[string]any, vocabulary statusVocabulary) (model.IssueRow, error) {
 	createdAt, err := cellInstant("issues", "created_at", rec)
 	if err != nil {
-		return model.Issue{}, err
+		return model.IssueRow{}, err
 	}
 	updatedAt, err := cellInstant("issues", "updated_at", rec)
 	if err != nil {
-		return model.Issue{}, err
+		return model.IssueRow{}, err
 	}
 	issue := model.Issue{
 		ID:          model.ID(cellString(rec["id"])),
@@ -807,32 +804,29 @@ func buildIssue(rec map[string]any, vocabulary statusVocabulary) (model.Issue, e
 		UpdatedAt: updatedAt,
 	}
 	issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))
-	view := model.StatusView{}
-	if !issue.IssueType.IsContainer() {
-		// [LAW:no-silent-failure] every leaf holds a status, so a leaf whose
-		// cell is empty is a damaged row, not a ticket that has not started.
-		view.Value = model.StatusName(cellString(rec[string(vocabulary)]))
-		if view.Value == "" {
-			return model.Issue{}, fmt.Errorf("issue %s holds no %s", cellString(rec["id"]), vocabulary)
-		}
-		view.ClosedAt = cellTimePtr(rec["closed_at"])
-		// Raw conversion on the restore boundary, conserving the sealed bytes a
-		// prior ParseResolution already validated; NewStatus drops it for any
-		// unfinished ticket, so a stray value cannot leak onto one.
-		if raw := cellString(rec["resolution"]); raw != "" {
-			resolution := model.Resolution(raw)
-			view.Resolution = &resolution
-		}
-		if raw := cellString(rec["redirect_target"]); raw != "" {
-			view.RedirectTarget = &raw
-		}
-	}
 	if issue.IssueType.IsContainer() {
-		return model.HydrateAllOf(issue, nil)
+		epic, err := model.HydrateAllOf(issue, nil)
+		return model.EpicRow(epic), err
 	}
-	// A ticket's category is the status set the dump's own applies put in
-	// force, which the assembled export resolves (Export.ResolveStatuses).
-	return model.PendingStatus(issue, view), nil
+	// [LAW:no-silent-failure] every leaf holds a status, so a leaf whose cell
+	// is empty, or holds a name no status could have, is a damaged row, not a
+	// ticket that has not started.
+	name, err := model.ParseStatusName(cellString(rec[string(vocabulary)]))
+	if err != nil {
+		return model.IssueRow{}, fmt.Errorf("issue %s: %s: %w", cellString(rec["id"]), vocabulary, err)
+	}
+	view := model.StatusView{Value: name, ClosedAt: cellTimePtr(rec["closed_at"])}
+	// Raw conversion on the restore boundary, conserving the sealed bytes a
+	// prior ParseResolution already validated; NewStatus drops it for any
+	// unfinished ticket, so a stray value cannot leak onto one.
+	if raw := cellString(rec["resolution"]); raw != "" {
+		resolution := model.Resolution(raw)
+		view.Resolution = &resolution
+	}
+	if raw := cellString(rec["redirect_target"]); raw != "" {
+		view.RedirectTarget = &raw
+	}
+	return model.LeafRow(issue, view), nil
 }
 
 // applyTransform converts one source cell. [LAW:types-are-the-program] Each
