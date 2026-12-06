@@ -55,6 +55,10 @@ type Engine struct {
 	// the history the write was planned against, and counts each hold.
 	stamps storage.StampTally
 
+	// records is the record collections this engine holds, the registry its
+	// state's rows are built, cloned, cut and exported by.
+	records model.Registry
+
 	// state is everything the engine stores, as one value, so a batch can
 	// take it whole and put it back whole. [LAW:one-source-of-truth]
 	state
@@ -73,51 +77,42 @@ type state struct {
 	// engine offers as a capability. [LAW:one-source-of-truth]
 	order []model.ID
 
-	// The edge tables, each in the order it was written; a read orders them
-	// by storage.RelationOrdering and storage.CommentOrdering. Write order is
-	// not instant order: a row merged in from another store can carry an
-	// instant earlier than rows already held.
+	// relations is the edge table, in the order it was written; a read
+	// orders it by storage.RelationOrdering. Write order is not instant
+	// order: a row merged in from another store can carry an instant earlier
+	// than rows already held.
 	relations []model.Relation
-	comments  []model.Comment
-
-	// events is the history, keyed by issue and each issue's run kept in the
-	// order it was written. One issue's history is the read the status path
-	// makes on every transition, so it costs that issue's events, as the Dolt
-	// engine's indexed query does, rather than a scan of the whole store's.
-	events map[model.ID][]model.IssueEvent
 
 	// labels are keyed by issue and kept sorted by name, because the sorted
 	// set is what every label read returns and re-sorting on each read would
 	// be deriving the same fact twice.
 	labels map[model.ID][]model.Label
 
-	// planReviews are the law reviews of every issue's plan, in the order they
-	// were recorded; a read orders them by storage.PlanReviewOrdering.
-	planReviews []model.PlanReview
-
-	// purges are the records of the tickets this engine has purged. A purged
-	// ticket holds no row anywhere above, and its id is never minted again.
-	purges []model.Purge
+	// rows is every declared record collection's rows: comments, history,
+	// plan reviews and purge records. An owned collection's rows are kept by
+	// issue, so one issue's history — the read the status path makes on every
+	// transition — costs that issue's events, as the Dolt engine's indexed
+	// query does, rather than a scan of the whole store's. A purged ticket
+	// holds no row anywhere in the state, and its id is never minted again.
+	rows model.RecordSet
 }
 
 // clone is a deep copy of s: no map, slice or record it holds is shared with
 // s, so writes to either never reach the other. A batch restores it on
-// refusal, which is what makes a refused batch write nothing.
-func (s state) clone() state {
+// refusal, which is what makes a refused batch write nothing. records is the
+// registry s's rows were built by.
+func (s state) clone(records model.Registry) state {
 	issues := make(map[model.ID]*record, len(s.issues))
 	for id, rec := range s.issues {
 		copied := *rec
 		issues[id] = &copied
 	}
 	return state{
-		issues:      issues,
-		order:       slices.Clone(s.order),
-		relations:   slices.Clone(s.relations),
-		comments:    slices.Clone(s.comments),
-		events:      cloneRuns(s.events),
-		labels:      cloneRuns(s.labels),
-		planReviews: slices.Clone(s.planReviews),
-		purges:      slices.Clone(s.purges),
+		issues:    issues,
+		order:     slices.Clone(s.order),
+		relations: slices.Clone(s.relations),
+		labels:    cloneRuns(s.labels),
+		rows:      records.CloneSet(s.rows),
 	}
 }
 
@@ -137,7 +132,7 @@ func cloneRuns[T any](runs map[model.ID][]T) map[model.ID][]T {
 // holds e.mu. [LAW:single-enforcer] the one owner of a batch's atomicity in
 // this engine, and of what a refused batch returns.
 func withBatch[R any](e *Engine, fn func(result *R) error) (R, error) {
-	saved := e.state.clone()
+	saved := e.state.clone(e.records)
 	var heard []heardChange
 	e.hearing = &heard
 	var result R
@@ -205,13 +200,15 @@ func New(workspaceID string, clock storage.Clock) (*Engine, error) {
 	if clock == nil {
 		return nil, errors.New("clock is required")
 	}
+	records := model.Declared()
 	return &Engine{
 		workspaceID: id,
 		clock:       clock,
+		records:     records,
 		state: state{
 			issues: map[model.ID]*record{},
 			labels: map[model.ID][]model.Label{},
-			events: map[model.ID][]model.IssueEvent{},
+			rows:   records.NewSet(),
 		},
 	}, nil
 }
@@ -247,7 +244,7 @@ func (e *Engine) ScratchDeletes() ([]storage.ScratchDelete, bool) {
 func (e *Engine) stamp(family map[model.ID]bool) time.Time {
 	var seen []model.IssueEvent
 	for id := range family {
-		seen = append(seen, e.events[id]...)
+		seen = append(seen, model.Events().In(e.rows)[id]...)
 	}
 	return e.stamps.Stamp(e.clock, model.NewestInstant(seen))
 }
@@ -401,7 +398,7 @@ func (e *Engine) labelNames(issueID model.ID) []string {
 // eventSpec is a mutation's account of itself: what verb was applied, why, by
 // whom, and which fields actually moved. It carries no id, timestamp, or
 // attribution, because those belong to the recording rather than to the
-// mutation — recordEvent stamps them at the single insertion point below.
+// mutation — fileEvents stamps them at the single point below.
 type eventSpec struct {
 	action  string
 	reason  string
@@ -409,49 +406,40 @@ type eventSpec struct {
 	changes []model.FieldChange
 }
 
-// recordEvent is the one place history is written.
+// fileEvents is every event a mutation owes, in the order it owes them, each
+// filed through the events declaration. A mutation files its events before it
+// touches anything, so an event the declaration refuses refuses the mutation
+// whole. A mutation that moved nothing owes none, which is how a pure no-op
+// leaves the history untouched without anybody testing for it.
 //
 // Attribution is read off the engine here rather than passed in, so "every
 // work mutation carries its checkout's attribution pair" is a property of this
 // write path and not an obligation on every call site that could be forgotten
 // at one of them. [LAW:single-enforcer]
-func (e *Engine) recordEvent(issueID model.ID, spec eventSpec, now time.Time) {
-	actor := storage.Actor(spec.actor)
-	e.events[issueID] = append(e.events[issueID], model.IssueEvent{
-		ID:          model.ID("evt-" + uuid.NewString()),
-		IssueID:     issueID,
-		Action:      strings.TrimSpace(spec.action),
-		Reason:      model.Text(strings.TrimSpace(spec.reason)),
-		Actor:       model.Text(actor),
-		CreatedAt:   now,
-		Attribution: e.attribution,
-		Changes:     spec.changes,
-	})
-}
-
-// recordEvents writes every event a mutation owed, in the order it owed them.
-// A mutation that moved nothing owes none, which is how a pure no-op leaves
-// the history untouched without anybody testing for it.
-func (e *Engine) recordEvents(issueID model.ID, specs []eventSpec, now time.Time) {
+func (e *Engine) fileEvents(issueID model.ID, specs []eventSpec, now time.Time) ([]model.Filed[model.IssueEvent], error) {
+	filed := make([]model.Filed[model.IssueEvent], 0, len(specs))
 	for _, spec := range specs {
-		e.recordEvent(issueID, spec, now)
+		event, err := model.Events().File(model.IssueEvent{
+			ID:          model.ID("evt-" + uuid.NewString()),
+			IssueID:     issueID,
+			Action:      strings.TrimSpace(spec.action),
+			Reason:      model.Text(strings.TrimSpace(spec.reason)),
+			Actor:       model.Text(storage.Actor(spec.actor)),
+			CreatedAt:   now,
+			Attribution: e.attribution,
+			Changes:     spec.changes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		filed = append(filed, event)
 	}
+	return filed, nil
 }
 
-// cloneEvents copies a run of history for a caller to keep.
-//
-// The copy goes one level deeper than the slice, and that depth is the whole
-// point: model.IssueEvent carries its field changes in a slice, so handing
-// back the stored value would hand back a window into this engine's history
-// that a caller could write through. A plan review's laws are the other
-// stored slice, and clonePlanReviews copies them the same way; every other
-// model value crossing this boundary is composed fresh or is a plain value.
-// [LAW:no-shared-mutable-globals]
-func cloneEvents(events []model.IssueEvent) []model.IssueEvent {
-	out := make([]model.IssueEvent, 0, len(events))
+// recordEvents is the one place history is written.
+func (e *Engine) recordEvents(events []model.Filed[model.IssueEvent]) {
 	for _, event := range events {
-		event.Changes = slices.Clone(event.Changes)
-		out = append(out, event)
+		model.Events().Add(e.rows, event)
 	}
-	return out
 }

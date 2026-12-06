@@ -37,7 +37,7 @@ func TestThreeWayEmitsProsePendingForConcurrentTitleRewrite(t *testing.T) {
 	local.Issues[0].Title = "local-change"
 	remote.Issues[0].Title = "remote-change"
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 {
 		t.Fatalf("pending = %#v", result.Pending)
 	}
@@ -62,7 +62,7 @@ func TestThreeWayEmptyBaseUnionsUnrelatedSides(t *testing.T) {
 	local := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{mk("only-local", "L"), mk("shared", "from-B")}}
 	remote := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{mk("only-remote", "R"), mk("shared", "from-A")}}
 
-	result := ThreeWay(model.Export{}, local, remote)
+	result := ThreeWay(model.Declared(), model.Export{}, local, remote)
 	settled := provisional(t, result)
 
 	// The union carries every unique id AND the shared id — nothing dropped.
@@ -103,7 +103,7 @@ func TestThreeWayComparesJSONUnmarshaledEpicData(t *testing.T) {
 	remote := model.Export{Issues: []model.Issue{baseIssue}}
 	remote.Issues[0].Title = "remote"
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}
@@ -162,7 +162,7 @@ func TestThreeWayPreservesResolutionOnlyReClose(t *testing.T) {
 	remote := model.Export{WorkspaceID: "ws", Issues: []model.Issue{baseIssue}}
 	local := model.Export{WorkspaceID: "ws", Issues: []model.Issue{issueClosedWith(t, "i1", closedAt, model.ResolutionDuplicate)}}
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}
@@ -190,7 +190,7 @@ func TestThreeWayMergesNonConflictingIssueChanges(t *testing.T) {
 	remote := model.Export{WorkspaceID: base.WorkspaceID, Issues: append([]model.Issue(nil), base.Issues...)}
 	remote.Issues[1].Title = "remote i2"
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}

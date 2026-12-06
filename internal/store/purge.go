@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -57,30 +56,12 @@ func (s *Store) Purge(ctx context.Context, in storage.PurgeInput) (storage.Purge
 			return err
 		}
 		result.Purge = model.Purge{IssueID: id, IssueCreatedAt: born, PurgedAt: s.clock.Now(), PurgedBy: in.Actor}
-		return insertPurgeTx(ctx, tx, result.Purge)
+		return insertRecord(ctx, tx, model.Purges(), result.Purge)
 	})
 	if err != nil {
 		return storage.PurgeResult{}, err
 	}
 	return result, nil
-}
-
-// scanPurge decodes one purges row selected as issue_id, issue_created_at,
-// purged_at, purged_by — the order listPurges and purgesAtCommit both select.
-func scanPurge(rows *sql.Rows) (model.Purge, error) {
-	var p model.Purge
-	var createdAt, purgedAt string
-	if err := rows.Scan(&p.IssueID, &createdAt, &purgedAt, &p.PurgedBy); err != nil {
-		return model.Purge{}, err
-	}
-	var err error
-	if p.IssueCreatedAt, err = scanTime(createdAt); err != nil {
-		return model.Purge{}, err
-	}
-	if p.PurgedAt, err = scanTime(purgedAt); err != nil {
-		return model.Purge{}, err
-	}
-	return p, nil
 }
 
 // detachedChildrenTx reads every child filed under parentID, with the parent
@@ -106,43 +87,4 @@ GROUP BY r.src_id, c.issue_type`, parentID)
 		out = append(out, child)
 	}
 	return out, rows.Err()
-}
-
-// insertPurgeTx writes one purge record. It is the only INSERT into purges:
-// a purge writes its record through it, and so do a restore and the replay's
-// delta, which carry records another store wrote.
-func insertPurgeTx(ctx context.Context, tx *sql.Tx, p model.Purge) error {
-	key := p.Key()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)`,
-		key.IssueID, key.IssueCreatedAt, p.PurgedAt.Format(time.RFC3339Nano), p.PurgedBy); err != nil {
-		return fmt.Errorf("record purge of %s: %w", p.IssueID, err)
-	}
-	return nil
-}
-
-// listPurges reads every purge record, by issue id and then birth ascending,
-// the order model.UnionPurges gives an export. It takes a
-// rowQueryer because Export reads it outside any transaction and a restore
-// reads it inside the one it is about to rewrite the tables in.
-func listPurges(ctx context.Context, q rowQueryer) ([]model.Purge, error) {
-	rows, err := q.QueryContext(ctx, `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges`)
-	if err != nil {
-		return nil, fmt.Errorf("list purges: %w", err)
-	}
-	defer rows.Close()
-	out := []model.Purge{}
-	for rows.Next() {
-		p, err := scanPurge(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// [LAW:one-source-of-truth] the order is UnionPurges', not a second
-	// statement of it in SQL; each ticket holds one record, so the union only
-	// sorts.
-	return model.UnionPurges(out), nil
 }

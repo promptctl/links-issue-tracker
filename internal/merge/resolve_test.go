@@ -200,7 +200,7 @@ func TestThreeWayUnionsConcurrentNonParentRelations(t *testing.T) {
 		Issues:      issues,
 		Relations:   []model.Relation{{SrcID: "a", DstID: "c", Type: model.RelRelatedTo, CreatedAt: t2}},
 	}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	var hasBlocks, hasRelated bool
 	for _, relation := range provisional(t, got).Relations {
 		if relation.SrcID == "a" && relation.DstID == "b" && relation.Type == model.RelBlockedBy {
@@ -510,7 +510,7 @@ func TestThreeWayLabelTableHonorsConcurrentRemoval(t *testing.T) {
 		Issues:      issues,
 		Labels:      []model.Label{{IssueID: "i1", Name: "a"}, {IssueID: "i1", Name: "b"}},
 	}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	names := map[string]bool{}
 	for _, label := range provisional(t, got).Labels {
 		names[label.Name] = true
@@ -575,7 +575,7 @@ func TestMergeResultSettledGatesOnPending(t *testing.T) {
 	// Concurrent title rewrite -> export carries provisional prose -> Settled refuses.
 	base, local, remote := mk("a"), mk("ours"), mk("theirs")
 	local.WorkspaceID, remote.WorkspaceID = "wsA", "wsB"
-	res := ThreeWay(base, local, remote)
+	res := ThreeWay(model.Declared(), base, local, remote)
 	if len(res.Pending) == 0 {
 		t.Fatalf("expected pending prose")
 	}
@@ -583,7 +583,7 @@ func TestMergeResultSettledGatesOnPending(t *testing.T) {
 		t.Fatalf("Settled() ok=true with prose pending; a provisional export must not reach the autonomous-commit path")
 	}
 	// Clean merge -> Settled hands back the export.
-	clean := ThreeWay(mk("a"), mk("a"), mk("a"))
+	clean := ThreeWay(model.Declared(), mk("a"), mk("a"), mk("a"))
 	if _, ok := clean.Settled(); !ok {
 		t.Fatalf("Settled() ok=false for a clean merge; want a committable export")
 	}
@@ -606,7 +606,7 @@ func TestThreeWayDetectsPromptAndLaneOnlyEdits(t *testing.T) {
 			edited := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, tc.mut)
 			local := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{edited}}
 			remote := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{open(t, "i1")}}
-			got := ThreeWay(base, local, remote)
+			got := ThreeWay(model.Declared(), base, local, remote)
 			if len(provisional(t, got).Issues) != 1 || !tc.check(provisional(t, got).Issues[0]) {
 				t.Fatalf("%s edit dropped: merged = %#v", tc.name, provisional(t, got).Issues)
 			}
@@ -619,7 +619,7 @@ func TestThreeWayDeleteVsEditPreservesSurvivingEdit(t *testing.T) {
 	local := model.Export{WorkspaceID: "wsA"} // local removed the whole row
 	edited := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "edited" })
 	remote := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{edited}}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	if len(provisional(t, got).Issues) != 1 || provisional(t, got).Issues[0].Title != "edited" {
 		t.Fatalf("issues = %#v, want the surviving remote edit kept (no silent drop)", provisional(t, got).Issues)
 	}
@@ -631,7 +631,7 @@ func TestThreeWayBothRemovedBaseRowAppendsNothing(t *testing.T) {
 	base := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{open(t, "i1")}}
 	local := model.Export{WorkspaceID: "wsA"}
 	remote := model.Export{WorkspaceID: "wsB"}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	if len(provisional(t, got).Issues) != 0 {
 		t.Fatalf("issues = %#v, want none (both removed; no zero-value row)", provisional(t, got).Issues)
 	}
@@ -649,7 +649,7 @@ func TestThreeWayUnionsConcurrentComments(t *testing.T) {
 		Issues:      []model.Issue{open(t, "i1")},
 		Comments:    []model.Comment{{ID: "c-theirs", IssueID: "i1", Body: "theirs", CreatedAt: t2}},
 	}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	ids := map[model.ID]bool{}
 	for _, comment := range provisional(t, got).Comments {
 		ids[comment.ID] = true
@@ -672,7 +672,7 @@ func TestThreeWayKeepsSingleParentOnConcurrentReparent(t *testing.T) {
 		Issues:      issues,
 		Relations:   []model.Relation{{SrcID: "c1", DstID: "p2", Type: model.RelParentChild, CreatedAt: t2}},
 	}
-	got := ThreeWay(base, local, remote)
+	got := ThreeWay(model.Declared(), base, local, remote)
 	parents := 0
 	for _, relation := range provisional(t, got).Relations {
 		if relation.SrcID == "c1" && relation.Type == model.RelParentChild {

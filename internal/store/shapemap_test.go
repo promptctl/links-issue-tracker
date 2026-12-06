@@ -159,7 +159,7 @@ func TestDeterministicMapDeclinesThinNonIssuesTable(t *testing.T) {
 	// [LAW:single-enforcer]
 	partial := ShapeMapping{Tables: []TableMapping{
 		fullIssuesMapping(dump.Tables[0]),
-		{Table: "comments", Emitters: []Emitter{{Collection: collComments, When: Always{}, Fields: map[string]FieldSource{
+		{Table: "comments", Emitters: []Emitter{{Collection: "comments", When: Always{}, Fields: map[string]FieldSource{
 			"issue_id": FromColumn{Column: "issue_id", Transform: TransformIdentity},
 		}}}},
 	}}
@@ -557,5 +557,48 @@ func TestApplyRejectsCorruptTimestamp(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error must carry source context %q; got %v", want, err)
 		}
+	}
+}
+
+// A NOT NULL timestamp that is NULL in a dump is a corrupt dump, as one that
+// does not parse is: Apply names it, never lands the row at the zero time.
+func TestApplyRejectsANullTimestamp(t *testing.T) {
+	t.Parallel()
+	const at = "2026-01-01T00:00:00Z"
+	dump := func(issueCreated, commentCreated any) RawDump {
+		return RawDump{WorkspaceID: "w", Tables: []RawTable{
+			{Name: "issues",
+				Columns: []string{"id", "title", "description", "status", "priority", "issue_type", "closed_at", "created_at", "updated_at"},
+				Rows:    [][]any{{"i1", "T", "", "open", int64(0), "task", nil, issueCreated, at}}},
+			{Name: "comments",
+				Columns: []string{"id", "issue_id", "body", "created_at", "created_by"},
+				Rows:    [][]any{{"c1", "i1", "hi", commentCreated, "ada"}}},
+		}}
+	}
+	for _, tc := range []struct {
+		name  string
+		dump  RawDump
+		table string
+	}{
+		{"an issue's", dump(nil, at), "issues.created_at"},
+		{"a declared record's", dump(at, nil), "comments.created_at"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapping, ok := DeterministicMap(tc.dump)
+			if !ok {
+				t.Fatal("DeterministicMap declined a known shape")
+			}
+			if _, err := Apply(tc.dump, mapping); err == nil || !strings.Contains(err.Error(), tc.table) {
+				t.Fatalf("Apply() error = %v, want a refusal naming %s", err, tc.table)
+			}
+		})
+	}
+	whole := dump(at, at)
+	mapping, ok := DeterministicMap(whole)
+	if !ok {
+		t.Fatal("DeterministicMap declined a known shape")
+	}
+	if _, err := Apply(whole, mapping); err != nil {
+		t.Fatalf("Apply() with every timestamp present error = %v", err)
 	}
 }

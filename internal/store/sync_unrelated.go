@@ -29,17 +29,19 @@ func (s *Store) unrelatedInventory(ctx context.Context, localHead, remoteHead st
 	if err != nil {
 		return nil, fmt.Errorf("read remote issue inventory: %w", err)
 	}
-	localPurges, err := purgesAtCommit(ctx, s.db, localHead)
+	localPurges, err := recordsAt(ctx, s.db, model.Purges(), localHead)
 	if err != nil {
 		return nil, fmt.Errorf("read local purge records: %w", err)
 	}
-	remotePurges, err := purgesAtCommit(ctx, s.db, remoteHead)
+	remotePurges, err := recordsAt(ctx, s.db, model.Purges(), remoteHead)
 	if err != nil {
 		return nil, fmt.Errorf("read remote purge records: %w", err)
 	}
 	// [LAW:single-enforcer] "this record purged that ticket" is Purge.Names,
-	// the test every merge and restore applies.
-	records := model.UnionPurges(localPurges, remotePurges)
+	// the test every merge and restore applies. Which of two records of one
+	// ticket a union would keep does not change what either names, so both
+	// sides' records are read as they are.
+	records := slices.Concat(localPurges, remotePurges)
 	purged := map[model.ID]bool{}
 	for _, held := range []map[model.ID]model.Issue{local, remote} {
 		for id, issue := range held {
@@ -135,18 +137,4 @@ func eventTicketsAtCommit(ctx context.Context, db *sql.DB, commitHash string) (m
 		return nil
 	})
 	return events, err
-}
-
-// purgesAtCommit reads the purge records present at a commit.
-func purgesAtCommit(ctx context.Context, db *sql.DB, commitHash string) ([]model.Purge, error) {
-	var out []model.Purge
-	err := queryAsOf(ctx, db, commitHash, `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges AS OF '%s'`, func(rows *sql.Rows) error {
-		p, err := scanPurge(rows)
-		if err != nil {
-			return err
-		}
-		out = append(out, p)
-		return nil
-	})
-	return out, err
 }

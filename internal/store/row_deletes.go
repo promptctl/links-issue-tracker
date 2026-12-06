@@ -11,7 +11,7 @@ import (
 // The per-table row deletes, and the primary-key types that address them.
 //
 // They live apart from both of their callers on purpose. Two layers need them —
-// the commands (Purge, RemoveRelation, a label set's move, DeleteComment) and
+// the commands (Purge, RemoveRelation, a label set's move) and
 // the reconcile replay's delta — and a primitive shared by two layers belongs
 // under both rather than inside whichever one happened to need it first.
 // Holding them in the diff layer would make the CRUD commands reach UP into it
@@ -46,21 +46,13 @@ type labelKey struct {
 
 // Each delete below is the one place its table's BY-KEY, SINGLE-ROW delete
 // lives, the same way the restore/replay whole-row INSERTs route through one
-// insert*Tx each.
+// insert*Tx each. A record collection's delete is deleteStored
+// (records_sql.go), derived from its declaration.
 //
-// Four of the six have two callers, and that is what made sharing them worth
-// doing: issues, relations, comments and labels are each deleted both by the
-// replay's delta and by a command (Purge, RemoveRelation, DeleteComment,
-// RemoveLabel). Ordinary issue deletion is the soft DeletedAt stamp; Purge is
-// the one command that removes the row. The other two have only the delta,
-// and in both cases that is structural rather than an omission waiting to be
-// filled. Event history is append-only from the CRUD side: events ARE inserted
-// one at a time as things happen (store.go), but nothing outside this delta
-// removes one by id — an event goes away only when its issue's row does, via
-// the cascade. And no command un-purges, so a purge record leaves only when a
-// replay's next export does not hold it. Looking for a CRUD caller of
-// deleteEventTx or deletePurgeTx will turn up nothing, and nothing is the
-// correct answer.
+// Both callers share them: issues, relations and labels are each deleted both
+// by the replay's delta and by a command (Purge, RemoveRelation, RemoveLabel).
+// Ordinary issue deletion is the soft DeletedAt stamp; Purge is the one
+// command that removes the row.
 //
 // That is deliberately narrower than "the only DELETE against this table," and
 // the difference is a real one rather than an exception being excused. These
@@ -79,9 +71,9 @@ type labelKey struct {
 // ignore it, each having already decided from what it read that the row is
 // present.
 
-// Deleting an issue takes its relations, comments, labels, events and event
-// changes with it — the schema's ON DELETE CASCADE — which is exactly what
-// cascadeSurvivors accounts for.
+// Deleting an issue takes its relations, labels and owned records with it —
+// the schema's ON DELETE CASCADE — which is exactly what cascadeSurvivors
+// accounts for.
 func deleteIssueTx(ctx context.Context, tx *sql.Tx, id model.ID) (int64, error) {
 	return execDelete(ctx, tx, `DELETE FROM issues WHERE id = ?`, fmt.Sprintf("issue %s", id), id)
 }
@@ -92,24 +84,9 @@ func deleteRelationRowTx(ctx context.Context, tx *sql.Tx, key relationKey) (int6
 		key.srcID, key.dstID, string(key.kind))
 }
 
-func deleteCommentTx(ctx context.Context, tx *sql.Tx, id model.ID) (int64, error) {
-	return execDelete(ctx, tx, `DELETE FROM comments WHERE id = ?`, fmt.Sprintf("comment %s", id), id)
-}
-
 func deleteLabelTx(ctx context.Context, tx *sql.Tx, key labelKey) (int64, error) {
 	return execDelete(ctx, tx, `DELETE FROM labels WHERE issue_id = ? AND label = ?`,
 		fmt.Sprintf("label %s:%s", key.issueID, key.name), key.issueID, key.name)
-}
-
-// Deleting an event takes its issue_event_changes rows with it.
-func deleteEventTx(ctx context.Context, tx *sql.Tx, id model.ID) (int64, error) {
-	return execDelete(ctx, tx, `DELETE FROM issue_events WHERE id = ?`, fmt.Sprintf("issue event %s", id), id)
-}
-
-// deletePurgeTx deletes one purges row by its primary key, model.PurgeKey.
-func deletePurgeTx(ctx context.Context, tx *sql.Tx, key model.PurgeKey) (int64, error) {
-	return execDelete(ctx, tx, `DELETE FROM purges WHERE issue_id = ? AND issue_created_at = ?`,
-		fmt.Sprintf("purge record %s@%s", key.IssueID, key.IssueCreatedAt), key.IssueID, key.IssueCreatedAt)
 }
 
 // execDelete runs one delete and reports how many rows it removed, naming the

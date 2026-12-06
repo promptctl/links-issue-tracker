@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -27,7 +28,7 @@ import (
 // and the rows that must land. A row whose value changed under a stable key
 // appears in BOTH — removed by key, then re-added — so no UPDATE statement (and
 // no second copy of the table's column list) has to exist.
-// [LAW:one-type-per-behavior] six tables, one cutter; only the key function and
+// [LAW:one-type-per-behavior] every table, one cutter; only the key function and
 // the two SQL statements differ, and those cross the boundary as values.
 type tableDelta[K comparable, R any] struct {
 	remove []K
@@ -41,31 +42,24 @@ func (d tableDelta[K, R]) empty() bool {
 }
 
 // diffTable computes the transition from the rows currently live to the rows
-// wanted, comparing each row's PERSISTED projection so a change in a non-key
-// column is caught, and keying deletions so the row can be addressed in SQL.
+// wanted, comparing each row's PERSISTED form with same so a change in a
+// non-key column is caught, and keying deletions so the row can be addressed
+// in SQL.
 //
 // It walks the input SLICES rather than the index maps so the emitted order is
 // the caller's order rather than Go's randomized map order — a deterministic
 // delta is a reviewable one, and identical inputs must produce an identical
 // statement sequence. [LAW:no-ambient-temporal-coupling]
 //
-// Two decisions carry the comparison, and they pull in opposite directions.
-//
-// `persisted` narrows WHAT is compared to what the table stores. For most
-// tables the model type is the row and the projection is the identity
+// `same` is the comparison, and each table's states what the table stores. A
+// record's is sameStored: the cells its tables hold, nested rows included. The
+// hand-written tables compare a projection (sameProjection). For relations and
+// labels the model type is the row and the projection is the identity
 // (wholeRow); for issues it is issueRowValues, because model.Issue is a
 // hydrated view that also carries labels from another table and, for a
 // container, a lifecycle derived from its children. Comparing those would make
 // every label edit and every child status change look like a row change and
 // drag the issue's whole cascade through a needless rewrite.
-//
-// reflect.DeepEqual then makes the comparison TOTAL over whatever the
-// projection yields, so a column added to the projection is compared without
-// anyone remembering to extend a hand-written field list. Its failure direction
-// is the safe one — two values that are semantically equal but structurally
-// distinct (say, equal instants in different time.Location) are reported as
-// changed, which costs a redundant rewrite of that one row and never a missed
-// one. [LAW:types-are-the-program]
 //
 // Indexing by key collapses same-key rows, which would hide a duplicate the
 // database should have rejected — but only for rows reached through `live`,
@@ -75,7 +69,7 @@ func (d tableDelta[K, R]) empty() bool {
 // export arrives as `wanted` against an empty `live`, where the add loop walks
 // the slice and every duplicate still reaches the INSERT and still fails
 // loudly. [LAW:no-silent-failure]
-func diffTable[K comparable, R any](live, wanted []R, key func(R) K, persisted func(R) any) tableDelta[K, R] {
+func diffTable[K comparable, R any](live, wanted []R, key func(R) K, same func(a, b R) bool) tableDelta[K, R] {
 	liveByKey := make(map[K]R, len(live))
 	for _, row := range live {
 		liveByKey[key(row)] = row
@@ -87,68 +81,92 @@ func diffTable[K comparable, R any](live, wanted []R, key func(R) K, persisted f
 	var delta tableDelta[K, R]
 	for _, row := range live {
 		k := key(row)
-		if want, ok := wantedByKey[k]; !ok || !reflect.DeepEqual(persisted(row), persisted(want)) {
+		if want, ok := wantedByKey[k]; !ok || !same(row, want) {
 			delta.remove = append(delta.remove, k)
 		}
 	}
 	for _, row := range wanted {
-		if have, ok := liveByKey[key(row)]; !ok || !reflect.DeepEqual(persisted(have), persisted(row)) {
+		if have, ok := liveByKey[key(row)]; !ok || !same(have, row) {
 			delta.add = append(delta.add, row)
 		}
 	}
 	return delta
 }
 
+// sameProjection compares two rows by what persisted projects them to, made
+// TOTAL by reflect.DeepEqual, so a column added to the projection is compared
+// without anyone remembering to extend a hand-written field list. Its failure
+// direction is the safe one — two values that are semantically equal but
+// structurally distinct (say, equal instants in different time.Location) are
+// reported as changed, which costs a redundant rewrite of that one row and
+// never a missed one. [LAW:types-are-the-program]
+func sameProjection[R any](persisted func(R) any) func(a, b R) bool {
+	return func(a, b R) bool { return reflect.DeepEqual(persisted(a), persisted(b)) }
+}
+
 // wholeRow is the projection for the tables whose model type IS their row —
-// relations, comments, labels, events, and plan reviews all carry exactly their persisted
-// columns (an event's Changes included, since those are its child rows). Only
-// issues needs a narrower projection, because only model.Issue is a hydrated
-// view carrying fields no issues column holds.
+// relations and labels carry exactly their persisted columns. Only issues
+// needs a narrower projection, because only model.Issue is a hydrated view
+// carrying fields no issues column holds.
 func wholeRow[R any](row R) any { return row }
 
+// sameStored compares two records by the cells their tables hold, nested rows
+// included. [LAW:one-source-of-truth] "the same record" is model.Stored.Equal.
+func sameStored(a, b model.Row) bool { return a.Stored.Equal(b.Stored) }
+
 // exportDelta is the whole transition, one tableDelta per table, in the order
-// the foreign keys demand: issues exist before anything references them.
+// the foreign keys demand: issues exist before anything references them. The
+// record collections are the registry's, one recordDelta each, so a delta
+// carries every collection the store declares.
 type exportDelta struct {
-	issues      tableDelta[model.ID, model.Issue]
-	relations   tableDelta[relationKey, model.Relation]
-	comments    tableDelta[model.ID, model.Comment]
-	labels      tableDelta[labelKey, model.Label]
-	events      tableDelta[model.ID, model.IssueEvent]
-	purges      tableDelta[model.PurgeKey, model.Purge]
-	planReviews tableDelta[model.ID, model.PlanReview]
+	issues    tableDelta[model.ID, model.Issue]
+	relations tableDelta[relationKey, model.Relation]
+	labels    tableDelta[labelKey, model.Label]
+	records   []recordDelta
+}
+
+// recordDelta is the change to one record collection's tables, its rows
+// addressed by their stored key.
+type recordDelta struct {
+	shape model.TableShape
+	rows  tableDelta[model.RowKey, model.Row]
 }
 
 // empty reports whether the two exports hold the same rows, so a caller can tell
 // a genuinely no-op step from one that merely looks small.
 func (d exportDelta) empty() bool {
-	return d.issues.empty() && d.relations.empty() && d.comments.empty() && d.labels.empty() && d.events.empty() && d.purges.empty() && d.planReviews.empty()
+	return d.issues.empty() && d.relations.empty() && d.labels.empty() &&
+		!slices.ContainsFunc(d.records, func(r recordDelta) bool { return !r.rows.empty() })
 }
 
 // diffExports derives the row work that turns live tables holding prev into
 // tables holding next.
 //
 // The whole correctness of this function rests on one schema fact: every child
-// table is ON DELETE CASCADE from issues (and issue_event_changes from
-// issue_events). So a child row's survival is NOT what prev says — it is what
+// table is ON DELETE CASCADE from issues (and a nested record table from its
+// main table). So a child row's survival is NOT what prev says — it is what
 // prev says MINUS everything whose parent issue this delta is about to delete.
 // cascadeSurvivors names that set, and each child diff is computed against the
 // post-cascade live rows rather than against prev's rows. Get this wrong in
 // either direction and the tables silently disagree with the export, which in
 // the replay means a corrupted commit diff with nothing to point at.
 //
-// Nested event changes need no layer of their own: IssueEvent carries its
-// Changes, so an event whose changes differ is a changed VALUE — removed and
-// re-added — and its rows cascade with it.
+// Nested rows need no layer of their own: a record's stored form carries them,
+// so a record whose nested rows differ is a changed VALUE — removed and
+// re-added — and its nested rows cascade with it.
+//
+// An error is a record a declaration refuses to encode — an event change
+// naming no field — found here, before any table is touched.
 //
 // [LAW:effects-at-boundaries] pure: the SQL lives in applyExportDelta.
-func diffExports(prev, next model.Export) exportDelta {
+func diffExports(records model.Registry, prev, next model.Export) (exportDelta, error) {
 	// The issues diff is computed FIRST because the child diffs are derived from
 	// its answer, not from a second opinion about the same question.
 	issues := diffTable(prev.Issues, next.Issues,
 		func(i model.Issue) model.ID { return i.ID },
-		func(i model.Issue) any { return issueRowValues(i) })
+		sameProjection(func(i model.Issue) any { return issueRowValues(i) }))
 	survivors := cascadeSurvivors(prev.Issues, issues.remove)
-	return exportDelta{
+	delta := exportDelta{
 		issues: issues,
 		relations: diffTable(
 			// A relation cascades away if EITHER endpoint does.
@@ -156,27 +174,31 @@ func diffExports(prev, next model.Export) exportDelta {
 			next.Relations,
 			func(r model.Relation) relationKey {
 				return relationKey{srcID: r.SrcID, dstID: r.DstID, kind: r.Type}
-			}, wholeRow),
-		comments: diffTable(
-			filterRows(prev.Comments, func(c model.Comment) bool { return survivors[c.IssueID] }),
-			next.Comments,
-			func(c model.Comment) model.ID { return c.ID }, wholeRow),
+			}, sameProjection(wholeRow[model.Relation])),
 		labels: diffTable(
 			filterRows(prev.Labels, func(l model.Label) bool { return survivors[l.IssueID] }),
 			next.Labels,
-			func(l model.Label) labelKey { return labelKey{issueID: l.IssueID, name: l.Name} }, wholeRow),
-		events: diffTable(
-			filterRows(prev.Events, func(e model.IssueEvent) bool { return survivors[e.IssueID] }),
-			next.Events,
-			func(e model.IssueEvent) model.ID { return e.ID }, wholeRow),
-		// Purge records reference no issue row — the issue they name is gone —
-		// so nothing cascades into them and they diff against prev unfiltered.
-		purges: diffTable(prev.Purges, next.Purges, model.Purge.Key, wholeRow),
-		planReviews: diffTable(
-			filterRows(prev.PlanReviews, func(r model.PlanReview) bool { return survivors[r.IssueID] }),
-			next.PlanReviews,
-			func(r model.PlanReview) model.ID { return r.ID }, wholeRow),
+			func(l model.Label) labelKey { return labelKey{issueID: l.IssueID, name: l.Name} }, sameProjection(wholeRow[model.Label])),
 	}
+	// An owned record cascades away with its issue; a store-wide one
+	// references no issue row, so the cut leaves it and it diffs against prev
+	// whole.
+	live := records.Cut(prev, func(id model.ID) bool { return survivors[id] })
+	for _, c := range records.All() {
+		liveRows, err := c.Rows(live)
+		if err != nil {
+			return exportDelta{}, err
+		}
+		wantedRows, err := c.Rows(next)
+		if err != nil {
+			return exportDelta{}, err
+		}
+		delta.records = append(delta.records, recordDelta{
+			shape: c.Shape(),
+			rows:  diffTable(liveRows, wantedRows, func(r model.Row) model.RowKey { return r.Key }, sameStored),
+		})
+	}
+	return delta, nil
 }
 
 // cascadeSurvivors names the issue ids whose row this delta will NOT delete —
@@ -230,19 +252,21 @@ func applyExportDelta(ctx context.Context, tx *sql.Tx, delta exportDelta) error 
 	if err := applyTableDelta(ctx, tx, delta.relations, deleteRelationRowTx, insertRelationTx); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.comments, deleteCommentTx, insertCommentTx); err != nil {
-		return err
-	}
 	if err := applyTableDelta(ctx, tx, delta.labels, deleteLabelTx, insertLabelTx); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.events, deleteEventTx, insertEventTx); err != nil {
-		return err
+	for _, records := range delta.records {
+		remove := func(ctx context.Context, tx *sql.Tx, key model.RowKey) (int64, error) {
+			return deleteStored(ctx, tx, records.shape.Main, key)
+		}
+		add := func(ctx context.Context, tx *sql.Tx, row model.Row) error {
+			return insertStored(ctx, tx, records.shape, row.Stored)
+		}
+		if err := applyTableDelta(ctx, tx, records.rows, remove, add); err != nil {
+			return err
+		}
 	}
-	if err := applyTableDelta(ctx, tx, delta.purges, deletePurgeTx, insertPurgeTx); err != nil {
-		return err
-	}
-	return applyTableDelta(ctx, tx, delta.planReviews, deletePlanReviewTx, insertPlanReviewTx)
+	return nil
 }
 
 // applyTableDelta is the one body every table's change runs through; the table's

@@ -76,7 +76,7 @@ func (e *Engine) selects(issue model.Issue, filter storage.ListIssuesFilter, cri
 	if !e.matchesParents(issue.ID, filter.ParentIDs) {
 		return false
 	}
-	if filter.HasComments != nil && *filter.HasComments != (len(e.commentsFor(issue.ID)) > 0) {
+	if filter.HasComments != nil && *filter.HasComments != (len(model.Comments().Of(e.rows, issue.ID)) > 0) {
 		return false
 	}
 	return true

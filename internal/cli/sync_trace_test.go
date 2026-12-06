@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
@@ -443,5 +444,29 @@ func TestRecordSyncCommandTraceErrorPath(t *testing.T) {
 	}
 	if rec.Metadata["remote"] != "origin" {
 		t.Fatalf("metadata[remote] = %q, want origin — the caller's metadata must still pass through on the error path", rec.Metadata["remote"])
+	}
+}
+
+// A sync that refused to settle records the two sides hold with different
+// content names each on its trace, by collection and key, however the refusal
+// was wrapped and whether or not the caller passed metadata.
+func TestRecordSyncCommandTraceNamesConflictingRecords(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	runGit(t, repo, "init")
+	ws := workspacetest.Resolved(t, runEnv(t), repo)
+
+	refusal := model.RecordConflictError{Conflicts: []model.Conflict{
+		{Collection: "purges", Key: []string{"proj-a", "2026-11-30T12:00:00Z"}},
+		{Collection: "purges", Key: []string{"proj-b", "2026-11-30T12:01:00Z"}},
+	}}
+	recordSyncCommandTrace(testStderr(t), runEnv(t), ws, "lit sync reconcile take remote", "error", fmt.Errorf("take remote: %w", refusal), nil)
+
+	records := readSyncTraceRecords(t, ws)
+	if len(records) != 1 {
+		t.Fatalf("sync trace records = %d, want exactly 1: %+v", len(records), records)
+	}
+	if got, want := records[0].Metadata["record_conflicts"], "purges [proj-a 2026-11-30T12:00:00Z]; purges [proj-b 2026-11-30T12:01:00Z]"; got != want {
+		t.Errorf("metadata[record_conflicts] = %q, want %q", got, want)
 	}
 }

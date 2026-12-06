@@ -15,7 +15,7 @@ type PlanReviewStore interface {
 	// decided by PlanReviewOf, and returns it as stored.
 	AddPlanReview(ctx context.Context, in AddPlanReviewInput) (model.PlanReview, error)
 	// ListPlanReviews is every review of the issue's plan, in
-	// PlanReviewOrdering, without the rest of the issue's detail.
+	// model.PlanReviewOrdering, without the rest of the issue's detail.
 	ListPlanReviews(ctx context.Context, issueID model.ID) ([]model.PlanReview, error)
 }
 

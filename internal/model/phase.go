@@ -1,7 +1,6 @@
 package model
 
 import (
-	"cmp"
 	"fmt"
 	"time"
 
@@ -30,21 +29,12 @@ var (
 // action is ActionPhase.
 const PhaseField = "phase"
 
-// CompareEventRecency is the total order over events lit means by "newer":
-// when it happened, then by id to break a tie — arbitrary, but total and
-// stable, which is what a predicate reading "the latest" needs. Claims and
-// phases both read the latest of an issue's events, and one order keeps them
-// agreeing about which event that is. [LAW:single-enforcer]
-func CompareEventRecency(a, b IssueEvent) int {
-	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
-}
-
 // NextEventInstant is the instant an event written at now takes when newest is
 // the newest instant in the history it was written against: now, unless newest
 // is at or after it, and then the instant just past newest. No history is the
 // zero time, which is before every clock in use. It is a hybrid logical clock:
 // the wall clock, held back from ever running behind the history a write
-// observed. CompareEventRecency orders by the stamp, so a clone whose clock runs
+// observed. EventOrdering orders by the stamp, so a clone whose clock runs
 // behind would otherwise write an event that sorts before history it already
 // synced and planned against, and the phase and the lane holder would both be
 // read off the older event. The nanosecond step also parts a write from an
@@ -87,7 +77,7 @@ func PhaseOf(issue Issue, events []IssueEvent) (Phase, bool) {
 	found := false
 	for _, event := range events {
 		set, ok := phaseSetBy(event)
-		if ok && (!found || CompareEventRecency(latest, event) < 0) {
+		if ok && (!found || EventOrdering(latest, event) < 0) {
 			latest, phase, found = event, set, true
 		}
 	}

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,11 +78,14 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
+	events, err := e.fileEvents(rec.id, slices.Concat(actionEvents, patch.events), now)
+	if err != nil {
+		return storage.Change{}, storage.Applied{}, err
+	}
 
 	e.writeIssue(rec, patch.issue)
 	e.setLabels(rec.id, model.RawTexts(patch.issue.Labels), now, patch.actor)
-	e.recordEvents(rec.id, actionEvents, now)
-	e.recordEvents(rec.id, patch.events, now)
+	e.recordEvents(events)
 	issue, err := e.hydrate(rec, e.positions())
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err

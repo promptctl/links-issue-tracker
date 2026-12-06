@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestExportDeltaRewritesARelationChangedOutsideItsKey(t *testing.T) {
 	prev := model.Export{Issues: issues, Relations: []model.Relation{relation}}
 	next := model.Export{Issues: issues, Relations: []model.Relation{restamped}}
 
-	got := diffExports(prev, next)
+	got := declaredDelta(t, prev, next)
 	if len(got.issues.remove) != 0 || len(got.issues.add) != 0 {
 		t.Fatalf("issues delta = remove %v add %v, want untouched: only the relation changed", got.issues.remove, got.issues.add)
 	}
@@ -129,7 +130,7 @@ func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
 	next := prev
 	next.Issues = []model.Issue{retitled, untouched}
 
-	got := diffExports(prev, next)
+	got := declaredDelta(t, prev, next)
 	if len(got.issues.remove) != 1 || got.issues.remove[0] != "touched" {
 		t.Fatalf("issue removals = %v, want [touched]", got.issues.remove)
 	}
@@ -141,14 +142,14 @@ func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
 	if len(got.relations.add) != 1 || len(got.relations.remove) != 0 {
 		t.Fatalf("relations delta = remove %v add %v, want the spanning edge re-added and nothing deleted", got.relations.remove, got.relations.add)
 	}
-	if len(got.comments.add) != 1 || len(got.comments.remove) != 0 {
-		t.Fatalf("comments delta = remove %v add %v, want the comment re-added", got.comments.remove, got.comments.add)
+	if len(rowsOf(t, got, model.Comments()).add) != 1 || len(rowsOf(t, got, model.Comments()).remove) != 0 {
+		t.Fatalf("comments delta = remove %v add %v, want the comment re-added", rowsOf(t, got, model.Comments()).remove, rowsOf(t, got, model.Comments()).add)
 	}
 	if len(got.labels.add) != 1 || len(got.labels.remove) != 0 {
 		t.Fatalf("labels delta = remove %v add %v, want the label re-added", got.labels.remove, got.labels.add)
 	}
-	if len(got.events.add) != 1 || len(got.events.remove) != 0 {
-		t.Fatalf("events delta = remove %v add %v, want the event re-added", got.events.remove, got.events.add)
+	if len(rowsOf(t, got, model.Events()).add) != 1 || len(rowsOf(t, got, model.Events()).remove) != 0 {
+		t.Fatalf("events delta = remove %v add %v, want the event re-added", rowsOf(t, got, model.Events()).remove, rowsOf(t, got, model.Events()).add)
 	}
 }
 
@@ -169,7 +170,7 @@ func TestExportDeltaLeavesAnUnchangedBacklogAlone(t *testing.T) {
 		Labels:    []model.Label{{IssueID: "a", Name: "l"}},
 		Events:    []model.IssueEvent{{ID: "e", IssueID: "a"}},
 	}
-	if got := diffExports(export, export); !got.empty() {
+	if got := declaredDelta(t, export, export); !got.empty() {
 		t.Fatalf("diff of an export against itself = %+v, want no work", got)
 	}
 }
@@ -212,7 +213,7 @@ func TestExportDeltaLeavesTheIssueRowAloneWhenOnlyALabelMoves(t *testing.T) {
 	next.Issues = []model.Issue{after}
 	next.Labels = []model.Label{kept, added}
 
-	got := diffExports(prev, next)
+	got := declaredDelta(t, prev, next)
 	if !got.issues.empty() {
 		t.Fatalf("issues delta = remove %v add %v, want no work: a label is not an issues column", got.issues.remove, got.issues.add)
 	}
@@ -221,8 +222,8 @@ func TestExportDeltaLeavesTheIssueRowAloneWhenOnlyALabelMoves(t *testing.T) {
 	}
 	// The cascade an issue rewrite would have dragged. Its emptiness is what
 	// makes the delta proportional to the change instead of to the backlog.
-	if !got.comments.empty() || !got.events.empty() {
-		t.Fatalf("cascade tables = comments %+v events %+v, want no work: the issue row never moved", got.comments, got.events)
+	if !rowsOf(t, got, model.Comments()).empty() || !rowsOf(t, got, model.Events()).empty() {
+		t.Fatalf("cascade tables = comments %+v events %+v, want no work: the issue row never moved", rowsOf(t, got, model.Comments()), rowsOf(t, got, model.Events()))
 	}
 }
 
@@ -249,7 +250,7 @@ func TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses(t *testing.T) {
 		Comments: []model.Comment{comment},
 	}
 
-	got := diffExports(prev, next)
+	got := declaredDelta(t, prev, next)
 	if len(got.issues.remove) != 1 || got.issues.remove[0] != "child" {
 		t.Fatalf("issue removals = %v, want [child]: an epic's row is invariant to its children", got.issues.remove)
 	}
@@ -258,8 +259,8 @@ func TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses(t *testing.T) {
 	}
 	// Hanging off the EPIC, not the child: it survives only if the epic's row
 	// was left in place, so this is where a container rewrite would show up.
-	if !got.comments.empty() {
-		t.Fatalf("comments delta = %+v, want no work: nothing cascaded, because the epic's row never moved", got.comments)
+	if !rowsOf(t, got, model.Comments()).empty() {
+		t.Fatalf("comments delta = %+v, want no work: nothing cascaded, because the epic's row never moved", rowsOf(t, got, model.Comments()))
 	}
 }
 
@@ -278,15 +279,15 @@ func TestExportDeltaDropsARemovedIssueWithoutResurrectingItsChildren(t *testing.
 	}
 	next := model.Export{Issues: []model.Issue{stays}}
 
-	got := diffExports(prev, next)
+	got := declaredDelta(t, prev, next)
 	if len(got.issues.remove) != 1 || got.issues.remove[0] != "gone" {
 		t.Fatalf("issue removals = %v, want [gone]", got.issues.remove)
 	}
 	if len(got.issues.add) != 0 {
 		t.Fatalf("issue additions = %v, want none", got.issues.add)
 	}
-	if !got.comments.empty() || !got.events.empty() {
-		t.Fatalf("children delta = comments %+v events %+v, want no work: the cascade owns them", got.comments, got.events)
+	if !rowsOf(t, got, model.Comments()).empty() || !rowsOf(t, got, model.Events()).empty() {
+		t.Fatalf("children delta = comments %+v events %+v, want no work: the cascade owns them", rowsOf(t, got, model.Comments()), rowsOf(t, got, model.Events()))
 	}
 }
 
@@ -416,7 +417,7 @@ func buildDeltaScenarioStates(t *testing.T, ctx context.Context) []deltaScenario
 	purged := model.Purge{IssueID: second.ID, IssueCreatedAt: second.CreatedAt, PurgedAt: time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC), PurgedBy: "tester"}
 	states = append(states, deltaScenarioState{
 		name:   "issue purged",
-		export: prev.ApplyPurges(model.UnionPurges(prev.Purges, []model.Purge{purged})),
+		export: model.Declared().ApplyPurges(prev, append(slices.Clone(prev.Purges), purged)),
 	})
 
 	return states
@@ -433,11 +434,39 @@ func withoutIssue(export model.Export, id model.ID) model.Export {
 	return export
 }
 
+// declaredDelta is the delta between two exports over the declared record
+// collections.
+func declaredDelta(t *testing.T, prev, next model.Export) exportDelta {
+	t.Helper()
+	delta, err := diffExports(model.Declared(), prev, next)
+	if err != nil {
+		t.Fatalf("diffExports: %v", err)
+	}
+	return delta
+}
+
+// rowsOf is the delta's work on one record collection's rows. A delta carries
+// an entry for every declared collection, so one without c is a failure.
+func rowsOf(t *testing.T, delta exportDelta, c model.Collection) tableDelta[model.RowKey, model.Row] {
+	t.Helper()
+	for _, r := range delta.records {
+		if r.shape.Main.Table == c.Shape().Main.Table {
+			return r.rows
+		}
+	}
+	t.Fatalf("delta has no entry for %s", c.Name())
+	return tableDelta[model.RowKey, model.Row]{}
+}
+
 // applyDeltaForTest lands the prev->next transition on a store through the same
 // pure diff and applier the replay uses, under the ordinary mutation pipeline.
 func applyDeltaForTest(ctx context.Context, st *Store, prev, next model.Export) error {
 	return st.withMutation(ctx, "apply delta", func(ctx context.Context, tx *sql.Tx) error {
-		return applyExportDelta(ctx, tx, diffExports(prev, next))
+		delta, err := diffExports(st.records, prev, next)
+		if err != nil {
+			return err
+		}
+		return applyExportDelta(ctx, tx, delta)
 	})
 }
 

@@ -538,7 +538,7 @@ Errors: `"load issues by id: %w"`, `"scan loaded issue: %w"`, `"iterate loaded i
 1. `GetIssueAdjacency(ctx, id)`, below.
 2. `listComments(ctx, id)` (`store.go`).
 3. `ListEvents(ctx, id)` (`store.go`).
-4. `ListPlanReviews(ctx, id)` — the issue's plan reviews, oldest first by the parsed `created_at` instant, then id (`storage.PlanReviewOrdering`, applied in Go) (`internal/store/plan_review.go`).
+4. `ListPlanReviews(ctx, id)` — the issue's plan reviews, oldest first by the parsed `created_at` instant, then id (`model.PlanReviewOrdering`, applied in Go) (`internal/store/plan_review.go`).
 5. `followUpsOf(ctx, id)` (`store.go`): `followUpIDsOf`, the `follows_up` scan, then `getIssuesByIDs`, then `sortInTreeOrder`.
 6. `adjacency.Detail(comments, events, planReviews, followUps)` assembles `model.IssueDetail` (`internal/storage/edges.go`).
 
@@ -620,9 +620,7 @@ failure → `fmt.Errorf("list issue identities: %w", err)`. Returns `[]storage.I
 
 `listRelations(ctx, issueID)` (`store.go`): `queryRelations` over `relationsBySrc` and `relationsByDst`, one query per endpoint column, then `mergeRelations`.
 
-`queryComments(ctx, q, from, args...)` (`store.go`) is the same for comments: `SELECT id, issue_id, body, created_at, created_by FROM ` + `from`, sorted by `storage.CommentOrdering` (the instant, then `id`); error → `"list comments: %w"`.
-
-`listComments(ctx, issueID)` (`store.go`): `queryComments(ctx, s.db, "comments WHERE issue_id = ?", issueID)`.
+`listComments(ctx, issueID)` (`store.go`): `recordsWhere(ctx, s.db, model.Comments(), "WHERE issue_id = ?", issueID)` — `selectStored` over the declaration's columns `id, issue_id, body, created_at, created_by`, ordered by `id` in SQL, then decoded and sorted in Go by `model.CommentOrdering` (the instant, then `id`) (`records_sql.go`); a read error names the table (`"read %s: %w"`).
 
 `listAllLabels(ctx)` (`store.go`):
 ```sql
@@ -632,24 +630,21 @@ error → `"list all labels: %w"`.
 
 #### 5.10 Event reads
 
-`ListEvents(ctx, issueID)` (`store.go`): `queryEvents(ctx, "e.issue_id = ?", issueID)`; error → `fmt.Errorf("list issue events: %w", err)`.
+`ListEvents(ctx, issueID)` (`store.go`): `queryEvents(ctx, issueEventsQuery, issueID)`; error → `fmt.Errorf("list issue events: %w", err)`.
 
-`ListAllEvents(ctx)` (`store.go`): `queryEvents(ctx, "")`; error → `fmt.Errorf("list all issue events: %w", err)`. Doc explains no recency cutoff is applied because claim derivation needs arbitrarily old establishing events (`store.go`).
+`ListAllEvents(ctx)` (`store.go`): `recordsWhere(ctx, s.db, model.Events(), "")` — the `issue_events` rows and the `issue_event_changes` rows read by `selectStored`, each change grouped under its event (`records_sql.go`); error → `fmt.Errorf("list all issue events: %w", err)`. Doc explains no recency cutoff is applied because claim derivation needs arbitrarily old establishing events (`store.go`).
 
-`queryEvents(ctx, whereClause string, args ...any)` (`store.go`):
+The joined event statements take their columns from the events declaration (`eventShape`, `changeShape`, read off `model.Events().Shape()`; a declaration nesting other than one table panics when the package loads, `eventTables`). `issueEventsQuery` (`store.go`):
 ```sql
-SELECT e.id, e.issue_id, e.action, e.reason, e.actor, e.created_at, e.stream_id, e.workspace_id, c.field, c.from_value, c.to_value
+SELECT /*+ LOOKUP_JOIN(e, c) */ e.id, e.issue_id, e.action, e.reason, e.actor, e.created_at, e.stream_id, e.workspace_id, c.event_id, c.field, c.from_value, c.to_value
     FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id
-[ WHERE <whereClause> ]
- ORDER BY e.created_at ASC, e.id ASC, c.field ASC
+    WHERE e.issue_id = ?
 ```
-(`store.go`). Exactly one query. Nullable columns: `action`, `stream_id`, `workspace_id`, `c.field`, `c.from_value`, `c.to_value`. Collapsing rules:
-- an event is materialized on first sight, keyed by id in `idx` (`store.go`);
-- `Attribution: model.NewAttribution(evtStream.String, evtWorkspace.String)` — NULL becomes `""` which the constructor collapses to absent (`store.go`);
-- `Changes` starts as `[]model.FieldChange{}` (`store.go`);
-- `Action` set only when the column is valid (`store.go`);
-- a change row is appended only when `c.field` is valid; `From`/`To` only when their columns are valid, otherwise left `""` (`store.go`).
-The `c.field ASC` sort is deliberate so two reads of an unchanged event compare identical (`store.go`).
+`queryEvents(ctx, selection string, args ...any)` (`store.go`) runs `selection` with ` ORDER BY id, field` appended (`eventRowOrder`: the event's key, then the change's key less its parent column, naming the result's columns so a UNION is ordered whole). Exactly one query. Nullable columns: `action`, `stream_id`, `workspace_id`, and every `c.` column. Collapsing rules:
+- each row is scanned as cells (`scanCells`, `records_sql.go`); an event is kept on the first sight of its key (`seen`) (`store.go`);
+- a change row is kept only when its `event_id` is not NULL (`store.go`);
+- the kept rows are grouped (`groupStored`) and decoded by `model.Events().DecodeAll`: a NULL column reads as `""`, so a NULL `action`, `from_value` or `to_value` is `""`; `Attribution` is `model.NewAttribution(stream_id, workspace_id)`, which collapses a half pair to absent; an event with no change row carries an empty, non-nil `Changes`; the events come back in `model.EventOrdering` (`internal/model/record_collections.go`, `internal/model/records.go`).
+The `field` sort is deliberate so two reads of an unchanged event compare identical (`store.go`).
 
 ---
 
@@ -718,7 +713,7 @@ Evidence: each of the six non-identity (from→to) pairs records exactly one eve
 UPDATE issues SET status = ?, assignee = ?, updated_at = ?, closed_at = ?, resolution = ?, redirect_target = ? WHERE id = ?
 ```
 bound `w.toStatus, w.postAssignee, w.now.Format(time.RFC3339Nano), w.closedAtArg, w.resolutionArg, w.redirectTargetArg, w.issueID`. Failure → `fmt.Errorf("update issue status: %w", err)`. The plan was read under the hold this write lands in (§6.1), so the row is the one it planned against.
-3. `s.recordEvent(ctx, tx, w.issueID, string(w.action), w.reason, w.actor, w.changes)` (`store.go`).
+3. `s.recordEvent(ctx, tx, w.issueID, string(w.action), w.reason, w.actor, w.now, w.changes)`, which writes the event through `insertRecord(ctx, tx, model.Events(), …)` (`store.go`).
 
 The UPDATE touches only the status-axis columns — a transition restates no retention column (`store.go`).
 
@@ -737,7 +732,7 @@ The UPDATE touches only the status-axis columns — a transition restates no ret
 ```sql
 UPDATE issues SET updated_at = ?, archived_at = ?, deleted_at = ? WHERE id = ?
 ```
-bound `w.now.Format(time.RFC3339Nano), w.nextArchived, w.nextDeleted, w.issueID`; exec failure → `fmt.Errorf("update issue retention: %w", err)`. Then `recordEvent` with the action name, reason, actor, and change rows (`store.go`).
+bound `w.now.Format(time.RFC3339Nano), w.nextArchived, w.nextDeleted, w.issueID`; exec failure → `fmt.Errorf("update issue retention: %w", err)`. Then `recordEvent` with the action name, reason, actor, and change rows, which writes the event through `insertRecord(ctx, tx, model.Events(), …)` (`store.go`).
 
 Evidence: delete-on-archived drops the archive stamp and a later restore lands on `Live`, not `Archived` (`store_test.go`); an archive event records exactly one `archived_at` change row and no fake status row (`store_test.go`).
 
@@ -790,7 +785,7 @@ UPDATE issues SET
 ```
 bound `issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, issue.Priority, issue.IssueType, issue.AssigneeValue(), issue.Lane, issue.UpdatedAt.Format(time.RFC3339Nano), issue.ID`. Failure → `fmt.Errorf("update issue: %w", err)`. It is **unguarded** (no CAS) but touches no lifecycle column — `status`, `closed_at`, `resolution`, `redirect_target`, `archived_at`, `deleted_at` are all absent from the SET list (`store.go`).
 3. `writeLabelsTx(ctx, tx, issue.ID, w.priorLabels, issue.Labels, w.actor, at)` — inserts the names the patch added and deletes the ones it removed; a set the patch left as it was moves no row (`store.go`).
-4. `if len(w.changes) > 0` → `insertEventTx(ctx, tx, event)` (`store.go`). A field-only update writes an event with a **NULL** `action` column (see §7).
+4. `insertRecord(ctx, tx, model.Events(), event)` (`store.go`). A field-only update writes an event with a **NULL** `action` column (see §7).
 
 Evidence: a field plan taken against a stale snapshot lands its title change while a concurrently-applied close and archive both survive untouched (`store_test.go`); container↔leaf type changes are refused in both directions while a same-kind change (`task`→`bug`) succeeds (`store_test.go`); a label added and removed through `Apply` leaves the set the edits name (`store_test.go`).
 
@@ -798,7 +793,7 @@ Evidence: a field plan taken against a stale snapshot lands its title change whi
 
 ### 7. Event / attribution rows
 
-`recordEvent(ctx, tx, issueID, action, reason, actor string, changes []model.FieldChange) error` — a mutation's history: `insertEventTx(ctx, tx, s.newEvent(issueID, action, reason, actor, changes))` (`store.go`). `newEvent(issueID, action, reason, actor, changes) model.IssueEvent` mints every event the store writes (`store.go`); `stampEdit(issue, reason, actor, changes) (model.Issue, model.IssueEvent)` mints an edit's event with an empty action and sets `issue.UpdatedAt = event.CreatedAt`, for `applyFieldsTx` and for the events a resolved reconcile's settled export carries (`landProse`, `sync_reconcile.go`). `insertEventTx` (`import_export.go`) is the one writer of `issue_events` and `issue_event_changes`.
+`recordEvent(ctx, tx, issueID, action, reason, actor string, changes []model.FieldChange) error` — a mutation's history: `insertRecord(ctx, tx, model.Events(), s.newEvent(issueID, action, reason, actor, changes))` (`store.go`). `newEvent(issueID, action, reason, actor, changes) model.IssueEvent` mints every event the store writes (`store.go`); `stampEdit(issue, reason, actor, changes) (model.Issue, model.IssueEvent)` mints an edit's event with an empty action and sets `issue.UpdatedAt = event.CreatedAt`, for `applyFieldsTx` and for the events a resolved reconcile's settled export carries (`landProse`, `sync_reconcile.go`). `insertStored` (`records_sql.go`), through the events declaration (`model.Events()`, `internal/model/record_collections.go`), is the one writer of `issue_events` and `issue_event_changes`.
 
 Constructed event (`store.go`):
 - `ID = "evt-" + uuid.NewString()`;
@@ -807,21 +802,21 @@ Constructed event (`store.go`):
 - `Attribution = s.attribution` — read off the store, never passed in;
 - `Changes = changes`.
 
-`storage.Actor` trims the actor and spells an empty one `"unknown"` (`store.go`). In `insertEventTx`, `actionArg` is `nil` when the action is empty, otherwise the string (`import_export.go`).
+`storage.Actor` trims the actor and spells an empty one `"unknown"` (`store.go`). The declaration's `action` column is a `NullableTextCol`: an empty action is written as NULL, otherwise the string (`internal/model/record_collections.go`; `internal/model/stored.go`).
 
-The event insert (`import_export.go`):
+The event insert (`insertCells`, `records_sql.go`), its columns the declaration's:
 ```sql
 INSERT INTO issue_events(id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ```
-bound `event.ID, event.IssueID, actionArg, event.Reason, event.Actor, event.CreatedAt.Format(time.RFC3339Nano), nullableString(event.Attribution.Stream()), nullableString(event.Attribution.Workspace())`. Failure → `fmt.Errorf("insert issue event %s: %w", event.ID, err)`.
+bound `event.ID, event.IssueID`, the action (NULL when empty), `event.Reason, event.Actor, event.CreatedAt.Format(time.RFC3339Nano)`, and the attribution's stream and workspace, each NULL when empty. Failure → `fmt.Errorf("insert %s %v: %w", shape.Table, shape.KeyOf(cells).Parts(), err)`.
 
-Per change row (`import_export.go`):
-- a blank trimmed field name → `fmt.Errorf("issue event %s: field name cannot be empty", event.ID)`;
+Per change row (the declaration's `Children`, `internal/model/record_collections.go`), before any table is touched:
+- a blank trimmed field name → `errors.New("field name cannot be empty")`, wrapped with the event's noun and key (`issue event <id>: …`, `internal/model/records.go`);
 - otherwise:
 ```sql
 INSERT INTO issue_event_changes(event_id, field, from_value, to_value) VALUES (?, ?, ?, ?)
 ```
-bound `event.ID, change.Field, nullableString(change.From), nullableString(change.To)` — empty from/to become SQL NULL. Failure → `fmt.Errorf("insert issue event change %s.%s: %w", event.ID, change.Field, err)`.
+bound `event.ID, change.Field`, from and to — empty from/to become SQL NULL. Failure → the same `insertCells` error, naming `issue_event_changes` and the event id and field.
 
 Which mutations emit which event:
 
@@ -847,11 +842,11 @@ Evidence: a create/close/reopen/archive sequence yields exactly 4 events with ac
 1. `in.Body.Text()` — a `model.CommentBody` built by `model.ParseCommentBody` (`internal/model/comment.go`) is trimmed and non-blank; the zero value, never parsed, → `ValidationError` "comment body is required" before any read.
 2. `s.GetIssue(ctx, in.IssueID)` — validates existence and doubles as the returned issue, avoiding a second read (`store.go`, doc).
 3. `now := s.clock.Now()`; `comment := model.Comment{ID: "cmt-" + uuid.NewString(), IssueID: in.IssueID, Body: body, CreatedAt: now, CreatedBy: storage.Actor(in.CreatedBy)}` — blank → `"unknown"` (`store.go`).
-4. `withMutation(ctx, "add comment", ...)` runs:
+4. `withMutation(ctx, "add comment", ...)` runs `insertRecord(ctx, tx, model.Comments(), comment)`, which writes the comments declaration's columns (`records_sql.go`):
 ```sql
 INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)
 ```
-with `created_at` as RFC3339Nano; failure → `fmt.Errorf("insert comment: %w", err)` (`store.go`).
+with `created_at` as RFC3339Nano; failure → `fmt.Errorf("insert %s %v: %w", shape.Table, shape.KeyOf(cells).Parts(), err)` (`records_sql.go`).
 5. Returns `(comment, issue, nil)` — the issue is the pre-comment read; a comment never changes the issue row.
 
 #### 8.2 `DeleteComment(ctx, commentID string) (model.Comment, error)`
@@ -859,9 +854,9 @@ with `created_at` as RFC3339Nano; failure → `fmt.Errorf("insert comment: %w", 
 `store.go`:
 1. `id := strings.TrimSpace(commentID)`; empty → `model.ValidationError` `"comment id is required"` (`store.go`).
 2. Inside `withMutation(ctx, "delete comment", ...)`:
-   - `queryComments(ctx, tx, "comments WHERE id = ?", id)` (`store.go`); an error → `fmt.Errorf("read comment: %w", err)`;
+   - `selectStored(ctx, tx, comments.Shape(), "WHERE id = ?", id)` over `model.Comments()` (`store.go`); an error → `fmt.Errorf("read comment: %w", err)`;
    - no row → `storage.NotFoundError{Entity: "comment", ID: id}` (`store.go`);
-   - `deleteCommentTx(ctx, tx, id)` (`store.go`; `internal/store/row_deletes.go`).
+   - the row decoded by the declaration (`comments.Decode`), then `deleteStored(ctx, tx, comments.Shape().Main, key)` with the row's key (`store.go`; `records_sql.go`).
    Existence and deletion share the tx — no TOCTOU gap (`store.go`).
 3. Returns the fully-populated deleted comment.
 
@@ -876,19 +871,21 @@ One `withMutation(ctx, "purge issue", ...)` — one transaction, one Dolt commit
 2. `detachedChildrenTx(ctx, tx, id)` (`purge.go`, §8a.4) — one `storage.DetachedChild{ID, Type, ParentsLeft}` per child with a `parent-child` edge onto the issue, whatever the child's retention — then `storage.RejectPurgeOfOccupiedContainer(id, children)` (`internal/storage/containment.go`): a child that is not a container and keeps no other parent edge would be left outside any epic, and any such child → `model.ValidationError` "cannot purge <id>: it would leave <ids> outside any epic; move them with lit parent set --child <id> --parent <epic-id>, or purge them first", where `<ids>` is the stranded children's ids sorted and joined with `", "`. A child epic, or a leaf that keeps another parent edge, does not refuse the purge; the child epic is left with no parent edge (top-level).
 3. One SELECT of five subqueries — `(SELECT COUNT(*) FROM comments WHERE issue_id = ?)`, `(SELECT COUNT(*) FROM labels WHERE issue_id = ?)`, `(SELECT COUNT(*) FROM relations WHERE src_id = ? OR dst_id = ?)`, `(SELECT COUNT(*) FROM issue_events WHERE issue_id = ?)`, `(SELECT COUNT(*) FROM plan_reviews WHERE issue_id = ?)` — scanned into `result.Comments`, `Labels`, `Relations`, `Events`, `PlanReviews`; error → `fmt.Errorf("count rows of issue %s: %w", id, err)`.
 4. `deleteIssueTx(ctx, tx, id)` (`row_deletes.go`), count discarded. `ON DELETE CASCADE` removes the comments, labels, relations, `issue_events`, `issue_event_changes`, and `plan_reviews` rows; no statement names them.
-5. `result.Purge = model.Purge{IssueID: id, IssueCreatedAt: born, PurgedAt: s.clock.Now(), PurgedBy: in.Actor}` — the birth read in step 1, the actor verbatim, no `unknown` default — written by `insertPurgeTx`.
+5. `result.Purge = model.Purge{IssueID: id, IssueCreatedAt: born, PurgedAt: s.clock.Now(), PurgedBy: in.Actor}` — the birth read in step 1, the actor verbatim, no `unknown` default — written by `insertRecord(ctx, tx, model.Purges(), result.Purge)`.
 
 Any error returns a zero `storage.PurgeResult`. No `issue_events` row is recorded for the purge, and no other issue's row is written.
 
-#### 8a.2 `insertPurgeTx(ctx, tx, p model.Purge) error`
+#### 8a.2 The purge insert
 
-`INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)` with `p.Key()`'s `IssueID` and `IssueCreatedAt` (the birth in UTC RFC3339Nano) and `p.PurgedAt.Format(time.RFC3339Nano)`; error → `fmt.Errorf("record purge of %s: %w", p.IssueID, err)`. The only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`purge.go`).
+`insertRecord(ctx, tx, model.Purges(), p)` writes the purge declaration's columns through `insertStored` (`records_sql.go`):
+```sql
+INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)
+```
+with `p.IssueID`, `p.IssueCreatedAt` (the birth) and `p.PurgedAt`, each spelled in UTC RFC3339Nano by the declaration's instant columns, and `p.PurgedBy`; error → `fmt.Errorf("insert %s %v: %w", shape.Table, shape.KeyOf(cells).Parts(), err)`. `insertStored` is the only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`records_sql.go`).
 
-#### 8a.3 `listPurges(ctx, q rowQueryer) ([]model.Purge, error)`
+#### 8a.3 Purge reads
 
-`SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges` (no ORDER BY); query error → `fmt.Errorf("list purges: %w", err)`; each row decoded by `scanPurge`; returns `model.UnionPurges(out)`, a non-nil slice ordered by issue id and then birth ascending. Takes a `rowQueryer` so `Export` reads it from `s.db` and `cutByHeldPurges` from its own transaction (`purge.go`).
-
-`scanPurge(rows *sql.Rows) (model.Purge, error)` decodes one row selected as `issue_id, issue_created_at, purged_at, purged_by`, both timestamps through `scanTime`; a scan or parse error is returned as is. `listPurges` and `purgesAtCommit` (`sync_unrelated.go`) both use it (`purge.go`).
+Purges are read through the purge declaration (`model.Purges()`, `internal/model/record_collections.go`): `selectStored` runs `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges ORDER BY issue_id, issue_created_at`; a query error → `fmt.Errorf("read %s: %w", table.Table, err)`; each row is decoded by the declaration, both timestamps through `time.Parse(time.RFC3339Nano, …)`, and the rows come back a non-nil slice ordered by issue id and then birth ascending (`purgeKeyOrder`) (`records_sql.go`). `putRecords` takes a `rowQueryer`, so `Export` reads them from `s.db` and `restoreRecords` from its own transaction (`import_export.go`); `recordsAt` reads them at a commit (`selectStoredAt`; `fork_point.go`, `sync_unrelated.go`).
 
 #### 8a.4 `detachedChildrenTx(ctx, tx, parentID string) ([]storage.DetachedChild, error)`
 
@@ -951,7 +948,7 @@ Called on every write open (`store.go`) and by the bootstrap (`store.go`).
 | `canonicalizeLabels` / `writeLabelsTx` | `labels.go` | `store.go` |
 | `insertRelationTx` / `bucketRelations` / `relatedFrom` / `siblingsOf` | `relations.go` | `store.go` |
 | `smoothRanksIfNeededTx` | `ranking.go` | `store.go` |
-| `deleteCommentTx` | `row_deletes.go` | `store.go` |
+| `insertRecord` / `recordsWhere` / `selectStored` / `deleteStored` / `groupStored` / `scanCells` | `records_sql.go` | `store.go` |
 
 ---
 
@@ -1326,8 +1323,8 @@ CREATE TABLE `purges` (
 `internal/store/schema_snapshot.sql`. Source: `00009_purges.sql` (v9).
 
 - PRIMARY KEY `(issue_id, issue_created_at)`; no indexes, no CHECKs, and **no foreign key** on either key column: the issue a row names has been deleted (`00009_purges.sql`).
-- One row per purged issue, named by its id and its `created_at`. The only INSERT is `insertPurgeTx` — `INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)`, `issue_created_at` from `model.Purge.Key` (UTC RFC3339Nano) and `purged_at` formatted RFC3339Nano — reached from `Purge`, a restore, and the replay's delta (`internal/store/purge.go`). The only single-row DELETE is `deletePurgeTx`, reached only from the replay's delta (`internal/store/row_deletes.go`); `writeWholeExportTx` clears the table wholesale before re-inserting the export's union (`internal/store/import_export.go`).
-- Read by `listPurges` (`SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges`, both timestamps through `scanTime`, ordered by `model.UnionPurges`), from `Export` and `cutByHeldPurges` (`internal/store/purge.go`), and by the id-mint existence probe (`internal/store/issue_ids.go`).
+- One row per purged issue, named by its id and its `created_at`. The columns are the purge declaration's (`model.Purges()`, `internal/model/record_collections.go`). The only INSERT is `insertStored`, writing the four declared columns, `issue_created_at` (UTC RFC3339Nano) and `purged_at` formatted RFC3339Nano — reached from `Purge`, a restore, and the replay's delta (`internal/store/records_sql.go`; §8a.2). The only single-row DELETE is `deleteStored`, by both key columns, reached only from the replay's delta (`internal/store/records_sql.go`); `writeWholeExportTx` clears the table wholesale before re-inserting the export's union (`internal/store/import_export.go`).
+- Read through the declaration by `selectStored` (`SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges ORDER BY issue_id, issue_created_at`, both timestamps through `time.Parse(time.RFC3339Nano, …)`, ordered by issue id then birth), from `Export` and `restoreRecords` (`internal/store/import_export.go`), at a commit by `selectStoredAt` (`internal/store/records_sql.go`), and by the id-mint existence probe (`internal/store/issue_ids.go`).
 
 ### 2.12 `plan_reviews`
 
@@ -1350,9 +1347,9 @@ CREATE TABLE `plan_reviews` (
 `internal/store/schema_snapshot.sql`. Source: `00011_plans_and_plan_reviews.sql` (v11), which also adds `issues.work_plan`.
 
 - PRIMARY KEY `(id)`; index `idx_plan_reviews_issue_created (issue_id, created_at)`; FK `plan_reviews_issue` → `issues(id)` `ON DELETE CASCADE`, so a purge's issue delete takes the issue's reviews; CHECK `plan_reviews_verdict_check` admits `pass` and `fail`.
-- One row per law review of a ticket's plan. `plan_digest` is the hex SHA-256 of the plan text judged; `laws` is the cited tokens joined by `","` (`joinLaws`), the empty text for none, split back by `splitLaws`, which drops empty tokens (`internal/store/plan_review.go`).
-- The only INSERT is `insertPlanReviewTx` — `INSERT INTO plan_reviews(id, issue_id, plan_digest, verdict, laws, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`, `created_at` formatted RFC3339Nano, error `insert plan review <id>: …` — reached from `AddPlanReview` and the replay's delta. The only single-row DELETE is `deletePlanReviewTx` (`DELETE FROM plan_reviews WHERE id = ?`, through `execDelete`), reached only from the replay's delta (`internal/store/plan_review.go`). `writeWholeExportTx` does not name the table; clearing `issues` cascades into it.
-- Read by `queryPlanReviews(ctx, q, where, args...)`: `SELECT id, issue_id, plan_digest, verdict, laws, created_at, created_by FROM plan_reviews <where>`, unordered in SQL — the rows are sorted in Go by `storage.PlanReviewOrdering`, the `created_at` instant (parsed through `scanTime`) then id, because the varchar `created_at` sorts by its spelling; query error wrapped `list plan reviews: …`; from `Export` (no `where`) and `GetIssueDetail` (`WHERE issue_id = ?`) (`internal/store/plan_review.go`).
+- One row per law review of a ticket's plan. `plan_digest` is the hex SHA-256 of the plan text judged; `laws` is the cited tokens joined by `","` (`joinLaws`), the empty text for none, split back by `splitLaws`, which drops empty tokens (`internal/model/record_collections.go`).
+- The columns are the plan review declaration's (`model.PlanReviews()`, `internal/model/record_collections.go`). The only INSERT is `insertStored`, writing the seven declared columns, `created_at` formatted RFC3339Nano, error `insert plan_reviews [<id>]: …` — reached from `AddPlanReview` (`insertRecord`, `internal/store/plan_review.go`), a restore, and the replay's delta. The only single-row DELETE is `deleteStored`, by `id`, through `execDelete`, reached only from the replay's delta (`internal/store/records_sql.go`). `writeWholeExportTx` clears the table wholesale before re-inserting the export's (`internal/store/import_export.go`).
+- Read through the declaration by `selectStored`: `SELECT id, issue_id, plan_digest, verdict, laws, created_at, created_by FROM plan_reviews <where> ORDER BY id`, then sorted in Go by `model.PlanReviewOrdering`, the `created_at` instant (parsed through `time.Parse(time.RFC3339Nano, …)`) then id, because the varchar `created_at` sorts by its spelling; query error wrapped `read plan_reviews: …`; from `Export` (no `where`, `putRecords`) and `ListPlanReviews` (`WHERE issue_id = ?`, `recordsWhere`) (`internal/store/records_sql.go`; `internal/store/plan_review.go`).
 
 ---
 
@@ -1917,18 +1914,15 @@ Cell Go types as produced by `dumpTable`: driver `[]byte` is normalized to `stri
 
 `TargetKey string` — the string `"<collection>.<field>"` (shapemap.go).
 
-`collection string` (shapemap.go) with exactly eight constants:
+`collection string` (shapemap.go) with five constants, the collections the lifeboat names by hand: issues, relations and labels, which are not record collections, and the event tables the legacy `issue_history` fan-out writes. Every other collection is a declared record collection's, named by its shape's `Collection` (`recordTables`, over `lifeboatRecords = model.Declared()`):
 
 | Constant | Literal | line |
 |---|---|---|
-| `collIssues` | `"issues"` | 170 |
-| `collRelations` | `"relations"` | 171 |
-| `collComments` | `"comments"` | 172 |
-| `collLabels` | `"labels"` | 173 |
-| `collEvents` | `"events"` | 174 |
-| `collEventChanges` | `"event_changes"` | 175 |
-| `collPurges` | `"purges"` | shapemap.go |
-| `collPlanReviews` | `"plan_reviews"` | shapemap.go |
+| `collIssues` | `"issues"` | 174 |
+| `collRelations` | `"relations"` | 175 |
+| `collLabels` | `"labels"` | 176 |
+| `collEvents` | `"events"` | 177 |
+| `collEventChanges` | `"event_changes"` | 178 |
 
 `targetField` (unexported) — shapemap.go:
 - `coll collection`, `field string`, `canonical Transform`, `admits map[Transform]bool`, `optional bool`
@@ -2006,7 +2000,7 @@ Complete registry (57 entries; the `add(...)` variadic lines register several fi
 | `plan_reviews.created_at` | plan_reviews | created_at | timestamp | {timestamp} | required |
 
 
-`knownCollections map[collection]bool` is derived from `targetRegistry` values' `coll` (shapemap.go), i.e. exactly the eight collections above.
+`knownCollections map[collection]bool` is derived from `targetRegistry` values' `coll` (shapemap.go), i.e. exactly the eight collections the registry above names.
 
 Per-collection required-field sets (what `emitterProblems` enforces at shapemap.go):
 - issues: id, title, description, priority, issue_type, created_at, updated_at, closed_at, status
@@ -2274,24 +2268,23 @@ This runs after the totality and problem phases, so a shape fault masks an arity
 shapemap.go. Starts from:
 ```go
 model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
-  Issues: []model.Issue{}, Relations: []model.Relation{}, Comments: []model.Comment{},
-  Labels: []model.Label{}, Events: []model.IssueEvent{}, Purges: []model.Purge{},
-  PlanReviews: []model.PlanReview{}}
+  Issues: []model.Issue{}, Relations: []model.Relation{}, Labels: []model.Label{}}
 ```
-(shapemap.go) — `Version` is `model.ExportVersion` (5); all slices non-nil.
+(shapemap.go) — `Version` is `model.ExportVersion` (5); the record collections are set by their declarations' `Put` below, so all slices are non-nil.
 
 - **Issues** (596-602): `buildIssue(rec)` per record; error propagated as `model.Export{}, err`.
 - **Relations** (603-611): `model.Relation{SrcID: cellString(rec["src_id"]), DstID: cellString(rec["dst_id"]), Type: model.RelationTypeFromStored(cellString(rec["type"])), CreatedAt: cellTime(rec["created_at"]), CreatedBy: cellString(rec["created_by"])}` — the `type` value is read through `RelationTypeFromStored` (a pre-v8 `blocks` becomes `blocked-by`) and otherwise not validated.
-- **Comments** (612-620): `model.Comment{ID, IssueID, Body, CreatedAt: cellTime, CreatedBy}` from `rec["id"]`, `rec["issue_id"]`, `rec["body"]`, `rec["created_at"]`, `rec["created_by"]`.
 - **Labels** (621-628): `model.Label{IssueID, Name: cellString(rec["name"]), CreatedAt: cellTime, CreatedBy}`.
-- **Events** (632-650): `model.IssueEvent{ID: cellString(rec["id"]), IssueID, Action: cellString(rec["action"]), Reason, Actor, CreatedAt: cellTime(rec["created_at"]), Attribution: model.NewAttribution(cellString(rec["stream"]), cellString(rec["workspace"])), Changes: []model.FieldChange{}}`. An index `byID[ev.ID] = len(events)` is built (shapemap.go) — **last event with a duplicate id wins the index**.
-- **Event changes** (651-662): for each record, `eventID := cellString(rec["event_id"])`; if `byID` has no such id, `assembleExport` returns
+- **Record collections** — comments, events with their event changes, purges, plan reviews, in declaration order (`lifeboatRecords.All()`, shapemap.go): each table's records become stored rows through `recordCells(table, records)`, an instant column holding `model.InstantCell(cellTime(rec[field]))` and every other column `model.TextCell(cellString(rec[field]))`, so a missing or NULL field is the empty text (shapemap.go). `groupStored` grafts each nested record onto the main record its parent field names — **the last main record with a duplicate key receives them** (`records_sql.go`). If any nested record names no main record, `assembleExport` returns
   ```
-  event change references unknown event_id %q
+  %s row references unknown %s %q
   ```
-  (shapemap.go). Otherwise appends `model.FieldChange{Field: cellString(rec["field"]), From: cellString(rec["from"]), To: cellString(rec["to"])}` to that event's `Changes` (shapemap.go). Note NULL `from`/`to` become `""` here even though the transform preserved NULL.
-- **Purges** (shapemap.go): `model.Purge{IssueID: cellString(rec["issue_id"]), IssueCreatedAt: cellTime(rec["issue_created_at"]), PurgedAt: cellTime(rec["purged_at"]), PurgedBy: cellString(rec["purged_by"])}` per record, appended in record order. Pinned by `TestDeterministicMapCleanAhead` (`shapemap_test.go`): a purge record survives dump → map → apply → rebuilt store, with no count-conservation finding.
-- **Plan reviews** (shapemap.go): `model.PlanReview{ID: cellString(rec["id"]), IssueID: cellString(rec["issue_id"]), PlanDigest: model.PlanDigest(cellString(rec["plan_digest"])), Verdict: model.PlanVerdict(cellString(rec["verdict"])), Laws: splitLaws(cellString(rec["laws"])), CreatedAt: cellTime(rec["created_at"]), CreatedBy: cellString(rec["created_by"])}` per record, appended in record order; the verdict is raw-converted, not re-parsed.
+  with the nested table, its parent column and the parent value (shapemap.go). Otherwise the declaration's `Put` decodes the rows and sets the collection, sorted in the declaration's order (`internal/model/record_collections.go`):
+  - **Comments**: `model.Comment{ID, IssueID, Body, CreatedAt, CreatedBy}` from `id`, `issue_id`, `body`, `created_at`, `created_by`.
+  - **Events**: `model.IssueEvent{ID, IssueID, Action, Reason, Actor, CreatedAt}` from `id`, `issue_id`, `action`, `reason`, `actor`, `created_at`, with `Attribution: model.NewAttribution(stream, workspace)` and `Changes` the event's nested records (empty, non-nil when none).
+  - **Event changes**: `model.FieldChange{Field, From, To}` from `field`, `from`, `to`. Note NULL `from`/`to` become `""` here even though the transform preserved NULL.
+  - **Purges**: `model.Purge{IssueID, IssueCreatedAt, PurgedAt, PurgedBy}` from `issue_id`, `issue_created_at`, `purged_at`, `purged_by`. Pinned by `TestDeterministicMapCleanAhead` (`shapemap_test.go`): a purge record survives dump → map → apply → rebuilt store, with no count-conservation finding.
+  - **Plan reviews**: `model.PlanReview{ID, IssueID, PlanDigest, Verdict, Laws, CreatedAt, CreatedBy}`, `Laws` through `splitLaws(laws)`; the verdict is raw-converted, not re-parsed.
 
 `buildIssue(rec)` — shapemap.go:
 - `model.Issue{ID: cellString(rec["id"]), Title, Description, Prompt: cellString(rec["prompt"]), Plan: cellString(rec["plan"]), Lane: cellString(rec["lane"]), Priority: model.Priority(cellInt(rec["priority"])), IssueType: model.IssueType(cellString(rec["issue_type"])), Topic, Assignee, Rank: cellString(rec["rank"]), FollowsUp: cellString(rec["follows_up"]), CreatedAt: cellTime(rec["created_at"]), UpdatedAt: cellTime(rec["updated_at"])}` (shapemap.go).
@@ -2514,7 +2507,7 @@ Produced in `shapemap.go`:
 10. `unknown transform %q`
 11. `expected a string or NULL cell, got %T`
 12. `invalid timestamp %q`
-13. `event change references unknown event_id %q`
+13. `%s row references unknown %s %q`
 
 Produced in `shapemap_json.go`:
 14. `shapemapping: table %q emitter has unencodable condition %T`
@@ -3123,28 +3116,23 @@ Slice: `internal/store/import_export.go`, `import_bulk.go`, `import_tree.go`, `e
 
 `func (s *Store) Export(ctx context.Context) (model.Export, error)` — `internal/store/import_export.go`.
 
-It performs seven reads and assembles one value (`import_export.go`):
+It reads issues, relations and labels by hand, then every record collection the store declares, and assembles one value (`import_export.go`):
 
 1. `s.ListIssues(ctx, storage.ListIssuesFilter{Limit: 0, IncludeArchived: true, IncludeDeleted: true})` (`import_export.go`). Limit 0 disables the cap (`capLimit` returns the slice unchanged when `limit <= 0`, `internal/store/store.go`). `IncludeArchived`/`IncludeDeleted` true means neither `i.archived_at IS NULL` nor `i.deleted_at IS NULL` is added to the WHERE clause (`store.go`), so **archived and soft-deleted issues are exported**. No other filter is set, so the SQL has no WHERE clause at all. Ordering: the SQL carries no ORDER BY; `ListIssues` sorts the hydrated issues with `slices.SortStableFunc` and the comparator `storage.IssueOrdering(filter.SortBy, ancestry)` returns, which with no `SortBy` specs compares the `rank` key and then the id (`store.go`; `internal/storage/ordering.go`), so **issues are ordered by rank ascending, ties broken by id ascending**.
 2. `queryRelations(ctx, s.db, "relations")` (`import_export.go`) — every relation, sorted in Go by `storage.RelationOrdering`: the `created_at` instant, then `src_id`, `dst_id`, `type`.
-3. `queryComments(ctx, s.db, "comments")` (`import_export.go`) — every comment, sorted in Go by `storage.CommentOrdering`: the `created_at` instant, then `id`.
-4. `s.listAllLabels(ctx)` (`import_export.go`) — `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC` (`store.go`).
-5. `s.ListAllEvents(ctx)` (`import_export.go`) — `queryEvents(ctx, "")`, i.e. `SELECT e.id, e.issue_id, e.action, e.reason, e.actor, e.created_at, e.stream_id, e.workspace_id, c.field, c.from_value, c.to_value FROM issue_events e LEFT JOIN issue_event_changes c ON c.event_id = e.id ORDER BY e.id ASC, c.field ASC` (`store.go`). The per-change rows are collapsed back into `IssueEvent.Changes`, so **an event's changes are ordered by field name ascending**; the collapsed events are then sorted by `storage.EventOrdering` — the `created_at` instant, then id (`internal/storage/ordering.go`).
-6. `listPurges(ctx, s.db)` (`import_export.go`) — `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges`, both timestamps parsed through `scanTime`, returned through `model.UnionPurges`, so **purge records are ordered by issue id, then birth ascending**; the result is never nil (`internal/store/purge.go`).
-7. `queryPlanReviews(ctx, s.db, "")` (`import_export.go`) — `SELECT id, issue_id, plan_digest, verdict, laws, created_at, created_by FROM plan_reviews`, `created_at` through `scanTime`, `laws` through `splitLaws`, then sorted by `storage.PlanReviewOrdering` — the `created_at` instant, then id (`internal/storage/ordering.go`); the result is never nil (`internal/store/plan_review.go`).
+3. `s.listAllLabels(ctx)` (`import_export.go`) — `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC` (`store.go`).
+4. `putRecords(ctx, s.db, s.records.All(), export)` (`import_export.go`) — each declared collection in declaration order, every table read by `selectStored` (its declared columns, `ORDER BY` its key) and the rows set by the declaration's `Put`, decoded and sorted in its order, never nil (`internal/store/records_sql.go`; `internal/model/record_collections.go`):
+   - comments — `SELECT id, issue_id, body, created_at, created_by FROM comments ORDER BY id`, sorted in Go by `model.CommentOrdering`: the `created_at` instant, then `id`.
+   - events — `SELECT id, issue_id, action, reason, actor, created_at, stream_id, workspace_id FROM issue_events ORDER BY id` and `SELECT event_id, field, from_value, to_value FROM issue_event_changes ORDER BY event_id, field`. The change rows are grouped under their events (`groupStored`) into `IssueEvent.Changes`, so **an event's changes are ordered by field name ascending**; the events are then sorted by `model.EventOrdering` — the `created_at` instant, then id.
+   - purges — `SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges ORDER BY issue_id, issue_created_at`, both timestamps parsed through `time.Parse(time.RFC3339Nano, …)`, sorted by `purgeKeyOrder`, so **purge records are ordered by issue id, then birth ascending**.
+   - plan reviews — `SELECT id, issue_id, plan_digest, verdict, laws, created_at, created_by FROM plan_reviews ORDER BY id`, `laws` through `splitLaws`, then sorted by `model.PlanReviewOrdering` — the `created_at` instant, then id.
 
 Any read error is returned with a zero `model.Export{}` (`import_export.go`).
 
-The returned value (`import_export.go`):
+The returned value (`import_export.go`) is `putRecords` over:
 
 ```go
-model.Export{
-    Version:     model.ExportVersion,
-    WorkspaceID: s.workspaceID,
-    ExportedAt:  s.clock.Now(),
-    Issues:      issues, Relations: rels, Comments: comments, Labels: labels, Events: events, Purges: purges,
-    PlanReviews: planReviews,
-}
+model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Labels: labels}
 ```
 
 `Version` is `model.ExportVersion` (5). `ExportedAt` is wall-clock UTC at export time.
@@ -3331,7 +3319,7 @@ Changes     []FieldChange `json:"changes"`
 
 ### 1.5 Export decode (`Export.UnmarshalJSON`) — v1 compatibility
 
-`model.go`. Decodes into a private `rawExport` that additionally accepts `"history"` (`model.go`), then copies version/workspace_id/exported_at/issues/relations/comments/labels/events/purges/plan_reviews across (`model.go`).
+`model.go`. Decodes into a private struct embedding `current` — `Export` without its methods, so every field is read by its tag — that additionally accepts `"history"` (`model.go`), then copies the `current` fields across with `Version` set to `model.ExportVersion` (`model.go`).
 
 If `raw.Version < 2 && len(raw.History) > 0` (`model.go`), every `v1ExportHistory` row (`model.go`: `issue_id`, `action`, `from_status`, `to_status`, `reason`, `created_by`, `created_at`) is converted into an `IssueEvent` (`model.go`) with:
 - `ID` = `v1EventID(...)` = `"evt-v1-" + hex(sha256(issueID|action|fromStatus|toStatus|createdBy|createdAt.RFC3339Nano)[:8])` — 16 hex chars after the prefix (`model.go`).
@@ -3378,7 +3366,7 @@ There is **no manifest or index file**: `backup.List` derives the listing by rea
 
 ### 2.1 What "delta" means here
 
-It is **not** a commit range, checkpoint, or timestamp comparison. It is a pure value diff between **two `model.Export` values held in memory**: `diffExports(prev, next model.Export) exportDelta` (`export_delta.go`). `prev` is "what the live tables currently hold"; `next` is "what they must hold". No SQL query is issued to compute it (`export_delta.go`: "pure: the SQL lives in applyExportDelta").
+It is **not** a commit range, checkpoint, or timestamp comparison. It is a pure value diff between **two `model.Export` values held in memory**: `diffExports(records model.Registry, prev, next model.Export) (exportDelta, error)` (`export_delta.go`); its one error is a record a declaration refuses to encode — an event change naming no field — found before any table is touched (`export_delta.go`). `prev` is "what the live tables currently hold"; `next` is "what they must hold". No SQL query is issued to compute it (`export_delta.go`: "pure: the SQL lives in applyExportDelta").
 
 Who supplies `prev`:
 - `writeWholeExportTx` supplies `model.Export{}` — the empty export — after having deleted every row, making a restore or a rebuild the degenerate "everything is an add" case (`import_export.go`).
@@ -3396,18 +3384,20 @@ type tableDelta[K comparable, R any] struct {
 
 ```go
 type exportDelta struct {
-	issues      tableDelta[string, model.Issue]
-	relations   tableDelta[relationKey, model.Relation]
-	comments    tableDelta[string, model.Comment]
-	labels      tableDelta[labelKey, model.Label]
-	events      tableDelta[string, model.IssueEvent]
-	purges      tableDelta[model.PurgeKey, model.Purge]
-	planReviews tableDelta[string, model.PlanReview]
+	issues    tableDelta[model.ID, model.Issue]
+	relations tableDelta[relationKey, model.Relation]
+	labels    tableDelta[labelKey, model.Label]
+	records   []recordDelta
+}
+
+type recordDelta struct {
+	shape model.TableShape
+	rows  tableDelta[model.RowKey, model.Row]
 }
 ```
-`export_delta.go`; `empty()` at `export_delta.go` is true only when all seven table deltas are empty. These are unexported Go values — **the delta is never serialized to disk or JSON anywhere**.
+`export_delta.go`; `records` holds one `recordDelta` per collection the registry declares, in declaration order, and `empty()` at `export_delta.go` is true only when the issues, relations and labels deltas and every record delta are empty. These are unexported Go values — **the delta is never serialized to disk or JSON anywhere**.
 
-Key types (`internal/store/row_deletes.go`): `relationKey{srcID, dstID string; kind model.RelationType}` (`row_deletes.go`) = the relations PRIMARY KEY; `labelKey{issueID, name string}` (`row_deletes.go`) = labels PRIMARY KEY; `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) = purges PRIMARY KEY, the birth spelled in UTC RFC3339Nano by `model.Purge.Key`. Comments, issues, events and plan reviews key on their `string` id; purge records key on `model.Purge.Key` (`export_delta.go`).
+Key types (`internal/store/row_deletes.go`): `relationKey{srcID, dstID string; kind model.RelationType}` (`row_deletes.go`) = the relations PRIMARY KEY; `labelKey{issueID, name string}` (`row_deletes.go`) = labels PRIMARY KEY. Issues key on their `model.ID`; a record collection's rows (`model.Row`, from the declaration's `Rows`) key on their stored key, `model.RowKey` — the main table's key columns' cells, so a purge record keys on its issue id and its birth spelled in UTC RFC3339Nano by the declaration's instant column (`export_delta.go`; `internal/model/stored.go`).
 
 ### 2.3 Add / modify / delete representation
 
@@ -3416,12 +3406,12 @@ There is **no "modify"**. `diffTable` (`export_delta.go`):
 ```go
 for _, row := range live {            // iterate the SLICE, so order is the caller's, not map order
     k := key(row)
-    if want, ok := wantedByKey[k]; !ok || !reflect.DeepEqual(persisted(row), persisted(want)) {
+    if want, ok := wantedByKey[k]; !ok || !same(row, want) {
         delta.remove = append(delta.remove, k)
     }
 }
 for _, row := range wanted {
-    if have, ok := liveByKey[key(row)]; !ok || !reflect.DeepEqual(persisted(have), persisted(row)) {
+    if have, ok := liveByKey[key(row)]; !ok || !same(have, row) {
         delta.add = append(delta.add, row)
     }
 }
@@ -3429,9 +3419,10 @@ for _, row := range wanted {
 
 So: **delete** = key in `remove` only; **add** = row in `add` only; **modify** = the same key appears in BOTH `remove` and `add` (delete-then-reinsert). Comment at `export_delta.go`: this is why no UPDATE statement exists.
 
-Comparison is `reflect.DeepEqual` over a `persisted(row)` projection:
-- issues → `issueRowValues(i)` (`export_delta.go`), the normalized `[]any` row tuple, *not* the model value.
-- relations, comments, labels, events, purges, plan reviews → `wholeRow` (identity) (`export_delta.go`, used).
+Comparison is each table's `same`:
+- issues → `sameProjection`, `reflect.DeepEqual` over `issueRowValues(i)` (`export_delta.go`), the normalized `[]any` row tuple, *not* the model value.
+- relations, labels → `sameProjection(wholeRow)` (identity) (`export_delta.go`).
+- comments, events, purges, plan reviews → `sameStored`, `model.Stored.Equal` over the cells the record's tables hold, nested rows included (`export_delta.go`).
 
 Determinism: iteration is over the input slices, not maps (`export_delta.go`), so identical inputs produce an identical statement sequence.
 
@@ -3439,20 +3430,18 @@ Determinism: iteration is over the input slices, not maps (`export_delta.go`), s
 
 `diffExports` computes the issues diff **first**, then `survivors := cascadeSurvivors(prev.Issues, issues.remove)` (`export_delta.go`). `cascadeSurvivors` (`export_delta.go`) builds `doomed` from the removal keys and returns the complement over `prev.Issues` — survival is read off the issues diff, never recomputed.
 
-Each child table's `live` side is then `prev`'s rows **filtered to survivors** (`filterRows`, `export_delta.go`):
-- relations survive iff `survivors[r.SrcID] && survivors[r.DstID]` (`export_delta.go`) — either endpoint dying kills the edge.
-- comments: `survivors[c.IssueID]` (`export_delta.go`).
-- labels: `survivors[l.IssueID]` (`export_delta.go`).
-- events: `survivors[e.IssueID]` (`export_delta.go`).
-- plan reviews: `survivors[r.IssueID]` (`export_delta.go`).
+Each child table's `live` side is then `prev`'s rows **filtered to survivors** (`export_delta.go`):
+- relations survive iff `survivors[r.SrcID] && survivors[r.DstID]` (`filterRows`, `export_delta.go`) — either endpoint dying kills the edge.
+- labels: `survivors[l.IssueID]` (`filterRows`, `export_delta.go`).
+- comments, events, plan reviews: `records.Cut(prev, survivors)` keeps each owned record whose issue survives (`export_delta.go`; `internal/model/records.go`).
 
-Purge records are diffed against `prev.Purges` **unfiltered**: they reference no issue row, so nothing cascades into them (`export_delta.go`).
+Purge records are diffed against `prev.Purges` **unfiltered**: the purge declaration is store-wide, so the cut leaves it — a purge record references no issue row and nothing cascades into it (`export_delta.go`).
 
-Nested `issue_event_changes` get no layer: an event whose `Changes` differ is a changed value under `wholeRow`, so removed+re-added, and its change rows cascade with it (`export_delta.go`).
+Nested `issue_event_changes` get no layer: an event's stored form carries its change rows, so an event whose `Changes` differ is a changed value under `sameStored`, so removed+re-added, and its change rows cascade with it (`export_delta.go`).
 
 ### 2.5 Application order and SQL
 
-`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) runs seven table deltas in this fixed order — **issues, relations, comments, labels, events, purges, plan reviews** — and within each table **all removes before all adds** (`applyTableDelta`, `export_delta.go`). The removal row count is discarded (`export_delta.go`).
+`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) runs the table deltas in this fixed order — **issues, relations, labels**, then each record collection in declaration order, **comments, events, purges, plan reviews** — and within each table **all removes before all adds** (`applyTableDelta`, `export_delta.go`). The removal row count is discarded (`export_delta.go`).
 
 Statements bound per table:
 
@@ -3460,19 +3449,19 @@ Statements bound per table:
 |---|---|---|
 | issues | `DELETE FROM issues WHERE id = ?` (`row_deletes.go`) | `insertIssueStmt` (below) |
 | relations | `DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = ?` (`row_deletes.go`) | `INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)` (`internal/store/relations.go`) |
-| comments | `DELETE FROM comments WHERE id = ?` (`row_deletes.go`) | `INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)` (`import_export.go`) |
 | labels | `DELETE FROM labels WHERE issue_id = ? AND label = ?` (`row_deletes.go`) | `INSERT INTO labels(issue_id, label, created_at, created_by) VALUES (?, ?, ?, ?)` (`import_export.go`) |
-| events | `DELETE FROM issue_events WHERE id = ?` (`row_deletes.go`) | `INSERT INTO issue_events(...)` + N `INSERT INTO issue_event_changes(...)` (`import_export.go`) |
-| purges | `DELETE FROM purges WHERE issue_id = ? AND issue_created_at = ?` (`row_deletes.go`) | `INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)` (`insertPurgeTx`, `purge.go`) |
-| plan_reviews | `DELETE FROM plan_reviews WHERE id = ?` (`deletePlanReviewTx`, `plan_review.go`) | `INSERT INTO plan_reviews(id, issue_id, plan_digest, verdict, laws, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)` (`insertPlanReviewTx`, `plan_review.go`) |
+| comments | by `id` (`deleteStored`, `records_sql.go`) | the declared columns (`insertStored`, `records_sql.go`) |
+| events | `issue_events` by `id`, its change rows by the cascade (`deleteStored`, `records_sql.go`) | `issue_events`' declared columns + N `issue_event_changes` rows (`insertStored`, `records_sql.go`) |
+| purges | by `issue_id` and `issue_created_at` (`deleteStored`, `records_sql.go`) | the declared columns (`insertStored`, `records_sql.go`) |
+| plan_reviews | by `id` (`deleteStored`, `records_sql.go`) | the declared columns (`insertStored`, `records_sql.go`) |
 
-Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows affected: %w"` with subjects `"issue <id>"`, `"relation <src>-><dst> (<type>)"`, `"comment <id>"`, `"label <issue>:<name>"`, `"issue event <id>"`, `"purge record <issue-id>@<created_at>"` (`row_deletes.go`), `"plan review <id>"` (`plan_review.go`).
+Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows affected: %w"` with subjects `"issue <id>"`, `"relation <src>-><dst> (<type>)"`, `"label <issue>:<name>"` (`row_deletes.go`), and for a record table its name and key cells, `fmt.Sprintf("%s %v", shape.Table, parts)` (`records_sql.go`).
 
 ### 2.6 Where a delta is committed
 
 `replayDeltaOnScratch(ctx, delta, stamp, meta)` (`sync_reconcile.go`): under `withCommitLock`, one `attemptMutation` whose body is `applyExportDelta`, then `setMetaRows` of `meta`. Deliberately a **single attempt** with no self-rotating transient retry (`sync_reconcile.go`); errors bubble to the outer scratch-rebuilding retry. Error text: `"begin %s tx: %w"` with `stamp.Message` interpolated (`commit_lock.go`).
 
-`spineWriter.land` does `s.checkout(<spine branch>)` first, unconditionally (`sync_reconcile.go`, error `"switch to reconcile spine branch %q: %w"`), then `landed, landing, err := landExport(next)` (an error returned as is), then `replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp)`, then advances `w.landed = landed` only on success and returns `landing` (`sync_reconcile.go`).
+`spineWriter.land` does `s.checkout(<spine branch>)` first, unconditionally (`sync_reconcile.go`, error `"switch to reconcile spine branch %q: %w"`), then `landed, landing, err := landExport(next)` (an error returned as is), then `diffExports(w.store.records, w.landed, landed)` (an error returned as is), then `replayDeltaOnScratch(ctx, delta, stamp)`, then advances `w.landed = landed` only on success and returns `landing` (`sync_reconcile.go`).
 
 `commitStamp` (`internal/store/commit_lock.go`): `Message string`, `Date time.Time` (non-zero → `--date`, second-granular), `Author string` (non-empty → `--author "Name <email>"`), `AllowEmpty bool`.
 
@@ -3481,10 +3470,10 @@ Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows
 `internal/store/export_delta_test.go`:
 
 - `TestExportDeltaMatchesFullRewriteAcrossEveryChangeShape` drives two stores through the same state sequence — one via `rebuildFromExport(..., commitStamp{Message:"rewrite"})`, one via `applyDeltaForTest` — and after every step asserts `reflect.DeepEqual` on `Issues`, `Relations`, `Comments`, `Labels`, `Events`, `Purges` (`assertSameRows`), and also checks the delta store's `Purges` directly against the state's own, since both paths share `applyExportDelta`. The envelope (`workspace_id`, `exported_at`) is explicitly excluded.
-- The state sequence (`buildDeltaScenarioStates`), named: `"epic with two children"`, `"one field edited on one issue"`, `"comment added"`, `"label added"`, `"relation spanning two issues added"`, `"relation endpoint rewritten"`, `"issue added"`, `"issue removed outright"`, `"issue purged"`. `"issue removed outright"` is synthesized by `withoutIssue` dropping the issue plus every relation touching it and every comment/label/event referencing it — the shape a merge projection yields for a row removed without a purge record. `"issue purged"` is the previous export with `ApplyPurges(UnionPurges(prev.Purges, {one record}))` — a purge as a merge hands it on.
+- The state sequence (`buildDeltaScenarioStates`), named: `"epic with two children"`, `"one field edited on one issue"`, `"comment added"`, `"label added"`, `"relation spanning two issues added"`, `"relation endpoint rewritten"`, `"issue added"`, `"issue removed outright"`, `"issue purged"`. `"issue removed outright"` is synthesized by `withoutIssue` dropping the issue plus every relation touching it and every comment/label/event referencing it — the shape a merge projection yields for a row removed without a purge record. `"issue purged"` is the previous export with `model.Declared().ApplyPurges` over its purge records and one more — a purge as a merge hands it on.
 - `TestExportDeltaRewritesARelationChangedOutsideItsKey`: changing only `CreatedBy` from `"first"` to `"second"` on a relation with a stable `(a,b,blocked-by)` key yields exactly `relations.remove == [relationKey{a,b,blocked-by}]` and `relations.add == [restamped]`, and **zero** issues work.
 - `TestExportDeltaReinsertsChildrenOfARewrittenIssue`: retitling issue `touched` yields `issues.remove == ["touched"]`, `issues.add == [retitled]`, and for each of relations/comments/labels/events exactly **1 add and 0 removes** — including a `touched -> untouched` spanning relation.
-- `TestExportDeltaLeavesAnUnchangedBacklogAlone`: `diffExports(export, export).empty()` must be true.
+- `TestExportDeltaLeavesAnUnchangedBacklogAlone`: the delta from an export to itself over the declared collections (`diffExports(model.Declared(), export, export)`) must be `empty()`.
 - `TestExportDeltaLeavesTheIssueRowAloneWhenOnlyALabelMoves`: adding label `urgent` to the hydrated `Labels` slice plus a labels row → `issues` delta empty, `labels.add == [{IssueID:"a",Name:"urgent"}]`, `labels.remove` empty, and comments/events deltas empty.
 - `TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses`: closing a child moves the epic's hydrated value but not its row → `issues.remove == ["child"]`, `issues.add == [child]`, comments (hanging off the epic) untouched.
 - `TestExportDeltaDropsARemovedIssueWithoutResurrectingItsChildren`: removing issue `gone` → `issues.remove == ["gone"]`, `issues.add` empty, comments and events deltas both empty.
@@ -3496,7 +3485,7 @@ Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows
 
 ### 3.1 Entry point and transaction
 
-`func (s *Store) ReplaceFromExport(ctx context.Context, export model.Export) (storage.Replacement, error)` (`import_export.go`) is the restore. It runs under `withStampedMutation` with `commitStamp{Message: "replace from export"}` — the Dolt commit message for a restore is the literal string **`replace from export`** — i.e. under the commit lock, inside one `sql.Tx` that `commitWorkingSetOnce` commits, with the transient-GC retry wrapping the whole attempt (`commit_lock.go`). So it **is transactional** at the SQL level and **does commit** a Dolt commit. Inside the transaction it reads every held ticket's id, title and created_at (`heldTicketsTx`, id order) before the clear, and returns a `storage.Replacement` of `removedBy(held, landed)` — each held ticket with no landed row under its id or one born at another instant — and the `storage.Landing` `landExport` computed, assigned on every attempt so a retried mutation returns the committing attempt's; on error it returns the zero `storage.Replacement`.
+`func (s *Store) ReplaceFromExport(ctx context.Context, export model.Export) (storage.Replacement, error)` (`import_export.go`) is the restore. It runs under `withStampedMutation` with `commitStamp{Message: "replace from export"}` — the Dolt commit message for a restore is the literal string **`replace from export`** — i.e. under the commit lock, inside one `sql.Tx` that `commitWorkingSetOnce` commits, with the transient-GC retry wrapping the whole attempt (`commit_lock.go`). So it **is transactional** at the SQL level and **does commit** a Dolt commit. Inside the transaction it reads every held ticket's id, title and created_at (`heldTicketsTx`, id order) before the clear, and returns a `storage.Replacement` of `removedBy(held, landed)` — each held ticket with no landed row under its id or one born at another instant — the `storage.Landing` `landExport` computed, and the collections the export predates whose held rows it kept (`Kept`), assigned on every attempt so a retried mutation returns the committing attempt's; on error it returns the zero `storage.Replacement`.
 
 `func (s *Store) rebuildFromExport(ctx context.Context, export model.Export, stamp commitStamp) error` (`import_export.go`) is the same transaction under the caller's stamp without `landExport`: `RebuildCandidate` writes the recovery candidate through it with `commitStamp{Message: "replace from export"}`, so the verify gate's row counts and id set compare against the dump, and tests plant states through it.
 
@@ -3505,30 +3494,47 @@ Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows
 The restore's transaction body (`import_export.go`):
 
 ```go
-cut, err := cutByHeldPurges(ctx, tx, export)
+held, err := heldTicketsTx(ctx, tx)
 if err != nil {
     return err
 }
-var landed model.Export
-landed, landing, err = landExport(cut)
+restored, kept, err := s.restoreRecords(ctx, tx, export)
 if err != nil {
     return err
 }
-return writeWholeExportTx(ctx, tx, landed)
+landed, landing, err := landExport(restored)
+if err != nil {
+    return err
+}
+replacement = storage.Replacement{Removed: removedBy(held, landed), Landing: landing, Kept: kept}
+return writeWholeExportTx(ctx, tx, s.records, landed)
 ```
 
-The rebuild's is `cutByHeldPurges` then `writeWholeExportTx(ctx, tx, cut)`. `cutByHeldPurges` (`import_export.go`) is `held, err := listPurges(ctx, tx)` (error returned as is), then `export.ApplyPurges(model.UnionPurges(held, export.Purges))`. `writeWholeExportTx` (`import_export.go`):
+The rebuild's is `restoreRecords` then `writeWholeExportTx(ctx, tx, s.records, restored)`. `restoreRecords` (`import_export.go`) is `held, err := putRecords(ctx, tx, s.records.StoreWide(), model.Export{})` (error returned as is), then `s.records.Restore(export, held)`: each owned collection's rows are the export's, each store-wide collection follows its restore rule, and the purges landed cut the result (`Registry.ApplyPurges`, `internal/model/records.go`); a key held with different content that the collection's tie does not settle → `model.RecordConflictError`. `writeWholeExportTx` (`import_export.go`):
 
 ```go
-for _, table := range []string{"labels", "comments", "relations", "issues", "purges"} {
+var tables []string
+for _, c := range records.All() {
+    shape := c.Shape()
+    for _, table := range append(slices.Clone(shape.Nested), shape.Main) {
+        if !slices.Contains(auditLogTables, table.Table) {
+            tables = append(tables, table.Table)
+        }
+    }
+}
+for _, table := range append(tables, "labels", "relations", "issues") {
     if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
         return fmt.Errorf("clear %s: %w", table, err)
     }
 }
-return applyExportDelta(ctx, tx, diffExports(model.Export{}, export))
+delta, err := diffExports(records, model.Export{}, export)
+if err != nil {
+    return err
+}
+return applyExportDelta(ctx, tx, delta)
 ```
 
-A restore never un-purges: the store's own purge records are read before the clear, unioned with the export's, and the export is cut by the union (`ApplyPurges`), so a backup taken before a purge lands without the purged issue and every record survives the rewrite (`import_export.go`). Pinned by `TestRestoreNeverUnpurges` (`internal/store/purge_test.go`).
+A restore never un-purges: the store's own purge records are read before the clear and unioned with the export's (the purge declaration's `UnionWithHeld` rule, the earlier record kept for a key the two hold differently), and the export is cut by the union (`ApplyPurges`), so a backup taken before a purge lands without the purged issue and every record survives the rewrite (`import_export.go`; `internal/model/record_collections.go`). Pinned by `TestRestoreNeverUnpurges` (`internal/store/purge_test.go`).
 
 A restore lands a hierarchy with no parent loop: `storage.BreakParentCycles` (`01-data-model.md`) cuts one edge of each loop the cut export holds, the edge held by the member with the greatest id. Pinned by `TestRestoreCutsALoopTheExportHolds` (`internal/store/hierarchy_cycle_test.go`): an export with a two-epic loop lands, `Landing.Unlooped` names the greater id's edge onto the lesser, and `ListIssues` reads after.
 
@@ -3536,7 +3542,7 @@ A restore lands every ticket inside an epic: `storage.HomeStranded` (`01-data-mo
 
 A restore lands every rank key held by one issue: `separateRankCollisions` gives the issues of the cut export that share a key new keys, in listed order, after the homing (`04-store-operations.md`). Pinned by `TestRestoreSeparatesASharedRankKey` (`internal/store/rank_collisions_test.go`).
 
-Deletion order is literally `labels, comments, relations, issues, purges`. `issue_events` and `issue_event_changes` are deliberately **not** named — they cascade from `issues` (`import_export.go`) — and neither is `plan_reviews`, which cascades from `issues` the same way (`00011_plans_and_plan_reviews.sql`). Error text: `"clear labels: …"`, `"clear comments: …"`, etc.
+Deletion order is every declared record table but the audit log's, each collection's nested tables before its main table, in declaration order, then `labels, relations, issues` — under the declared registry `comments, purges, plan_reviews, labels, relations, issues`. `issue_events` and `issue_event_changes` (`auditLogTables`) are deliberately **not** named — they cascade from `issues`, so a history row whose issue is gone is the orphan history Doctor reports and a rebuild must reproduce (`import_export.go`). Error text: `"clear labels: …"`, `"clear comments: …"`, etc.
 
 Because `prev` is the empty export, every row in the input is an add and nothing is a remove.
 
@@ -3578,18 +3584,18 @@ Value-by-value (`import_export.go`):
 
 `insertIssueTx` error text: `"restore issue %s: %w"` (`import_export.go`).
 
-Comments (`insertCommentTx`, `import_export.go`): `id, issue_id, body, created_at (RFC3339Nano), created_by` verbatim; error `"restore comment %s: %w"`.
+Comments (`insertStored` over the comments declaration's columns, `records_sql.go`): `id, issue_id, body, created_at (RFC3339Nano), created_by` verbatim; error `"insert %s %v: %w"` (the table and the key's cells).
 
 Labels (`insertLabelTx`, `import_export.go`): `issue_id, label(=Name), created_at (RFC3339Nano), created_by`; error `"insert label %s:%s: %w"` (issue id, name).
 
-Events (`insertEventTx`, `import_export.go`):
-- `action` binds `nil` when `event.Action == ""`, else the string (`import_export.go`).
+Events (`insertStored` over the events declaration's columns, `records_sql.go`; `internal/model/record_collections.go`):
+- `action` binds NULL when `event.Action == ""`, else the string (a `NullableTextCol`).
 - `created_at` RFC3339Nano.
-- `stream_id` = `nullableString(event.Attribution.Stream())`, `workspace_id` = `nullableString(event.Attribution.Workspace())` — **attribution is replayed verbatim from the dump; the restoring checkout never substitutes its own** (`import_export.go`). No re-validation of the pair here: `Attribution.UnmarshalJSON` already collapsed half pairs.
-- error `"insert issue event %s: %w"`.
-- Then, per `event.Changes` entry, a blank trimmed field name fails `"issue event %s: field name cannot be empty"`; otherwise one `INSERT INTO issue_event_changes(event_id, field, from_value, to_value)`, with `from`/`to` through `nullableString` (`""` → NULL); error `"insert issue event change %s.%s: %w"` (event id, field).
+- `stream_id` and `workspace_id` are the attribution's stream and workspace, each NULL when empty — **attribution is replayed verbatim from the dump; the restoring checkout never substitutes its own** (`internal/model/record_collections.go`). No re-validation of the pair here: `Attribution.UnmarshalJSON` already collapsed half pairs.
+- error `"insert %s %v: %w"`.
+- Per `event.Changes` entry, a blank trimmed field name fails `field name cannot be empty`, wrapped with the event's noun and key, when `diffExports` encodes the event, before any table is touched; otherwise one `issue_event_changes` row of the event id, the field, and `from`/`to`, each NULL when `""`; error the same `"insert %s %v: %w"` (the table, then the event id and field).
 
-Plan reviews (`insertPlanReviewTx`, `plan_review.go`): `id, issue_id, plan_digest, verdict` verbatim, `laws` joined by `","` (`joinLaws`), `created_at` RFC3339Nano, `created_by` verbatim; error `"insert plan review %s: %w"`.
+Plan reviews (`insertStored` over the plan review declaration's columns, `records_sql.go`): the id, issue id, plan digest and verdict verbatim, `laws` joined by `","` (`joinLaws`, `internal/model/record_collections.go`), `created_at` RFC3339Nano, `created_by` verbatim; error `"insert %s %v: %w"`.
 
 ### 3.4 ID remapping / conflict policy
 
@@ -3597,7 +3603,7 @@ Plan reviews (`insertPlanReviewTx`, `plan_review.go`): `id, issue_id, plan_diges
 
 ### 3.5 The surrounding CLI restore flow
 
-`restoreFromExportFile` (`internal/cli/backup.go`), in order: acquire the `storage.Import.Of(ap.Store)` capability up front; `syncfile.Decode` of the export's bytes (read in the parse for `--path`, by `resolveRestoreSource` for `--latest`); `ap.Store.Export(ctx)` for the local state; `guardRestore(ws, localExport, force)` gives the verdict the outcome carries — `forced` (the digest is not read), `unrecorded` (no `<StorageDir>/restore.digest`), `unchanged` (`syncfile.ContentHash(localExport)` equals the recorded digest), or `changed`, which returns `RestoreOverwriteError{}` (`errors.go`; reason `restore_would_overwrite`, exit 5) (`backup.go`); `takeBackup` (`backup.Take` of `localExport` to `backup.Budget`, a pre-restore snapshot whose path the outcome carries); `replacement := importer.ReplaceFromExport` (its `Removed` read inside the replace's transaction, `removedBy` in `internal/store/import_export.go`) whose result the outcome carries as a non-nil `*storage.Replacement`; re-`Export`; `syncfile.ContentHash(restoredExport)` written to `<StorageDir>/restore.digest` through `writeMarkerAtomic`; return the outcome (the verdict, the replacement, and the pre-restore snapshot path). `restoreFromExportFile` wraps that sequence (`restoreFromExport`) and, on the way out whatever the outcome, records one sync trace record: `recordSyncCommandTrace(ws, "lit backup restore", "restored", err, metadata)` with metadata `path`, `restore_guard` when the verdict was reached, and, only when the replace committed, `removed`, `removed_ids`, `unlooped`, `unlooped_cuts`, `rehomed`, `rehomed_moves`, `rekeyed`, `rekeyed_moves` (`replacementMetadata`, `internal/cli/restore_removed.go`, which calls `landingMetadata`). The leaf prints `restored <path>` when every step finished, then, when the replacement is non-nil, `writeReplacement` (`writeRemoved`, then `writeLanding(stdout, "the backup", landing)`) whether or not the restore finished.
+`restoreFromExportFile` (`internal/cli/backup.go`), in order: acquire the `storage.Import.Of(ap.Store)` capability up front; `syncfile.Decode` of the export's bytes (read in the parse for `--path`, by `resolveRestoreSource` for `--latest`); `ap.Store.Export(ctx)` for the local state; `guardRestore(ws, localExport, force)` gives the verdict the outcome carries — `forced` (the digest is not read), `unrecorded` (no `<StorageDir>/restore.digest`), `unchanged` (`syncfile.ContentHash(localExport)` equals the recorded digest), or `changed`, which returns `RestoreOverwriteError{}` (`errors.go`; reason `restore_would_overwrite`, exit 5) (`backup.go`); `takeBackup` (`backup.Take` of `localExport` to `backup.Budget`, a pre-restore snapshot whose path the outcome carries); `replacement := importer.ReplaceFromExport` (its `Removed` read inside the replace's transaction, `removedBy` in `internal/store/import_export.go`) whose result the outcome carries as a non-nil `*storage.Replacement`; re-`Export`; `syncfile.ContentHash(restoredExport)` written to `<StorageDir>/restore.digest` through `writeMarkerAtomic`; return the outcome (the verdict, the replacement, and the pre-restore snapshot path). `restoreFromExportFile` wraps that sequence (`restoreFromExport`) and, on the way out whatever the outcome, records one sync trace record: `recordSyncCommandTrace(ws, "lit backup restore", "restored", err, metadata)` with metadata `path`, `restore_guard` when the verdict was reached, and, only when the replace committed, `removed`, `removed_ids`, `kept`, `unlooped`, `unlooped_cuts`, `rehomed`, `rehomed_moves`, `rekeyed`, `rekeyed_moves` (`replacementMetadata`, `internal/cli/restore_removed.go`, which calls `landingMetadata`). The leaf prints `restored <path>` when every step finished, then, when the replacement is non-nil, `writeReplacement` (`writeRemoved`, then `writeKept`, then `writeLanding(stdout, "the backup", landing)`) whether or not the restore finished.
 
 
 Usage strings: `restoreUsage = "usage: lit backup restore (--latest | --path <export.json>) [--force]"` (`backup.go`); passing both → that string + `" — --latest and --path are mutually exclusive"` (`backup.go`); `--latest` with no snapshots → `errors.New("no backups available")` (`backup.go`).
@@ -3943,7 +3949,7 @@ When the file states a parent on an update, `reparented %d issues` and `%d issue
 | `FixIntegrity` Dolt commit message | `"fix integrity"` | `import_export.go` |
 | Doctor healthy `IntegrityCheck` | `"ok"` | `import_export.go` |
 | Doctor failing `IntegrityCheck` | `"constraint_violations"` | `import_export.go` |
-| clear order in `writeWholeExportTx` | `labels, comments, relations, issues, purges` | `import_export.go` |
+| clear order in `writeWholeExportTx` | `comments, purges, plan_reviews, labels, relations, issues` | `import_export.go` |
 | `insertIssueStmt` topic default | `COALESCE(NULLIF(?, ''), 'misc')` → `misc` | `import_export.go` |
 | relation type written by both importers | `model.RelBlockedBy` (`"blocked-by"`) | `import_bulk.go`, `import_tree.go` |
 | relation `CreatedBy` written by both importers | `"links"` | `import_bulk.go`, `import_tree.go` |
@@ -3961,7 +3967,7 @@ When the file states a parent on an update, `reparented %d issues` and `%d issue
 
 ## 7. Cross-cutting error-message index for this slice
 
-`import_export.go`: `verify constraints: %w`, `count foreign key issues: %w`, `count invalid related rows: %w`, `count orphan event rows: %w`, `rank ancestry: %w`, `rank checks: %w`, `parent cycle check: %w`, `constraint violations: the store holds rows that break a declared constraint`, `foreign key violations: %d`, `invalid related-to ordering rows: %d`, `orphan issue event rows: %d`, `rank inversions: %d (dependencies ranked below dependents)`, `interleaved: %s — work in each waits on work in another, so no rank order lists every dependency among them first; 'lit doctor --fix=rank' does not reorder them for those edges`, `blocked-by dependency cycle: %s (no rank order exists; remove one edge with 'lit dep rm' to break it)`, `repair orphan events: %w`, `repair self related rows: %w`, `repair related ordering: %w`, `clear %s: %w`, `restore issue %s: %w`, `restore comment %s: %w`, `insert label %s:%s: %w`, `insert issue event %s: %w`, `issue event %s: field name cannot be empty`, `insert issue event change %s.%s: %w`.
+`import_export.go`: `verify constraints: %w`, `count foreign key issues: %w`, `count invalid related rows: %w`, `count orphan event rows: %w`, `rank ancestry: %w`, `rank checks: %w`, `parent cycle check: %w`, `constraint violations: the store holds rows that break a declared constraint`, `foreign key violations: %d`, `invalid related-to ordering rows: %d`, `orphan issue event rows: %d`, `rank inversions: %d (dependencies ranked below dependents)`, `interleaved: %s — work in each waits on work in another, so no rank order lists every dependency among them first; 'lit doctor --fix=rank' does not reorder them for those edges`, `blocked-by dependency cycle: %s (no rank order exists; remove one edge with 'lit dep rm' to break it)`, `repair orphan events: %w`, `repair self related rows: %w`, `repair related ordering: %w`, `clear %s: %w`, `restore issue %s: %w`, `insert label %s:%s: %w`. `records_sql.go`: `read %s: %w`, `insert %s %v: %w`. `internal/model/record_collections.go`: `field name cannot be empty`.
 
 `import_validate.go` (tree gate): `import: no issues in input`, `import: spec %d missing local_id`, `import: spec %d local_id %q has surrounding whitespace`, `import: duplicate local_id %q`, `import: spec %q parent %q has surrounding whitespace`, `import: spec %q references missing parent %q`, `import: spec %q blocked_by entry %q has surrounding whitespace`, `import: spec %q references missing blocked_by %q`, `import: spec %q cannot depend on itself`, `import: spec %q: %w`, and from `writeOrder` `%s: cycle detected involving %q` (`import` or `bulk`).
 
@@ -4005,8 +4011,8 @@ All paths are relative to `/Users/bmf/code/links-issue-tracker`. Every claim car
 There is no separate boolean/status field; `Reconciled()` is derived: `return len(r.Findings) == 0` (`internal/store/verify.go`).
 
 `conservationCollections` is the fixed report order (`internal/store/verify.go`):
-`collIssues, collRelations, collComments, collLabels, collEvents, collEventChanges, collPurges, collPlanReviews`.
-The underlying collection literals (`internal/store/shapemap.go`): `collIssues = "issues"`, `collRelations = "relations"`, `collComments = "comments"`, `collLabels = "labels"`, `collEvents = "events"`, `collEventChanges = "event_changes"`, `collPurges = "purges"`, `collPlanReviews = "plan_reviews"`.
+`collIssues, collRelations, collLabels`, then every declared record table's collection (`recordTables`, `internal/store/shapemap.go`): `comments, events, event_changes, purges, plan_reviews`.
+The underlying collection literals (`internal/store/shapemap.go`): `collIssues = "issues"`, `collRelations = "relations"`, `collLabels = "labels"`; a record table's is its declared shape's `Collection` (`internal/model/record_collections.go`).
 
 ### 1.2 Report rendering — `VerifyReport.String()` (`verify.go`)
 
@@ -4070,7 +4076,7 @@ Expected counts are computed from the **raw dump** row counts, never re-derived 
 - For each dumped table, for each emitter of that table's mapping (`verify.go`):
   - If `em.When` type-asserts to `Always` → `expected[em.Collection] += len(table.Rows)` (`verify.go`).
   - Otherwise (any conditional `When`) → `exact[em.Collection] = false`, permanently excluding that collection from the count law (`verify.go`).
-- Actual counts read from `model.Export` (`verify.go`): `collIssues = len(export.Issues)`, `collRelations = len(export.Relations)`, `collComments = len(export.Comments)`, `collLabels = len(export.Labels)`, `collEvents = len(export.Events)`, `collEventChanges =` sum of `len(ev.Changes)` over `export.Events`, `collPurges = len(export.Purges)`, `collPlanReviews = len(export.PlanReviews)` (`verify.go`).
+- Actual counts read from `model.Export` (`verify.go`): `collIssues = len(export.Issues)`, `collRelations = len(export.Relations)`, `collLabels = len(export.Labels)`; each declared record collection's main table counts its stored rows (`c.Rows(export)`) and each nested table the nested rows summed over them, so `events` is `len(export.Events)` and `event_changes` the sum of `len(ev.Changes)` over `export.Events` (`verify.go`).
 - Iteration for reporting is over `conservationCollections` (fixed order), skipping any collection with `exact[coll] == false` (`verify.go`).
 - Failure condition: `expected[coll] != actual[coll]` (`verify.go`). A collection with no emitter at all has `expected = 0`, so a non-empty rebuild of an unmapped collection also fires.
 - Message (`verify.go`): `collection %q: source dump carries %d row(s) mapped here, rebuild has %d` — collection name quoted via `%q`, then expected, then actual.
@@ -4267,31 +4273,28 @@ The dump is **read-only** on the database — the only SQL issued is the three S
 
 ---
 
-## 4. ROW_DELETES (`internal/store/row_deletes.go`, 127 lines; no dedicated test file)
+## 4. ROW_DELETES (`internal/store/row_deletes.go`, 104 lines; no dedicated test file)
 
 ### 4.1 Key types
 
 - `relationKey{srcID string; dstID string; kind model.RelationType}` — exactly the schema PK `(src_id, dst_id, type)` (`row_deletes.go`).
 - `labelKey{issueID string; name string}` — the labels PK `(issue_id, label)` (`row_deletes.go`).
-- Purges key on `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) — the purges PK `(issue_id, issue_created_at)`, the birth spelled in UTC RFC3339Nano as the row stores it.
+- A record collection's row is addressed by its stored key, `model.RowKey` (`internal/model/stored.go`) — for purges the PK `(issue_id, issue_created_at)`, the birth spelled UTC RFC3339Nano as the row stores it — and deleted by `deleteStored` (`records_sql.go`), derived from its declaration.
 
-### 4.2 The seven deletes — all HARD deletes, all single-row by full primary key
+### 4.2 The deletes — all HARD deletes, all single-row by full primary key
 
 | Function | Exact SQL | Subject string in errors | Site |
 |---|---|---|---|
 | `deleteIssueTx(ctx, tx, id)` | `DELETE FROM issues WHERE id = ?` | `fmt.Sprintf("issue %s", id)` | `row_deletes.go` |
 | `deleteRelationRowTx(ctx, tx, key)` | `DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = ?` | `fmt.Sprintf("relation %s->%s (%s)", key.srcID, key.dstID, key.kind)` | `row_deletes.go` |
-| `deleteCommentTx(ctx, tx, id)` | `DELETE FROM comments WHERE id = ?` | `fmt.Sprintf("comment %s", id)` | `row_deletes.go` |
 | `deleteLabelTx(ctx, tx, key)` | `DELETE FROM labels WHERE issue_id = ? AND label = ?` | `fmt.Sprintf("label %s:%s", key.issueID, key.name)` | `row_deletes.go` |
-| `deleteEventTx(ctx, tx, id)` | `DELETE FROM issue_events WHERE id = ?` | `fmt.Sprintf("issue event %s", id)` | `row_deletes.go` |
-| `deletePurgeTx(ctx, tx, key)` | `DELETE FROM purges WHERE issue_id = ? AND issue_created_at = ?` | `fmt.Sprintf("purge record %s@%s", key.IssueID, key.IssueCreatedAt)` | `row_deletes.go` |
-| `deletePlanReviewTx(ctx, tx, id)` | `DELETE FROM plan_reviews WHERE id = ?` | `fmt.Sprintf("plan review %s", id)` | `plan_review.go` |
+| `deleteStored(ctx, tx, shape, key)` | `DELETE FROM <table> WHERE <key column> = ?`, one condition per key column: `comments` and `issue_events` and `plan_reviews` by `id`, `purges` by `issue_id` and `issue_created_at` | `fmt.Sprintf("%s %v", shape.Table, parts)` | `records_sql.go` |
 
-Bind order for relations is `key.srcID, key.dstID, string(key.kind)` (`row_deletes.go`); for labels `key.issueID, key.name` (`row_deletes.go`); for purges `key.IssueID, key.IssueCreatedAt` (`row_deletes.go`).
+Bind order for relations is `key.srcID, key.dstID, string(key.kind)` (`row_deletes.go`); for labels `key.issueID, key.name` (`row_deletes.go`); for a record table the key's cells in its declared key order (`key.Parts()`, `records_sql.go`).
 
 ### 4.3 Tombstone vs hard delete
 
-- These are **hard** row removals. The soft-delete path is separate: ordinary issue deletion is a `DeletedAt` stamp; `Purge` is the one command that hard-deletes an issue row, through `deleteIssueTx` (`internal/store/purge.go`). `deleteEventTx` and `deletePurgeTx` have only the reconcile delta as caller, deliberately: an event leaves only with its issue's row, via the cascade, and no command un-purges, so a purge record leaves only when a replay's next export does not hold it (`row_deletes.go`). `deletePlanReviewTx` likewise has only the reconcile delta as caller (`export_delta.go`); no command removes a review.
+- These are **hard** row removals. The soft-delete path is separate: ordinary issue deletion is a `DeletedAt` stamp; `Purge` is the one command that hard-deletes an issue row, through `deleteIssueTx` (`internal/store/purge.go`). `deleteStored` has the reconcile delta as caller for every record collection, and `DeleteComment` for comments alone (`export_delta.go`; `store.go`): an event leaves only with its issue's row, via the cascade, or by the delta, and no command un-purges, so a purge record leaves only when a replay's next export does not hold it; no command removes a review.
 - Cascade is owned by the schema, not by this code: deleting an issue takes its relations, comments, labels, events, event changes and plan reviews via `ON DELETE CASCADE` (`row_deletes.go`; `00011_plans_and_plan_reviews.sql`); deleting an event takes its `issue_event_changes` rows (`row_deletes.go`). No cascading DELETE statements are issued here.
 
 ### 4.4 Rows-affected contract and error text (`execDelete`, `row_deletes.go`)
@@ -4305,13 +4308,13 @@ Bind order for relations is `key.srcID, key.dstID, string(key.kind)` (`row_delet
 
 - `writeLabelsTx` — `deleteLabelTx(... labelKey{issueID, name})` for each name the set drops; whether the label exists was decided by `storage.RemoveLabel`'s plan, so the count is not read (`internal/store/labels.go`).
 - `RemoveRelation` — endpoints canonicalized first via `relType.CanonicalEndpoints`; `affected == 0` → `storage.NotFoundError{Entity: "relation", ID: fmt.Sprintf("src=%s dst=%s type=%s", srcID, dstID, relType)}` (`internal/store/relations.go`).
-- `DeleteComment` — calls `deleteCommentTx` and **discards** the count (`internal/store/store.go`).
+- `DeleteComment` — calls `deleteStored` over the comments declaration's main table and **discards** the count (`internal/store/store.go`).
 - `Purge` — calls `deleteIssueTx` after proving the row exists in the same transaction, and **discards** the count (`internal/store/purge.go`).
-- The reconcile replay's delta — `applyExportDelta` runs the seven tables in this exact order, deleting before inserting within each table: **issues, relations, comments, labels, events, purges, plan reviews** (`internal/store/export_delta.go`). Issues go first so child rows inserted afterwards have their foreign key satisfied (`export_delta.go`). `applyTableDelta` explicitly ignores the affected count (`export_delta.go`).
+- The reconcile replay's delta — `applyExportDelta` runs the tables in this exact order, deleting before inserting within each table: **issues, relations, labels**, then each record collection in declaration order, **comments, events, purges, plan reviews** (`internal/store/export_delta.go`). Issues go first so child rows inserted afterwards have their foreign key satisfied (`export_delta.go`). `applyTableDelta` explicitly ignores the affected count (`export_delta.go`).
 
 ### 4.6 Deletes deliberately NOT routed here
 
-Set-matching deletes are separate statements on purpose (`row_deletes.go`): `setSingleValuedEdgeTx` (relations.go), `ClearParent` (relations.go), and the self-edge sweep in import_export.go. Also outside: `writeWholeExportTx`'s wholesale clear, which issues `DELETE FROM` for `labels, comments, relations, issues, purges` in that order and deliberately does not name `issue_events`/`issue_event_changes` because they cascade from issues (`internal/store/import_export.go`) — nor `plan_reviews`, which cascades the same way — and `FixIntegrity`'s repairs (`import_export.go`).
+Set-matching deletes are separate statements on purpose (`row_deletes.go`): `setSingleValuedEdgeTx` (relations.go), `ClearParent` (relations.go), and the self-edge sweep in import_export.go. Also outside: `writeWholeExportTx`'s wholesale clear, which issues `DELETE FROM` for `comments, purges, plan_reviews, labels, relations, issues` in that order and deliberately does not name `issue_events`/`issue_event_changes` because they cascade from issues (`internal/store/import_export.go`), and `FixIntegrity`'s repairs (`import_export.go`).
 
 ---
 

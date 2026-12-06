@@ -21,7 +21,7 @@ func prosePendingFixture(t *testing.T) MergeResult {
 	remote.Issues[0].Title = "theirs-title"
 	remote.Issues[0].Description = "theirs-desc"
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 2 {
 		t.Fatalf("fixture expected 2 pending fields, got %#v", result.Pending)
 	}
@@ -118,7 +118,7 @@ func TestMatchProseResolutionsTellsIdenticalConflictsApart(t *testing.T) {
 		local.Issues[i].Title = "ours-title"
 		remote.Issues[i].Title = "theirs-title"
 	}
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 2 {
 		t.Fatalf("fixture expected 2 pending fields, got %#v", result.Pending)
 	}
@@ -169,7 +169,7 @@ func proseAndCollisionFixture(t *testing.T) MergeResult {
 	local.Issues = append(local.Issues, titled("ours-title"))
 	remote.Issues = append(remote.Issues, titled("theirs-title"))
 
-	result := ThreeWay(base, local, remote)
+	result := ThreeWay(model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 || len(result.Collisions) != 1 {
 		t.Fatalf("fixture = %d pending, %d collisions; want exactly one of each", len(result.Pending), len(result.Collisions))
 	}

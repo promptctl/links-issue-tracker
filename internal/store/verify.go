@@ -170,10 +170,15 @@ func healthFindings(h storage.HealthReport) []VerifyFinding {
 }
 
 // conservationCollections is the fixed order findings are reported in, so a
-// report is deterministic regardless of map iteration order.
-var conservationCollections = []collection{
-	collIssues, collRelations, collComments, collLabels, collEvents, collEventChanges, collPurges, collPlanReviews,
-}
+// report is deterministic regardless of map iteration order: the collections
+// the lifeboat names by hand, then every declared record table.
+var conservationCollections = func() []collection {
+	out := []collection{collIssues, collRelations, collLabels}
+	for _, table := range recordTables() {
+		out = append(out, collection(table.Collection))
+	}
+	return out
+}()
 
 // countFindings checks count conservation per collection. [LAW:types-are-the-program]
 // The reference is the RAW dump — len(table.Rows) — never the mapping re-applied,
@@ -210,22 +215,35 @@ func countFindings(dump RawDump, m ShapeMapping, export model.Export) []VerifyFi
 		}
 	}
 
-	nestedChanges := 0
-	for _, ev := range export.Events {
-		nestedChanges += len(ev.Changes)
-	}
 	actual := map[collection]int{
-		collIssues:       len(export.Issues),
-		collRelations:    len(export.Relations),
-		collComments:     len(export.Comments),
-		collLabels:       len(export.Labels),
-		collEvents:       len(export.Events),
-		collEventChanges: nestedChanges,
-		collPurges:       len(export.Purges),
-		collPlanReviews:  len(export.PlanReviews),
+		collIssues:    len(export.Issues),
+		collRelations: len(export.Relations),
+		collLabels:    len(export.Labels),
+	}
+	var out []VerifyFinding
+	// A record table's count is its stored rows, a nested table's summed over
+	// the records it nests under.
+	for _, c := range lifeboatRecords.All() {
+		shape := c.Shape()
+		rows, err := c.Rows(export)
+		if err != nil {
+			out = append(out, VerifyFinding{
+				Law:    LawCount,
+				Detail: fmt.Sprintf("collection %q: rebuild's rows cannot be stored: %v", shape.Main.Collection, err),
+			})
+			for _, table := range append([]model.Shape{shape.Main}, shape.Nested...) {
+				exact[collection(table.Collection)] = false
+			}
+			continue
+		}
+		actual[collection(shape.Main.Collection)] = len(rows)
+		for _, row := range rows {
+			for i, table := range shape.Nested {
+				actual[collection(table.Collection)] += len(row.Nested(i))
+			}
+		}
 	}
 
-	var out []VerifyFinding
 	for _, coll := range conservationCollections {
 		if !exact[coll] {
 			continue

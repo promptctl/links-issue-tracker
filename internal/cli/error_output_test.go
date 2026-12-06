@@ -42,6 +42,7 @@ var reasonCodes = map[string]int{
 	"owner_approval_required":     5,
 	"parent_cycle":                7,
 	"purge_unconfirmed":           3,
+	"record_conflict":             5,
 	"remote_unreachable":          1,
 	"restore_would_overwrite":     5,
 	"retired_command":             3,
@@ -76,6 +77,7 @@ func TestCommandErrorReason(t *testing.T) {
 		{"merge conflict", MergeConflictError{Message: "sync conflict"}, "merge_conflict"},
 		{"restore would overwrite", RestoreOverwriteError{}, "restore_would_overwrite"},
 		{"undo conflict", storage.ConflictError{}, "write_conflict"},
+		{"record conflict", fmt.Errorf("reconcile: %w", model.RecordConflictError{Conflicts: []model.Conflict{{Collection: "purges", Key: []string{"lit-a"}}}}), "record_conflict"},
 		{"undo refused", storage.RevertRefusedError{}, "validation_refused"},
 		{"undo already held", storage.RevertHeldError{}, "state_already_holds"},
 		{

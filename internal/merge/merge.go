@@ -25,16 +25,22 @@ type MergeResult struct {
 	// author's text: nothing about them is resolvable by combining, so they gate
 	// the commit and travel to an operator whole. Empty on every ordinary merge.
 	Collisions []Collision
+	// Conflicts are keys of a store-wide record collection whose tie is
+	// Conflicting that the two sides hold with different content. No side's
+	// row is kept for one, so they withhold the export as Collisions do.
+	// Empty on every ordinary merge.
+	Conflicts []model.Conflict
 }
 
 // Settled returns the merged export to commit autonomously, and ok=true ONLY
-// when no prose field anywhere in the export needs the agent AND no id collided.
-// Either set being non-empty returns ok=false, so the autonomous-commit path can
-// publish neither provisional prose nor an export in which one of two colliding
-// tickets is silently the survivor. [LAW:no-silent-failure] the gate is the
-// return value, not a convention.
+// when no prose field anywhere in the export needs the agent, no id collided
+// and no record conflicted. Any of the three being non-empty returns ok=false,
+// so the autonomous-commit path can publish neither provisional prose nor an
+// export in which one of two colliding tickets or conflicting records is
+// silently the survivor. [LAW:no-silent-failure] the gate is the return value,
+// not a convention.
 func (r MergeResult) Settled() (model.Export, bool) {
-	return r.export, len(r.Pending) == 0 && len(r.Collisions) == 0
+	return r.export, len(r.Pending) == 0 && len(r.Collisions) == 0 && len(r.Conflicts) == 0
 }
 
 // Provisional returns the merged export carrying provisional prose values, for
@@ -42,11 +48,13 @@ func (r MergeResult) Settled() (model.Export, bool) {
 // the Pending prose for the agent surface. The name marks the callsite that has
 // accepted responsibility for the unresolved prose.
 //
-// ok=false when an id collided: no level of provisionality makes two tickets under
-// one name mergeable, so the export is withheld here rather than by the order in
-// which a caller happens to check Collisions. [LAW:no-silent-failure]
+// ok=false when an id collided or a record conflicted: no level of
+// provisionality makes two tickets under one name mergeable, or keeps one of two
+// rows a collection declares must not be settled silently, so the export is
+// withheld here rather than by the order in which a caller happens to check
+// Collisions and Conflicts. [LAW:no-silent-failure]
 func (r MergeResult) Provisional() (model.Export, bool) {
-	return r.export, len(r.Collisions) == 0
+	return r.export, len(r.Collisions) == 0 && len(r.Conflicts) == 0
 }
 
 // side names which of the two exports a child row came from. It is a set so that
@@ -85,14 +93,24 @@ func bothSidesOf[T any](locals, remotes []T) []sidedRows[T] {
 	return []sidedRows[T]{{from: fromLocal, rows: locals}, {from: fromRemote, rows: remotes}}
 }
 
-func ThreeWay(base model.Export, local model.Export, remote model.Export) MergeResult {
-	// A purge on any side is applied to every side before a single row is
-	// compared, so a purged id is in none of the three and nothing below can
-	// keep it — not an edit on the other side, which would otherwise outrank a
-	// removal, and not a union of unrelated histories. [LAW:single-enforcer]
-	// the rows go through ApplyPurges, the one place a purge is applied.
-	purges := model.UnionPurges(base.Purges, local.Purges, remote.Purges)
-	base, local, remote = base.ApplyPurges(purges), local.ApplyPurges(purges), remote.ApplyPurges(purges)
+// ThreeWay merges local and remote from their base, carrying the record
+// collections records declares: a store passes the registry it holds, so the
+// rules it merges by are the ones it restores and takes by.
+func ThreeWay(records model.Registry, base model.Export, local model.Export, remote model.Export) MergeResult {
+	merged := model.Export{
+		Version:     model.ExportVersion,
+		WorkspaceID: local.WorkspaceID,
+		ExportedAt:  local.ExportedAt,
+	}
+	// Store-wide records belong to no issue, so they merge before any issue is
+	// compared; the purges among them are then applied to every side before a
+	// single row is compared, so a purged id is in none of the three and
+	// nothing below can keep it — not an edit on the other side, which would
+	// otherwise outrank a removal, and not a union of unrelated histories.
+	// [LAW:single-enforcer] the rows go through ApplyPurges, the one place a
+	// purge is applied.
+	conflicts := records.MergeStoreWide(&merged, base, local, remote)
+	base, local, remote = records.ApplyPurges(base, merged.Purges), records.ApplyPurges(local, merged.Purges), records.ApplyPurges(remote, merged.Purges)
 
 	baseMap := mapIssues(base.Issues)
 	localMap := mapIssues(local.Issues)
@@ -175,19 +193,11 @@ func ThreeWay(base model.Export, local model.Export, remote model.Export) MergeR
 
 	sort.Slice(mergedIssues, func(i, j int) bool { return mergedIssues[i].ID < mergedIssues[j].ID })
 
-	merged := model.Export{
-		Version:     model.ExportVersion,
-		WorkspaceID: local.WorkspaceID,
-		ExportedAt:  local.ExportedAt,
-		Issues:      mergedIssues,
-		Relations:   mergeRelations(scope, base.Relations, local.Relations, remote.Relations),
-		Comments:    mergeRecords(scope, local.Comments, remote.Comments, func(c model.Comment) (model.ID, model.ID) { return c.ID, c.IssueID }),
-		Labels:      mergeLabels(scope, base.Labels, local.Labels, remote.Labels),
-		Events:      mergeRecords(scope, local.Events, remote.Events, func(e model.IssueEvent) (model.ID, model.ID) { return e.ID, e.IssueID }),
-		Purges:      purges,
-		PlanReviews: mergeRecords(scope, local.PlanReviews, remote.PlanReviews, func(r model.PlanReview) (model.ID, model.ID) { return r.ID, r.IssueID }),
-	}
-	return MergeResult{export: merged, Pending: pending, Collisions: SortCollisions(collisions)}
+	merged.Issues = mergedIssues
+	merged.Relations = mergeRelations(scope, base.Relations, local.Relations, remote.Relations)
+	merged.Labels = mergeLabels(scope, base.Labels, local.Labels, remote.Labels)
+	merged = mergeOwned(records, scope, base, local, remote, merged)
+	return MergeResult{export: merged, Pending: pending, Collisions: SortCollisions(collisions), Conflicts: conflicts}
 }
 
 func mapIssues(issues []model.Issue) map[model.ID]model.Issue {
@@ -294,9 +304,9 @@ func issueProjectionFrom(issue model.Issue) issueProjection {
 // it: it presents base's presence, so the admitting side decides alone and a
 // side filtered out of scope is not read as having removed anything. The row
 // kept for a surviving key comes from the admitting sides, in bothSidesOf order.
-// [LAW:one-type-per-behavior] [LAW:single-enforcer] relations and labels are both
-// membership tables and share this one rule; each supplies only its key and the
-// scope question for it.
+// [LAW:one-type-per-behavior] [LAW:single-enforcer] relations, labels and every
+// owned record collection are tables whose rows only exist or do not, and share
+// this one rule; each supplies only its key and the scope question for it.
 func mergeMembers[K comparable, R any](admits func(K, side) bool, keyOf func(R) K, base, locals, remotes []R) []R {
 	byKey := func(rows []R) map[K]R {
 		out := make(map[K]R, len(rows))
@@ -398,31 +408,26 @@ func enforceSingleParent(relations []model.Relation) []model.Relation {
 	return out
 }
 
-// mergeRecords unions an append-only table — rows that are written once
-// under their own id and never edited, comments, events and plan reviews — keeping
-// every row of an issue the merge kept, once, by id. keys reads a row's id and
-// the issue it belongs to. [LAW:one-type-per-behavior]
-func mergeRecords[R any](scope issueScope, locals, remotes []R, keys func(R) (id, issueID model.ID)) []R {
-	merged := map[model.ID]R{}
-	for _, sided := range bothSidesOf(locals, remotes) {
-		for _, row := range sided.rows {
-			id, issueID := keys(row)
-			if !scope.admits(issueID, sided.from) {
-				continue
-			}
-			merged[id] = row
-		}
+// mergeOwned sets every owned record collection of merged by the membership
+// rule: a record is written once and never edited, so like a label it has no
+// value to reconcile, only presence, and a record one side deleted since the
+// base (a removed comment) stays deleted rather than coming back from the side
+// that merely kept it. A key both sides hold keeps the remote's row.
+// [LAW:one-type-per-behavior] [LAW:single-enforcer] one presence rule for every
+// table whose rows only exist or do not.
+func mergeOwned(records model.Registry, scope issueScope, base, local, remote, merged model.Export) model.Export {
+	type key struct {
+		owner model.ID
+		row   model.RowKey
 	}
-	ids := make([]model.ID, 0, len(merged))
-	for id := range merged {
-		ids = append(ids, id)
+	for _, c := range records.Owned() {
+		merged = c.Set(merged, mergeMembers(
+			func(k key, from side) bool { return scope.admits(k.owner, from) },
+			func(r model.OwnedRow) key { return key{owner: r.Owner, row: r.Key} },
+			c.Held(base), c.Held(local), c.Held(remote),
+		))
 	}
-	slices.Sort(ids)
-	out := make([]R, len(ids))
-	for i, id := range ids {
-		out[i] = merged[id]
-	}
-	return out
+	return merged
 }
 
 // mergeLabels converges the authoritative label table: per (issue, name) the
