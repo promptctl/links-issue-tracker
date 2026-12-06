@@ -72,7 +72,7 @@ func (s *Store) settleContractRows(ctx context.Context, landed int64, before own
 		return err
 	}
 	if !maps.Equal(before, after) {
-		return fmt.Errorf("the migration step to v%d changed the store-owned meta rows from %v to %v; only the store writes %s and %s, from a contract's declaration (internal/store/migrations/README.md)",
+		return fmt.Errorf("the migration step to v%d changed the store-owned meta rows from %v to %v; only the store writes %s and %s, from a contract's declaration",
 			landed, before, after, minWriterSchemaKey, contractSchemaKey)
 	}
 	governing, governed := s.env.SchemaRegistry().Governing(landed)
