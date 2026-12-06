@@ -342,7 +342,7 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 // commit is lowered and not held, and no commit carries a hold above its own
 // head, whether or not a later step fails. The last step lands at target.
 func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold holdPolicy) (int, int64, error) {
-	provider, err := newGooseProvider(s.db)
+	provider, err := s.newGooseProvider()
 	if err != nil {
 		return 0, 0, fmt.Errorf("construct downgrade provider: %w", err)
 	}
@@ -374,6 +374,9 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		}
 		landed, err := s.recordedMigrationVersion(ctx)
 		if err != nil {
+			return reversed, held, err
+		}
+		if err := s.settleContractRows(ctx, landed); err != nil {
 			return reversed, held, err
 		}
 		// A write that fails leaves the hold the step before committed, so

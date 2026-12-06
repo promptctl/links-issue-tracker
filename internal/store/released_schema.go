@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
@@ -38,6 +39,9 @@ const (
 	RaiseRepair SchemaRaise = "repair"
 	// RaiseLift is a sync lifting a commit it reads to this lit's schema.
 	RaiseLift SchemaRaise = "lift"
+	// RaiseContract is a push applying the contract its gate admitted
+	// (schema_contract.go): the one raise that applies a contract.
+	RaiseContract SchemaRaise = "contract"
 )
 
 // SchemaCeilingError refuses a write that would put an existing workspace's
@@ -195,12 +199,12 @@ var (
 // the open refuses with nothing written instead of partway through.
 func (s *Store) refuseCeilingRaise(ctx context.Context, state migrationState, drift *VersionContentMismatchError) error {
 	ceiling := state.ceiling(s.env.ReleasedSchema())
-	if state.willMutate() && state.support.Max > ceiling.Max {
+	if state.willMutate() && state.target() > ceiling.Max {
 		return &SchemaCeilingError{
 			Raise:            RaiseMigrate,
 			WorkspaceVersion: state.appliedVersion,
 			PreVersioned:     state.phase == phaseAdopt,
-			TargetVersion:    state.support.Max,
+			TargetVersion:    state.target(),
 			Ceiling:          ceiling,
 		}
 	}
@@ -237,13 +241,15 @@ func (s *Store) nextStepWithinCeiling(ctx context.Context, raise SchemaRaise, ce
 	if err != nil {
 		return 0, err
 	}
-	registry, err := migrations.Embedded()
-	if err != nil {
-		return 0, err
-	}
-	for _, m := range registry.Migrations() {
+	schema := s.env.SchemaRegistry()
+	for _, m := range schema.Registry().Migrations() {
 		if applied[m.Version] {
 			continue
+		}
+		// A contract is applied only by the raise its gate admitted; every
+		// other raise stops below it, as goose would with nothing pending.
+		if _, contract := schema.ContractAt(m.Version); contract && raise != RaiseContract {
+			return 0, goose.ErrNoNextVersion
 		}
 		if m.Version <= ceiling.Max {
 			return m.Version, nil

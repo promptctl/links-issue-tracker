@@ -196,10 +196,7 @@ type writerStamp struct {
 
 // writerStamp is what a write by this run, now, records.
 func (s *Store) writerStamp() (writerStamp, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return writerStamp{}, err
-	}
+	support := version.SupportOf(s.env.SchemaRegistry().Registry())
 	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
 }
 

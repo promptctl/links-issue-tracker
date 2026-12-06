@@ -24,6 +24,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/runfacts"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
@@ -50,6 +51,11 @@ type Env struct {
 	// globals below it. Of leaves them the zero Facts, which no fact can be
 	// read from, and cli.Run refuses an invocation whose Env carries none.
 	facts runfacts.Facts
+	// schema is the migration set every store the run opens migrates through:
+	// the one this binary ships, which Of sets, or a test's (WithSchemaRegistry).
+	// It rides beside the facts, not in them, because facts are handed to a
+	// worker as JSON and a worker runs the binary's own migrations.
+	schema migrations.Set
 }
 
 // IsZero reports whether e is the zero Env, which no Env built by Of or
@@ -64,7 +70,7 @@ func Of(list []string) Env {
 }
 
 func of(list []string, goos string) Env {
-	return Env{vars: slices.Clone(list), goos: goos, gitSpawns: new(atomic.Int64)}
+	return Env{vars: slices.Clone(list), goos: goos, gitSpawns: new(atomic.Int64), schema: migrations.Shipped()}
 }
 
 // Lookup is the value of key, as os.LookupEnv reports it: the last entry for
@@ -162,6 +168,19 @@ func (e Env) With(set ...string) Env {
 func (e Env) WithFacts(facts runfacts.Facts) Env {
 	e.facts = facts
 	return e
+}
+
+// WithSchemaRegistry is the environment with the migration set its stores
+// migrate through set to schema.
+func (e Env) WithSchemaRegistry(schema migrations.Set) Env {
+	e.schema = schema
+	return e
+}
+
+// SchemaRegistry is the migration set the environment's stores migrate
+// through.
+func (e Env) SchemaRegistry() migrations.Set {
+	return e.schema
 }
 
 // Facts is the run's facts WithFacts set; the zero Facts when none were.

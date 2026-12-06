@@ -359,7 +359,7 @@ func (s *Store) captureReconcilePlan(ctx context.Context, remote storage.RemoteN
 	if plan.remoteSchema, err = s.freshnessHeadSchema(ctx, fresh, remote, branch); err != nil {
 		return reconcilePlan{}, err
 	}
-	if plan.schemaAhead, err = judgeSchemaAhead(plan.remoteSchema); err != nil {
+	if plan.schemaAhead, err = s.judgeSchemaAhead(plan.remoteSchema); err != nil {
 		return reconcilePlan{}, err
 	}
 	if fresh.State() != storage.SyncDiverged {
@@ -494,7 +494,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 // a refusal would discard. [LAW:one-source-of-truth] one read of the hold per
 // reconcile, however many attempts and branches lift the head.
 func (s *Store) replayUnderGuard(ctx context.Context, remote storage.RemoteName, branch string, plan reconcilePlan, body func(ctx context.Context, guard *snapshotGuard, scratchBranch reconcileScratch, head fetchedHead) error) error {
-	if err := refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
+	if err := s.refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
 		return err
 	}
 	head := fetchedHead{hash: plan.remoteHead, hold: plan.remoteSchema.hold}

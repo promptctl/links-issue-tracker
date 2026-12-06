@@ -282,11 +282,18 @@ func (i Info) Name() string {
 // store's own forward-compat and downgrade checks — holds the same range.
 // [LAW:one-source-of-truth]
 func CarriedSchemaSupport() (SchemaSupport, error) {
-	max, err := migrations.MaxVersion()
+	registry, err := migrations.Embedded()
 	if err != nil {
 		return SchemaSupport{}, err
 	}
-	return SchemaSupport{Min: migrations.Baseline, Max: max}, nil
+	return SupportOf(registry), nil
+}
+
+// SupportOf is the schema support a migration registry gives: the baseline
+// through its highest migration. A store reads its own registry's through it,
+// so a store opened with another registry (a test's) supports that one.
+func SupportOf(registry migrations.Registry) SchemaSupport {
+	return SchemaSupport{Min: migrations.Baseline, Max: registry.MaxVersion()}
 }
 
 // BuildAge reports how long ago i.Date was stamped, relative to now. ok is

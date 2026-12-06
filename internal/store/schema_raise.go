@@ -39,6 +39,9 @@ type remoteSchema struct {
 	// hold is the schema hold recorded at the head (schema_hold.go): the
 	// ceiling a push to this remote may not send a commit above.
 	hold version.SchemaCeiling
+	// contract is the contract the head records (contractSchemaKey), 0 for
+	// none: a lit carrying everything below it can reconcile onto the head.
+	contract int64
 }
 
 // knownRemoteSchema is a remote head at schema with no schema hold.
@@ -59,6 +62,12 @@ func (r remoteSchema) raisedBy(commitSchema int64) bool {
 	return !r.known || commitSchema > r.version
 }
 
+// contractOnlyGap reports whether the head is ahead of a lit whose schema
+// tops out at max by exactly the contract the head records.
+func (r remoteSchema) contractOnlyGap(max int64) bool {
+	return r.contract > 0 && r.version == r.contract && max == r.contract-1
+}
+
 // remoteHeadAt is the remote head at commitHash as a push judges it: its
 // schema and its hold, both read AS OF that one commit, so the two cannot
 // come from different heads. The hold's source names the head as
@@ -72,7 +81,11 @@ func (s *Store) remoteHeadAt(ctx context.Context, commitHash string, remote stor
 	if err != nil {
 		return remoteSchema{}, err
 	}
-	return remoteSchema{version: remoteVersion, known: true, hold: hold, head: commitHash}, nil
+	contract, err := s.contractSchemaAt(ctx, commitHash)
+	if err != nil {
+		return remoteSchema{}, err
+	}
+	return remoteSchema{version: remoteVersion, known: true, hold: hold, head: commitHash, contract: contract}, nil
 }
 
 // SchemaRaiseRequiresReleaseError refuses a push that would raise a remote's

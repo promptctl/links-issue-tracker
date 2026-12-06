@@ -111,7 +111,7 @@ func revertToBaseline(t *testing.T, st *Store) {
 	if !issuesPresent {
 		return
 	}
-	provider, err := newGooseProvider(st.db)
+	provider, err := st.newGooseProvider()
 	if err != nil {
 		t.Fatalf("construct goose provider error = %v", err)
 	}

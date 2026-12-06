@@ -185,7 +185,7 @@ func (s *Store) refuseTrackingHeadAhead(ctx context.Context, remote storage.Remo
 	if err != nil {
 		return err
 	}
-	return refuseSchemaAhead(remote, branch, remoteHead)
+	return s.refuseSchemaAhead(remote, branch, remoteHead)
 }
 
 // TestAPushAtTheRemotesOwnSchemaLands is the push-path acceptance of the
