@@ -2005,6 +2005,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read the remote's tickets: %w", Src: "read the remote's tickets: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read the schema snapshot %s holds: %w", Src: "read the schema snapshot %s holds: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read the tracking refs of the clone at %s as taken: %w", Src: "read the tracking refs of the clone at %s as taken: %w"},
+	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read this checkout's writer record entry on the spine: %w", Src: "read this checkout's writer record entry on the spine: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read whether %s carries the re-root %s: %w", Src: "read whether %s carries the re-root %s: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "read whether the branch still shares history with %s: %w", Src: "read whether the branch still shares history with %s: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "reason TEXT NOT NULL", Src: "CREATE TABLE issue_events (\n\t\t\tid VARCHAR(191) PRIMARY KEY,\n\t\t\tissue_id VARCHAR(191) NOT NULL,\n\t\t\taction VARCHAR(64) NULL,\n\t\t\treason TEXT NOT NULL,\n\t\t\tactor TEXT NOT NULL,\n\t\t\tcreated_at VARCHAR(64) NOT NULL,\n\t\t\tFOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n\t\t);"},
