@@ -707,6 +707,14 @@ each carries:
 `lit prefix set --apply` records `prefix_set.config_lock_wait_ms`, how long its
 write waited for the config lock.
 
+## What `lit sync forget-writer` records
+
+`lit sync forget-writer <workspace id>` deletes a checkout that is gone from the remote's writer record and pushes, beside the push's own keys.
+
+| Key | Meaning |
+| --- | --- |
+| `writer_record.forgot` | The workspace id whose `writer:<workspace id>` row the command deleted. |
+
 ## What `lit doctor` records
 
 Doctor sets its keys once the report it prints is read, after any `--fix`

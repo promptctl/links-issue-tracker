@@ -236,13 +236,13 @@ var syncFamily = commandFamily[wsSubcommand]{
 		{name: "pull", payload: wsSubcommand{declare: withSyncStore(syncPullLeaf)}},
 		{name: "push", payload: wsSubcommand{declare: withSyncStore(syncPushLeaf)}},
 		{name: "compact", payload: wsSubcommand{declare: withSyncStore(syncCompactLeaf)}},
-		{name: "forget-writer", payload: wsSubcommand{declare: withSyncStore(syncForgetWriterLeaf)}},
 		// The bare `lit sync reconcile` is the reconcile action itself; a
 		// subcommand name routes into the family instead.
 		{name: "reconcile", nestedUsage: reconcileFamily.usage, payload: wsSubcommand{
 			nested: &reconcileFamily,
 			bare:   withSyncStore(syncReconcileShowLeaf),
 		}},
+		{name: "forget-writer", payload: wsSubcommand{declare: withSyncStore(syncForgetWriterLeaf)}},
 	},
 }
 

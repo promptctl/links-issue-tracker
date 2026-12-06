@@ -93,8 +93,11 @@ func (s *Store) contractSendBound(remoteHead remoteSchema, admit contractAdmissi
 // stands at the version just below it, with the holds the release history
 // alone puts on it: those cost no fetch, so a push during the minimum wait
 // reads nothing from the remote for the contract.
+//
+// A store with no version table yet (one created empty and never migrated)
+// has nothing applied, so no contract is due on it.
 func (s *Store) contractDue(ctx context.Context) (migrations.Contract, bool, []storage.ContractHold, error) {
-	applied, err := s.recordedMigrationVersion(ctx)
+	_, applied, err := s.appliedVersions(ctx)
 	if err != nil {
 		return migrations.Contract{}, false, nil, err
 	}
@@ -164,7 +167,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		return step, none, err
 	}
 	releases := s.env.Facts().Releases()
-	if holds := judgeContract(c, releases, record.withStamp(stamp), stamp.now); len(holds) > 0 {
+	if holds := judgeContract(c, releases, record, stamp.now); len(holds) > 0 {
 		step.Holds = holds
 		return step, none, nil
 	}
