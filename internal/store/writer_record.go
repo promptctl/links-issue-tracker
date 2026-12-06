@@ -281,7 +281,8 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 // own row is refused (its next write writes it again), and so is a row the
 // head does not hold. A forget the remote took is reported beside any error
 // after it, and a retry of the lock after it lands it and judges nothing
-// again. [LAW:no-silent-failure]
+// again; one whose push's answer was lost is reported as one the remote may
+// have taken. [LAW:no-silent-failure]
 func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName, branch string, writer string) (storage.SyncPushResult, error) {
 	branch, err := requireSyncArg("branch", branch)
 	if err != nil {
@@ -320,6 +321,8 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		})
 		pushed = result
 		switch {
+		case lease == storage.LeaseUnsettled:
+			return fmt.Errorf("forget writer %s: %s/%s may have taken the forget, since the push's answer was lost, and running it again finds the row gone if it did: %w", writer, remote, branch, err)
 		case err != nil:
 			return err
 		case lease != storage.LeaseHeld:

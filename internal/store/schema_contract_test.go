@@ -913,6 +913,33 @@ func TestAForgetWhoseLandingFailsIsStillReported(t *testing.T) {
 	}
 }
 
+// A forget whose push ran and whose answer was lost is reported as one the
+// remote may have taken, beside the push's failure, never as one it refused.
+func TestAForgetWhoseAnswerIsLostIsReportedAsPossiblyTaken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	remoteDir := filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+remoteDir)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	syncPush(t, ctx, st)
+	fired := false
+	st.commitWorkingSetHookForTest = func() error {
+		if fired {
+			return nil
+		}
+		fired = true
+		return os.Rename(remoteDir, remoteDir+".gone")
+	}
+	forgot, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace)
+	st.commitWorkingSetHookForTest = nil
+	if !fired || err == nil || forgot.Head != "" || !strings.Contains(err.Error(), "may have taken the forget") {
+		t.Fatalf("the forget whose push failed = %+v, %v; want it reported as possibly taken beside the failure", forgot, err)
+	}
+}
+
 // A plain push lands only on the remote head its verdicts judged: the
 // tracking ref's head as of the last fetch, R. Here the remote moved since,
 // back to a head this checkout holds, which takes any fast-forward of it. A
@@ -1019,8 +1046,9 @@ func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 }
 
 // A checkout behind a forward schema raise is refused as behind, never as
-// lowering the remote: its head does not hold the raised head, so it lands on
-// nothing it could lower.
+// lowering the remote: its head does not hold the raised head, so the
+// fast-forward refusal, which a fetch and follow take, comes before any
+// verdict on what it sends.
 func TestAPushBehindASchemaRaiseIsRefusedAsBehind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1038,9 +1066,9 @@ func TestAPushBehindASchemaRaiseIsRefusedAsBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := st.pushMutation(ctx, origin, "master", false, false)
-	var lowering *SchemaLoweringRequiresHoldError
-	if err == nil || errors.As(err, &lowering) {
-		t.Fatalf("the push behind the raise = %v, want it refused as behind, not as a lowering", err)
+	var refusal pushRefusedError
+	if !errors.As(err, &refusal) || !errors.Is(err, actions.ErrCantFF) {
+		t.Fatalf("the push behind the raise = %v, want it refused as behind", err)
 	}
 }
 
