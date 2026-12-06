@@ -109,13 +109,18 @@ Test evidence: a foreign holder of `<doltRoot>/links/.dolt/noms/LOCK` makes `Ope
 #### 1.7 Other free helpers defined in store.go
 
 - `dirExists(path string) bool` — `os.Stat` + `IsDir` (`store.go`).
-- `scanTime(value string) (time.Time, error)` = `model.ParseStamp(value)`, in UTC (`store.go`). Single parse boundary for every timestamp column, so no reader re-normalizes an instant it reads.
+- `scanTime(value string) (time.Time, error)` = `time.Parse(time.RFC3339Nano, value)` (`store.go`). Single parse boundary for every timestamp column.
 - `scanNullableTime(sql.NullString) (*time.Time, error)` — invalid → `(nil, nil)` (`store.go`).
-- `nullableTime(*time.Time) any` — nil → `nil`, else the `model.StampText` string (`store.go`).
+- `nullableTime(*time.Time) any` — nil → `nil`, else `RFC3339Nano` string (`store.go`).
 - `nullableString(string) any` — `""` → SQL `NULL`, else the string (`store.go`).
 - `nullableResolution(*model.Resolution) any` — nil → `NULL` (`store.go`).
 - `nullableStringPtr(*string) any` — nil → `NULL` (`store.go`).
-- `model.TimestampChange(field model.TimestampField, from, to *time.Time)` (`internal/model/stamp.go`) — the change row of a timestamp field: each side `""` for nil, else the stored spelling.
+- `formatNullableTime(*time.Time) string` — nil → `""` (`store.go`).
+- `formatNullableResolution(*model.Resolution) string` — nil → `""` (`store.go`).
+- `formatNullableString(*string) string` — nil → `""` (`store.go`).
+- `timesEqual(a, b *time.Time) bool` — both nil equal; one nil unequal; else `a.Equal(*b)` (`store.go`).
+- `resolutionsEqual(a, b *model.Resolution) bool` — same nil discipline, `*a == *b` (`store.go`).
+- `stringPointersEqual(a, b *string) bool` — same (`store.go`).
 - `retentionColumns(issue model.Issue) (archivedAt, deletedAt any)` — projects `model.RetentionTimestamps(issue.Retention())` through `nullableTime` (`store.go`). Sole feeder of the `archived_at`/`deleted_at` column pair.
 - `statusForStorage(issue model.Issue) sql.NullString` — if `issue.Capabilities().Status != nil` returns `{String: string(status.Value), Valid: true}`, else the zero `NullString` (SQL NULL) (`store.go`). Containers therefore store NULL status.
 - `retentionWord(model.Retention) string` — `"live"` / `"archived"` / `"deleted"`; **panics** `fmt.Sprintf("illegal Retention value %T", r)` on anything else (`store.go`).
@@ -387,12 +392,12 @@ Test evidence:
 `store.go`. Pre-transaction (pure/validation) phase:
 1. `in.Title.Text()` and `in.Lane.Text()` — the parsed `storage.Title` / `storage.Lane` (`internal/storage/title.go`); a zero `Title` → `model.ValidationError{Message: "title is required"}`, a `Lane` no parser made → an error (`store.go`).
 2. `issueType := in.IssueType`; if `""` → `model.TypeTask` (`store.go`).
-3. Under the commit lock, `at := s.stamps.Stamp(s.clock, filed)`, the stamp past the history the issue is filed under (`store.go`).
+3. `now := time.Now().UTC()` (`store.go`).
 4. `canonicalizeLabels(in.Labels)` (`store.go`; `internal/store/labels.go`) — error propagated.
 5. `issueid.NormalizeTopicForCreate(in.Topic)` (`store.go`) — error propagated. Missing topic yields an error containing `"topic is required"` (`store_test.go`).
 6. `createdBy := storage.Actor(in.Actor)` — the event actor, the label creator, the parent-edge creator, and the id hash's creator (`store.go`).
 7. Builds `model.Issue` with **`strings.TrimSpace` applied to** Title, Description, Prompt, Plan, Lane, Assignee; `Priority`, `IssueType`, `Topic`, `Labels` copied; `CreatedAt = UpdatedAt = now` (`store.go`).
-8. `model.HydrateRow(issue, model.StatusView{Value: model.StateOpen}, model.Progress{})` — new issues start `open`, and a new epic has no leaves (`store.go`). An invalid issue type is rejected here or downstream (`store_test.go`).
+8. `model.HydrateRow(issue, model.StatusView{Value: model.StateOpen}, nil)` — new issues start `open` (`store.go`). An invalid issue type is rejected here or downstream (`store_test.go`).
 9. `parentID := strings.TrimSpace(in.ParentID)` (`store.go`).
 10. `storage.RejectLeafWithoutParent(issueType, parentID)` (`internal/storage/containment.go`) → `model.ValidationError` for a leaf with no parent (`store.go`).
 
@@ -408,7 +413,7 @@ INSERT INTO issues(
     id, title, description, agent_prompt, work_plan, status, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, archived_at, deleted_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
 ```
-   Bound values in order: `issue.ID`, `issue.Title`, `issue.Description`, `nullableString(issue.Prompt)`, `issue.Plan`, `statusForStorage(issue)`, `issue.Priority`, `issue.IssueType`, `issue.Topic`, `issue.AssigneeValue()`, `issue.Rank`, `issue.Lane`, `nullableString(issue.FollowsUp)`, `model.StampText(issue.CreatedAt)`, `model.StampText(issue.UpdatedAt)`, `archivedCol`, `deletedCol`. `closed_at` is a literal `NULL`. Columns `resolution` and `redirect_target` are **not** in the insert list (left to their defaults). Failure → `fmt.Errorf("insert issue: %w", err)` (`store.go`).
+   Bound values in order: `issue.ID`, `issue.Title`, `issue.Description`, `nullableString(issue.Prompt)`, `issue.Plan`, `statusForStorage(issue)`, `issue.Priority`, `issue.IssueType`, `issue.Topic`, `issue.AssigneeValue()`, `issue.Rank`, `issue.Lane`, `nullableString(issue.FollowsUp)`, `issue.CreatedAt.Format(time.RFC3339Nano)`, `issue.UpdatedAt.Format(time.RFC3339Nano)`, `archivedCol`, `deletedCol`. `closed_at` is a literal `NULL`. Columns `resolution` and `redirect_target` are **not** in the insert list (left to their defaults). Failure → `fmt.Errorf("insert issue: %w", err)` (`store.go`).
 7. If `parentID != ""`: builds `model.Relation{SrcID: issue.ID, DstID: parentID, Type: model.RelParentChild, CreatedAt: issue.CreatedAt, CreatedBy: createdBy}` and routes it through `insertRelationTx` (`store.go`; `internal/store/relations.go`).
 8. `writeLabelsTx(ctx, tx, issue.ID, nil, issue.Labels, createdBy, now)` — every label is new, so each is inserted (`store.go`; `internal/store/labels.go`).
 9. Event: `createChanges := []model.FieldChange{}`; for **non-container** types appends `{Field:"status", From:"", To:"open"}`; containers get none (`store.go`). Then `s.recordEvent(ctx, tx, issue.ID, "created", "issue created", "links", createChanges)` (`store.go`) — action `"created"`, reason `"issue created"`, actor `"links"`.
@@ -433,7 +438,7 @@ Defaults, restated as a table for every column the create path touches:
 | `assignee` | trimmed input via `AssigneeValue()` |
 | `item_rank` | `nextRankForPlacement` |
 | `lane` | trimmed input |
-| `created_at`/`updated_at` | the one stamp `at` (`CreatedAt: at.Time()`, then `Stamped(at)`), `model.StampText` |
+| `created_at`/`updated_at` | same `time.Now().UTC()` RFC3339Nano |
 | `closed_at` | literal `NULL` |
 | `archived_at`/`deleted_at` | `retentionColumns` of a Live issue → both `NULL` |
 | `resolution`/`redirect_target` | not written |
@@ -470,6 +475,8 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 `scanIssue(row)` (`store.go`) scans the 20 columns positionally in `issueColumns` order, `work_plan` straight into `issue.Plan`, with `prompt`, `status`, `closedAt`, `resolution`, `redirectTarget`, `followsUp`, `archivedAt`, `deletedAt` as `sql.NullString`; sets `issue.Prompt = prompt.String` and `issue.FollowsUp = followsUp.String` (NULL → `""`); delegates to `parsedIssueRow`.
 
+`scanIssueWithParent(row)` (`store.go`) — identical but with a leading `parentID string` column.
+
 `parsedIssueRow(...)` (`store.go`):
 - parses `created_at`/`updated_at` via `scanTime` (errors propagate);
 - `statusView := model.StatusView{Value: model.State(status.String)}` — NULL status becomes `model.State("")`;
@@ -481,11 +488,11 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 #### 5.3 `hydrateIssues(ctx, rows []issueRow) ([]model.Issue, error)`
 
-`store.go`. `hydrateIssues` is `hydrateKnowing(ctx, rows, nil)`; `hydrateKnowing` takes the progress a caller has read already (`ListIssues` hands it the status reading's, §5.7). The query count is **fixed**, not per epic or per level:
+`store.go`. `hydrateIssues` is `hydrateBelow(ctx, rows, make([]*descent, len(rows)))`: the rows the caller asked for carry no descent chain. `descent{id string; up *descent}` is the chain of containers a hydration came down through to reach a row, nearest first, sharing its tail. `hydrateBelow(ctx, rows, chains)` — query count is **fixed per recursion level**, not per epic:
 1. Empty input → `([]model.Issue{}, nil)` with no query (`store.go`).
 2. One `loadLabelsByIssueIDs` query for all ids (`store.go`).
-3. One `epicProgress(ctx, unknown)` call for the container rows `known` does not hold, below, merged with `known`; none when it holds them all (`store.go`; `internal/store/walk.go`).
-4. Per row, `rowFields(row.Issue, labelsByID[id])` copies every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry, then `model.HydrateRow(base, row.Status, progress[id])` — a leaf reads its status view, an epic its leaves' tally, the zero `model.Progress` for an epic the walk tallied nothing under (`store.go`).
+3. Collects container ids, and for each container a chain `below[id] = &descent{id: id, up: chains[i]}`; one `lifecycleChildrenByEpicIDs(ctx, epicIDs, below)` call for all of them (`store.go`).
+4. Per row, builds a `model.Issue` copying every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry, and calls `model.HydrateRow(base, row.Status, childrenByEpicID[id])` (`store.go`).
 5. Post-condition: `!issue.IsHydrated()` → `fmt.Errorf("hydrateIssues: produced unhydrated issue %s", issue.ID)` (`store.go`).
 
 `loadLabelsByIssueIDs` (`store.go`):
@@ -494,39 +501,20 @@ SELECT l.issue_id, l.label FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PA
 ```
 failure → `fmt.Errorf("load labels by issue ids: %w", err)`.
 
-`walkCTE(seed)` (`internal/store/walk.go`) is the one statement of which leaves an epic's state is read from, shared by hydration and by a selection that reads a state (§5.7). It opens a statement with two CTEs:
+`lifecycleChildrenByEpicIDs(ctx, epicIDs, below)` (`store.go`) — one query however many epics, the epic ids joined as an `idSet` (an empty set is a join against no rows):
 ```sql
-WITH RECURSIVE descent (root, node, path, looped) AS (
-    SELECT r.dst_id, r.src_id, CAST(CONCAT(',', r.dst_id, ',') AS CHAR(16000)), r.src_id = r.dst_id
-    FROM <seed>
-    JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-    WHERE r.type = 'parent-child' AND <containerAt(p)> AND <countsUnder>
-    UNION ALL
-    SELECT d.root, r.src_id, CONCAT(d.path, d.node, ','), LOCATE(CONCAT(',', r.src_id, ','), CONCAT(d.path, d.node, ',')) > 0
-    FROM descent d
-    JOIN relations r ON r.dst_id = d.node AND r.type = 'parent-child'
-    JOIN issues p ON p.id = r.dst_id JOIN issues c ON c.id = r.src_id
-    WHERE NOT d.looped AND <containerAt(p)> AND <countsUnder>
-), tally (id, open, started, closed, loop_path) AS (
-    SELECT d.root,
-        COALESCE(SUM(CASE WHEN n.status = 'open' THEN 1 ELSE 0 END), 0),
-        COALESCE(SUM(CASE WHEN n.status = 'in_progress' THEN 1 ELSE 0 END), 0),
-        COALESCE(SUM(CASE WHEN n.status = 'closed' THEN 1 ELSE 0 END), 0),
-        MIN(CASE WHEN d.looped THEN CONCAT(d.path, d.node) END)
-    FROM descent d JOIN issues n ON n.id = d.node
-    GROUP BY d.root
-)
+SELECT r.dst_id, <issueColumnsQualified>
+FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) AS epics
+JOIN relations r ON r.dst_id = epics.id
+JOIN issues i ON i.id = r.src_id
+JOIN issues p ON p.id = r.dst_id
+WHERE r.type = 'parent-child'
+    AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
+ORDER BY r.dst_id ASC, i.item_rank ASC
 ```
-- `descent` is every issue below an epic reached through containers only: `containerAt(a)` is `a.issue_type IN (<model.ContainerTypes()>)`, so a leaf counts as itself (`model.ProgressOf`) whatever a stored edge files under it. A nested epic's column status is NULL, so `tally` counts only leaves (`walk.go`).
-- `countsUnder` is the container rule for the edge from parent `p` to child `c`: `(NOT (<p live>) OR (<c live>))`, "live" being `retainedAs(model.Live{}, a)`, the one SQL decoding of the retention stamps the listing's `admits` also reads — a live parent counts only its live children, a parent out of the flow every child, so an archived epic keeps the state it left with (`walk.go`).
-- The walk carries the path it came down; a child already on it marks its row `looped`, which the recursion does not descend from, so a parent loop ends the walk rather than running it forever. `tally.loop_path` spells one loop below each epic that reaches one (`walk.go`).
-- `loopFrom(spelled)` (`walk.go`) names that loop: the last id of the spelled path is the repeating issue, and the loop is the stretch of the path from its first place to the end, reversed, so nearest first and each the child of the next — `storage.ParentCycleError{Cycle: loop}`.
+failure → `fmt.Errorf("load lifecycle children: %w", err)`. Visibility truth table (`store.go`): parent live + child live → include; parent live + child dead → exclude; parent dead (archived or deleted) + child either → include. Rows are scanned with `scanIssueWithParent`. Each child row's chain is its epic's, `below[parentIDs[i]]`; `chain.loopTo(child.ID)` walks that chain from the epic upward and, when it reaches the child's own id, returns the ids walked — the epic first, the child last, each the child of the next and the last the child of the first — and the call returns `storage.ParentCycleError{Cycle: loop}` before any child is hydrated. Otherwise the rows are hydrated in **one** recursive `hydrateBelow(ctx, childRows, chains)` call and re-bucketed by the parallel `parentIDs` slice (`store.go`). Only containers enter a chain, so the refusal is met by a loop of epics. Tests: `TestAReadRefusesAStoredLoopOfEpicsByName` (`ListIssues` and `GetIssue` over a two-epic loop return `ParentCycleError` naming exactly those two; `hierarchy_cycle_test.go`), `TestListRefusesAStoredLoopByName` (`lit ls`: exit 7, reason `parent_cycle`; `internal/cli/parent_cycle_test.go`).
 
-`epicProgress(ctx, epicIDs)` (`walk.go`): empty ids → an empty map with no query; otherwise `walkCTE(<idSet> seed JOIN relations r ON r.dst_id = seed.id)` + `SELECT id, open, started, closed, loop_path FROM tally`, through `tallies`. An epic with no leaves has no tally row and is absent from the map.
-
-`tallies(ctx, query, args...)` (`walk.go`): query failure → `fmt.Errorf("tally epic progress: %w", err)`; scans each row into `model.Progress{Open, InProgress, Closed}` beside `loop_path`; a non-NULL `loop_path` returns `loopFrom(loop)` at once, so a read meeting an epic on or above a parent loop is refused naming it; otherwise `Total = Open + InProgress + Closed`. Tests: `TestAReadRefusesAStoredLoopOfEpicsByName` (`ListIssues` and `GetIssue` over a two-epic loop return `ParentCycleError` naming exactly those two and the `lit parent set --child` repair; `hierarchy_cycle_test.go`), `TestListRefusesAStoredLoopByName` (`lit ls`: exit 7, reason `parent_cycle`; `internal/cli/parent_cycle_test.go`).
-
-Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`).
+Evidence: listing query count for 1 epic equals that for 5 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`).
 
 #### 5.4 `GetIssue(ctx, id) (model.Issue, error)`
 
@@ -534,7 +522,7 @@ Evidence: listing query count for 1 epic equals that for 40 epics, measured by a
 ```sql
 SELECT <issueColumnsBare> FROM issues WHERE id = ?
 ```
-`sql.ErrNoRows` → `storage.NotFoundError{Entity: "issue", ID: id}`; any other scan error is returned raw; then `hydrateIssues([]issueRow{scanned})` and `hydrated[0]`. Total queries: 1 + 1 (labels) + 0-or-1 (the walk, for a container).
+`sql.ErrNoRows` → `storage.NotFoundError{Entity: "issue", ID: id}`; any other scan error is returned raw; then `hydrateIssues([]issueRow{scanned})` and `hydrated[0]`. Total queries: 1 + 1 (labels) + 0-or-1 (children of a container).
 
 #### 5.5 `getIssuesByIDs(ctx, ids) (map[string]model.Issue, error)`
 
@@ -563,74 +551,54 @@ Errors: `"load issues by id: %w"`, `"scan loaded issue: %w"`, `"iterate loaded i
 6. `bucketRelations(id, relations, relatedByID)` → `structural` with `Parent`, `BlockedBy`, `Blocks`, and `Children` in sibling order (`internal/store/relations.go`).
 7. `related := relatedFrom(id, relations, relatedByID)` (`internal/store/relations.go`).
 8. `sortInTreeOrder(ctx, s.db, structural.BlockedBy, structural.Blocks, related)` (`internal/store/ranking.go`), which reads the ancestry only of groups holding two or more issues.
-9. If `structural.Parent != nil`: `childrenOf(ctx, structural.Parent.ID)` — `childIDsOfParents` (one `SELECT /*+ JOIN_ORDER(parents, r) LOOKUP_JOIN(parents, r) */ r.src_id FROM <idSet> parents JOIN relations r ON r.dst_id = parents.id WHERE r.type = ?`, failure → `"list children of parents: %w"`), then `getIssuesByIDs`, then `storage.SortSiblings`, so the parent's children in every retention state on their own keys — then `siblingsOf(id, parentChildren)`; otherwise the empty slice (`store.go`).
+9. If `structural.Parent != nil`: `childrenOf(ctx, structural.Parent.ID)` — `childIDsOfParents`, then `getIssuesByIDs`, then `storage.SortSiblings`, so the parent's children in every retention state on their own keys — then `siblingsOf(id, parentChildren)`; otherwise the empty slice (`store.go`).
 10. `redirectTarget` and `followsUp` are set only if the id is present in `relatedByID`; a vanished target hydrates as absent (`store.go`).
 
 Evidence: `BlockedBy`, `Blocks`, `Children`, `Related` all come back in rank order (`store_test.go`); relation counterparties are fully hydrated including container progress and label slices (`store_test.go`); siblings are the parent's other children in rank order excluding self, and empty for parentless issues and only children (`store_test.go`); the redirect target is exposed via `detail.RedirectTarget` with **no** `related-to` edge written (`store_test.go`).
 
-#### 5.7 `ListIssues(ctx, listing storage.Listing) ([]model.Issue, error)` and `SelectIssueIDs(ctx, selection storage.Selection) ([]model.ID, error)`
+#### 5.7 `ListIssues(ctx, filter storage.ListIssuesFilter) ([]model.Issue, error)`
 
-`internal/store/selection.go`. Both run `where(ctx, selection)`, the selection's predicate:
-1. `derivedFacts(ctx, selection)` — the facts no column holds, read before the statement (below).
-2. `compileSelection(selection, facts)` — the WHERE predicate.
+`store.go`. Base query: `SELECT <issueColumnsQualified> FROM issues i` (`store.go`).
 
-`SelectIssueIDs` runs `SELECT i.id FROM issues i WHERE <predicate> ORDER BY i.id`; failure → `fmt.Errorf("select issues: %w", err)`. Returns `[]model.ID{}` (never nil), id ascending, nothing hydrated. `ListIssues` continues, in this order (`selection.go`):
-1. `SELECT <issueColumnsQualified> FROM issues i WHERE <predicate>` through `scanIssueRows` — errors `"load issues by id: %w"`, `"scan loaded issue: %w"`, `"iterate loaded issues: %w"` (`store.go`).
-2. `listingOrdering(ctx, listing.Sort, listed)` (`ranking.go`) — `loadRankAncestryAbove(ctx, s.db, listed)`, the framing edges above the listed rows, one level of parents a query, each a run of index lookups (`rankClimbQuery`), then `storage.IssueOrdering(listing.Sort, ancestry)` (`internal/storage/ordering.go`); an unsupported sort field is `model.ValidationError{Message: fmt.Sprintf("unsupported sort field %q", spec.Field)}`. The comparator: no specs → `rank`; sort keys (`sortKeys(ancestry)`, the table both engines share): `id`, `title`, `status` (compares the derived `State()`), `priority`, `rank` (`ancestry.Compare` — tree order), `type`, `topic`, `assignee`, `created_at`, `updated_at`; `Desc` negates a key's comparator; ascending `id` is always the final tiebreaker.
-3. `hydrateKnowing(ctx, rows, facts.progress)` (§5.3) — the walk reads only the listed epics the status reading did not, which is none when the selector reads a status.
-4. `slices.SortStableFunc(hydrated, ordering)`, then `storage.Cut(hydrated, listing.Limit)`.
+WHERE clauses, appended in this exact order:
 
-Statements: a listing's count is the same for forty epics as for one, with a selector reading a state, a path, a negation and a count (`TestAListingsStatementsDoNotGrowWithWhatItLists`), and a listing that reads a status costs no statement more than one that reads none (`TestAListingThatReadsAStatusWalksOnce`), both counted at the driver (`selection_plan_test.go`).
+| Condition | Clause | Line |
+|---|---|---|
+| `!filter.IncludeArchived` | `i.archived_at IS NULL` | `store.go` |
+| `!filter.IncludeDeleted` | `i.deleted_at IS NULL` | `store.go` |
+| `len(filter.IssueTypes) > 0` | `i.issue_type IN (?...)` | `store.go` |
+| `len(filter.ExcludeIssueTypes) > 0` | `i.issue_type NOT IN (?...)` | `store.go` |
+| `len(filter.Assignees) > 0` (blank entries skipped; clause omitted if all blank) | `i.assignee IN (?...)` | `store.go` |
+| `filter.UpdatedAfter != nil` | `i.updated_at >= ?` bound with `.UTC().Format(time.RFC3339Nano)` | `store.go` |
+| `filter.UpdatedBefore != nil` | `i.updated_at <= ?` same formatting | `store.go` |
+| `filter.HasComments != nil`, true | `EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
+| `filter.HasComments != nil`, false | `NOT EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
+| each canonicalized label in `filter.LabelsAll` | `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (one clause per label — AND semantics) | `store.go` |
+| `len(filter.ParentIDs) > 0` (after `requireIssues(ctx, filter.ParentIDs)` passes) | no clause of its own: `selectedIssueIDs` resolves the parents to their children's ids and folds them into the id filter below | `store.go` |
+| `selectedIssueIDs` reports the ids restricted (even to none) | no clause: the scan's row source becomes the `idSet` joined to `issues i ON i.id = sel.id`, so the listing is one query however many ids it names | `store.go` |
+| each non-blank `filter.SearchTerms` term, lowercased & trimmed | `(LOWER(i.title) LIKE ? OR LOWER(i.description) LIKE ? OR LOWER(COALESCE(i.agent_prompt, '')) LIKE ? OR LOWER(i.work_plan) LIKE ? OR LOWER(i.topic) LIKE ?)` with `%term%` bound five times | `store.go` |
 
-`storage.Cut` (`internal/storage/issue_fields.go`): a `Limit` of 0 means uncapped; else truncates to the first `limit`.
+Clauses are joined with `" AND "` (`store.go`).
 
-A selection over a parent loop: a selector that reads a status refuses when any admitted epic sits on or above a loop, whatever it selects (`admittedProgress`, below); one that reads none answers, and `ListIssues` then refuses only when a listed epic is on or above one (hydration, §5.3). Test: `TestASelectionReadingAStateRefusesAStoredLoop` — `status=open`, `status!=closed`, `title=Outside status=open`, `children(status=open)` and `/issues(status=closed)/count=0` each refuse with the two-epic loop named, and `title=Outside` answers (`selection_test.go`).
+**Status and resolution are NOT filtered in SQL.** `parseStatusFilter(filter.Statuses)` (`store.go`, defined `store.go`) only maps each raw value through `model.DefaultOpen(string(raw))` and never errors; the actual filtering happens post-hydration.
 
-**The compiler.** `frag{sql string; args []any}` is SQL text with the arguments it binds, in binding order; `sqlf(text, args...)` makes one, `joinFrags(sep, parts)` joins texts with `sep` and concatenates their args, and `f.within(before, after)` wraps the text (`selection.go`). `compiler{selection, facts derived, aliases int}` mints aliases with `fresh(prefix)` — `prefix` plus a counter shared by the whole statement. An atom is TRUE where it holds and FALSE or NULL where it does not, which a WHERE reads alike, so an atom on an indexed column is one the planner reads through the index; a negation (`!=`, `!path`) is `negate(atom)` = `NOT COALESCE(atom, FALSE)`, so a NULL column reads as no value (`selection.go`).
+Ordering is not SQL. `listingOrdering(ctx, filter.SortBy, selected, restricted)` (`ranking.go`) runs after `requireIssues` and `selectedIssueIDs`. A listing restricted to known rows reads the framing edges above them through `loadRankAncestryAbove`, one query a level; any other reads them all through `loadRankAncestry`: `SELECT r.src_id, r.dst_id, p.item_rank FROM relations r JOIN issues p ON p.id = r.dst_id WHERE r.type = 'parent-child' AND p.deleted_at IS NULL` — `frameColumn`'s rule for every issue at once. Either way the rows are scanned into `storage.ParentLink`s and handed to `storage.NewRankAncestry`; a query or scan error is returned. Then `storage.IssueOrdering(filter.SortBy, ancestry)` (`internal/storage/ordering.go`, called from `ranking.go`) is parsed before the listing query, so an unsupported sort field (`model.ValidationError{Message: fmt.Sprintf("unsupported sort field %q", spec.Field)}`) costs those reads and not the listing query; it yields a comparator over hydrated issues:
+- no specs → `rank`;
+- sort keys (`sortKeys(ancestry)`, `internal/storage/ordering.go`, the table both engines share): `id`, `title`, `status` (compares the derived `State()`), `priority`, `rank` (`ancestry.Compare` — tree order), `type`, `topic`, `assignee`, `created_at`, `updated_at`;
+- `Desc` negates a key's comparator;
+- ascending `id` is always the final tiebreaker.
 
-- `compileSelection(selection, facts)` = `admits("i") AND conjunction(selection.Selector.Atoms(), "i")` (`selection.go`).
-- `admits(a)` — the `OR` of `retainedAs(r, a)` over each retention `Selection.Admits` admits (live always; archived with `IncludeArchived`; deleted with `IncludeDeleted`). `retainedAs` decodes the pair as `model.RetentionFromTimestamps` does: live is `a.deleted_at IS NULL AND a.archived_at IS NULL`, archived `a.deleted_at IS NULL AND a.archived_at IS NOT NULL`, deleted `a.deleted_at IS NOT NULL`, so a row with both stamps is deleted. It is applied at every issue a path reaches as at the listed one (`selection.go`).
-- `conjunction(atoms, a)` — `TRUE` for no atoms; otherwise the atoms stably sorted by `atomCost` and joined with `AND`: `0` for an atom reading the row's own column (`ownValue`: one step, not anchored, at a field whose values are neither rows, `Of() != nil`, nor a list, `Kind().List()`), `1` for any other. Dolt evaluates `AND` left to right and stops at the first false, and runs a subquery when a row first asks it, so a statement whose own atoms keep no row runs none (`selection.go`).
-- `reach(path, from)` — the tables a path joins and the expressions its values are over the last of them, read from the issue bound as `from`, or from the workspace for `""`. A step at a row-valued field binds a fresh `i<n>`, appends `rowJoins`, and adds `admits(i<n>)` and the step's own `(selector)` conjunction to the last join's condition, its values being `i<n>.id`; any other step appends `fieldValues`. `body(cond)` is `FROM t1, t2, … WHERE <every join's condition> AND (cond)` (`selection.go`).
-- `atom(atom, a)` per test (`selection.go`): `Count` → `counted(path, a, test)`; `Presence` → `holding(path, a, present)`, negated for `Absent`; `Match` → `holding(path, a, matches)` with `!=` compiled as `=` and negated; any other test type panics `store: a selector test of type %T has no SQL`. "Any value" is `anyValue`, the values' conditions joined with `OR`.
-- `holding(path, a, cond)` — some value the path reads satisfies `cond`: for `ownValue`, `(<any value>)` over `a`'s own columns; for an anchored path, `inWorkspace(body)`; otherwise `heldFrom` (`selection.go`).
-- `heldFrom(path, a, rest)` — the path read from a fresh `i<n>` with `issues i<n>` joined first, and `memberOf(a.id, SELECT i<n>.id <rest>)`: one subquery that reads nothing of `a`, so it runs once, and no reference to `a` sits where Dolt misbinds one, inside an `ON` (a sibling's "not this issue" held of the issue itself) or an `OR` (`selection.go`).
-- `memberOf(v, subquery)` = `COALESCE(v IN (<subquery>), FALSE)`. Inside an expression Dolt runs the subquery once and hashes what it selects (`InSubquery` over a `cacheable` `Subquery`); a bare `IN` over a subquery in a WHERE is a semi-join, which Dolt plans by the tables' sizes, on a small store as a nested-loop `SemiJoin` that runs the subquery again for every row (`selection.go`).
-- `inWorkspace(rest)` = `memberOf(1, SELECT 1 <rest>)`: Dolt caches no `EXISTS`, so inside an expression an `EXISTS` runs again for every row (`selection.go`).
-- `present(v)` = `COALESCE(v, '') <> ''` — the empty text and NULL are no value.
-- `valueMatch(v, op, values)`: `=` → `inList`; `~` → per value `LOWER(v) LIKE ? ESCAPE '\\'` bound `%<value>%`, joined with `OR`, the value escaped by `likeEscaper` (`\` → `\\`, `%` → `\%`, `_` → `\_`) so `%` and `_` mean themselves as in the in-memory engine; `<` `<=` `>` `>=` → `v OP ?` with the one value. A stamp value is its `model.StampText`, compared as text against the stored stamp column (`selection.go`; `internal/selector/parse.go`).
-- `counted(path, a, test)`: an anchored path → `inWorkspace(<body with present(v)> HAVING <countMatch(COUNT(DISTINCT v), test)>)`, one aggregate, which has a row even over no values. Any other path → `heldFrom(... GROUP BY i<n>.id HAVING <countMatch(COUNT(DISTINCT v), test)>)`; when `test.Holds(0)` (`internal/selector/selector.go`, the count rule the in-memory engine reads too) it is `negate(heldFrom(... HAVING NOT (<countMatch>)))`, since a row the path reads nothing from is in no group (`selection.go`).
-- `countMatch(count, test)`: `=` → `count IN (?...)`; `!=` → `NOT (count IN (?...))`; an ordering → `count OP ?` (`selection.go`).
-- `inList(v, values)`: one value → `v = ?`, one index range; more → `memberOf(v, SELECT j.v FROM JSON_TABLE(?, '$[*]' COLUMNS (v LONGTEXT PATH '$')) j)` bound as one JSON array, because the planner turns each value of a literal list into an index range and merges the ranges pairwise (`idset.go`); its column is a type no value outgrows, since under a bounded `VARCHAR` Dolt reads a longer value as matching nothing, without error (`selection.go`).
+Execution and post-processing:
+- each id batch's query runs through `scanListRows`; failure → `fmt.Errorf("list issues: %w (query=%s)", err, query)` — the full SQL is included (`store.go`);
+- rows scanned via `scanIssue`, `rows.Err()` checked (`store.go`);
+- `hydrateIssues` (`store.go`);
+- `slices.SortStableFunc(hydrated, ordering)`, then return `capLimit(filterByResolution(filterByState(hydrated, allowedStates), filter.Resolutions), filter.Limit)` (`store.go`).
 
-Plans: for every atom form, negated and nested, every statement a selection issues — the reads of an epic's state and a leaf's phase as well as the statement that selects, each recorded at the driver as it runs — plans each step to run once: no `cacheable: false`, no subquery printed inside an expression, no nested-loop `SemiJoin` or `AntiJoin` (`TestEveryStatementOfASelectionRunsEachStepOnce`) — and `id=<x>` reads the issue through the `issues.id` index (`TestASelectionNamingAnIssueReadsItByIndex`, `selection_plan_test.go`).
+`filterByState` (`store.go`): empty allow-list passes everything; otherwise keeps issues whose **derived** `issue.State()` is in the set.
+`filterByResolution` (`store.go`): empty allow-list passes everything; otherwise drops every issue whose `ResolutionValue()` is nil and keeps only matching resolutions.
+`capLimit` (`store.go`): `limit <= 0` means uncapped; else truncates to the first `limit`.
 
-`rowJoins(f, from, to)` (`selection.go`) — each row-valued field's joins, `r<n>` a fresh relations alias; the last join is always the issue table, so `reach` can hold it to the universe. The four directed fields (`parent`, `children`, `blocked_by`, `blocks`) are one arm reading `storage.EdgeOf(f)` — the relation type, and whether the field reads the edge inbound (at its destination, `dst_id = from.id`, reaching `src_id`) or outbound — the declaration the in-memory engine's `related` reads too:
-
-| Field | Joins and conditions |
-|---|---|
-| `/issues` | `issues to` on `TRUE` |
-| `parent` | `relations r`: `r.src_id = from.id AND r.type = 'parent-child'`; `issues to`: `to.id = r.dst_id` |
-| `children` | `relations r`: `r.dst_id = from.id AND r.type = 'parent-child'`; `issues to`: `to.id = r.src_id` |
-| `siblings` | `relations up`: `up.src_id = from.id`, parent-child; `issues parent`: `parent.id = up.dst_id AND admits(parent)`; `relations r`: `r.dst_id = up.dst_id`, parent-child, `r.src_id <> from.id`; `issues to`: `to.id = r.src_id` |
-| `blocked_by` | `relations r`: `r.src_id = from.id AND r.type = 'blocked-by'`; `issues to`: `to.id = r.dst_id` |
-| `blocks` | `relations r`: `r.dst_id = from.id AND r.type = 'blocked-by'`; `issues to`: `to.id = r.src_id` |
-| `related` | `relatedEnds r` — every `related-to` edge as `(near, far)` from each of its ends, a `UNION ALL` of `relations` — `r.near = from.id`; `issues to`: `to.id = r.far`. The equality joins as a hash join; an `OR` of the two directions plans as a nested loop over `relations` and `issues`, and a `CASE` choosing the far end crashed Dolt's planner inside a grouped count |
-| `follows_up` | `issues to`: `to.id = from.follows_up` |
-| `follow_ups` | `issues to`: `to.follows_up = from.id` |
-| `redirect_target` | `issues to`: `to.id = redirectTarget(from)`, `CASE WHEN from.status = 'closed' AND from.resolution IN (<redirecting>) THEN from.redirect_target END`: the target a closed row beside a resolution that `RedirectsToCanonical` holds, and the model reads off no other row (`lifecycle.NewStatus`) |
-
-Any other field panics `store: field %s has no SQL`.
-
-`fieldValues(f, a)` (`selection.go`) — the column a field reads: `id`, `title`, `topic`, `issue_type`, `assignee`, `lane`, `created_at`, `updated_at`, `description`, `agent_prompt` (prompt), `work_plan` (plan); `resolution` and `closed_at` → `closedPayload(a, column)`, `CASE WHEN a.status = 'closed' THEN a.<column> END`, the close payload a closed leaf holds and the model reads off no other row (`lifecycle.NewStatus`); `priority` → `CASE a.priority WHEN <n> THEN '<name>' … END` over `model.Priorities()` (`priorityName`); `text` → five values, `a.title`, `a.description`, `COALESCE(a.agent_prompt, '')`, `a.work_plan`, `a.topic`; `status` → `COALESCE(a.status, <derivedValue(states)>)`, a leaf's column and an epic's derived state; `phase` → `derivedValue(phases)`; `labels` → join `labels l<n>` on `l<n>.issue_id = a.id`, value `l<n>.label`; `comments` → join `comments c<n>`, value `c<n>.id`; `plan_reviews` → join `plan_reviews v<n>`, value `v<n>.id`. Any other field panics `store: field %s has no SQL`.
-
-`derivedValue(f, fact, a)` (`selection.go`): a fact the statement did not read panics `store: a selection compiled <field> without reading it`; with no values, `NULL`; otherwise `CASE WHEN a.id IN <inList of ids> THEN ? … END`, values in sorted order, every other issue reading no value. An epic always has a value: `admittedProgress` gives every admitted epic a progress, and no path reaches an epic outside the universe.
-
-`derivedFacts(ctx, selection)` (`selection.go`) reads only what the selector reads anywhere, at any step or in any filter (`Selector.Reads`): the status field → `admittedProgress(ctx, selection)`, kept as `facts.progress`, and `statesOf(progress)`; the phase field → `leafPhases(ctx)`. A selection that reads no state therefore answers over a loop it never reads.
-- `admittedProgress` (`walk.go`): `walkCTE(relations r)` over every edge, then `SELECT i.id, COALESCE(t.open, 0), COALESCE(t.started, 0), COALESCE(t.closed, 0), t.loop_path FROM issues i LEFT JOIN tally t ON t.id = i.id WHERE <containerAt(i)> AND <admits(i)>` through `tallies`, so every admitted epic has a progress, none for one with no leaves, and a looped admitted epic refuses. `statesOf` (`selection.go`) gives each epic `model.Progress.State()` (`internal/model/lifecycle/all_of.go`) — the rule the in-memory engine derives, not a second statement of it; `otherwise` is `open`.
-- `leafPhases` (`selection.go`): `SELECT id FROM issues WHERE status = ?` bound `in_progress`, failure → `"read in-progress leaves: %w"`; then those leaves' events with their changes, seeded from their ids, `SELECT /*+ JOIN_ORDER(leaf, e, c) LOOKUP_JOIN(leaf, e) LOOKUP_JOIN(e, c) */ … FROM <idSet leaf> JOIN issue_events e ON e.issue_id = leaf.id LEFT JOIN issue_event_changes c ON c.event_id = e.id`, so each event is read by `idx_issue_events_issue_created` and each change by its event rather than both tables merge-joined whole, failure → `"read in-progress histories: %w"`; each leaf's phase is `model.PhaseFrom(history)` (`internal/model/phase.go`), and every other issue has none.
-
-Evidence: epic state is selected by its leaves, not the NULL `i.status` column, across open/mixed/closed epic shapes (`TestListIssuesStatusFilterUsesDerivedEpicState`, `store_test.go`); one selector of ten atoms — `status=open type=task assignee=bmf text~renderer text~"draw prep" id=<a>,<b> labels=renderer comments updated_at>=now-1h updated_at<=now+1h` — selects the one issue (`TestStoreListIssuesSupportsAdvancedFilters`, `store_test.go`); archived issues are absent from the default listing and present with `IncludeArchived` (`store_test.go`). The selector cases both engines answer alike are in `internal/storage/conformance/selector.go`.
+Evidence: epic state is filtered by derived lifecycle, not the dead `i.status` column, across open/mixed/closed epic shapes (`store_test.go`); all advanced filters combine correctly to a single result (`store_test.go`); archived issues disappear from the default list and reappear with `IncludeArchived` (`store_test.go`).
 
 #### 5.8 `ListTopics(ctx) ([]string, error)`
 
@@ -644,7 +612,7 @@ failure → `fmt.Errorf("list topics: %w", err)`. Returns `[]string{}` (never ni
 ```sql
 SELECT id, topic FROM issues ORDER BY id ASC
 ```
-failure → `fmt.Errorf("list issue identities: %w", err)`. Returns `[]storage.IssueIdentity{}` (never nil) plus `rows.Err()`. No hydration, so it never reaches the walk (`epicProgress`, `internal/store/walk.go`), which refuses an epic on or above a parent loop with `storage.ParentCycleError`.
+failure → `fmt.Errorf("list issue identities: %w", err)`. Returns `[]storage.IssueIdentity{}` (never nil) plus `rows.Err()`. No hydration, so it never reaches `lifecycleChildrenByEpicIDs`, which refuses a parent loop of epics with `storage.ParentCycleError`.
 
 #### 5.9 Relation, comment, and label reads
 
@@ -707,73 +675,87 @@ Evidence: a start attempted amid another Apply's plan reads waits on its hold ra
 
 `store.go`. Type switch on `model.Action`:
 - `model.StatusAction` → `s.planStatusTransition(...)`;
-- `model.RetentionAction` → `s.planRetentionTransition(...)`;
+- `model.RetentionAction` → `planRetentionTransition(...)` (a free function, no store);
 - anything else → **panic** `fmt.Sprintf("illegal Action value %T", action)` (`store.go`).
 
 `lifecycleWrite` interface (`store.go`): `applyTx(ctx, s *Store, tx *sql.Tx) error`, `postIssue() model.Issue`, `isNoop() bool`, `handover() *claims.Handover` (nil for every write but a status transition whose plan set one).
 
-#### 6.3 The guard: `Issue.PlanStatus`
+#### 6.3 The guard: `Issue.Apply`
 
-`planStatusTransition` plans through `claims.PlanStatus`, which calls `issue.PlanStatus(action)` (`model.go`) and propagates its refusals: `ContainerActionError` for a container, then `FrozenIssueError` for an archived or deleted issue. The Dolt store adds no guard of its own; the memory engine's `planStatus` calls the same function, so both engines refuse with one error.
+`planStatusTransition` calls `issue.Apply(action)` (`model.go`) and propagates its refusals: `ContainerActionError` for a container, then `FrozenIssueError` for an archived or deleted issue. The Dolt store adds no guard of its own; the memory engine's `planStatus` calls the same method, so both engines refuse with one error.
 
 Evidence: conformance case `apply_to_frozen_names_the_thaw` (`conformance.go`).
 
 #### 6.4 `transitionWrite` and `planStatusTransition`
 
-`transitionWrite` fields (`store.go`): `event model.IssueEvent; post model.Issue; noop bool; claimHandover *claims.Handover` (the write's handover, left nil on a no-op). Every column the write sets is read off `post`, and the event is minted at plan time, so the stamp is carried once in each record and nowhere else. Methods at `store.go`.
+`transitionWrite` fields (`store.go`): `issueID, toStatus, postAssignee string; now time.Time; closedAtArg, resolutionArg, redirectTargetArg any; action model.ActionName; reason, actor string; changes []model.FieldChange; post model.Issue; noop bool; claimHandover *claims.Handover` (`prior.HandoverTo(post)`, left nil on a no-op). Methods at `store.go`.
 
-`planStatusTransition(issue, history, at, actor, reason, action) (transitionWrite, error)` (`store.go`):
-1. `plan := claims.PlanStatus(issue, history, action, s.attribution)` → the plan or the rejection.
-2. **No-op rule**: `write, records := plan.Write(at)`; `!records` → `transitionWrite{noop: true, post: issue}` — no write, no event (`store.go`).
-3. Otherwise `event: s.newEvent(id, action name, reason, actor, at, write.Changes)`, `post: write.Issue`, `claimHandover: write.Handover`: the post-state carries `at`, the write's stamp, as its `UpdatedAt` and a close's `closed_at`, and the change rows are read off it — `status`, `closed_at`, `resolution`, `redirect_target`, `assignee`, each when it moved.
+`planStatusTransition(ctx, issue, actor, reason, action) (transitionWrite, error)` (`store.go`):
+1. `issue.Apply(action)` → `updated` or the rejection.
+2. `priorAssignee := issue.AssigneeValue()`; `postAssignee := priorAssignee` unless the action is `model.Start`, in which case `postAssignee = strings.TrimSpace(start.Assignee)` (`store.go`). Only `Start` rewrites the assignee.
+3. `fromStatus := issue.StatusValue()`, `toStatus := updated.StatusValue()` (`store.go`).
+4. **No-op rule**: `toStatus == fromStatus && postAssignee == priorAssignee` → `transitionWrite{noop: true, post: issue}` — no write, no event (`store.go`).
+5. `now := time.Now().UTC()` (`store.go`).
+6. `closedAtArg` = `updated.ClosedAtValue().Format(time.RFC3339Nano)` when non-nil, else nil (`store.go`).
+7. `resolutionArg` = `string(*updated.ResolutionValue())` when non-nil, else nil (`store.go`).
+8. `redirectTargetArg` = `*updated.RedirectTargetValue()` when non-nil, else nil (`store.go`). Its integrity is deliberately **not** validated here (`store.go`).
+9. Change rows, in this order (`store.go`):
+   - `status` when `fromStatus != toStatus`;
+   - `closed_at` when `!timesEqual(prior, new)`, values via `formatNullableTime`;
+   - `resolution` when `!resolutionsEqual(...)`, via `formatNullableResolution`;
+   - `redirect_target` when `!stringPointersEqual(...)`, via `formatNullableString`;
+   - `assignee` when `priorAssignee != postAssignee`.
+10. `updated.UpdatedAt = now` (`store.go`) and the struct is returned with `post: updated`.
 
 Evidence: each of the six non-identity (from→to) pairs records exactly one event carrying the action's own name (`store_test.go`); a same-state `Start` with a new assignee records one `start` event with the calling actor and **no** status change row, and persists the new assignee (`store_test.go`); a same-state, same-assignee `Start` records zero events and does not bump `UpdatedAt` (`store_test.go`).
 
 #### 6.5 `applyTransitionTx`
 
 `store.go`:
-1. `storage.ValidateRedirectTarget(post, …)` with `currentRetentionTx` — on the **same tx** as the write (`store.go`).
+1. `validateRedirectTarget(ctx, tx, w.post.ID, w.post.ResolutionValue(), w.post.RedirectTargetValue())` — on the **same tx** as the write (`store.go`).
 2. The UPDATE (`store.go`):
 ```sql
 UPDATE issues SET status = ?, assignee = ?, updated_at = ?, closed_at = ?, resolution = ?, redirect_target = ? WHERE id = ?
 ```
-bound from `w.post`: its status, assignee, `UpdatedAt` (`model.StampText`), and close time, resolution and redirect target through `nullableTime`, `nullableResolution` and `nullableStringPtr`, and id. Failure → `fmt.Errorf("update issue status: %w", err)`. The plan was read under the hold this write lands in (§6.1), so the row is the one it planned against.
-3. `insertEventTx(ctx, tx, w.event)` (`store.go`).
+bound `w.toStatus, w.postAssignee, w.now.Format(time.RFC3339Nano), w.closedAtArg, w.resolutionArg, w.redirectTargetArg, w.issueID`. Failure → `fmt.Errorf("update issue status: %w", err)`. The plan was read under the hold this write lands in (§6.1), so the row is the one it planned against.
+3. `s.recordEvent(ctx, tx, w.issueID, string(w.action), w.reason, w.actor, w.changes)` (`store.go`).
 
 The UPDATE touches only the status-axis columns — a transition restates no retention column (`store.go`).
 
 #### 6.6 `retentionWrite` and `planRetentionTransition`
 
-`retentionWrite` fields (`store.go`): `event model.IssueEvent; post model.Issue`; every column the write sets is read off `post`. `isNoop()` is hardcoded `false` — the Retain table has no same-state success cell (`store.go`).
+`retentionWrite` fields (`store.go`): `issueID string; now time.Time; nextArchived, nextDeleted any; action model.ActionName; reason, actor string; changes []model.FieldChange; post model.Issue`. `isNoop()` is hardcoded `false` — the Retain table has no same-state success cell (`store.go`).
 
-`(s *Store) planRetentionTransition(issue, actor, reason, action, at stamp.Instant)` (`store.go`):
-- `model.Retain(issue.Retention(), action, at)` — its error is the rejection (e.g. `"issue is already archived"`, observed at `store_test.go`);
-- `post := issue.Stamped(at); post.SetRetention(next)`;
-- change rows: `model.RetentionChanges(issue.Retention(), next)`, recorded on the event `s.newEvent` mints at `at`.
+`planRetentionTransition(issue, actor, reason, action)` (`store.go`):
+- `now := time.Now().UTC()`;
+- reads `model.RetentionTimestamps(issue.Retention())` for the change-row diff;
+- `model.Retain(issue.Retention(), action, now)` — its error is the rejection (e.g. `"issue is already archived"`, observed at `store_test.go`);
+- `post := issue; post.SetRetention(next); post.UpdatedAt = now`;
+- change rows: `archived_at` when the timestamps differ, `deleted_at` when they differ, both via `formatNullableTime` (`store.go`).
 
 `retentionWrite.applyTx` (`store.go`):
 ```sql
 UPDATE issues SET updated_at = ?, archived_at = ?, deleted_at = ? WHERE id = ?
 ```
-bound `model.StampText(w.post.UpdatedAt), archivedAt, deletedAt, w.post.ID` (the pair is `retentionColumns(w.post)`); exec failure → `fmt.Errorf("update issue retention: %w", err)`. Then `insertEventTx(ctx, tx, w.event)` (`store.go`).
+bound `w.now.Format(time.RFC3339Nano), w.nextArchived, w.nextDeleted, w.issueID`; exec failure → `fmt.Errorf("update issue retention: %w", err)`. Then `recordEvent` with the action name, reason, actor, and change rows (`store.go`).
 
 Evidence: delete-on-archived drops the archive stamp and a later restore lands on `Live`, not `Archived` (`store_test.go`); an archive event records exactly one `archived_at` change row and no fake status row (`store_test.go`).
 
-#### 6.7 Redirect-target validation
+#### 6.7 `validateRedirectTarget`
 
-`storage.ValidateRedirectTarget` (`internal/storage/redirect.go`), the rule both engines call; the Dolt store hands it `currentRetentionTx` on the write's tx:
-- target nil and the resolution redirects to a canonical → `fmt.Errorf("closing as %s requires a canonical target issue to redirect to", *resolution)`;
-- target nil otherwise → `nil`;
-- target is the closing issue → `fmt.Errorf("cannot redirect %s to itself", closing.ID)`;
-- the target's retention read — a missing row surfaces as `storage.NotFoundError`;
-- target retention is `model.Deleted` → `fmt.Errorf("cannot redirect %s to %s: the canonical issue is deleted", closing.ID, *target)`;
-- `Archived` targets are accepted (matched as the specific `Deleted` variant only).
+`store.go` — a free function of `(ctx, tx, closingID string, resolution *model.Resolution, target *string)`:
+- `target == nil` and `resolution != nil && resolution.RedirectsToCanonical()` → `fmt.Errorf("closing as %s requires a canonical target issue to redirect to", *resolution)`;
+- `target == nil` otherwise → `nil`;
+- `*target == closingID` → `fmt.Errorf("cannot redirect %s to itself", closingID)`;
+- `currentRetentionTx(ctx, tx, *target)` — a missing row surfaces as `storage.NotFoundError`;
+- target retention is `model.Deleted` → `fmt.Errorf("cannot redirect %s to %s: the canonical issue is deleted", closingID, *target)`;
+- `Archived` targets are accepted (matched as the specific `Deleted` variant only, `store.go`).
 
 Evidence: duplicate close records the redirect target on the issue's own column with no graph edge (`store_test.go`); a terminal `Obsolete` close records the resolution and no redirect (`store_test.go`); a redirect to a nonexistent target rolls the whole close back — status stays `open`, resolution and closed_at nil (`store_test.go`); self-redirect rejected (`store_test.go`); redirect to an **archived** canonical succeeds (`store_test.go`); redirect to a **deleted** canonical is rejected with the target id and `"deleted"` in the message and nothing persisted (`store_test.go`); a redirecting outcome with an empty target is rejected (`store_test.go`).
 
 #### 6.8 In-tx read helpers
 
-`currentRetentionTx(ctx, tx, issueID) (model.Retention, error)` (`store.go`), read by `storage.ValidateRedirectTarget` (§6.7): `SELECT archived_at, deleted_at FROM issues WHERE id = ?`; `ErrNoRows` → `storage.NotFoundError`; other → `fmt.Errorf("read issue retention: %w", err)`; both columns through `scanNullableTime` then `model.RetentionFromTimestamps`.
+`currentRetentionTx(ctx, tx, issueID) (model.Retention, error)` (`store.go`), read by `validateRedirectTarget` (§6.7): `SELECT archived_at, deleted_at FROM issues WHERE id = ?`; `ErrNoRows` → `storage.NotFoundError`; other → `fmt.Errorf("read issue retention: %w", err)`; both columns through `scanNullableTime` then `model.RetentionFromTimestamps`.
 
 `requireIssueExistsTx(ctx, tx, issueID) error` (`store.go`): `SELECT 1 FROM issues WHERE id = ?`; `ErrNoRows` → `storage.NotFoundError`; other → `fmt.Errorf("check issue exists: %w", err)`. Accepts archived/deleted rows — no `deleted_at` filter (`store.go`).
 
@@ -806,7 +788,7 @@ UPDATE issues SET
     title = ?, description = ?, agent_prompt = ?, work_plan = ?, priority = ?, issue_type = ?, assignee = ?, lane = ?, updated_at = ?
     WHERE id = ?
 ```
-bound `issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, issue.Priority, issue.IssueType, issue.AssigneeValue(), issue.Lane, model.StampText(issue.UpdatedAt), issue.ID`. Failure → `fmt.Errorf("update issue: %w", err)`. It is **unguarded** (no CAS) but touches no lifecycle column — `status`, `closed_at`, `resolution`, `redirect_target`, `archived_at`, `deleted_at` are all absent from the SET list (`store.go`).
+bound `issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, issue.Priority, issue.IssueType, issue.AssigneeValue(), issue.Lane, issue.UpdatedAt.Format(time.RFC3339Nano), issue.ID`. Failure → `fmt.Errorf("update issue: %w", err)`. It is **unguarded** (no CAS) but touches no lifecycle column — `status`, `closed_at`, `resolution`, `redirect_target`, `archived_at`, `deleted_at` are all absent from the SET list (`store.go`).
 3. `writeLabelsTx(ctx, tx, issue.ID, w.priorLabels, issue.Labels, w.actor, at)` — inserts the names the patch added and deletes the ones it removed; a set the patch left as it was moves no row (`store.go`).
 4. `if len(w.changes) > 0` → `insertEventTx(ctx, tx, event)` (`store.go`). A field-only update writes an event with a **NULL** `action` column (see §7).
 
@@ -816,12 +798,12 @@ Evidence: a field plan taken against a stale snapshot lands its title change whi
 
 ### 7. Event / attribution rows
 
-`recordEvent(ctx, tx, issueID, action, reason, actor string, at stamp.Instant, changes []model.FieldChange) error` — a mutation's history: `insertEventTx(ctx, tx, s.newEvent(issueID, action, reason, actor, at, changes))` (`store.go`). `newEvent(issueID, action, reason, actor, at, changes) model.IssueEvent` mints every event the store writes (`store.go`); `stampEdit(issue, at, reason, actor, changes) (model.Issue, model.IssueEvent)` mints an edit's event with an empty action and returns `issue.Stamped(at)`, so the event and the row share the stamp, for `applyFieldsTx` and for the events a resolved reconcile's settled export carries (`landProse`, `sync_reconcile.go`). `insertEventTx` (`import_export.go`) is the one writer of `issue_events` and `issue_event_changes`.
+`recordEvent(ctx, tx, issueID, action, reason, actor string, changes []model.FieldChange) error` — a mutation's history: `insertEventTx(ctx, tx, s.newEvent(issueID, action, reason, actor, changes))` (`store.go`). `newEvent(issueID, action, reason, actor, changes) model.IssueEvent` mints every event the store writes (`store.go`); `stampEdit(issue, reason, actor, changes) (model.Issue, model.IssueEvent)` mints an edit's event with an empty action and sets `issue.UpdatedAt = event.CreatedAt`, for `applyFieldsTx` and for the events a resolved reconcile's settled export carries (`landProse`, `sync_reconcile.go`). `insertEventTx` (`import_export.go`) is the one writer of `issue_events` and `issue_event_changes`.
 
 Constructed event (`store.go`):
 - `ID = "evt-" + uuid.NewString()`;
 - `Action`, `Reason` each `strings.TrimSpace`d; `Actor = storage.Actor(actor)`;
-- `CreatedAt = at.Time()`, the write's stamp;
+- `CreatedAt = time.Now().UTC()`;
 - `Attribution = s.attribution` — read off the store, never passed in;
 - `Changes = changes`.
 
@@ -831,7 +813,7 @@ The event insert (`import_export.go`):
 ```sql
 INSERT INTO issue_events(id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ```
-bound `event.ID, event.IssueID, actionArg, event.Reason, event.Actor, model.StampText(event.CreatedAt), nullableString(event.Attribution.Stream()), nullableString(event.Attribution.Workspace())`. Failure → `fmt.Errorf("insert issue event %s: %w", event.ID, err)`.
+bound `event.ID, event.IssueID, actionArg, event.Reason, event.Actor, event.CreatedAt.Format(time.RFC3339Nano), nullableString(event.Attribution.Stream()), nullableString(event.Attribution.Workspace())`. Failure → `fmt.Errorf("insert issue event %s: %w", event.ID, err)`.
 
 Per change row (`import_export.go`):
 - a blank trimmed field name → `fmt.Errorf("issue event %s: field name cannot be empty", event.ID)`;
@@ -869,7 +851,7 @@ Evidence: a create/close/reopen/archive sequence yields exactly 4 events with ac
 ```sql
 INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)
 ```
-with `created_at` as `model.StampText`; failure → `fmt.Errorf("insert comment: %w", err)` (`store.go`).
+with `created_at` as RFC3339Nano; failure → `fmt.Errorf("insert comment: %w", err)` (`store.go`).
 5. Returns `(comment, issue, nil)` — the issue is the pre-comment read; a comment never changes the issue row.
 
 #### 8.2 `DeleteComment(ctx, commentID string) (model.Comment, error)`
@@ -900,7 +882,7 @@ Any error returns a zero `storage.PurgeResult`. No `issue_events` row is recorde
 
 #### 8a.2 `insertPurgeTx(ctx, tx, p model.Purge) error`
 
-`INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)` with `p.Key()`'s `IssueID` and `IssueCreatedAt` (the birth in spelled by `model.StampText`) and `model.StampText(p.PurgedAt)`; error → `fmt.Errorf("record purge of %s: %w", p.IssueID, err)`. The only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`purge.go`).
+`INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)` with `p.Key()`'s `IssueID` and `IssueCreatedAt` (the birth in UTC RFC3339Nano) and `p.PurgedAt.Format(time.RFC3339Nano)`; error → `fmt.Errorf("record purge of %s: %w", p.IssueID, err)`. The only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`purge.go`).
 
 #### 8a.3 `listPurges(ctx, q rowQueryer) ([]model.Purge, error)`
 
@@ -1346,7 +1328,7 @@ CREATE TABLE `purges` (
 `internal/store/schema_snapshot.sql`. Source: `00009_purges.sql` (v9).
 
 - PRIMARY KEY `(issue_id, issue_created_at)`; no indexes, no CHECKs, and **no foreign key** on either key column: the issue a row names has been deleted (`00009_purges.sql`).
-- One row per purged issue, named by its id and its `created_at`. The only INSERT is `insertPurgeTx` — `INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)`, `issue_created_at` from `model.Purge.Key` and `purged_at`, each spelled by `model.StampText` — reached from `Purge`, a restore, and the replay's delta (`internal/store/purge.go`). The only single-row DELETE is `deletePurgeTx`, reached only from the replay's delta (`internal/store/row_deletes.go`); `writeWholeExportTx` clears the table wholesale before re-inserting the export's union (`internal/store/import_export.go`).
+- One row per purged issue, named by its id and its `created_at`. The only INSERT is `insertPurgeTx` — `INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)`, `issue_created_at` from `model.Purge.Key` (UTC RFC3339Nano) and `purged_at` formatted RFC3339Nano — reached from `Purge`, a restore, and the replay's delta (`internal/store/purge.go`). The only single-row DELETE is `deletePurgeTx`, reached only from the replay's delta (`internal/store/row_deletes.go`); `writeWholeExportTx` clears the table wholesale before re-inserting the export's union (`internal/store/import_export.go`).
 - Read by `listPurges` (`SELECT issue_id, issue_created_at, purged_at, purged_by FROM purges`, both timestamps through `scanTime`, ordered by `model.UnionPurges`), from `Export` and `cutByHeldPurges` (`internal/store/purge.go`), and by the id-mint existence probe (`internal/store/issue_ids.go`).
 
 ### 2.12 `plan_reviews`
@@ -1371,7 +1353,7 @@ CREATE TABLE `plan_reviews` (
 
 - PRIMARY KEY `(id)`; index `idx_plan_reviews_issue_created (issue_id, created_at)`; FK `plan_reviews_issue` → `issues(id)` `ON DELETE CASCADE`, so a purge's issue delete takes the issue's reviews; CHECK `plan_reviews_verdict_check` admits `pass` and `fail`.
 - One row per law review of a ticket's plan. `plan_digest` is the hex SHA-256 of the plan text judged; `laws` is the cited tokens joined by `","` (`joinLaws`), the empty text for none, split back by `splitLaws`, which drops empty tokens (`internal/store/plan_review.go`).
-- The only INSERT is `insertPlanReviewTx` — `INSERT INTO plan_reviews(id, issue_id, plan_digest, verdict, laws, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`, `created_at` spelled by `model.StampText`, error `insert plan review <id>: …` — reached from `AddPlanReview` and the replay's delta. The only single-row DELETE is `deletePlanReviewTx` (`DELETE FROM plan_reviews WHERE id = ?`, through `execDelete`), reached only from the replay's delta (`internal/store/plan_review.go`). `writeWholeExportTx` does not name the table; clearing `issues` cascades into it.
+- The only INSERT is `insertPlanReviewTx` — `INSERT INTO plan_reviews(id, issue_id, plan_digest, verdict, laws, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`, `created_at` formatted RFC3339Nano, error `insert plan review <id>: …` — reached from `AddPlanReview` and the replay's delta. The only single-row DELETE is `deletePlanReviewTx` (`DELETE FROM plan_reviews WHERE id = ?`, through `execDelete`), reached only from the replay's delta (`internal/store/plan_review.go`). `writeWholeExportTx` does not name the table; clearing `issues` cascades into it.
 - Read by `queryPlanReviews(ctx, q, where, args...)`: `SELECT id, issue_id, plan_digest, verdict, laws, created_at, created_by FROM plan_reviews <where>`, unordered in SQL — the rows are sorted in Go by `storage.PlanReviewOrdering`, the `created_at` instant (parsed through `scanTime`) then id, because the varchar `created_at` sorts by its spelling; query error wrapped `list plan reviews: …`; from `Export` (no `where`) and `GetIssueDetail` (`WHERE issue_id = ?`) (`internal/store/plan_review.go`).
 
 ---
@@ -1611,7 +1593,7 @@ label `"backfill legacy issue topics"`.
 
 `internal/store/schema_reconcile.go`.
 
-- Query: `SELECT id, status, priority, updated_at FROM issues WHERE item_rank = ''`, ordered in Go by status, priority, `updated_at` as an instant (newest first, parsed by `model.ParseStamp`), then id. Errors: `"ensureIssueRanks: query unranked: %w"`, `"ensureIssueRanks: scan: %w"`, `"ensureIssueRanks: rows: %w"`; an `updated_at` that does not parse `"ensureIssueRanks: %s has an unreadable updated_at %q: %w"`.
+- Query: `SELECT id FROM issues WHERE item_rank = '' ORDER BY status ASC, priority ASC, updated_at DESC, id ASC`. Errors: `"ensureIssueRanks: query unranked: %w"`, `"ensureIssueRanks: scan: %w"`, `"ensureIssueRanks: rows: %w"`.
 - Zero unranked rows → `(false, nil)`.
 - `guard.ensure` error → `"ensureIssueRanks: %w"`.
 - `BeginTx` error → `"ensureIssueRanks: begin tx: %w"`; deferred rollback.
@@ -2253,7 +2235,7 @@ This runs after the totality and problem phases, so a shape fault masks an arity
 | Transform | NULL (`nil`) input | `string` input | other Go type input |
 |---|---|---|---|
 | `identity` | returns `nil` | returns the value unchanged | returns the value unchanged (shapemap.go) |
-| `timestamp` | returns `nil, nil` (shapemap.go) | `parseTimestamp` → `time.Time` in UTC, or error `invalid timestamp %q` (shapemap.go) | error: `%s requires a string cell, got %T` with `%s` = `"timestamp"` (shapemap.go) |
+| `timestamp` | returns `nil, nil` (shapemap.go) | `parseTimestamp` → `time.Time`, or error `invalid timestamp %q` (shapemap.go) | error: `%s requires a string cell, got %T` with `%s` = `"timestamp"` (shapemap.go) |
 | `legacy_status_value` | `cellNullString` → invalid → `canonicalLegacyStatus` keeps invalid → `nullableSQLString` → `nil` | canonicalized string (table below) | error `legacy_status_value: expected a string or NULL cell, got %T` (shapemap.go) |
 | `event_action` | `canonicalEventAction(invalid)` → `nil` | `strings.TrimSpace`; empty after trim → `nil`; else trimmed string | error `event_action: expected a string or NULL cell, got %T` |
 | `event_reason` | → `""` | `strings.TrimSpace(v)` | error `event_reason: expected a string or NULL cell, got %T` |
@@ -2262,7 +2244,7 @@ This runs after the totality and problem phases, so a shape fault masks an arity
 
 `cellNullString` (shapemap.go): `nil` → `sql.NullString{}`; `string` → `{Valid:true, String:v}`; anything else → error `expected a string or NULL cell, got %T`.
 
-`parseTimestamp(s)` (shapemap.go): `scanTime(s)`, the one reader of a stored instant (`model.ParseStamp`, which also takes second-precision text, in UTC); on failure returns `time.Time{}, fmt.Errorf("invalid timestamp %q: %w", s, err)`.
+`parseTimestamp(s)` (shapemap.go): tries `time.RFC3339Nano` then `time.RFC3339`; on both failing returns `time.Time{}, fmt.Errorf("invalid timestamp %q", s)`.
 
 `canonicalLegacyStatus` (schema_reconcile.go), exact-match switch:
 
@@ -2321,7 +2303,7 @@ model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
   - `view.ClosedAt = cellTimePtr(rec["closed_at"])`
   - if `cellString(rec["resolution"]) != ""`, `view.Resolution = &model.Resolution(raw)`
   - if `cellString(rec["redirect_target"]) != ""`, `view.RedirectTarget = &raw`
-- Returns `model.HydrateRow(issue, view, model.Progress{})` (shapemap.go) — its error is propagated up through `assembleExport`.
+- Returns `model.HydrateRow(issue, view, nil)` (shapemap.go) — its error is propagated up through `assembleExport`.
 
 ### 7. Fan-out: `issue_history` → events + conditional event_changes
 
@@ -2580,7 +2562,7 @@ Scope: `internal/store/issue_ids.go`, `internal/store/labels.go`, `internal/stor
 - `labels` table: `issue_id VARCHAR(191) NOT NULL`, `label VARCHAR(191) NOT NULL`, `created_at VARCHAR(64) NOT NULL`, `created_by TEXT NOT NULL`, `PRIMARY KEY (issue_id, label)`, `FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE` — `internal/store/migrations/00001_baseline.sql`.
 - Indexes: `CREATE INDEX idx_issues_rank ON issues(item_rank(191));`, `CREATE INDEX idx_relations_src_type ON relations(src_id, type);`, `CREATE INDEX idx_relations_dst_type ON relations(dst_id, type);`, `CREATE INDEX idx_labels_issue ON labels(issue_id, label);`, `CREATE INDEX idx_labels_name ON labels(label, issue_id);`.
 - Down section drops `labels` and `relations`.
-- All timestamps written by these subsystems are spelled by `model.StampText` and read back through `scanTime` = `model.ParseStamp(value)` — `internal/store/store.go`.
+- All timestamps written by these subsystems use `time.RFC3339Nano` and are read back through `scanTime` = `time.Parse(time.RFC3339Nano, value)` — `internal/store/store.go`.
 
 ---
 
@@ -2622,7 +2604,7 @@ The store's `taken` probe counts ALL issues including soft-deleted ones, so a so
 
 ### 2.7 Parsing / validation of an existing ID
 
-There is no ID parser or validator in this slice: lookups bind the id verbatim (e.g. `requireIssueExistsTx` runs `SELECT 1 FROM issues WHERE id = ?` — `internal/store/store.go`), and a selector's `id` atom compares its values as written — `storage.IssueID` is a text field with no parser (`internal/storage/issue_fields.go`) — in `i.id IN (...)` (`internal/store/selection.go`). No case normalization is applied to a supplied ID anywhere in these files.
+There is no ID parser or validator in this slice: lookups bind the id verbatim (e.g. `requireIssueExistsTx` runs `SELECT 1 FROM issues WHERE id = ?` — `internal/store/store.go`), and `ListIssues`' `IDs` filter only trims and drops empties, through `storage.TrimmedNonEmpty`, before `i.id IN (...)` — `internal/store/store.go`. No case normalization is applied to a supplied ID anywhere in these files.
 
 ---
 
@@ -2661,7 +2643,7 @@ Errors: `execDelete` wraps a delete failure as `fmt.Errorf("delete %s: %w", subj
 
 - `loadLabelsByIssueIDs` — `internal/store/store.go`: one query, the ids joined as an `idSet` — `SELECT l.issue_id, l.label FROM <idSet> named JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`; error → `fmt.Errorf("load labels by issue ids: %w", err)`.
 - `listAllLabels` — `internal/store/store.go`: `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC`; error → `fmt.Errorf("list all labels: %w", err)`.
-- Selection by label — `internal/store/selection.go`: a `labels` atom joins `labels l<n>` on `l<n>.issue_id = i.id` and tests `l<n>.label`, so `labels=a,b` is `EXISTS (SELECT 1 FROM labels l<n> WHERE l<n>.issue_id = i.id AND (l<n>.label IN (?, ?)))`; each value is canonicalized by `model.NormalizeLabel` when the selector is parsed (`internal/storage/issue_fields.go`).
+- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `canonicalizeLabels` and each label adds a conjunct `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (AND semantics, one clause per label).
 - Insert (`insertLabelTx`, shared by `writeLabelsTx`, import/restore and the delta replay): `INSERT INTO labels(issue_id, label, created_at, created_by) VALUES (?, ?, ?, ?)` with error `fmt.Errorf("insert label %s:%s: %w", label.IssueID, label.Name, err)` — `internal/store/import_export.go`.
 - Orphan check: `SELECT COUNT(*) FROM labels l LEFT JOIN issues i ON i.id = l.issue_id WHERE i.id IS NULL` — `internal/store/import_export.go`.
 - Delta replay uses `deleteLabelTx` + `insertLabelTx` keyed on `labelKey{issueID, name}` — `internal/store/export_delta.go`.
@@ -2714,7 +2696,7 @@ Bucketing convention, `bucketRelations(focalID, relations, issuesByID, ancestry)
 `Store.AddRelation(ctx, storage.AddRelationInput{SrcID, DstID, Type, CreatedBy})` — `internal/store/relations.go`:
 1. Pre-tx: `in.Type == model.RelRelatedTo && in.SrcID == in.DstID` → `model.ValidationError{Message: "related-to cannot target itself"}`. Note this self-check is only for related-to at this point.
 2. `srcID, dstID := in.Type.CanonicalEndpoints(in.SrcID, in.DstID)` — related-to endpoints get sorted.
-3. `now := s.clock.Now()`, UTC by the clock; the returned `model.Relation` is built with the canonical endpoints, the type, `now`, and `storage.Actor(in.CreatedBy)` (empty → `"unknown"`).
+3. `now := time.Now().UTC()`; the returned `model.Relation` is built with the canonical endpoints, the type, `now`, and `storage.Actor(in.CreatedBy)` (empty → `"unknown"`).
 4. Inside `s.withMutation(ctx, "add relation", ...)`:
    - `requireIssueExistsTx(ctx, tx, in.SrcID)` then `issueTypeTx(ctx, tx, in.DstID)` — note these use the **input** ids, not the canonicalized ones. `requireIssueExistsTx` runs `SELECT 1 FROM issues WHERE id = ?` and maps `sql.ErrNoRows` to `storage.NotFoundError{Entity: "issue", ID: issueID}`, other errors to `fmt.Errorf("check issue exists: %w", err)` — `internal/store/store.go`. It deliberately does not filter on `deleted_at`, so archived/soft-deleted rows count as existing (`internal/store/store.go` comment).
    - `issueTypeTx` (`relations.go`) is the dst's existence proof and its type in one read (`SELECT issue_type FROM issues WHERE id = ?`, `ErrNoRows` → `storage.NotFoundError{Entity: "issue"}`, other errors → `fmt.Errorf("read issue type: %w", err)`); then `rejectHeldRelationTx` (see Duplicate handling below); then `storage.RejectNonContainerParentEdge(rel.Type, rel.DstID, dstType)` (`internal/storage/containment.go`, shared with the memory engine): for `parent-child` only, `storage.RejectParentThatIsNotAContainer` → `model.ValidationError` for a parent that is not an epic; other types pass.
@@ -2732,7 +2714,7 @@ Endpoint-vanished behavior is pinned by `TestRelationEndpointVanishedRejected` �
 ```sql
 INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)
 ```
-bound with `rel.SrcID, rel.DstID, rel.Type, model.StampText(rel.CreatedAt), rel.CreatedBy`. Error: `fmt.Errorf("insert relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)`. This is the only relations INSERT in the package (also used by `CreateIssue`'s parent edge, `internal/store/store.go`, and by delta replay, `internal/store/export_delta.go`).
+bound with `rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy`. Error: `fmt.Errorf("insert relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)`. This is the only relations INSERT in the package (also used by `CreateIssue`'s parent edge, `internal/store/store.go`, and by delta replay, `internal/store/export_delta.go`).
 
 `setSingleValuedEdgeTx` — `internal/store/relations.go`:
 ```sql
@@ -2795,7 +2777,7 @@ Tests: `TestAddRelationRejectsBlocksCycle` (A→B then B→A rejected) — `inte
 `Store.SetParent(ctx, storage.SetParentInput{ChildID, ParentID, CreatedBy})` — `internal/store/relations.go`:
 - Blank check: either id empty after `strings.TrimSpace` → `model.ValidationError{Message: "child and parent ids are required"}`.
 - `in.ChildID == in.ParentID` → `model.ValidationError{Message: "child and parent cannot be the same issue"}`.
-- Builds `model.Relation{SrcID: ChildID, DstID: ParentID, Type: RelParentChild, CreatedAt: s.clock.Now(), CreatedBy: trimmed}`, UTC by the clock; empty CreatedBy → `"unknown"`.
+- Builds `model.Relation{SrcID: ChildID, DstID: ParentID, Type: RelParentChild, CreatedAt: time.Now().UTC(), CreatedBy: trimmed}`; empty CreatedBy → `"unknown"`.
 - In `s.withMutation(ctx, "set parent"...)`: `addRelationTx`, the same write `lit dep add` uses — endpoint existence, the refusal of a parent that is not an epic (`storage.RejectNonContainerParentEdge`, `model.ValidationError`), the parent-cycle refusal (`model.ValidationError`), and the single-parent clear-then-insert.
 - Returns the relation value.
 
@@ -2838,11 +2820,10 @@ via `fmt.Sprintf` for the FROM clause onward, read through `queryRelations` (`re
 
 ### 4.11 Listing by parent
 
-Children are read through `Store.ListIssues` with a selector holding a `parent` atom (§5.7) — `storage.IssueParent.Is(ids...)` from a program, `parent=<id>,...` from `lit ls --parent` and `lit children` (`internal/storage/issue_fields.go`; `internal/cli/cli.go`); there is no separate children query.
-- The atom compiles to `EXISTS (SELECT 1 FROM relations r<n>, issues i<m> WHERE r<n>.src_id = i.id AND r<n>.type = 'parent-child' AND i<m>.id = r<n>.dst_id AND <admits(i<m>)> AND TRUE AND (i<m>.id IN (?...)))` (`internal/store/selection.go`). Only direct children match, several parent ids union in the one list, and the parent is held to the read's universe like the child: a child of an archived parent is selected only with `IncludeArchived`.
-- The store checks no parent's existence: an id naming no issue selects nothing. `lit ls` and `lit children` refuse it before the listing (`requireParents`, `internal/cli/selection.go`).
-- Ordering is the `storage.IssueOrdering` comparator over `sortKeys`, applied in Go after hydration (rank ascending, then id, when no `Sort`).
-- `TestStoreListByParentDefaultsToRankOrder` — two children filed under one epic list in rank order — `internal/store/store_test.go`.
+Children are read through `Store.ListIssues` with `filter.ParentIDs` set (§5.7); there is no separate children query.
+- `requireIssues(ctx, filter.ParentIDs)` runs before the parents are resolved — `internal/store/store.go`, defined. Empty ids → no query at all. Otherwise one query, the ids joined as an `idSet` against `issues`; query error → `fmt.Errorf("check issues exist: %w", err)`. Its answer is a found-set, the only thing the verdict reads. Walking the caller's own ids in the order given, the first one absent from that set → `storage.NotFoundError{Entity: "issue", ID: id}`, so a repeated id is still named once. The query reads existence only, so a soft-deleted or archived parent passes.
+- Parent clause: there is none. `selectedIssueIDs` (`internal/store/store.go`) resolves the parents through `childIDsOfParents`, which runs one `SELECT /*+ JOIN_ORDER(parents, r) LOOKUP_JOIN(parents, r) */ r.src_id FROM <idSet> parents JOIN relations r ON r.dst_id = parents.id WHERE r.type = ?`, and folds the result into the id filter — intersecting it with `filter.IDs` when both are set. Only direct children match, and several parent ids union together. The child rows go through the listing's other clauses, so `archived_at IS NULL` and `deleted_at IS NULL` apply unless `IncludeArchived`/`IncludeDeleted` is set, and ordering is the `storage.IssueOrdering` comparator over `sortKeys`, applied in Go after hydration (rank ascending, then id, when no `SortBy`).
+- `TestStoreListByParentDefaultsToRankOrder` — two children wired by `SetParent` list in rank order — `internal/store/store_test.go`.
 - `TestListByParentReturnsEpicChildrenWithDerivedLifecycle` — a sub-epic listed under its root carries container progress derived from its closed leaf (closed 1, total 1) — `internal/store/store_test.go`.
 
 ---
@@ -2945,7 +2926,7 @@ Pinned pair cases — `internal/store/ranking_frame_test.go`: top-level pair unc
 - In `mutationValue(ctx, s, "rank to "+edge.name, …)`, so the frame and its edge are read under the same commit lock as the write:
   - `frameOfTx` resolves the issue's own frame; the end is that frame's, not the workspace's.
   - `frameEdgeHolderTx(ctx, tx, f, edge)` names the issue holding the frame's edge. If that is this issue, returns `storage.RankEnd{Frame: f, Moved: false}` with no write.
-  - Otherwise its new rank is `edge.ranksBeyondTx(ctx, tx, f, 1, issueID)`, which measures room beside the edge holder's rank; error → `fmt.Errorf("rank to %s: %w", edge.name, err)`. Then `writeRankTx(ctx, tx, issueID, newRank)` and `smoothRanksIfNeededTx(ctx, tx, newRank)`.
+  - Otherwise its new rank is `edge.ranksBeyondTx(ctx, tx, f, 1, issueID)`, which measures room beside the edge holder's rank; error → `fmt.Errorf("rank to %s: %w", edge.name, err)`. Then `writeRankTx(ctx, tx, issueID, newRank, now)`, with `now` from the store's clock in RFC3339Nano, and `smoothRanksIfNeededTx(ctx, tx, newRank)`.
 
 **RankAbove(issueID, targetID)** — `internal/store/ranking.go`:
 - `resolveRankPair` first (all its errors propagate).
@@ -2957,7 +2938,7 @@ Pinned pair cases — `internal/store/ranking_frame_test.go`: top-level pair unc
   bound `(anchorRank)` and read through `rankRows`; `item_rank < ? ORDER BY item_rank DESC` is `topEdge.outside`. Error → `fmt.Errorf("query the key outside the %s: %w", e.name, err)`, with `e.name` `"top"`, which the `rank-above: %w` wrap prefixes. The read is **not** scoped to the pair's frame — it searches the whole workspace. The frame's say in the move is choosing the anchor, which `rankPairTx` already did. The nearest of the two rows that is not `move.MovedID` is the key outside: the moving issue holds at most one of the two, which leaves the key it is about to vacate out of its own bounds with the same read every time, and `item_rank != ''` keeps unranked rows out.
 - `topEdge.beside` orders the pair `(outsideRank, anchorRank)`, so the key found is the lower bound and the anchor the upper. No such row reads as `""`, which happens only when nothing in the whole workspace but the moving issue sorts before the anchor; the lower bound is then open and the new rank is `rank.Between("", anchorRank, 1)`.
 - The anchor's rank is read through `anchorRankTx` (`internal/store/ranking.go`): `SELECT item_rank FROM issues WHERE id = ? AND deleted_at IS NULL AND item_rank != ''`, so only a live, ranked anchor returns a row. No row → `fmt.Errorf("cannot rank against %s: it was deleted while the move was being applied, or it has no rank", anchorID)`, which `bounds` and `rankBetweenTx` return unwrapped, so the `rank-above: %w` wrap prefixes it. An unranked or deleted anchor therefore fails the move.
-- `writeRankTx(ctx, tx, move.MovedID, newRank)`; after `requireLiveTx` it writes the key through `writeRanksTx` with one `rankWrite`, the same batched statement rank set runs, so the `deleted_at IS NULL` predicate on the key write lives in one place.
+- `writeRankTx(ctx, tx, move.MovedID, newRank, now)` with `now` from `s.clock`; after `requireLiveTx` it writes the key and the timestamp through `writeRanksTx` with one touched `rankWrite`, the same batched statement rank set runs, so the `deleted_at IS NULL` predicate on the key write lives in one place.
 - `smoothRanksIfNeededTx(ctx, tx, newRank)`. Returns the `RankMove` regardless of which id the caller named.
 
 **RankBelow(issueID, targetID)** — `internal/store/ranking.go`: mirror image — the `bounds` closure returns `bottomEdge.roomBesideTx(ctx, tx, anchorRank, move.MovedID)`, whose `outside` fragment is `item_rank > ? ORDER BY item_rank ASC` and whose `e.name` is `"bottom"`; `bottomEdge.beside` orders the pair `(anchorRank, outsideRank)`, so the anchor is the lower bound and the key found the upper. The closure's error → `fmt.Errorf("rank-below: %w", err)`; the write is the same `writeRankTx` and the smoothing the same `smoothRanksIfNeededTx`. This read is likewise unscoped to the frame, so it reads `""` only when nothing in the whole workspace sorts after the anchor, and the new rank is then `rank.Between(anchorRank, "", 1)`. The anchor's rank is read through the same `anchorRankTx`, so an unranked or deleted anchor fails the move with `"rank-below: cannot rank against %s: it was deleted while the move was being applied, or it has no rank"`.
@@ -2983,7 +2964,7 @@ Frame behavior pinned by tests — `internal/store/ranking_frame_test.go`:
 - `refuseReversedTie(places, ranked)` reads the first `len(ranked)` rows of the head. Where two adjacent names both stand there on one key and the later name's id sorts before the earlier one's, the set is refused with a `model.ValidationError`: ``fmt.Sprintf("rank set: %s and %s share the key %q, which a listing breaks by id, so %s cannot be written above %s; separate them first with `lit rank %s --above %s`", …)``.
 - `rankSetLeadingRun(head, ranked)` is the rows ahead of the head's first unnamed row, up to the first key two rows share: a listing breaks a tie by id, so a shared key cannot pass to another issue. The run stops there, so it stays the frame's first rows. Every other representative joins, an unranked one included.
 - `topEdge.ranksBeyondTx(ctx, tx, f, n, "")` places one key per joining issue past the frame's top, once for the whole set, and the run's keys are read again through `frameHeadTx`, because making room rewrites keys. The slots are those keys and then the run's, ascending, and the representatives take them in the order named.
-- A representative moved if its index in the head differs from its index in the order named, or it was not in the head. A representative is written only if its key changes. `writeRanksTx` writes them in one statement per `idChunks` chunk of at most `idChunkSize` ids (a write cannot join an `idSet`: Dolt checks an UPDATE ... JOIN's constraints against the joined row) — `UPDATE issues SET item_rank = CASE id WHEN ? THEN ? … END WHERE deleted_at IS NULL AND id IN (…)`, the key and nothing else, so no rank write moves `updated_at`; error → `fmt.Errorf("rewrite the keys of %v: %w", chunk, err)`, wrapped `fmt.Errorf("rank set: %w", err)`. The representatives that moved are counted as `RankSetAccount.Touched`. An issue the set does not name is never written. `smoothRanksIfNeededTx` then runs over each minted key.
+- A representative moved if its index in the head differs from its index in the order named, or it was not in the head. A representative is written if it moved or its key changes. `writeRanksTx` writes them in one statement per `idChunks` chunk of at most `idChunkSize` ids (a write cannot join an `idSet`: Dolt checks an UPDATE ... JOIN's constraints against the joined row) — `UPDATE issues SET item_rank = CASE id WHEN ? THEN ? … END, updated_at = COALESCE(CASE id WHEN ? THEN ? … END, updated_at) WHERE deleted_at IS NULL AND id IN (…)`, error → `fmt.Errorf("rewrite the keys of %v: %w", chunk, err)`, wrapped `fmt.Errorf("rank set: %w", err)`. A write is `touched` only for a representative that moved; it takes one shared `now`, and every other write is bound NULL, so it keeps its `updated_at`. An issue the set does not name is never written. `smoothRanksIfNeededTx` then runs over each minted key.
 - Atomic: all assignments in one mutation.
 - On error the zero `RankSetResult` is returned (`mutationValue`), so no resolutions come back with a failed write.
 
@@ -3011,7 +2992,7 @@ SELECT id, item_rank FROM issues WHERE deleted_at IS NULL AND item_rank = ?
 
 `smoothRanksTx(ctx, tx, triggerRank)` — `internal/store/ranking.go`:
 1. `rank.Respace(triggerRank, read)`, with `read` calling `rankWindowTx`; error → `fmt.Errorf("smooth: %w", err)`. A `whole` result takes every ranked row in place of the window's.
-2. Each row whose new key differs from the old is written through `writeRanksTx`; error → `fmt.Errorf("smooth: %w", err)`. No window read admits an unranked row, so a respace never ranks an issue.
+2. Each row whose new key differs from the old is written through `writeRanksTx` as an untouched `rankWrite`, so `updated_at` is **not** changed; error → `fmt.Errorf("smooth: %w", err)`. No window read admits an unranked row, so a respace never ranks an issue.
 3. The respace is owed to the `RankObserver` as a `Respace{Rows, Rewritten, LongestKey, Ceiling}`.
 
 `rankRows(ctx, q, query, args…)` — `internal/store/ranking.go`, over a `rowQueryer` (`*sql.DB` or `*sql.Tx`): runs a rank query and returns every row it matches, in the order the query asks for. A respace's reads bound themselves by `LIMIT` and cost the window, and a rank set's reads the frame it reorders.
@@ -3024,7 +3005,7 @@ Smoothing is invoked from `RankToTop`, `RankToBottom`, `RankSet` (over each key 
 
 `rowQueryer` interface with just `QueryContext` so the same loaders run on `*sql.DB` and `*sql.Tx` — `internal/store/ranking.go`.
 
-`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.Unfinished()})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are outside that selection's universe; an epic's state is the one its leaves derive (`walkCTE`, `internal/store/walk.go`), never its NULL column.
+`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen, model.StateInProgress}})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are excluded by that listing; epics get their state by rollup over children rather than a column peek.
 
 `loadRankOrder(ctx, q)` — `internal/store/ranking.go`: `SELECT id, item_rank FROM issues WHERE deleted_at IS NULL`, then `slices.SortFunc(order, compareRankedIssues)`; errors `fmt.Errorf("query rank order: %w", err)`, `fmt.Errorf("scan rank order: %w", err)`, `fmt.Errorf("rank order rows: %w", err)`. Every non-deleted issue, closed and archived ones included — the set the rank verbs place among — in key order.
 
@@ -3075,7 +3056,7 @@ Pure and DB-free, in `internal/store/rank_repair.go`; `FixRankInversions` suppli
 
 `rankRewrites(sequence []placement)` — `internal/store/rank_repair.go`: walks `sequence` as runs of movers delimited by the placements marked `anchored`, closing the final run at the sentinel index past the end. Each run is spaced into the open interval its neighbouring anchors bound, via `rank.SpacedRanksBetween(lower, upper, len(movers))`; an absent bound is `""`, which that primitive reads as "past that end", so a run at either extreme — and a sequence with no anchors at all — needs no special case. A run with no room inside `rank.MaxLength` widens: `withoutBound(sequence, start, at)` makes the anchor bounding it a mover marked `respaced`, the upper one, or the lower at the open end, and the rewrite starts over, so a landing or repair is not stopped by a gap. With no anchors left the run is the whole sequence between open ends, which always has room, and the walk stays pure, so two clones landing one export write the same rows (`TestRankRewritesWidenPastAGapWithNoRoom`). Any other error → `fmt.Errorf("space %d rank(s) between %q and %q: %w", len(movers), lower, upper, err)`.
 
-`anchorRun(target []rankedIssue) []placement` — `internal/store/rank_repair.go`: marks `anchored` a longest subsequence of `target` strictly increasing by `rank.Anchor` of the stored rank, by patience sort (`keys` computed once, `tails` + `prev`, `sort.Search` over `tails`). The repair does not write issues in the run, so they keep their place, and the rewrite count is the count of issues the new order actually moved; smoothing may still re-space their rank strings (see `FixRankInversions`). Movers are spaced into the gap two anchors bound, and two ranks with the same `rank.Anchor` (`"V"` and `"V0"`, or two keys tied on the index prefix) leave none or read in the wrong order, so an anchor's `rank.Anchor` must sort strictly above the one before it, and tied keys come out with one holder and the rest spaced past it (`TestARepairSeparatesKeysTiedOnTheIndexPrefix`). It must also satisfy `rank.Valid`, which the empty `rank.Anchor` of an unranked, malformed or all-zero issue does not; those issues are therefore always movers, which hands them a real rank on the way past.
+`anchorRun(target []rankedIssue) []placement` — `internal/store/rank_repair.go`: marks `anchored` a longest subsequence of `target` strictly increasing by `rank.Anchor` of the stored rank, by patience sort (`keys` computed once, `tails` + `prev`, `sort.Search` over `tails`). The repair does not write issues in the run, so they keep their place and their `updated_at`, and the rewrite count is the count of issues the new order actually moved; smoothing may still re-space their rank strings (see `FixRankInversions`). Movers are spaced into the gap two anchors bound, and two ranks with the same `rank.Anchor` (`"V"` and `"V0"`, or two keys tied on the index prefix) leave none or read in the wrong order, so an anchor's `rank.Anchor` must sort strictly above the one before it, and tied keys come out with one holder and the rest spaced past it (`TestARepairSeparatesKeysTiedOnTheIndexPrefix`). It must also satisfy `rank.Valid`, which the empty `rank.Anchor` of an unranked, malformed or all-zero issue does not; those issues are therefore always movers, which hands them a real rank on the way past.
 
 `holdKeys(sequence, held)` — `internal/store/rank_repair.go`: merges each `held` issue with a non-empty rank, in key order, into `sequence` before the first anchor whose `rank.Anchor` is above its own, as an anchor when its significant rank is `rank.Valid` and above the latest anchor's and as a mover otherwise; so a held issue keeps its key unless an anchor or an earlier held issue holds it or the key is malformed or all zeros, and one holder of a shared key keeps it. A held issue with an empty rank is left out and never written.
 
@@ -3103,10 +3084,10 @@ Pure and DB-free, in `internal/store/rank_repair.go`; `FixRankInversions` suppli
    - `loadBlocksEdges(ctx, tx)`; error → `fmt.Errorf("fix rank inversions: load blocked-by edges: %w", err)`.
    - `live := liveEdges(edges, liveIDs)`; `blocksCycle(order, live)` non-empty → `fmt.Errorf("fix rank inversions: %w", &blocksCycleError{path})`, before any write.
    - `constraints := storage.NewDependencyOrder(ancestry, live).Constraints()`; `ordered, held := splitRankOrder(order, liveIDs, constraints)`; `repairRankOrder(ordered, held, constraints)`; error → `fmt.Errorf("fix rank inversions: %w", err)`. Edges inside a group constrain nothing.
-   - Every rewrite goes through `writeRanksTx` as a `rankWrite`, and is counted as moved unless it is `respaced`, which kept its place and only gave a gap room; error → `fmt.Errorf("fix rank inversions: %w", err)`.
+   - Every rewrite goes through `writeRanksTx` as a `rankWrite`, touched unless it is `respaced`, which kept its place and only gave a gap room, stamped `s.clock.Now().Format(time.RFC3339Nano)`; error → `fmt.Errorf("fix rank inversions: %w", err)`.
    - `smoothRanksIfNeededTx` per rewritten rank, in a second loop after every write has landed rather than interleaved with them: a pass that re-spaced a window mid-repair would move the anchor ranks the remaining placements were computed against. Error → `fmt.Errorf("fix rank inversions: smooth ranks: %w", err)`.
    - `rerankedCount` is the rewrites that are not `respaced`, assigned rather than accumulated, because `withStampedMutation` may re-run the function after a transient failure rolls its writes back.
-3. On mutation error returns `(0, err)`; otherwise `(rerankedCount, nil)`. The count is issues the repair moved, one per issue. Smoothing may rewrite further ranks, anchors included, without changing order, and those are not counted.
+3. On mutation error returns `(0, err)`; otherwise `(rerankedCount, nil)`. The count is issues the repair moved, one per issue. Smoothing may rewrite further ranks, anchors included, without changing order or `updated_at`, and those are not counted.
 
 Test-pinned behavior in `internal/store/store_test.go`:
 - One dependency blocking two dependents: Doctor reports 2 inversions before, `FixRankInversions` reports 1, 0 after —.
@@ -3146,7 +3127,7 @@ Slice: `internal/store/import_export.go`, `import_bulk.go`, `import_tree.go`, `e
 
 It performs seven reads and assembles one value (`import_export.go`):
 
-1. `s.ListIssues(ctx, storage.Listing{Selection: storage.Selection{IncludeArchived: true, IncludeDeleted: true}})` (`import_export.go`). A zero `Limit` disables the cap (`storage.Cut` returns the slice unchanged, `internal/storage/issue_fields.go`). `IncludeArchived`/`IncludeDeleted` true makes the selection's `admits` hold for every retention, and the empty selector's conjunction is `TRUE` too (`internal/store/selection.go`), so **archived and soft-deleted issues are exported**. Ordering: the selection's statement orders by `i.id` and the hydrating read carries no ORDER BY; `ListIssues` sorts the hydrated issues with `slices.SortStableFunc` and the comparator `storage.IssueOrdering(listing.Sort, ancestry)` returns, which with no `Sort` specs compares the `rank` key and then the id (`selection.go`; `internal/storage/ordering.go`), so **issues are ordered by rank ascending, ties broken by id ascending**.
+1. `s.ListIssues(ctx, storage.ListIssuesFilter{Limit: 0, IncludeArchived: true, IncludeDeleted: true})` (`import_export.go`). Limit 0 disables the cap (`capLimit` returns the slice unchanged when `limit <= 0`, `internal/store/store.go`). `IncludeArchived`/`IncludeDeleted` true means neither `i.archived_at IS NULL` nor `i.deleted_at IS NULL` is added to the WHERE clause (`store.go`), so **archived and soft-deleted issues are exported**. No other filter is set, so the SQL has no WHERE clause at all. Ordering: the SQL carries no ORDER BY; `ListIssues` sorts the hydrated issues with `slices.SortStableFunc` and the comparator `storage.IssueOrdering(filter.SortBy, ancestry)` returns, which with no `SortBy` specs compares the `rank` key and then the id (`store.go`; `internal/storage/ordering.go`), so **issues are ordered by rank ascending, ties broken by id ascending**.
 2. `queryRelations(ctx, s.db, "relations")` (`import_export.go`) — every relation, sorted in Go by `storage.RelationOrdering`: the `created_at` instant, then `src_id`, `dst_id`, `type`.
 3. `queryComments(ctx, s.db, "comments")` (`import_export.go`) — every comment, sorted in Go by `storage.CommentOrdering`: the `created_at` instant, then `id`.
 4. `s.listAllLabels(ctx)` (`import_export.go`) — `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC` (`store.go`).
@@ -3428,7 +3409,7 @@ type exportDelta struct {
 ```
 `export_delta.go`; `empty()` at `export_delta.go` is true only when all seven table deltas are empty. These are unexported Go values — **the delta is never serialized to disk or JSON anywhere**.
 
-Key types (`internal/store/row_deletes.go`): `relationKey{srcID, dstID string; kind model.RelationType}` (`row_deletes.go`) = the relations PRIMARY KEY; `labelKey{issueID, name string}` (`row_deletes.go`) = labels PRIMARY KEY; `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) = purges PRIMARY KEY, the birth spelled by `model.StampText` in `model.Purge.Key`. Comments, issues, events and plan reviews key on their `string` id; purge records key on `model.Purge.Key` (`export_delta.go`).
+Key types (`internal/store/row_deletes.go`): `relationKey{srcID, dstID string; kind model.RelationType}` (`row_deletes.go`) = the relations PRIMARY KEY; `labelKey{issueID, name string}` (`row_deletes.go`) = labels PRIMARY KEY; `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) = purges PRIMARY KEY, the birth spelled in UTC RFC3339Nano by `model.Purge.Key`. Comments, issues, events and plan reviews key on their `string` id; purge records key on `model.Purge.Key` (`export_delta.go`).
 
 ### 2.3 Add / modify / delete representation
 
@@ -3590,27 +3571,27 @@ Value-by-value (`import_export.go`):
 | `item_rank` | `issue.Rank` | verbatim |
 | `lane` | `issue.Lane` | verbatim |
 | `follows_up` | `nullableString(issue.FollowsUp)` | `""` → SQL NULL (`store.go`) |
-| `created_at` | `model.StampText(issue.CreatedAt)` | |
-| `updated_at` | `model.StampText(issue.UpdatedAt)` | |
-| `closed_at` | `model.StampText` of `issue.ClosedAtValue()`, else nil | (`import_export.go`) |
+| `created_at` | `issue.CreatedAt.Format(time.RFC3339Nano)` | |
+| `updated_at` | `issue.UpdatedAt.Format(time.RFC3339Nano)` | |
+| `closed_at` | RFC3339Nano of `issue.ClosedAtValue()`, else nil | (`import_export.go`) |
 | `resolution` | `nullableResolution(issue.ResolutionValue())` | nil → NULL, else the string (`store.go`) |
 | `redirect_target` | `nullableStringPtr(issue.RedirectTargetValue())` | nil → NULL (`store.go`) |
 | `archived_at`, `deleted_at` | `retentionColumns(issue)` | projected from the sealed Retention; archived-and-deleted is unrepresentable (`store.go`) |
 
 `insertIssueTx` error text: `"restore issue %s: %w"` (`import_export.go`).
 
-Comments (`insertCommentTx`, `import_export.go`): `id, issue_id, body, created_at (`model.StampText`), created_by` verbatim; error `"restore comment %s: %w"`.
+Comments (`insertCommentTx`, `import_export.go`): `id, issue_id, body, created_at (RFC3339Nano), created_by` verbatim; error `"restore comment %s: %w"`.
 
-Labels (`insertLabelTx`, `import_export.go`): `issue_id, label(=Name), created_at (`model.StampText`), created_by`; error `"insert label %s:%s: %w"` (issue id, name).
+Labels (`insertLabelTx`, `import_export.go`): `issue_id, label(=Name), created_at (RFC3339Nano), created_by`; error `"insert label %s:%s: %w"` (issue id, name).
 
 Events (`insertEventTx`, `import_export.go`):
 - `action` binds `nil` when `event.Action == ""`, else the string (`import_export.go`).
-- `created_at` `model.StampText`.
+- `created_at` RFC3339Nano.
 - `stream_id` = `nullableString(event.Attribution.Stream())`, `workspace_id` = `nullableString(event.Attribution.Workspace())` — **attribution is replayed verbatim from the dump; the restoring checkout never substitutes its own** (`import_export.go`). No re-validation of the pair here: `Attribution.UnmarshalJSON` already collapsed half pairs.
 - error `"insert issue event %s: %w"`.
 - Then, per `event.Changes` entry, a blank trimmed field name fails `"issue event %s: field name cannot be empty"`; otherwise one `INSERT INTO issue_event_changes(event_id, field, from_value, to_value)`, with `from`/`to` through `nullableString` (`""` → NULL); error `"insert issue event change %s.%s: %w"` (event id, field).
 
-Plan reviews (`insertPlanReviewTx`, `plan_review.go`): `id, issue_id, plan_digest, verdict` verbatim, `laws` joined by `","` (`joinLaws`), `created_at` `model.StampText`, `created_by` verbatim; error `"insert plan review %s: %w"`.
+Plan reviews (`insertPlanReviewTx`, `plan_review.go`): `id, issue_id, plan_digest, verdict` verbatim, `laws` joined by `","` (`joinLaws`), `created_at` RFC3339Nano, `created_by` verbatim; error `"insert plan review %s: %w"`.
 
 ### 3.4 ID remapping / conflict policy
 
@@ -4294,7 +4275,7 @@ The dump is **read-only** on the database — the only SQL issued is the three S
 
 - `relationKey{srcID string; dstID string; kind model.RelationType}` — exactly the schema PK `(src_id, dst_id, type)` (`row_deletes.go`).
 - `labelKey{issueID string; name string}` — the labels PK `(issue_id, label)` (`row_deletes.go`).
-- Purges key on `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) — the purges PK `(issue_id, issue_created_at)`, the birth spelled in by `model.StampText` as the row stores it.
+- Purges key on `model.PurgeKey{IssueID, IssueCreatedAt string}` (`internal/model/purge.go`) — the purges PK `(issue_id, issue_created_at)`, the birth spelled in UTC RFC3339Nano as the row stores it.
 
 ### 4.2 The seven deletes — all HARD deletes, all single-row by full primary key
 

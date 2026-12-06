@@ -120,7 +120,7 @@ reads a comma as the separator between names.
 ### Transition guidance
 
 Every lifecycle transition is single-phase: one invocation performs the action. `lit done`
-and `lit close` additionally print **post-close guidance** — a prompt to capture, while context is fresh,
+additionally prints **post-close guidance** — a prompt to capture, while context is fresh,
 whatever the next agent needs (follow-ups, comments on adjacent tickets). It does not gate
 the close.
 
@@ -129,10 +129,10 @@ has merged, so it cannot gate the merge. Pre-merge verification belongs at the b
 runs before merge — CI and required PR checks — which lit deliberately does not own. lit
 dictates nothing about a repository's CI, PR, or merge process.
 
-The guidance comes from workflows: user-customizable definitions bound to a moment
-such as `when: [enter closed]`, which both `lit done` and `lit close` make, optionally
-narrowed by `labels:`, inject their body into the command's output. The embedded `done`
-definition is the post-close reminder above.
+The guidance comes from workflows: user-customizable definitions bound to the
+`work_finished` semantic event (or any label/state/event combination) inject their body
+into the command's output. `done`'s post-close reminder above is the only definition
+shipped as an embedded default today.
 
 ### Lifecycle
 
@@ -338,9 +338,9 @@ needs someone to finish or release it.
 ### `lit ls`
 
 ```text
-lit ls [--at <store-dir>] [--ids <csv>]... [--parent <csv>]... [--search <text>]... [--query <selector>] [--status <csv of open|in_progress|closed>]...
-       [--type <csv of task|feature|bug|chore|epic>]... [--labels <csv>]... [--assignee <csv>]... [--has-comments[=false]]
-       [--updated-after <stamp>] [--updated-before <stamp>]
+lit ls [--at <store-dir>] [--ids <csv>]... [--parent <csv>]... [--search <text>]... [--query <q>] [--status <csv of open|in_progress|closed>]...
+       [--type <csv of task|feature|bug|chore|epic>]... [--labels <csv>]... [--assignee <csv>]... [--has-comments]
+       [--updated-after <rfc3339>] [--updated-before <rfc3339>]
        [--include-archived] [--include-deleted]
        [--sort rank:asc,updated_at:desc] [--limit <n>] [--columns <csv>]
        [--format lines|table|yaml]
@@ -353,62 +353,44 @@ sort, column, and format below applies to that foreign store, with one narrowing
 the `blocked` column evaluates four of its five reasons across a store boundary,
 described with that column below. This is the folded-in
 former `lit ls-at`; an old `lit ls-at <dir>` invocation returns a pointer to
-`lit ls --at <dir>`.
-
-`--query` takes a selector: atoms, all of which an issue must satisfy, each
-`path`, `!path` or `path OP value[,value...]` with OP one of `=` `!=` `~` `<`
-`<=` `>` `>=`. A path reads a field of the issue (`status`, `labels`,
-`updated_at`), steps across an edge to read the fields of the issues it reaches
-(`parent/status=in_progress`), keeps only those a selector holds of
-(`children(status!=closed)`), counts them (`blocked_by/count>0`), or starts at the
-workspace with a leading `/` (`/issues(type=bug status=open)/count>20`). `lit ls
---help` prints every field, its kind and the operators the kind takes, generated
-from the table the parser reads; that reference is the whole contract. An atom's
-values are any of: `status=closed,in_progress` lists both. A path reads a set of
-values and an atom holds when one of them satisfies it, so `!=` holds exactly
-where `=` does not, including for an issue with no value. A stamp is an RFC 3339
-instant or `now`, optionally `-` or `+` a whole number of `m`, `h`, `d` or `w`,
-read once per command. An unknown field, an operator the field's kind does not
-take, a value its vocabulary refuses, or an empty value, is refused (exit 3)
-before anything is read.
-
-`--query` defaults to the work still to do, `status=open,in_progress`, and
-`lit ls --help` prints that default. Every filter flag is one atom that narrows
-the query the listing runs: `--type bug,task` is `type=bug,task`, `--labels a,b`
-is `labels=a labels=b`, `--search x` is `text~x`, `--has-comments` is
-`comments` (`=false`, `!comments`), and `--updated-after T` is
-`updated_at>=T`. So `lit ls --type epic` lists the epics still open or in
-progress, and a flag never lists an issue its query would not. A `--query`
-given replaces the default and is read as written: `--query type=bug` lists
-every bug, closed ones included, and `parent/status=closed` or
-`closed_at>now-7d` reaches closed issues. `--status` states the states in place
-of the default, so `--status closed` lists the closed issues. An empty
-`--query ""` is the empty selector, every issue. Archived and deleted issues
-exist for the selector only with `--include-archived` / `--include-deleted`, at
-every step of every path.
+`lit ls --at <dir>`. `--search` matches title and description
+text; `--query` is a compact query language combining filters and text (e.g.
+`status:in_progress type:task has:comments login`). It is a strict superset of the
+discrete filter and list-shaping flags: every flag above has an equivalent token, so
+`--query` alone can express any filter. The token spellings are `status:` (e.g.
+`status:closed,in_progress`, comma-separate multiple states),
+`resolution:`, `type:`, `assignee:`, `id:`, `parent:`, `label:` (the last four
+comma-separate multiple values, like their flags), `has:comments`,
+`updated>=`/`updated<=`, `sort:` (e.g. `sort:rank:asc`, comma-separate multiple keys),
+`limit:` (e.g. `limit:5`), and the bare keywords `archived` and `deleted` (the
+`--include-archived` / `--include-deleted` equivalents). Any bare word that is not a
+recognized token is a search term. Archived and deleted issues are hidden unless
+explicitly included. Output-shaping flags (`--columns`, `--format`) have no token —
+they are not filter concerns.
 
 `--status`, `--type`, `--ids`, `--parent`, `--labels` and `--assignee` are sets: each
 takes a comma list, may be repeated, and a repeat adds to the set rather than
 replacing it. `--status` and `--type` members are checked against their vocabulary, so
 one bad member fails the whole listing and is named. An empty `--ids`, `--parent`,
-`--labels` or `--assignee`, or a blank slot in one (`--ids a,`), is refused rather
-than ignored. `--search` may be
+`--labels` or `--assignee`, a blank slot in one (`--ids a,`), or a bare `id:`,
+`parent:`, `label:` or `assignee:`, is refused rather than ignored. `--search` may be
 repeated too, but a comma is ordinary search text, so each occurrence is one term,
 whole; a row must match every term, and a blank `--search` is refused. Every one of
 these refusals exits 3. `--labels` requires every label named, so each one added
 narrows the listing.
 
-`--parent <csv>` (the atom `parent=<id>`; comma-separated and/or repeated) keeps only the
+`--parent <csv>` (token `parent:<id>`; comma-separated and/or repeated) keeps only the
 direct children of the named issues, read from the parent-child edge, so a grandchild is not listed. An id that
 names no issue is a not-found error (exit 4) rather than an empty listing, and an
-empty `--parent` is refused rather than ignored.
+empty `--parent` or a bare `parent:` is refused rather than ignored.
 `lit children <id>` is this same listing under its own name.
 
 `--status` takes a set, not one state: `--status closed,in_progress` and the
 repeated `--status closed --status in_progress` are the same request, and both
 return one listing spanning both buckets in a single ordering rather than two
-listings the caller merges by hand. The atom reads the same set
-(`--query "status=closed,in_progress"`), because the flag is that atom. Every member must be a legal state — a typo anywhere in the set, or an
+listings the caller merges by hand. The query term widens the same way
+(`--query "status:closed,in_progress"`), because the flag and the token share one
+parser. Every member must be a legal state — a typo anywhere in the set, or an
 empty value, is an error, never a silently narrower listing.
 
 `--columns` projects a chosen subset, default `id,state,topic,title`. Beyond the
@@ -817,9 +799,9 @@ lit children <parent-id> [any lit ls flag]
 lists the issue's direct children in rank order and takes every `lit ls` flag
 (`--status`, `--query`, `--sort`, `--limit`, `--columns`, `--format`, `--at`, and
 the rest), printing exactly what the matching `lit ls --parent` command prints. It
-therefore applies the same defaults as `ls`: the parent narrows the `--query`
-default, so closed children are hidden unless `--status` or a `--query` states
-otherwise, archived and deleted children are hidden unless `--include-archived` /
+therefore applies the same defaults as `ls`: closed children are hidden unless a
+status or resolution filter asks for them (`--status open,in_progress,closed`),
+archived and deleted children are hidden unless `--include-archived` /
 `--include-deleted` is given, and the columns are `id,state,topic,title`. A parent id
 that names no issue exits 4. `lit dep ls <parent> --type parent-child` reads the same
 edge as raw incident edges.
@@ -1323,30 +1305,23 @@ Mutation commands point back here at the moment of need: the text success output
 ### `lit workflows`
 
 ```text
-lit workflows [show <id> | edit <id> | new [--when <moment>]... [--label <name>]... | dry-run [--when <moment>]... [--label <name>]... [--issue <id>]]
+lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]
 ```
 
 See [Workflows](workflows.md) for what the feature is, and run `lit workflows --help`
-for the definition format, the activation rules, and the events.
-Bare `lit workflows` prints every moment a `when:` entry can name, spelled as one
-(each event, then `enter` and `exit` of each built-in state: the statuses with the
-phases inside `in_progress`, then the retentions `live`, `archived` and `deleted`), and
-any bound labels, annotated with the definitions active at each and their source layer;
-`show <id>` resolves one definition fully, with the warnings for its file, and says
-`fires: never` for one lit cannot fire. `edit <id>` opens a project-layer definition, or
-copies a global or embedded one into the project as its override.
-`new --when <moment> --label <name>` scaffolds a fresh definition firing on the keys
-it names, each flag repeatable and refused where a definition's entry would be, in a
-file named after what it binds, whatever order the flags came in. That name is the new
-definition's id, so a name a loaded definition already holds is refused, naming that
-definition. Both print the file's path,
-and additionally open it in `$EDITOR` when stdin and stdout are both terminals and `$EDITOR` is set.
+for the definition format, the activation rules, and the event catalog.
+Bare `lit workflows` prints the lifecycle spine (every dispatched event, the
+built-in states and the phases inside `in_progress` with enter/exit, and any bound
+labels) annotated with the definitions
+active at each point and their source layer; `show <id>` resolves one definition
+fully. `edit <id-or-point>` scaffolds a project-layer override (an existing
+definition's id) or a fresh definition (an event name, a state name optionally
+suffixed `:enter`/`:exit`, or — falling through — a label), always prints its path,
+and additionally opens it in `$EDITOR` when stdin and stdout are both terminals and `$EDITOR` is set.
 `dry-run` explains a hypothetical occasion built from flags: which definitions would
-fire, why, and the body each would inject — without anything actually firing — and
-prints the load's warnings on stderr, as a firing command does.
-`--when` takes an entry spelled as in a definition and repeats, because one transition
-makes several crossings: `lit start` from open is `--when "exit open" --when "enter in_progress" --when "enter plan"`.
-A `--when` naming no moment lit fires, or a `--label` no ticket could carry, is refused.
+fire, why, and the body each would inject — without anything actually firing.
+`--enter` and `--exit` repeat, because one transition can enter several states:
+`lit start` from open enters `in_progress` and `plan`.
 
 ### `lit completion`
 

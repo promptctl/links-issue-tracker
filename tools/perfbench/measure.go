@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,7 +91,7 @@ func (killed) isOutcome()    {}
 // A kill is written to progress the moment it happens, because whatever stops
 // the run later, a hung compaction or a CI job timeout, must not take a
 // verdict already reached down with it.
-func measure(bin litBinary, store generatedStore, limit time.Duration, arm timer, progress io.Writer) ([]sample, error) {
+func measure(bin litBinary, store generatedStore, lim limits, progress io.Writer) ([]sample, error) {
 	// Opened once for every invocation: handed an *os.File, exec passes the
 	// descriptor straight to the child, so a chatty command's stdout costs the
 	// child one write to the null device. An io.Discard writer instead would
@@ -103,7 +105,7 @@ func measure(bin litBinary, store generatedStore, limit time.Duration, arm timer
 
 	var samples []sample
 	for _, phase := range phasesOf(invocationsFor(probes, store), invocation.probeOf) {
-		measured, err := measurePhase(bin, store, phase, devnull, limit, arm, progress)
+		measured, err := measurePhase(bin, store, phase, devnull, lim, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -155,43 +157,44 @@ func (inv invocation) probeOf() probe { return inv.probe }
 // every probe and the first kill is simply what the outcome records; a probe
 // killed in its warm-up costs its repeats at the kill limit, which is what
 // keeps that limit a fraction of a CI job. [LAW:dataflow-not-control-flow]
-func measurePhase(bin litBinary, store generatedStore, phase []invocation, stdout *os.File, limit time.Duration, arm timer, progress io.Writer) ([]sample, error) {
-	times := make([][]time.Duration, len(phase))
+func measurePhase(bin litBinary, store generatedStore, phase []invocation, devnull *os.File, lim limits, progress io.Writer) ([]sample, error) {
+	mins := make([]time.Duration, len(phase))
+	maxs := make([]time.Duration, len(phase))
 	kills := make([]*killed, len(phase))
 	for round := range repeats + 1 {
 		for i, inv := range phase {
-			ran, err := runProbe(bin, store, inv, stdout, limit, arm)
+			elapsed, err := runProbe(bin, store, inv, devnull, lim.kill())
+			if errors.Is(err, errKilled) {
+				if kills[i] == nil {
+					kills[i] = &killed{round: round, after: lim.kill()}
+					// err carries what the command wrote before the kill, the
+					// one clue to why it hung.
+					fmt.Fprintf(progress, "killed: store %s, probe %q, %s: %v; measuring on\n",
+						store, inv.probe.name, roundName(round), err)
+				}
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("store %s, probe %q, %s: %w",
 					store, inv.probe.name, roundName(round), err)
 			}
-			switch end := ran.ending.(type) {
-			case killedAt:
-				if kills[i] == nil {
-					kills[i] = &killed{round: round, after: end.limit}
-					// The stderr is what the command wrote before the kill,
-					// the one clue to why it hung.
-					fmt.Fprintf(progress, "killed: store %s, probe %q, %s: still running at the kill limit (%s): %s; measuring on\n",
-						store, inv.probe.name, roundName(round), end.limit, ran.stderr)
-				}
-			case exited:
-				// Round 0 is the warm-up and is never recorded: its cold cost
-				// (page cache, dynamic linking, a never-written store's first
-				// write) would land on the max the report reads as contention.
-				if round > 0 {
-					times[i] = append(times[i], ran.elapsed)
-				}
-			default:
-				panic(fmt.Sprintf("measurePhase: unknown ending %T", end))
+			// Round 0 is the warm-up and is never recorded: its cold cost
+			// (page cache, dynamic linking, a never-written store's first
+			// write) would land on the max the report reads as contention.
+			if round == 0 {
+				continue
 			}
+			if round == 1 || elapsed < mins[i] {
+				mins[i] = elapsed
+			}
+			maxs[i] = max(maxs[i], elapsed)
 		}
 	}
 	samples := make([]sample, len(phase))
 	for i, inv := range phase {
+		samples[i] = sample{probe: inv.probe, outcome: completed{min: mins[i], max: maxs[i]}}
 		if kills[i] != nil {
-			samples[i] = sample{probe: inv.probe, outcome: *kills[i]}
-		} else {
-			samples[i] = sample{probe: inv.probe, outcome: completed{min: slices.Min(times[i]), max: slices.Max(times[i])}}
+			samples[i].outcome = *kills[i]
 		}
 	}
 	return samples, nil
@@ -205,18 +208,13 @@ func roundName(round int) string {
 	return fmt.Sprintf("round %d", round)
 }
 
-// probeRun is one run of a probe the phase goes on from: how it ended, how
-// long it took, and what it wrote to stderr. A run the phase cannot go on from
-// is runProbe's error instead, so a kill cannot be taken for one.
-// [LAW:types-are-the-program]
-type probeRun struct {
-	ending  ending
-	elapsed time.Duration
-	stderr  string
-}
+// errKilled is the one way a probe run ends without a measurement and without
+// failing the run: it was still going at the kill limit. Every other error
+// from runProbe means the run cannot be trusted at all.
+var errKilled = errors.New("still running at the kill limit")
 
-// runProbe runs one invocation under the kill limit, or returns an error
-// naming what the command did instead of its job.
+// runProbe times one invocation and returns its wall clock, or an error naming
+// what the command did instead of its job.
 //
 // The exit code is checked against the probe's declared set for this store's
 // size rather than against zero, and an undeclared code is fatal rather than
@@ -225,23 +223,50 @@ type probeRun struct {
 // the empty control unmeasurable — while treating any exit as success would let
 // a refused invocation, which returns an order of magnitude faster than a real
 // answer, set the minimum this tool reports. [LAW:no-silent-failure]
-func runProbe(bin litBinary, store generatedStore, inv invocation, stdout *os.File, limit time.Duration, arm timer) (probeRun, error) {
-	cmd := exec.Command(bin.path, inv.args...)
+func runProbe(bin litBinary, store generatedStore, inv invocation, devnull *os.File, kill time.Duration) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), kill)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin.path, inv.args...)
 	cmd.Dir = store.root
 	cmd.Env = store.env
-	cmd.Stdout = stdout
+	cmd.Stdout = devnull
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = killGrace
 	start := time.Now()
-	end, err := runUnderLimit(cmd, limit, arm)
-	ran := probeRun{ending: end, elapsed: time.Since(start), stderr: strings.TrimSpace(stderr.String())}
+	err := cmd.Run()
+	elapsed := time.Since(start)
+
+	// Killed means the process ended on the kill's signal, not that the
+	// deadline has passed by now: a run that exits at 29.99s is a measurement.
+	if ctx.Err() != nil && !cmd.ProcessState.Exited() {
+		return 0, fmt.Errorf("%w (%s): %s", errKilled, kill, strings.TrimSpace(stderr.String()))
+	}
+	code, err := exitCode(err)
 	if err != nil {
-		return probeRun{}, fmt.Errorf("`lit %s`: %w:\n%s", strings.Join(inv.args, " "), err, ran.stderr)
+		return 0, err
 	}
-	if exit, ok := end.(exited); ok && !slices.Contains(inv.okCodes, exit.code) {
-		return probeRun{}, fmt.Errorf("`lit %s` exited %d, which is not among its expected codes %v at %d rows — "+
+	if !slices.Contains(inv.okCodes, code) {
+		return 0, fmt.Errorf("`lit %s` exited %d, which is not among its expected codes %v at %d rows — "+
 			"the command did not do its work, so its %s is not a measurement of it:\n%s",
-			strings.Join(inv.args, " "), exit.code, inv.okCodes, store.rows(), ran.elapsed.Round(time.Millisecond), ran.stderr)
+			strings.Join(inv.args, " "), code, inv.okCodes, store.rows(), elapsed.Round(time.Millisecond),
+			strings.TrimSpace(stderr.String()))
 	}
-	return ran, nil
+	return elapsed, nil
+}
+
+// exitCode reduces what exec reports to the child's status, keeping "the child
+// exited nonzero" (a fact about lit, which the caller judges against the
+// probe's declared codes) separate from "the child could not be run at all" (a
+// fact about this harness, which is never a measurement).
+func exitCode(err error) (int, error) {
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exitErr):
+		return exitErr.ExitCode(), nil
+	default:
+		return 0, fmt.Errorf("could not run the binary: %w", err)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/rank"
@@ -176,12 +177,19 @@ func sortInTreeOrder(ctx context.Context, q rowQueryer, groups ...[]model.Issue)
 	return nil
 }
 
-// listingOrdering is the comparison a listing sorts by, for the rows it lists,
-// reading the framing edges above them: a query a level of parents, each a run
-// of index lookups (rankClimbQuery), so what it costs grows with the depth of
-// the hierarchy and the rows' ancestry, not with the store.
-func (s *Store) listingOrdering(ctx context.Context, specs []storage.SortSpec, listed []model.ID) (func(a, b model.Issue) int, error) {
-	ancestry, err := loadRankAncestryAbove(ctx, s.db, listed)
+// listingOrdering is the comparison a listing sorts by, for the rows selected
+// names. A listing not restricted to known rows has none to climb from until
+// its query has run, and the listing that reaches most of the store pays less
+// for the whole read than for a climb from every row, so it reads every framing
+// edge.
+func (s *Store) listingOrdering(ctx context.Context, specs []storage.SortSpec, selected []model.ID, restricted bool) (func(a, b model.Issue) int, error) {
+	var ancestry storage.RankAncestry
+	var err error
+	if restricted {
+		ancestry, err = loadRankAncestryAbove(ctx, s.db, selected)
+	} else {
+		ancestry, err = loadRankAncestry(ctx, s.db)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -611,11 +619,11 @@ func requireLiveTx(ctx context.Context, q rowQueryer, id model.ID) error {
 // writeRanksTx's UPDATE, which every key write in the store's rank paths runs,
 // so "a rank never lands on a deleted issue" has one enforcement site, and it
 // holds even if the read is ever removed or reordered. [LAW:single-enforcer]
-func writeRankTx(ctx context.Context, tx *sql.Tx, id model.ID, newRank string) error {
+func writeRankTx(ctx context.Context, tx *sql.Tx, id model.ID, newRank, now string) error {
 	if err := requireLiveTx(ctx, tx, id); err != nil {
 		return err
 	}
-	return writeRanksTx(ctx, tx, []rankWrite{{id: id, rank: newRank}})
+	return writeRanksTx(ctx, tx, []rankWrite{{id: id, rank: newRank, touched: true}}, now)
 }
 
 // RankToTop moves an issue to the top of its own frame.
@@ -672,7 +680,7 @@ func (s *Store) rankToEdge(ctx context.Context, issueID model.ID, placement stor
 			return storage.RankEnd{}, err
 		}
 		// An issue already holding its frame's edge has nowhere to go. Writing
-		// its own rank back would land a commit and report a promotion that
+		// its own rank back would bump updated_at and report a promotion that
 		// never happened; the caller is told instead. [LAW:no-silent-failure]
 		end := storage.RankEnd{Frame: f, Moved: holderID != issueID}
 		if !end.Moved {
@@ -682,7 +690,7 @@ func (s *Store) rankToEdge(ctx context.Context, issueID model.ID, placement stor
 		if err != nil {
 			return storage.RankEnd{}, fmt.Errorf("rank to %s: %w", edge.name, err)
 		}
-		if err := writeRankTx(ctx, tx, issueID, keys[0]); err != nil {
+		if err := writeRankTx(ctx, tx, issueID, keys[0], s.clock.Now().Format(time.RFC3339Nano)); err != nil {
 			return storage.RankEnd{}, err
 		}
 		return end, smoothRanksIfNeededTx(ctx, tx, keys[0])
@@ -772,8 +780,7 @@ func (s *Store) RankSet(ctx context.Context, ids []model.ID) (storage.RankSetRes
 			return storage.RankSetResult{}, fmt.Errorf("rank set: %w", err)
 		}
 		// An order that has arrived writes nothing: its issues stand where they
-		// were asked to, and a write would land a commit for a move that did
-		// not happen.
+		// were asked to, and a stamp would say otherwise.
 		if len(head) >= len(ranked) && slices.EqualFunc(head[:len(ranked)], ranked, func(row rankedIssue, id model.ID) bool { return row.id == id }) {
 			hear(ctx, func() { observer.RankSet(account) })
 			return result, nil
@@ -802,21 +809,25 @@ func (s *Store) RankSet(ctx context.Context, ids []model.ID) (storage.RankSetRes
 			held[row.id] = row.rank
 			slots = append(slots, row.rank)
 		}
-		// Each named issue takes its slot's key, and a key is written only where
-		// it changes. Which of them moved is a separate question with one answer,
-		// its place in the frame before and after: a key handed round can leave
-		// an issue where it stood, and an issue can move on the key it already
-		// held. [LAW:single-enforcer]
+		// Each named issue takes its slot's key. Which of them moved is one
+		// question with one answer, its place in the frame before and after: a
+		// key handed round can leave an issue where it stood, and an issue can
+		// move on the key it already held. Only a moved issue is stamped, because
+		// updated_at says how long a ticket has sat untouched.
+		// [LAW:single-enforcer]
 		var writes []rankWrite
+		now := s.clock.Now().Format(time.RFC3339Nano)
 		for i, id := range ranked {
-			if stood, inHead := position[id]; !inHead || stood != i {
-				account.Touched++
-			}
-			if slots[i] != held[id] {
-				writes = append(writes, rankWrite{id: id, rank: slots[i]})
+			stood, inHead := position[id]
+			moved := !inHead || stood != i
+			if moved || slots[i] != held[id] {
+				writes = append(writes, rankWrite{id: id, rank: slots[i], touched: moved})
+				if moved {
+					account.Touched++
+				}
 			}
 		}
-		if err := writeRanksTx(ctx, tx, writes); err != nil {
+		if err := writeRanksTx(ctx, tx, writes, now); err != nil {
 			return storage.RankSetResult{}, fmt.Errorf("rank set: %w", err)
 		}
 		for _, key := range minted {
@@ -896,10 +907,13 @@ func rankSetLeadingRun(head []rankedIssue, ranked []model.ID) []rankedIssue {
 	return head
 }
 
-// rankWrite is one issue's new key.
+// rankWrite is one issue's new key, and whether the write is an update to that
+// issue — which a named issue's move is and a key rewritten under an issue that
+// stays put is not.
 type rankWrite struct {
-	id   model.ID
-	rank string
+	id      model.ID
+	rank    string
+	touched bool
 }
 
 // writeRanksTx hands each issue the key its write names, one statement per id
@@ -907,16 +921,13 @@ type rankWrite struct {
 //
 // A respace or a large rank set rewrites many keys at once, so the keys are
 // written as a chunked CASE rather than a statement per issue: the cost of the
-// write grows by round trips per chunk, never per row. Every key write a rank
-// verb, a respace, or the inversion repair makes goes through here, so the
-// liveness predicate on the UPDATE is the one enforcement of "a rank never
-// lands on a deleted issue" (see writeRankTx).
-//
-// The statement writes the key and nothing else. A rank move reorders the
-// backlog; it is not work on the ticket, and updated_at says how long the work
-// has sat untouched, so its one setter is a write's stamp (model.Issue.Stamped).
-// [LAW:single-enforcer]
-func writeRanksTx(ctx context.Context, tx *sql.Tx, writes []rankWrite) error {
+// write grows by round trips per chunk, never per row. updated_at rides in the
+// same statement: a touched issue takes now, and an untouched one is handed
+// NULL, which COALESCE turns back into the stamp it already held. Every key
+// write a rank verb, a respace, or the inversion repair makes goes through
+// here, so the liveness predicate on the UPDATE is the one enforcement of "a
+// rank never lands on a deleted issue" (see writeRankTx).
+func writeRanksTx(ctx context.Context, tx *sql.Tx, writes []rankWrite, now string) error {
 	byID := make(map[model.ID]rankWrite, len(writes))
 	ids := make([]model.ID, len(writes))
 	longest := 0
@@ -927,17 +938,21 @@ func writeRanksTx(ctx context.Context, tx *sql.Tx, writes []rankWrite) error {
 	}
 	observer := rankObserverFrom(ctx)
 	hear(ctx, func() { observer.Wrote(longest) })
+	stampOf := map[bool]any{true: now, false: nil}
 	for _, chunk := range idChunks(ids) {
 		keys := make([]any, 0, 2*len(chunk))
+		stamps := make([]any, 0, 2*len(chunk))
 		inArgs := make([]any, 0, len(chunk))
 		for _, id := range chunk {
 			inArgs = append(inArgs, id)
 			keys = append(keys, id, byID[id].rank)
+			stamps = append(stamps, id, stampOf[byID[id].touched])
 		}
 		whens := strings.Repeat("WHEN ? THEN ? ", len(chunk))
-		query := fmt.Sprintf(`UPDATE issues SET item_rank = CASE id %s END
-			WHERE deleted_at IS NULL AND id IN (%s)`, whens, placeholders(len(chunk)))
-		if _, err := tx.ExecContext(ctx, query, slices.Concat(keys, inArgs)...); err != nil {
+		query := fmt.Sprintf(`UPDATE issues SET item_rank = CASE id %s END,
+			updated_at = COALESCE(CASE id %s END, updated_at)
+			WHERE deleted_at IS NULL AND id IN (%s)`, whens, whens, placeholders(len(chunk)))
+		if _, err := tx.ExecContext(ctx, query, slices.Concat(keys, stamps, inArgs)...); err != nil {
 			return fmt.Errorf("rewrite the keys of %v: %w", chunk, err)
 		}
 	}
@@ -1148,7 +1163,8 @@ func (s *Store) RankAbove(ctx context.Context, issueID, targetID model.ID) (stor
 		if err != nil {
 			return storage.RankMove{}, fmt.Errorf("rank-above: %w", err)
 		}
-		if err := writeRankTx(ctx, tx, move.MovedID, newRank); err != nil {
+		now := s.clock.Now().Format(time.RFC3339Nano)
+		if err := writeRankTx(ctx, tx, move.MovedID, newRank, now); err != nil {
 			return storage.RankMove{}, err
 		}
 		return move, smoothRanksIfNeededTx(ctx, tx, newRank)
@@ -1179,7 +1195,8 @@ func (s *Store) RankBelow(ctx context.Context, issueID, targetID model.ID) (stor
 		if err != nil {
 			return storage.RankMove{}, fmt.Errorf("rank-below: %w", err)
 		}
-		if err := writeRankTx(ctx, tx, move.MovedID, newRank); err != nil {
+		now := s.clock.Now().Format(time.RFC3339Nano)
+		if err := writeRankTx(ctx, tx, move.MovedID, newRank, now); err != nil {
 			return storage.RankMove{}, err
 		}
 		return move, smoothRanksIfNeededTx(ctx, tx, newRank)
@@ -1284,13 +1301,14 @@ func smoothRanksTx(ctx context.Context, tx *sql.Tx, triggerRank string) error {
 	if whole {
 		rows = every
 	}
+	// A respace is not an update to anyone, so no write in it is touched.
 	var writes []rankWrite
 	for i, item := range rows {
 		if keys[i] != item.rank {
 			writes = append(writes, rankWrite{id: item.id, rank: keys[i]})
 		}
 	}
-	if err := writeRanksTx(ctx, tx, writes); err != nil {
+	if err := writeRanksTx(ctx, tx, writes, ""); err != nil {
 		return fmt.Errorf("smooth: %w", err)
 	}
 	respace := Respace{Rows: len(rows), Rewritten: len(writes), LongestKey: longestKey(keys), Ceiling: rank.Ceiling(triggerRank)}
@@ -1346,23 +1364,29 @@ type rowQueryer interface {
 }
 
 // liveIssueIDs returns the set of non-archived, non-deleted issue IDs whose
-// state is not closed. Archived issues are user-deprioritized and do not
-// generate actionable inversions, for the same reason closed issues do not.
+// lifecycle State() is not Closed. Archived issues are user-deprioritized and
+// do not generate actionable inversions, for the same reason closed issues do
+// not.
 //
-// The state is the selector's status, never the column: an epic's column is
-// NULL by design, and its state is its leaves' (walkCTE), so a raw column test
-// would drop every blocks-edge pointing at an epic and Doctor would report
-// zero inversions where ready flags the same edge.
-// [LAW:one-source-of-truth] State classification rides the one status reading
-// here, the same predicate ready uses for its rank_inversion annotations.
+// The classification is settled in Go, never in SQL, and that is load-bearing.
+// Epics store status=NULL by design — the issues_status_check constraint in
+// migrations/00001_baseline.sql encodes it: epics have status IS NULL, leaves
+// carry a known value — and derive their state from their children via AllOf.
+// So a SQL-side `status != 'closed'` test evaluates to NULL rather than TRUE
+// for every epic and silently drops every blocks-edge pointing at one, so
+// Doctor would report zero inversions where ready flags the same edge.
+// Hydrating through the canonical path instead gets the AllOf rollup, never a
+// raw column peek that would lie about an epic.
+// [LAW:one-source-of-truth] State classification rides the lifecycle here,
+// the same predicate ready uses for its rank_inversion annotations.
 func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error) {
-	ids, err := s.SelectIssueIDs(ctx, storage.Selection{Selector: storage.Unfinished()})
+	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen, model.StateInProgress}})
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}
-	out := make(map[model.ID]struct{}, len(ids))
-	for _, id := range ids {
-		out[id] = struct{}{}
+	out := make(map[model.ID]struct{}, len(issues))
+	for _, issue := range issues {
+		out[issue.ID] = struct{}{}
 	}
 	return out, nil
 }
@@ -1543,15 +1567,16 @@ func (s *Store) FixRankInversions(ctx context.Context) (int, error) {
 		if err != nil {
 			return fmt.Errorf("fix rank inversions: %w", err)
 		}
+		now := s.clock.Now().Format(time.RFC3339Nano)
 		writes := make([]rankWrite, len(rewrites))
 		moved := 0
 		for i, rewrite := range rewrites {
-			writes[i] = rankWrite{id: rewrite.id, rank: rewrite.newRank}
+			writes[i] = rankWrite{id: rewrite.id, rank: rewrite.newRank, touched: !rewrite.respaced}
 			if !rewrite.respaced {
 				moved++
 			}
 		}
-		if err := writeRanksTx(ctx, tx, writes); err != nil {
+		if err := writeRanksTx(ctx, tx, writes, now); err != nil {
 			return fmt.Errorf("fix rank inversions: %w", err)
 		}
 		// Smoothing runs once the repair is fully applied, never interleaved

@@ -468,7 +468,7 @@ func (s *Store) readParentMoves(ctx context.Context, before, after revision, chi
 // queryEvents, the one reader of events.
 func (s *Store) eventsAt(ctx context.Context, r revision, ids []model.ID) ([]model.IssueEvent, error) {
 	named, arg := newIDSet(ids).rows("named")
-	selection := `SELECT ` + eventRowColumns + ` FROM ` + named + ` JOIN ` + r.table("issue_events") + ` e ON e.id = named.id LEFT JOIN ` + r.table("issue_event_changes") + ` c ON c.event_id = e.id`
+	selection := `SELECT ` + eventColumns + `, c.field, c.from_value, c.to_value FROM ` + named + ` JOIN ` + r.table("issue_events") + ` e ON e.id = named.id LEFT JOIN ` + r.table("issue_event_changes") + ` c ON c.event_id = e.id`
 	events, err := s.queryEvents(ctx, selection, arg)
 	if err != nil {
 		return nil, fmt.Errorf("read the events the write added: %w", err)

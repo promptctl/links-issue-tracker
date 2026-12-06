@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
@@ -28,14 +27,14 @@ func (h readyTestHarness) runNextOutcome() NextOutcome {
 	if err != nil {
 		h.t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	cc, err := gatherClaimContext(h.ctx, runEnv(h.t), io.Discard, h.ap, time.Now())
+	cc, err := gatherClaimContext(h.ctx, runEnv(h.t), io.Discard, h.ap)
 	if err != nil {
 		h.t.Fatalf("gatherClaimContext error = %v", err)
 	}
 	// The gathered scope, not focusScope{}: this helper stands in for `lit next`
 	// itself, and handing routing an empty scope here would quietly answer every
 	// focus test from the unfocused path — green, and about a command nobody runs.
-	return routeNext(gathered.rows, gathered.details, gathered.epics, cc.standings, evidenceIn(h.t, h.ctx, h.ap), cc.self, gathered.scope, allOf(gathered.rows))
+	return routeNext(gathered.rows, gathered.details, gathered.epics, cc.standings, evidenceIn(h.t, h.ctx, h.ap), cc.self, gathered.scope, storage.IssueCriteria{})
 }
 
 // runNextRow narrows an outcome to the row it served, for the ordering and
@@ -823,7 +822,7 @@ func TestRenderNextOutcomeTerminalOutcomesKeepTheirType(t *testing.T) {
 			}
 			// No ticket was handed back, so no next_pulled event fires — the
 			// workflow dispatch must not be told a pull happened.
-			if occasion.Moments != nil || occasion.IssueID != "" {
+			if occasion.Event != "" || occasion.IssueID != "" {
 				t.Fatalf("renderNextOutcome(%T) occasion = %#v, want none — no ticket was handed back", tc.outcome, occasion)
 			}
 			if got := commandErrorReason(err); got != tc.wantReason {

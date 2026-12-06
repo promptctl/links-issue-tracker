@@ -1,33 +1,39 @@
 package lifecycle
 
-// State is the state of a container whose leaves have made progress p: closed
-// once every leaf is, in progress once any leaf has started or closed, and
-// open otherwise, a container with no leaves included. It is the container
-// rule, whichever way the counts were reached. [LAW:one-source-of-truth]
-func (p Progress) State() State {
+// AllOf is deliberately not Actionable: a container's state derives from its
+// children, so there is no action to apply. The model dispatch boundary owns
+// the rejection (and its wording), since it holds the issue identity and
+// child-progress facts a useful message needs.
+// [LAW:types-are-the-program] "Containers cannot be acted on" is structural —
+// the type does not satisfy Actionable — not a runtime error string here.
+type AllOf struct {
+	Members []Lifecycle
+}
+
+func (a AllOf) Children() []Lifecycle {
+	return append([]Lifecycle(nil), a.Members...)
+}
+
+func (a AllOf) State() State {
+	progress := a.Progress()
 	switch {
-	case p.Total > 0 && p.Closed == p.Total:
+	case progress.Total > 0 && progress.Closed == progress.Total:
 		return Closed
-	case p.InProgress > 0 || p.Closed > 0:
+	case progress.InProgress > 0 || progress.Closed > 0:
 		return InProgress
 	default:
 		return Open
 	}
 }
 
-// Tally is a container's lifecycle: the count of its leaves' states, however
-// an engine counted them.
-//
-// Tally is deliberately not a StatusPrimitive: a container's state derives
-// from its children, so there is no action to apply. The model dispatch
-// boundary owns the rejection (and its wording), since it holds the issue
-// identity and child-progress facts a useful message needs.
-// [LAW:types-are-the-program] "Containers cannot be acted on" is structural —
-// the type does not satisfy StatusPrimitive, so Apply cannot be handed one —
-// not a runtime error string here.
-type Tally struct {
-	Leaves Progress
+func (a AllOf) Progress() Progress {
+	var out Progress
+	// [LAW:dataflow-not-control-flow] Container progress is one recursive data fold over leaf lifecycle progress values, so future primitive leaves contribute without per-type branches.
+	for _, progress := range Progresses(a) {
+		out.Open += progress.Open
+		out.InProgress += progress.InProgress
+		out.Closed += progress.Closed
+		out.Total += progress.Total
+	}
+	return out
 }
-
-func (t Tally) State() State       { return t.Leaves.State() }
-func (t Tally) Progress() Progress { return t.Leaves }

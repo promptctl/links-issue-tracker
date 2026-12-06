@@ -19,7 +19,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-const seedStamp = "2026-10-31T00:00:00.000000000Z"
+const seedStamp = "2026-10-31T00:00:00Z"
 
 // seedInsert writes rows straight into table in chunks, so a test can stand on a
 // store of thousands of rows for a second's work where filing them takes minutes.
@@ -309,7 +309,7 @@ func TestGraphReadsPlanAsLookups(t *testing.T) {
 	}{
 		{"a container frame's rows", frame + ` ORDER BY issues.item_rank ASC LIMIT 1`, frameArgs},
 		{"a cycle check's reach", blocksPrecedesQuery, []any{seededRow(23), seededRow(53)}},
-		{"a climb's epics", parentEdgesQuery("r.src_id = ? AND " + containerAt("p")), []any{seededRow(23)}},
+		{"a climb's epics", parentEdgesQuery("r.src_id = ? AND " + epicParentPredicate), []any{seededRow(23)}},
 		{"a level of tree order's climb", climb, []any{climbArg}},
 		{"a parent's children", children, []any{childrenArg, string(model.RelParentChild)}},
 		{"the events filed under a parent", filedUnderEvents("e.created_at"), []any{seededRow(0), string(model.RelParentChild)}},
@@ -417,54 +417,44 @@ func TestFrameColumnStaysLinear(t *testing.T) {
 	}
 }
 
-// Cause and check are one read each: a cycle check reads what its walk
-// reaches, so a store four times the size runs it the same statements, and
-// none of them reads a table whole. A perfbench probe could not hold this: the
-// old read was 60ms at 10,740 rows, far under a one-second budget.
+// Cause and check are one read each: a cycle check costs what its walk reaches,
+// so a store four times the size costs it nothing, and any one whole-graph read
+// put back reads 2x or more. A perfbench probe could not hold this: the old read
+// was 60ms at 10,740 rows, far under a one-second budget.
 func TestCycleChecksStayLocal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a timing ratio over two seeded stores")
+	}
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	ran := swapInRecordingDB(t, st)
-	checks := func(rows int) map[model.RelationType][]issued {
-		base := rows / 2 / 10 * 10
-		statements := map[model.RelationType][]issued{}
-		for _, rel := range []model.Relation{
-			{SrcID: seededRow(base + 4), DstID: seededRow(base - 195), Type: model.RelBlockedBy},
-			{SrcID: seededRow(base + 7), DstID: seededRow(base - 200), Type: model.RelParentChild},
-		} {
-			*ran = nil
+	check := func(rel model.Relation) time.Duration {
+		return fastest(t, func() error {
 			tx, err := st.db.BeginTx(ctx, nil)
 			if err != nil {
-				t.Fatal(err)
+				return err
 			}
-			err = rejectCycleTx(ctx, tx, rel)
-			tx.Rollback()
-			if err != nil {
-				t.Fatalf("a %s check at %d rows error = %v", rel.Type, rows, err)
-			}
-			statements[rel.Type] = slices.Clone(*ran)
-		}
-		return statements
+			defer tx.Rollback()
+			return rejectCycleTx(ctx, tx, rel)
+		})
+	}
+	edges := func(rows int) (blocked, parent model.Relation) {
+		base := rows / 2 / 10 * 10
+		return model.Relation{SrcID: seededRow(base + 4), DstID: seededRow(base - 195), Type: model.RelBlockedBy},
+			model.Relation{SrcID: seededRow(base + 7), DstID: seededRow(base - 200), Type: model.RelParentChild}
 	}
 	seedRows(t, ctx, st, 0, 1000, true)
-	small := checks(1000)
+	blocked, parent := edges(1000)
+	smallBlocked, smallParent := check(blocked), check(parent)
 	seedRows(t, ctx, st, 1000, 4000, true)
-	for relType, statements := range checks(4000) {
-		if len(statements) == 0 || len(statements) != len(small[relType]) {
-			t.Errorf("a %s check ran %d statements at 1,000 rows and %d at 4,000; want the same, and some", relType, len(small[relType]), len(statements))
-		}
-		for _, statement := range statements {
-			if plan := explain(t, ctx, st, statement); wholeRead.MatchString(plan) {
-				t.Errorf("a %s check reads a table whole (%q):\n%s\n%s", relType, wholeRead.FindString(plan), statement.query, plan)
-			}
-		}
+	blocked, parent = edges(4000)
+	largeBlocked, largeParent := check(blocked), check(parent)
+	if float64(largeBlocked) > 1.5*float64(smallBlocked) {
+		t.Errorf("a blocked-by check took %v at 1,000 rows and %v at 4,000, past 1.5x: it reads the graph again", smallBlocked, largeBlocked)
+	}
+	if float64(largeParent) > 1.5*float64(smallParent) {
+		t.Errorf("a parent check took %v at 1,000 rows and %v at 4,000, past 1.5x: it reads the graph again", smallParent, largeParent)
 	}
 }
-
-// wholeRead finds a step in a plan that reads a table whole: a merge join, an
-// index walked from end to end, or a table scanned by name. The nameless table
-// is the one row `SELECT ?` reads.
-var wholeRead = regexp.MustCompile(`MergeJoin|\[NULL, ∞\)|─ Table\n[│ ]*[├└]─ name: [^\n]`)
 
 // Closing a chain is refused, an edge along it is not, and a loop restored data
 // holds ends the read.

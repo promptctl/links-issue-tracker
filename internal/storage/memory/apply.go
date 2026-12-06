@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
-	"github.com/promptctl/links-issue-tracker/internal/model/stamp"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
@@ -64,24 +64,24 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	// [LAW:one-source-of-truth] One change has one author, normalized once and
 	// recorded on every event the change produces.
 	actor := storage.Actor(c.Actor)
-	at := e.stamp(model.LaneFamily(rec.id, e.relations))
+	now := e.stamp(model.LaneFamily(rec.id, e.relations))
 
 	// The field write baselines on the POST-action issue, so a start's new
 	// assignee is what the patch diffs against rather than a second assignee
 	// change row restating what the transition already recorded.
-	afterAction, actionEvents, handover, err := e.planLifecycle(current, actor, strings.TrimSpace(c.Reason), c.Action, at)
+	afterAction, actionEvents, handover, err := e.planLifecycle(current, actor, strings.TrimSpace(c.Reason), c.Action, now)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
-	patch, err := planFields(afterAction, c.Fields, actor, at)
+	patch, err := planFields(afterAction, c.Fields, actor, now)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
 
 	e.writeIssue(rec, patch.issue)
-	e.setLabels(rec.id, model.RawTexts(patch.issue.Labels), at, patch.actor)
-	e.recordEvents(rec.id, actionEvents, at)
-	e.recordEvents(rec.id, patch.events, at)
+	e.setLabels(rec.id, model.RawTexts(patch.issue.Labels), now, patch.actor)
+	e.recordEvents(rec.id, actionEvents, now)
+	e.recordEvents(rec.id, patch.events, now)
 	issue, err := e.hydrate(rec, e.positions())
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
@@ -95,17 +95,17 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 // A nil action is no transition at all, which the type carries as data. Only
 // the status machine can take a ticket, so it is the one axis that can hand
 // a claim over. [LAW:types-are-the-program]
-func (e *Engine) planLifecycle(current model.Issue, actor, reason string, action model.Action, at stamp.Instant) (model.Issue, []eventSpec, *claims.Handover, error) {
+func (e *Engine) planLifecycle(current model.Issue, actor, reason string, action model.Action, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
 	switch a := action.(type) {
 	case nil:
 		return current, nil, nil, nil
 	case model.StatusAction:
-		return e.planStatus(current, actor, reason, a, at)
+		return e.planStatus(current, actor, reason, a, now)
 	case model.RetentionAction:
-		post, events, err := planRetention(current, actor, reason, a, at)
+		post, events, err := planRetention(current, actor, reason, a, now)
 		return post, events, nil, err
 	case model.SetPhase:
-		post, events, err := e.planPhase(current, actor, reason, a, at)
+		post, events, err := e.planPhase(current, actor, reason, a, now)
 		return post, events, nil, err
 	default:
 		// [LAW:no-silent-failure] The sealed sum has no fourth axis; only an
@@ -117,7 +117,7 @@ func (e *Engine) planLifecycle(current model.Issue, actor, reason string, action
 // planPhase moves an in-progress ticket's phase through Issue.PlanPhase, the
 // rule both engines share; the move's whole record is its event, and the row
 // moves only updated_at. [LAW:single-enforcer]
-func (e *Engine) planPhase(current model.Issue, actor, reason string, action model.SetPhase, at stamp.Instant) (model.Issue, []eventSpec, error) {
+func (e *Engine) planPhase(current model.Issue, actor, reason string, action model.SetPhase, now time.Time) (model.Issue, []eventSpec, error) {
 	move, err := current.PlanPhase(e.eventsFor(current.ID), action.Phase)
 	if err != nil {
 		return model.Issue{}, nil, err
@@ -125,7 +125,9 @@ func (e *Engine) planPhase(current model.Issue, actor, reason string, action mod
 	if !move.Changed() {
 		return current, nil, nil
 	}
-	return current.Stamped(at), []eventSpec{{
+	updated := current
+	updated.UpdatedAt = now
+	return updated, []eventSpec{{
 		action:  string(action.Name()),
 		reason:  reason,
 		actor:   actor,
@@ -135,9 +137,9 @@ func (e *Engine) planPhase(current model.Issue, actor, reason string, action mod
 
 // planStatus walks the status state machine. Every rejection it can produce is
 // the machine's own — frozen work is out of the flow, a container's state is
-// its children's — or the integrity floor under a redirecting close; the
-// engine supplies only the canonical's retention to that floor.
-func (e *Engine) planStatus(current model.Issue, actor, reason string, action model.StatusAction, at stamp.Instant) (model.Issue, []eventSpec, *claims.Handover, error) {
+// its children's — and the engine adds only the claimant rule and the
+// integrity floor under a redirecting close.
+func (e *Engine) planStatus(current model.Issue, actor, reason string, action model.StatusAction, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
 	// Who holds the ticket is the claimant claims owns, read from this issue's
 	// own history — never the assignee alone, because lane ownership is keyed
 	// on the checkout recorded on events rather than on
@@ -153,19 +155,20 @@ func (e *Engine) planStatus(current model.Issue, actor, reason string, action mo
 	if err != nil {
 		return model.Issue{}, nil, nil, err
 	}
-	write, records := plan.Write(at)
-	if !records {
+	if !plan.Records() {
 		return current, nil, nil, nil
 	}
-	if err := storage.ValidateRedirectTarget(write.Issue, e.retentionOf); err != nil {
+	updated := plan.Updated
+	if err := e.validateRedirectTarget(updated); err != nil {
 		return model.Issue{}, nil, nil, err
 	}
-	return write.Issue, []eventSpec{{
+	updated.UpdatedAt = now
+	return updated, []eventSpec{{
 		action:  string(action.Name()),
 		reason:  reason,
 		actor:   actor,
-		changes: write.Changes,
-	}}, write.Handover, nil
+		changes: statusChanges(current, updated),
+	}}, plan.Handover(), nil
 }
 
 // planRetention moves the retention axis. The legal moves and every rejection
@@ -173,30 +176,48 @@ func (e *Engine) planStatus(current model.Issue, actor, reason string, action mo
 // and the change rows. There is no same-state success cell — re-archiving an
 // archived issue is a rejection, not a quiet no-op — so every planned
 // retention move owes a write. [LAW:single-enforcer]
-func planRetention(current model.Issue, actor, reason string, action model.RetentionAction, at stamp.Instant) (model.Issue, []eventSpec, error) {
-	next, err := model.Retain(current.Retention(), action, at)
+func planRetention(current model.Issue, actor, reason string, action model.RetentionAction, now time.Time) (model.Issue, []eventSpec, error) {
+	next, err := model.Retain(current.Retention(), action, now)
 	if err != nil {
 		return model.Issue{}, nil, err
 	}
-	post := current.Stamped(at)
+	post := current
 	post.SetRetention(next)
+	post.UpdatedAt = now
 	return post, []eventSpec{{
 		action:  string(action.Name()),
 		reason:  reason,
 		actor:   actor,
-		changes: model.RetentionChanges(current.Retention(), next),
+		changes: retentionChanges(current.Retention(), next),
 	}}, nil
 }
 
-// retentionOf is the retention of the issue id names, for the redirect floor
-// storage.ValidateRedirectTarget holds; an absent issue is the contract's
-// NotFoundError.
-func (e *Engine) retentionOf(id model.ID) (model.Retention, error) {
-	rec, err := e.mustRecord(id)
-	if err != nil {
-		return nil, err
+// validateRedirectTarget is the integrity floor under a redirecting close: the
+// canonical it points at must be named, must not be the closing issue, and
+// must not itself be deleted — a redirect into the trash is a dangling pointer
+// by design. Archived stays legal, because "duplicate of something already
+// done" is the most common real redirect. A non-redirecting transition carries
+// no target, so this is nothing there. [LAW:single-enforcer]
+func (e *Engine) validateRedirectTarget(closing model.Issue) error {
+	resolution := closing.ResolutionValue()
+	target := closing.RedirectTargetValue()
+	if target == nil {
+		if resolution != nil && resolution.RedirectsToCanonical() {
+			return fmt.Errorf("closing as %s requires a canonical target issue to redirect to", *resolution)
+		}
+		return nil
 	}
-	return rec.retention, nil
+	if model.ID(*target) == closing.ID {
+		return fmt.Errorf("cannot redirect %s to itself", closing.ID)
+	}
+	canonical, err := e.mustRecord(model.ID(*target))
+	if err != nil {
+		return err
+	}
+	if _, gone := canonical.retention.(model.Deleted); gone {
+		return fmt.Errorf("cannot redirect %s to %s: the canonical issue is deleted", closing.ID, *target)
+	}
+	return nil
 }
 
 // fieldPatch is a planned field write: the post-patch issue, the change rows
@@ -217,7 +238,7 @@ type fieldPatch struct {
 // engine free to decide that for itself is an engine free to disagree, and the
 // differential oracle would read the disagreement as divergence instead of as
 // the duplicated logic it is. [LAW:one-source-of-truth]
-func planFields(baseline model.Issue, in storage.UpdateIssueInput, actor string, at stamp.Instant) (fieldPatch, error) {
+func planFields(baseline model.Issue, in storage.UpdateIssueInput, actor string, now time.Time) (fieldPatch, error) {
 	issue, changes, err := storage.ApplyIssueFields(baseline, in)
 	if err != nil {
 		return fieldPatch{}, err
@@ -228,9 +249,54 @@ func planFields(baseline model.Issue, in storage.UpdateIssueInput, actor string,
 	if len(changes) == 0 {
 		return patch, nil
 	}
-	patch.issue = patch.issue.Stamped(at)
+	patch.issue.UpdatedAt = now
 	patch.events = []eventSpec{{reason: in.Reason, actor: actor, changes: changes}}
 	return patch, nil
+}
+
+// statusChanges reports the status axis's change rows — the whole close
+// payload, so that a reopen's clearing of it is as legible in history as the
+// close that set it.
+func statusChanges(before, after model.Issue) []model.FieldChange {
+	var changes []model.FieldChange
+	if before.StatusValue() != after.StatusValue() {
+		changes = append(changes, model.FieldChange{Field: "status", From: before.StatusValue(), To: after.StatusValue()})
+	}
+	if !timesEqual(before.ClosedAtValue(), after.ClosedAtValue()) {
+		changes = append(changes, model.FieldChange{
+			Field: "closed_at", From: formatTime(before.ClosedAtValue()), To: formatTime(after.ClosedAtValue()),
+		})
+	}
+	if !resolutionsEqual(before.ResolutionValue(), after.ResolutionValue()) {
+		changes = append(changes, model.FieldChange{
+			Field: "resolution", From: formatResolution(before.ResolutionValue()), To: formatResolution(after.ResolutionValue()),
+		})
+	}
+	if !stringsEqual(before.RedirectTargetValue(), after.RedirectTargetValue()) {
+		changes = append(changes, model.FieldChange{
+			Field: "redirect_target", From: formatString(before.RedirectTargetValue()), To: formatString(after.RedirectTargetValue()),
+		})
+	}
+	if before.Assignee != after.Assignee {
+		changes = append(changes, model.FieldChange{Field: "assignee", From: before.Assignee.Raw(), To: after.Assignee.Raw()})
+	}
+	return changes
+}
+
+// retentionChanges reports the retention axis's change rows against the
+// timestamp pair the axis projects to, so the history format is the same
+// encoding an export carries.
+func retentionChanges(before, after model.Retention) []model.FieldChange {
+	priorArchived, priorDeleted := model.RetentionTimestamps(before)
+	nextArchived, nextDeleted := model.RetentionTimestamps(after)
+	var changes []model.FieldChange
+	if !timesEqual(priorArchived, nextArchived) {
+		changes = append(changes, model.FieldChange{Field: "archived_at", From: formatTime(priorArchived), To: formatTime(nextArchived)})
+	}
+	if !timesEqual(priorDeleted, nextDeleted) {
+		changes = append(changes, model.FieldChange{Field: "deleted_at", From: formatTime(priorDeleted), To: formatTime(nextDeleted)})
+	}
+	return changes
 }
 
 // writeIssue lands a planned issue back on its record. It is the one place a

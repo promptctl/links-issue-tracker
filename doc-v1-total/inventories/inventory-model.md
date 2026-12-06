@@ -1,4 +1,4 @@
-# Raw behavioral inventory — model / lifecycle / issueid / rank / precedence / annotation / lawtokens / pathspec / selector / trace / interrupt
+# Raw behavioral inventory — model / lifecycle / issueid / rank / precedence / annotation / lawtokens / pathspec / query / trace / interrupt
 
 Derived exclusively from Go source and `_test.go` files. All paths are relative to
 `/Users/bmf/code/links-issue-tracker`. Every claim carries a `file:line` citation.
@@ -8,7 +8,11 @@ Derived exclusively from Go source and `_test.go` files. All paths are relative 
 # 1. `internal/model/lifecycle`
 
 Package doc: `internal/model/lifecycle/lifecycle.go`. Declares that callers
-outside `internal/model` must not import this package.
+outside `internal/model` must not import this package, and that container
+`Progress` aggregation is leaf-primitive based: `AllOf.Progress` folds over
+`Progresses(a)`, which walks *through* `Container`s and collects every
+non-`Container` descendant's `Progress`. A wrapper primitive that does not
+implement `Container` contributes only its own `Progress`.
 
 ## 1.1 `State` (activity axis)
 
@@ -32,9 +36,8 @@ State stringifies as itself). Wire/storage keep the underscored form
 - Alias: the literal normalized string `"in-progress"` (hyphen) is rewritten to
   `"in_progress"` (`lifecycle.go`).
 - Accepts exactly `open`, `in_progress`, `closed` (`lifecycle.go`).
-- Otherwise error text: `invalid status %q (valid: %s)`
-  where `%q` is the **original** (un-normalized) input and `%s` is `States()`
-  joined by `, ` (`lifecycle.go`).
+- Otherwise error text: `invalid status %q (valid: open, in_progress, closed)`
+  where `%q` is the **original** (un-normalized) input (`lifecycle.go`).
 - Blank input is rejected (test `TestParseStateRejectsBlank`,
   `lifecycle_test.go`). Case/alias normalization pinned by
   `TestParseStateNormalizes`, `lifecycle_test.go`.
@@ -44,10 +47,6 @@ Parses via `ParseState`; on any error returns `Open`. Documented as the lenient
 boundary (import, hydration, storage); strict boundaries use `ParseState`
 (`lifecycle.go`). Pinned by `TestDefaultOpenReturnsOpenForInvalid`,
 `lifecycle_test.go`.
-
-### `States() []State` — `lifecycle.go`
-A fresh slice per call, in work order `open, in_progress, closed`.
-`ParseState`'s admissible set is membership in it (`lifecycle.go`).
 
 ## 1.2 `Progress` — `lifecycle.go`
 
@@ -104,11 +103,26 @@ unarchive, delete, restore`.
 ## 1.4 Core interfaces
 
 - `Lifecycle` — `lifecycle.go`: `State() State`, `Progress() Progress`.
-- `StatusPrimitive` — `status_states.go`: `Lifecycle` +
+- `Container` — `lifecycle.go`: `Lifecycle` + `Children() []Lifecycle`.
+- `Actionable` — `lifecycle.go`: `Lifecycle` + `Apply(action StatusAction) Lifecycle`.
+  `Apply` is documented total — no error return, because `StatusAction.Target()`
+  always names a real state and a same-state call returns the receiver
+  (`lifecycle.go`).
+- `StatusPrimitive` — `status_states.go`: `Actionable` +
   `ClosedAt() *time.Time`, `Resolution() *Resolution`, `RedirectTarget() *string`.
-  It is the one kind of lifecycle `Apply` and `Moves` take, sealed by the
-  unexported `isStatusPrimitive`; `Tally` is deliberately not a
-  `StatusPrimitive` (`all_of.go`).
+  `AllOf` is deliberately not a `StatusPrimitive` (`status_states.go`).
+
+### `Walk(l Lifecycle, visit func(Lifecycle) bool)` — `lifecycle.go`
+Depth-first. Returns immediately if `l == nil` **or** `visit(l)` returns false
+(`lifecycle.go`). If `l` implements `Container`, recurses into every
+`Children()` element (`lifecycle.go`). Pinned by
+`TestWalkVisitsAllPrimitives`, `lifecycle_test.go`.
+
+### `Progresses(l Lifecycle) []Progress` — `lifecycle.go`
+Walks `l`; skips appending for any node implementing `Container` (but keeps
+descending, since it returns `true`), appends `current.Progress()` for every
+non-container node (`lifecycle.go`). Returns a non-nil empty slice when
+nothing matches (initialized `out := []Progress{}`, `lifecycle.go`).
 
 ## 1.5 Sealed action sum — `action.go`
 
@@ -175,9 +189,6 @@ Complete value set (`resolution.go`):
   `resolution must be one of: duplicate, superseded, obsolete, wontfix`
   (`resolution.go`). Pinned by `TestParseResolutionRoundTrips`
   (`lifecycle_test.go`) and `TestParseResolutionRejectsInvalid`.
-- `Resolutions() []Resolution` — `resolution.go`: a fresh slice per call,
-  `duplicate, superseded, obsolete, wontfix`; `ParseResolution`'s admissible
-  set is membership in it.
 - `cloneResolution(*Resolution) *Resolution` — `resolution.go`: nil in →
   nil out; otherwise a fresh pointer to a copy.
 
@@ -211,32 +222,24 @@ target — none is mandatory at the type level (rationale `status_states.go`).
   `TestNewStatusResolutionBelongsOnlyToClosed`,
   `TestNewStatusRedirectTargetRequiresRedirectingResolution`.
 
-### `Apply(current StatusPrimitive, action StatusAction, at stamp.Instant) StatusPrimitive` — `status_states.go`
-The one transition for all three leaf variants.
-- `Moves(current, action)` — `current.State() != action.Target()` — is the
-  same-state rule's one owner. When the action does not move, `Apply` returns
-  the receiver **unchanged**. Consequence: re-closing a closed issue keeps the
-  existing resolution/closedAt rather than rewriting it (pinned by
-  `TestApplySameStateReturnsReceiverUnchanged`, `lifecycle_test.go`).
-- Otherwise the result is `NewStatus(action.Target(), &closedAt, closeResolution(action), closeRedirectTarget(action))`
-  with `closedAt = at.Time()`, so `NewStatus` decides what each target state
-  keeps: a close records the stamp, its resolution and its target; a start or
-  a reopen lands on a variant that carries none of them (pinned by
+### `applyStatusAction(current Lifecycle, action StatusAction) Lifecycle` — `status_states.go`
+The shared transition for all three leaf variants (each `Apply` delegates:
+).
+- `target := action.Target()`; if `current.State() == target`, returns the
+  receiver **unchanged** (`status_states.go`). Consequence: re-closing a
+  closed issue keeps the existing resolution/closedAt rather than rewriting it
+  (`status_states.go`; pinned by `TestApplySameStateReturnsReceiverUnchanged`,
+  `lifecycle_test.go`).
+- Target `Closed`: stamps `closedAt = time.Now().UTC()` and attaches
+  `closeResolution(action)` and `closeRedirectTarget(action)`
+  (`status_states.go`).
+- Target `InProgress`: returns `inProgressState{}`.
+- Target anything else (i.e. `Open`): returns `openState{}` — so a
+  reopen clears closedAt, resolution and redirect target (pinned by
   `TestApplyReopenClearsResolution`, `lifecycle_test.go`).
-- Cannot fail — no error channel.
+- Cannot fail — no error channel (`status_states.go`).
 - Target matrix pinned by `TestApplyTargetStateMatrix` (`lifecycle_test.go`)
   and close bookkeeping by `TestApplyClosedAtBookkeeping`.
-
-### `stamp.Instant` and `stamp.Next(now, newest time.Time) Instant` — `internal/model/stamp/stamp.go`
-The instant a write is stamped at, built by `Next`: `now` when it is past
-`newest`, else `newest` plus one nanosecond put in UTC. `now` is a clock
-reading, already UTC (`storage.Clock.Now`), and is taken as given. `Time()` reads
-it where a write records it, and panics on an Instant `Next` did not build (the
-zero value). `Ahead(t)` is how far it is past `t`. Every writer of a write's
-instant takes one: `Apply`, `Retain`, `StatusChange.Write`, `Issue.Stamped`, and
-both engines' event, label, field, phase, retention and create writes.
-Pinned by `TestStampNext` (`phase_test.go`), across zones, and
-`TestTimeRefusesAnInstantNextDidNotBuild` (`stamp_test.go`).
 
 ### `closeResolution(action StatusAction) *Resolution` — `status_states.go`
 - If the action is a `Close`: `c.Outcome == nil` **panics** with
@@ -248,7 +251,7 @@ Pinned by `TestStampNext` (`phase_test.go`), across zones, and
 
 ### `closeRedirectTarget(action StatusAction) *string` — `status_states.go`
 Non-`Close` → nil. `Duplicate` → its `Of`; `Superseded` → its `By`; any other
-outcome → nil. `NewStatus` normalizes the result through `normalizeRedirectTarget`.
+outcome → nil. Result passes through `normalizeRedirectTarget`.
 
 ### `normalizeRedirectTarget(target *string) *string` — `status_states.go`
 nil → nil; `strings.TrimSpace`; empty after trim → nil; otherwise a **fresh**
@@ -259,19 +262,21 @@ outcome pass-through by `TestApplyCloseCarriesOutcomeThroughMachine`.
 Helpers: `cloneTime` (`status_states.go`), `cloneString`
 (`status_states.go`) — nil-preserving deep copies.
 
-## 1.9 `Tally` (container primitive) — `all_of.go`
+## 1.9 `AllOf` (container primitive) — `all_of.go`
 
-- `(Progress).State() State` — `all_of.go`: the container rule, whichever
-  way the counts were reached:
+- `type AllOf struct { Members []Lifecycle }` — `all_of.go`.
+- `Children() []Lifecycle` — `all_of.go`: returns a copy of `Members`.
+- `State() State` — `all_of.go`, computed from its own `Progress()`:
   - `Total > 0 && Closed == Total` → `Closed`
   - else `InProgress > 0 || Closed > 0` → `InProgress`
-  - else → `Open` (so a container with **no leaves** is `Open`).
-- `type Tally struct { Leaves Progress }` — `all_of.go`: a container's
-  lifecycle, the count of its leaves' states however an engine counted them.
-  `State()` is `Leaves.State()`; `Progress()` is `Leaves`. Pinned by
-  `TestTallyStateIsTheContainerRule`, `lifecycle_test.go`.
-- `Tally` is not a `StatusPrimitive`, so `Apply` cannot be handed one
-  (`all_of.go`; pinned by `TestTallyIsNotAStatusPrimitive`, `lifecycle_test.go`).
+  - else → `Open` (so an **empty** container is `Open`).
+  Pinned by `TestAllOfState`, `lifecycle_test.go`.
+- `Progress() Progress` — `all_of.go`: field-wise sum over
+  `Progresses(a)` (i.e. over every non-container descendant). Pinned by
+  `TestAllOfProgressAndActions` (`lifecycle_test.go`) and
+  `TestAllOfProgressIncludesNonStatusLeafPrimitives`.
+- `AllOf` does not implement `Actionable` — no `Apply` method exists
+  (`all_of.go`; pinned by `TestAllOfIsNotActionable`, `lifecycle_test.go`).
 
 ## 1.10 Retention axis — `retention.go`
 
@@ -299,8 +304,8 @@ defined as Thaw's second result. Pinned by `TestThawIsTheActionRetainTakesToLive
 (`retention_test.go`), which derives the expected action from `Retain`'s table:
 for each frozen variant, the one retention action `Retain` takes to `Live`.
 
-### `Retain(cur Retention, action RetentionAction, at stamp.Instant) (Retention, error)` — `retention.go`
-Pure (no clock, no store); the write supplies its stamp `at`, which an archive or delete records as its time. Complete transition table:
+### `Retain(cur Retention, action RetentionAction, at time.Time) (Retention, error)` — `retention.go`
+Pure (no clock, no store); caller supplies `at`. Complete transition table:
 
 | current \ action | `Archive` | `Unarchive` | `Delete` | `Restore` |
 |---|---|---|---|---|
@@ -335,44 +340,6 @@ anything else **panics** `illegal Retention value %T` (`retention.go`).
 Round trip pinned by `TestRetentionTimestampsRoundTrip` (`retention_test.go`);
 impostor refusal by `TestRetentionTimestampsRefusesImpostors`.
 
-### `Retentions() []Retention` — `retention.go`
-Every retention variant, in the order a ticket leaves the flow: `Live{}`, `Archived{}`,
-`Deleted{}`. Every listing of the retentions derives from it, the state nodes among them (§1.11).
-
-## 1.11 State nodes — `state_node.go`
-
-`type StateNode struct{ name string }` — `state_node.go`. One state of a ticket's lifecycle, as a
-statechart names its states: a status, a phase (nested inside `PhasedState`), or a retention (a
-region of its own, beside the status). A ticket is in one node of each region at once, plus its
-phase while it has one. The name is unexported, so a node is built only by these, and a parsed
-node is always one of `StateNodes()`:
-
-- `StatusNode(s State) StateNode` — the status's name.
-- `PhaseNode(p Phase) StateNode` — the phase as given, so a phase read back from history under a
-  name a newer lit wrote is that phase's node.
-- `RetentionNode(r Retention) StateNode` — the retention's `RetentionName`.
-
-`(StateNode).String()` is the node's name.
-
-`PhasedState` (`phase.go`) is `InProgress`, the status the phases nest inside: a move into it
-enters `plan`, and leaving it ends the phase.
-
-### `StateNodes() []StateNode` — `state_node.go`
-Every node, in the order the work passes through them: each of `States()`, with each of `Phases()`
-after `PhasedState`, then each of `Retentions()` — `open`, `in_progress`, `plan`, `impl`, `review`,
-`merge`, `closed`, `live`, `archived`, `deleted`. Each axis lists itself, so a state the lifecycle
-adds is a node with no edit here. Pinned by `TestStateNodesNestThePhasesInsideThePhasedState`
-(`state_node_test.go`).
-
-### `ParseStateNode(value string) (StateNode, error)` — `state_node.go`
-The only string-to-`StateNode` gate. Reads the name as `ParseState` does, through the shared
-`stateName` (`lifecycle.go`): `strings.TrimSpace`, `strings.ToLower`, and `in-progress` read as
-`in_progress`. A name that is one of `StateNodes()` is that node; otherwise the error
-`unknown state %q: a ticket's states are %s`, where `%q` is the original input and `%s` every
-node's name joined by `, `. Pinned by `TestParseStateNode` (`state_node_test.go`): every node reads
-back from its own name upper-cased and space-padded, `in-progress` reads as `in_progress`, and a
-blank, `in progress`, `reveiw` and `frozen` are refused naming every state.
-
 ---
 
 # 2. `internal/model`
@@ -390,8 +357,8 @@ Constant re-exports (`model.go`): `StateOpen`, `StateInProgress`,
 `ActionArchive/Unarchive/Delete/Restore`;
 `ResolutionDuplicate/Superseded/Obsolete/Wontfix`.
 
-Function re-exports (`model.go`): `ParseState`, `States`, `Resolutions`,
-`ParseAction`, `Actions`, `DefaultOpen`, `ParseResolution`, `RetentionFromTimestamps`,
+Function re-exports (`model.go`): `ParseState`, `ParseAction`, `Actions`,
+`DefaultOpen`, `ParseResolution`, `RetentionFromTimestamps`,
 `RetentionTimestamps`, `Retain`, `Frozen`.
 
 ## 2.2 `IssueType` — `issue_type.go`
@@ -411,6 +378,12 @@ Complete value set (`issue_type.go`): `TypeTask="task"`,
   `"issue type must be task, feature, bug, chore, or epic"`
   (`issue_type.go`). Pinned by `TestParseIssueType`,
   `model_test.go`.
+- `ParseIssueTypes(inputs ...string) ([]IssueType, error)` — `issue_type.go`:
+  splits every input on `,` and runs each fragment through `ParseIssueType`,
+  skipping none, so a blank fragment is an error; the error names the failing
+  fragment (`invalid issue type %q: %w`, wrapping `errInvalidIssueType`). No
+  inputs → nil. The one type-set parser, shared by `lit ls --type` and the
+  `type:` query term.
 - `(IssueType).IsContainer() bool` — `issue_type.go`: true **only** for
   `TypeEpic`.
 - `ContainerTypes() []IssueType` — `issue_type.go`: the subset of
@@ -569,9 +542,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
   Both fail loud on an unhydrated issue rather than returning a zero value
   (`model.go`).
 - `InPlay() bool` — `model.go`: `!lifecycle.Frozen(Retention()) &&
-  Unfinished(State())` — the single definition of "unfinished". `Unfinished(s State)
-  bool` (`model.go`) is every state but closed; `storage.Unfinished()` lists the
-  states it admits, so the listing default and `InPlay` read one rule. Pinned by
+  State() != StateClosed` — the single definition of "unfinished". Pinned by
   `TestInPlayIsTheOneUnfinishedRule`, `lane_test.go`.
 - `Capabilities() Capabilities` — `model.go`: a container returns the
   empty `Capabilities{}` **without** requiring hydration; a leaf routes through
@@ -641,11 +612,10 @@ establish.
   `Target == State && Progress.Total > 0 && Unfinished() == 0`. The one predicate
   separating a request the children already meet from a refusal; the CLI's
   reason and exit-code mappings read it rather than re-deriving it from counts.
-  The target match alone is not sufficient: the container rule
-  (`Progress.State`, `all_of.go`) gives `InProgress` whenever a leaf is in
-  progress or closed, so `start` on a part-done epic matches its own target
-  with work left, and gives `Open` for an epic with no leaves, so `open`
-  matches there too. The two count conjuncts admit
+  The target match alone is not sufficient: `AllOf.State` returns `InProgress`
+  whenever a child is in progress or closed, so `start` on a part-done epic
+  matches its own target with work left, and it returns `Open` for a childless
+  epic as a fallback, so `open` matches there too. The two count conjuncts admit
   only the all-children-closed case without naming `Closed`.
 - `Error() string` — `model.go`, two exact wordings (the word rendered inside the backticks in both is the action's invocation verb, `ActionName.Verb()`, not its persisted event encoding; the state is substituted as `State.Display()`, so `in_progress` renders `in progress`):
   - `Satisfied()` → ``epic %s is already %s, so `%s` has nothing to do: an epic's state derives from its children (%d of %d done)``
@@ -655,67 +625,40 @@ establish.
   - `Unfinished() == 0` → `all %d are done`
   - else → `%d of %d are not done`
 
-`(Issue).PlanStatus(action lifecycle.StatusAction) (StatusChange, error)` — `model.go`. It takes no instant: a caller that only asks whether a transition lands has none to invent.
-1. `lifecycleOrError()`; on error returns the error.
-2. If `i.IsContainer()` → returns
+`(Issue).Apply(action lifecycle.StatusAction) (Issue, error)` — `model.go`:
+1. `lifecycleOrError()`; on error returns `(Issue{}, err)`.
+2. If the root lifecycle is a `lifecycle.Container` → returns
    `ContainerActionError{ID, action.Name(), State(action.Target()), State(root.State()), root.Progress()}`
 . Every status action on a container is refused, including one
    whose target the children already establish — the refusal is what keeps a
    `start` that changes nothing from reaching the engines' no-op rule, which
-   would decide on the claimant alone. Pinned by
-   `TestPlanStatusRefusesContainerForEveryAction`, `model_test.go`.
+   compares `StatusValue` (vacuously `""` for a container) and would decide on
+   the claimant alone. Pinned by `TestApplyRefusesContainerForEveryAction`,
+   `model_test.go`.
 3. If `lifecycle.Thaw(Retention())` reports frozen → returns
    `FrozenIssueError{ID, Retention(), thaw}`. After the container check, so a
    frozen container still refuses as a container. Pinned by
-   `TestPlanStatusRefusesFrozenLeafNamingTheThaw` and
-   `TestPlanStatusOnFrozenContainerRefusesAsContainer` (`model_test.go`).
-4. A start's assignee is parsed by `NormalizeAssignee`, refused when no filter
-   could select it, and carried in canonical form in the action. Pinned by
-   `TestPlanStatusRefusesAStartWhoseAssigneeNoFilterCanSelect`.
-5. If the root is not a `lifecycle.StatusPrimitive` → error
+   `TestApplyRefusesFrozenLeafNamingTheThaw` and
+   `TestApplyOnFrozenContainerRefusesAsContainer` (`model_test.go`).
+4. If the root is not `lifecycle.Actionable` → error
    `no %s action available on this issue`.
-6. Otherwise returns the `StatusChange`. Root-only: the action is planned
-   against the root lifecycle primitive (`model.go`).
-
-`StatusChange` (`model.go`) — an accepted, unstamped action; only `PlanStatus`
-builds one. It holds what `PlanStatus` proved: the leaf `StatusPrimitive` and,
-for a start, the parsed `Take{Assignee Text, Reclaim bool}`.
-- `Changed()` — the action moves the status (`lifecycle.Moves`).
-- `Taking() (Take, bool)` — a start's `Take`; `Reclaims()` — its `Reclaim`.
-- `Write(at stamp.Instant) (Issue, []FieldChange)` — the stamped post-state
-  (`lifecycle.Apply` on the leaf, a start's assignee, `Stamped(at)`) and the
-  change rows read off it: `status`, `closed_at`, `resolution`,
-  `redirect_target`, `assignee`, each when it moved. Pinned by
-  `TestPlanStatusTargetStateOnLeafProducesTargetState`,
-  `TestPlanStatusCloseOutcomeSurfacesThroughResolutionValue`,
-  `TestWriteRecordsTheStampOnce` and
-  `TestWriteStartTakesTheTicketForTheCanonicalAssignee` (`model_test.go`).
-
-`(Issue).Stamped(at stamp.Instant) Issue` (`model.go`) — the issue with `at` as
-its `UpdatedAt`; every write that moves an existing row sets updated_at through
-it, and a rank move sets none.
-
-`RetentionChanges(before, after Retention) []FieldChange` (`model.go`) — the
-`archived_at` / `deleted_at` rows a retention move records, built by
-`TimestampChange` like every timestamp change row (`StampText`, `""` when
-absent).
+5. Otherwise replaces the lifecycle with `actionable.Apply(action)` and returns
+   the modified copy. Root-only; multi-leaf `AllOf` composition is
+   intentionally unsupported (`model.go`). Pinned by
+   `TestApplyTargetStateOnLeafProducesTargetState` (`model_test.go`) and
+   `TestApplyCloseOutcomeSurfacesThroughResolutionValue`.
 
 ### Hydration
 - `HydrateStatus(issue Issue, view StatusView) (Issue, error)` — `model.go`:
   replaces the lifecycle with
   `lifecycle.NewStatus(view.Value, view.ClosedAt, view.Resolution, view.RedirectTarget)`.
   Never returns a non-nil error today.
-- `HydrateRow(issue Issue, view StatusView, leaves Progress) (Issue, error)` —
-  `model.go`: dispatches on `issue.IssueType.IsContainer()` → sets
-  `lifecycle.Tally{Leaves: leaves}` (the progress its leaves have made, which
-  each engine reads as it can), else `HydrateStatus(issue, view)`.
-- `ProgressOf(issues []Issue) (Progress, error)` — `model.go`: field-wise sum
-  of each issue's `Progress()` — a leaf's own, a container's its leaves' —
-  read through `lifecycleOrError()`, so the first error propagates with a zero
-  `Progress`.
+- `HydrateRow(issue Issue, view StatusView, children []Issue) (Issue, error)` —
+  `model.go`: dispatches on `issue.IssueType.IsContainer()` →
+  `HydrateAllOf(issue, children)`, else `HydrateStatus(issue, view)`.
 - `HydrateAllOf(issue Issue, children []Issue) (Issue, error)` — `model.go`:
-  `HydrateRow(issue, StatusView{}, ProgressOf(children))`; a `ProgressOf` error
-  returns `Issue{}`.
+  collects each child's lifecycle via `child.lifecycleOrError()` (propagating the
+  first error, returning `Issue{}`), then sets `lifecycle.AllOf{Members: members}`.
 
 ### JSON encoding
 Wire struct `issueJSON` — `model.go`. Keys in declaration order:
@@ -802,7 +745,7 @@ the Go field name when the tag name is empty. Pinned by
   identity, the birth spelled once per instant, and what the store's primary
   key holds.
 - `(Purge).Key() PurgeKey` — `purge.go`: `IssueID` and
-  `StampText(IssueCreatedAt)`, so one instant in two
+  `IssueCreatedAt.UTC().Format(time.RFC3339Nano)`, so one instant in two
   offsets is one key. Pinned by `TestPurgeKeyIsOneSpellingPerInstant`
   (`purge_test.go`), which also holds `UnionPurges` of the two spellings to one
   record.
@@ -947,21 +890,6 @@ and reason `workspace_schema_ahead` (`error_output.go`).
 Implementers: `store.UnsupportedSchemaVersionError` (`migration_runner.go`) and
 `store.DowngradeSpanUnsupportedError` (`downgrade.go`), each with a
 compile-time `var _ model.SchemaAhead` assertion.
-
-## 2.12 State configuration — `phase.go`
-
-Re-exports (`phase.go`): type `StateNode`; constant `PhasedState`; functions `StateNodes` and
-`ParseStateNode` (§1.11).
-
-`ConfigurationOf(issue Issue, events []IssueEvent) []StateNode` — `phase.go`. Every state node the
-issue's row and history put it in, outermost first within each region: its status
-(`StatusNode(issue.State())`), then the phase `PhaseOf` reads while it has one (`PhaseNode`), then
-its retention (`RetentionNode(issue.Retention())`). A transition's crossings are the difference
-between the configurations on either side of its write. Pinned by `TestConfigurationOf`
-(`phase_test.go`): an open leaf is `open, live`; an in-progress leaf whose history moved it to
-`review` is `in_progress, review, live`; a phase a newer lit named reads as recorded
-(`in_progress, design, live`); an in-progress epic has no phase (`in_progress, live`); an archived
-closed leaf is `closed, archived`.
 
 ---
 
@@ -1649,220 +1577,130 @@ pre-commit framework runs with the staged text files.
 
 ---
 
-# 9. `internal/selector`
+# 9. `internal/query`
 
-Package doc — `selector.go`: the grammar a selection is written in. A selector
-is a conjunction of atoms over a table of fields the caller hands in; the
-package knows the kinds a field can have and the operators each kind admits,
-and nothing about which fields exist. `Parse` refuses an unknown field, or an
-operator its kind does not admit, before anything is read, so an engine is
-only handed a selector it can answer. The issue and workspace tables are
-`storage.IssueTable` and `storage.WorkspaceTable`
-(`internal/storage/issue_fields.go`).
+The query grammar produces a `storage.ListIssuesFilter`
+(`internal/storage/issues.go`) whose fields are: `Statuses
+[]model.State`, `Resolutions []model.Resolution`, `IssueTypes
+[]model.IssueType`, `ExcludeIssueTypes []model.IssueType`, `Assignees
+[]string`, `SearchTerms []string`, `IDs []string`, `HasComments *bool`,
+`LabelsAll []string`, `UpdatedAfter *time.Time`, `UpdatedBefore *time.Time`,
+`IncludeArchived bool`, `IncludeDeleted bool`, `SortBy []SortSpec`, `Limit int`.
+A listing that says nothing about retention sees only live issues
+(`internal/storage/issues.go`).
 
-## 9.1 Kinds and operators — `selector.go`
+## 9.1 `ParseResult` and `Parse`
+- `type ParseResult struct { Filter storage.ListIssuesFilter }` — `query.go`.
+- `Parse(input string) (ParseResult, error)` — `query.go`: trims the input,
+  tokenizes, then applies each term to a fresh zero filter; the first term error
+  aborts with an empty `ParseResult`. `Parse` does **not** run `validateFilter`.
+  Pinned by `TestParseBuildsFilterFromQueryExpression`, `query_test.go`.
 
-`type Kind int`, eight values in declaration order: `Text`, `Enum`, `Stamp`,
-`Search`, `Ref`, `Rows`, `Texts`, `Records`.
+## 9.2 Tokenizer — `query.go`
+- Empty input → `(nil, nil)`.
+- Whitespace separators: space, `\n`, `\t`.
+- Quoting: both `"` and `'` open a quoted run; the quote characters are dropped
+  from the token; a run continues until the *same* quote character
+. Quoted content may contain separators.
+- Unterminated quote → error `unterminated quote in query`.
+- No escape sequences exist.
 
-`type Op string`:
+## 9.3 Term grammar — `applyTerm`, `query.go`
 
-| Op | Written | Holds when |
+| Term prefix | Behavior | Cites |
 |---|---|---|
-| `Present` | `path` (`""`) | the path reads at least one value |
-| `Absent` | `!path` (`"!"`) | the path reads no value |
-| `Eq` | `=` | some value read equals some value listed |
-| `Ne` | `!=` | exactly where `Eq` does not, so for a path that reads nothing |
-| `Contains` | `~` | some value read contains some value listed, ignoring case |
-| `Lt` `Le` `Gt` `Ge` | `<` `<=` `>` `>=` | the ordering holds; these take exactly one value (`orderings`) |
+| `status:<v>[,<v>...]` | `model.ParseStates` (comma-split, each fragment lowercased with the `in-progress` alias); appended to `Statuses`; parse error propagates | |
+| `resolution:<v>` | `model.ParseResolution` (trim only); appended to `Resolutions` | |
+| `type:<v>[,<v>...]` | `model.ParseIssueTypes`; appended to `IssueTypes`; a typo or blank member is an error, never an empty result | |
+| `assignee:<v>[,<v>...]` | `storage.ParseNames`, as `id:`; appended to `Assignees` (ORed) | |
+| `id:<v>[,<v>...]` | `storage.ParseNames`: comma-split, fragments trimmed; appended to `IDs`; any blank slot → `model.ValidationError` | |
+| `parent:<v>[,<v>...]` | `storage.ParseNames`, as `id:`; appended to `ParentIDs` | |
+| `label:<v>[,<v>...]` | `storage.ParseNames`, as `id:`; appended to `LabelsAll` (AND semantics) | |
+| `has:comments` | sets `HasComments` to `true` via `mergeBoolPointer("has-comments", …)` | |
+| `has:<other>` | error `unsupported has: filter %q` (quoting the **whole** term) | |
+| `sort:<expr>` | `storage.ParseSortSpecs`; specs appended to `SortBy` | |
+| `limit:<n>` | `strconv.Atoi`; non-integer → `limit must be an integer, got %q`; then `ParseLimit` (see 9.5), so negative → `limit must be non-negative, got %d`; **0 is legal** and means uncapped | |
+| `archived` (exact) | sets `IncludeArchived = true` | |
+| `deleted` (exact) | sets `IncludeDeleted = true` | |
+| `updated<expr>` | delegates to `applyTimeTerm` with the remainder after `"updated"` | |
+| anything else | appended verbatim to `SearchTerms` (free-text) | |
 
-`comparisons` lists the value-taking ops longest spelling first —
-`!= <= >= = ~ < >` — so a scanner reading them in that order never takes `<`
-for the start of `<=` (`selector.go`).
+Prefix matching is `strings.HasPrefix` and the branches are evaluated in the
+order listed, so e.g. `updatedfoo` routes to the time branch.
 
-`rules` (`selector.go`) is one row per kind, read by both the parser and
-`Describe`:
+Pinned by: `TestQueryTokenSupersetOfDiscreteFlags` (`query_test.go`),
+`TestQueryMultiTokenAppliesAllFourNewTokens`,
+`TestQueryLimitRejectsNonInteger`, `TestQuerySortRejectsBadDirection`
+, `TestQueryLimitRejectsNegative`,
+`TestQueryLimitZeroIsUncappedNotRejected`,
+`TestParseRejectsInvalidStatus`, `TestParseRejectsInvalidType`,
+`TestStatusAliasInProgressNormalizesToBeadsValue`.
 
-| Kind | Name | Admits | `/count` | Says |
-|---|---|---|---|---|
-| `Text` | `text` | `path !path = != ~` | no | one text; an empty text is no value |
-| `Enum` | `enum` | `path !path = !=` | no | one of the values its field lists |
-| `Stamp` | `stamp` | `path !path = != < <= > >=` | no | one instant, compared as time |
-| `Search` | `search` | `~` | no | several texts, holding when any of them contains the value |
-| `Ref` | `ref` | `path !path = !=` | no | one row, compared by its key; /field reads its fields and (selector) keeps it only where the selector holds |
-| `Rows` | `refs` | `path !path = !=` | yes | rows, compared by their keys; /field reads the fields of every row, (selector) keeps the rows it selects |
-| `Texts` | `texts` | `path !path = != ~` | yes | texts |
-| `Records` | `records` | `path !path` | yes | records with nothing to compare |
+### `updated` sub-grammar
+`applyTimeTerm(filter, expr)` — `query.go`:
+- `splitComparator(expr)` — `query.go`: recognized comparator prefixes,
+  tried in this order: `>=`, `<=`, `>`, `<`, `:`. Missing comparator → error
+  `missing comparator`; empty payload after the comparator → `missing value`;
+  both are wrapped as `parse updated term "updated<expr>": <err>`.
+- Timestamp read by `ParseTimestamp` (see 9.5); its refusal is returned as is.
+- `>=` and `>` both set `UpdatedAfter`; `<=` and `<` both set `UpdatedBefore`
+  (inclusive/exclusive is not distinguished).
+- The `:` comparator parses but then falls to the default arm and errors
+  `updated supports only >=, >, <=, <`.
 
-`Kind.List()` reads the `/count` column: a field of a kind that holds a list, which a path can count and which the SQL compiler reads through a join rather than off the row.
+## 9.4 `Merge(base, incoming storage.ListIssuesFilter) (storage.ListIssuesFilter, error)` — `query.go`
+- `Statuses`: dedup-merged, no re-validation — both sides are already
+  `[]model.State`, minted by `model.ParseStates` at the flag and grammar
+  boundaries.
+- `Resolutions`: plain append, no dedup (duplicates are absorbed downstream by
+  the store's allow-map).
+- `IssueTypes`, `Assignees`: dedup-merged.
+- `SearchTerms`, `IDs`, `LabelsAll`: plain append.
+- `HasComments`: `mergeBoolPointer("has-comments", …)` — conflicting non-equal
+  values error `conflicting has-comments filters`.
+- `UpdatedAfter`/`UpdatedBefore`: `mergeTimePointer` — non-equal values error
+  `conflicting updated-after filters <RFC3339> and <RFC3339>` (same shape for
+  `updated-before`); the stored value is converted to UTC.
+- `Limit`: `incoming.Limit` wins only when `> 0`.
+- `SortBy`: dedup-merged, flag-supplied (base) keys first, then query keys;
+  distinct keys (including same field, different direction) stay in order,
+  forming one multi-key ordering (pinned by
+  `TestMergeSortByDedupsExactDuplicates`, `query_test.go`).
+- `IncludeArchived`/`IncludeDeleted`: plain boolean OR — visibility is monotonic,
+  no conflict detection.
+- Returns `validateFilter(filter)` as the error.
+- `ExcludeIssueTypes` is **not** merged at all (absent from `Merge`).
+- Pinned by `TestMergeMultipleStatusesCombines`, `query_test.go`.
 
-`countRule` (`selector.go`) is what a path ending in `/count` admits:
-`= != < <= > >=` — a number has no presence and contains nothing. It compares
-how many **distinct** values the path reads.
+## 9.5 Helpers
+- Statuses merge through `mergeSlice` like every other filter slice. Both sides
+  are already `[]model.State`, a type only `model.ParseStates` mints at the flag
+  and grammar boundaries, so `Merge` re-parses nothing; nil survives as nil
+  because `mergeSlice` returns `base` untouched when `incoming` is empty.
+- `mergeSlice[T comparable](base, incoming []T) []T` — `query.go`: if
+  `incoming` is empty, returns `base` unchanged (nil stays nil); otherwise
+  returns a new slice = base plus incoming values not already present in base.
+- `ParseTimestamp(value string) (time.Time, error)` — `query.go`: trims the
+  value and parses it as `time.RFC3339` (fractional seconds included); failure →
+  `model.ValidationError{"timestamp must be RFC3339, got %q"}` quoting the
+  trimmed value. The `updated` term and `lit ls --updated-after`/`--updated-before`
+  all read through it.
+- `ParseLimit(limit int) (int, error)` — `query.go`: negative →
+  `model.ValidationError{"limit must be non-negative, got %d"}`; zero and
+  positive values pass through. The `limit:` term, `lit ls --limit` and
+  `lit backlog --limit` all read through it where the value enters, so a bad
+  flag value is refused before `Merge` can replace it.
+- `validateFilter(filter)` — `query.go`: `Merge` ends with it. Both bounds set
+  with `UpdatedAfter.After(*UpdatedBefore)` →
+  `updated-after cannot be greater than updated-before`.
 
-## 9.2 Fields, tables, schema — `selector.go`
-
-- `Field` — unexported `name`, `kind`, `doc`, `parse`, `members`, `of`;
-  accessors `Name()`, `Kind()`, `Of()` (the table a `Ref` or `Rows`
-  field's rows belong to). Built only by its kind's constructor, so a row field
-  always names its table and an enum always lists its members:
-  `TextField(name, doc, parse)`, `EnumField(name, doc, members, parse)`,
-  `StampField(name, doc)`, `SearchField(name, doc)`, `RefField(name, doc, of)`,
-  `RowsField(name, doc, of)`, `TextsField(name, doc, parse)`,
-  `RecordsField(name, doc)`. A nil `parse` compares the text as typed.
-- `canonical(value)` — the form an `=` or `!=` value is compared in: a row
-  field's value goes through its table's key field's `canonical`; otherwise
-  through the field's `parse` when it has one; otherwise as typed.
-- `Table` — `NewTable(name)` is a table with no fields yet, so a field can
-  name its own table (an issue's parent is an issue); `Define(key, fields...)`
-  gives it its key and fields, once. A second `Define` panics
-  `selector: table %s is already defined`; a non-nil key not among the fields
-  panics `selector: table %s's key %s is not one of its fields`; a field named
-  `count`, the step that counts a list, or a second field of one name panics
-  `selector: table %s cannot read a field named %s: the name is taken`.
-  Accessor `Fields()`.
-- `Schema{Root, Anchor *Table}` — the table a selector's atoms read, and the
-  table a path written with a leading `/` reads instead.
-
-## 9.3 Selector values — `selector.go`
-
-- `Selector` — a conjunction over unexported `atoms`; it holds for a row when
-  every atom does, so the zero `Selector` holds for every row. `Atoms()`.
-- `And(parts ...Selector) Selector` — every part's atoms, concatenated, so
-  adding a part can only narrow what is selected.
-- `(Selector).Reads(f)` — some step of some atom's path reads `f`, or the
-  filter on some step `Reads` it, recursively. Pinned by
-  `TestReadsSeesAFieldWhereverAPathReadsIt`, `selector_test.go`.
-- `Atom` — `Path()`, `Test()`.
-- `Path` — `Anchored()`, `Steps()`, `Last()` (the field whose
-  values the atom tests).
-- `Step` — `Field()`, `Where()`; a step whose values are rows keeps only the
-  rows `Where` selects, and the zero `Where` keeps every row.
-- `Test` — sealed by the unexported `test()`: `Presence{Op}`,
-  `Match{Op, Values []string}` — each value already in the canonical form its
-  field compares in, a stamp as its stamp text, which orders as its instant
-  does — and `Count{Op, Values []int}`. An ordering op carries exactly one
-  value.
-
-## 9.4 `Parse(schema Schema, text string, now time.Time) (Selector, error)` — `parse.go`
-
-```
-selector = atom atom ...
-atom     = path | !path | path OP value[,value...]
-path     = [/] segment/segment/...
-segment  = name | name(selector)
-```
-
-- Atoms are separated by `unicode.IsSpace` runs; space before the first and
-  after the last is skipped. An atom ends at the end of the text, at a space,
-  or at a `)` (`boundary`). A field name is a run of `_`, `a`–`z`, `0`–`9`.
-- `now` is the instant a stamp written from `now` is read against, read here
-  once, so a `Selector` holds only instants (`parse.go`).
-- Every refusal is a `model.ValidationError{"selector %q: <reason>"}` quoting
-  the whole text (`parse.go`). Pinned by `TestParseReadsEveryAtomForm`,
-  `TestParseReadsFiltersAndConjunctions` and `TestParseRefusesWhatItCannotRead`
-  (`selector_test.go`).
-
-Paths (`path`, `parse.go`):
-- A leading `/` starts at `schema.Anchor`; a schema with none →
-  `a leading / starts nowhere here: there is no workspace to read`.
-- No name where one belongs → `a path ends where a field name should be` at the
-  end of the text, else `expected a field name at %q`.
-- A name the table lacks → `unknown field %q; the fields of %s are %s`, listing
-  the table's fields in order (pinned by
-  `TestUnknownFieldNamesTheFieldsThatExist`).
-- `name(selector)` filters the step: the inner selector is read against the
-  field's own table and must close (`a ( is never closed`). On a field whose
-  values are not rows →
-  `%s(...): only a field whose values are rows takes a selector, and %s is %s`.
-  A `)` outside any filter → `a ) closes nothing`.
-- `/` after a step reads on into the step's table; after a field that has none
-  → `%s/%s: %s has no fields to read`.
-- `count` after at least one step makes the path a count. On a kind that is not
-  a list → `%s/count: count counts a list, and %s is one %s`; anything after it
-  but a boundary or an operator → `%s/count: count ends a path`.
-
-Atoms (`atom`, `parse.go`):
-- `!path` followed by anything but a boundary →
-  `!%s takes no operator: it holds where %s reads no value`.
-- A path at a boundary is `Present`.
-- Anything else after a path must be an operator, else
-  `unexpected %q after %s; an atom is path, !path or path OP value, with OP one of != <= >= = ~ < >`.
-
-Values (`values`, `value`, `parse.go`):
-- Comma-separated. An unquoted value runs up to whitespace or one of `,` `(`
-  `)` `"`; after the last value the atom must be at a boundary, else
-  `unexpected %q in a value; quote a value that holds spaces, commas, parentheses or quotes`.
-- `"..."` holds spaces, commas, parentheses and quotes; the only escapes are
-  `\"` and `\\`. Unclosed → `a quoted value is never closed`; a lone `\` at
-  the end → `a quoted value ends in a lone \`; any other escape →
-  `\%c is not an escape; a quoted value escapes only \" and \\`.
-
-### `finish` — the op and values an atom may have — `parse.go`
-- An op the kind (or `countRule`, after `/count`) does not admit →
-  `%s is %s, which takes %s`: the path, the kind's name, its forms
-  (`color is enum, which takes path !path = !=`).
-- `Present` or `Absent` given values → `path takes no values` /
-  `!path takes no values`; a value-taking op given none → `%s%s needs a value`.
-- An ordering op given more than one value → `%s%s takes one value, not %d`.
-- An empty value (`color=`, `color=red,`, `color=""`) →
-  `%s%s has an empty value; !%s is the path that reads nothing`.
-- A count value must be a whole number, zero or more, else
-  `%s%s%s: a count is a whole number`.
-- Every other value is put in the form its field compares in, a refusal
-  reading `%s%s%s: <reason>`: a `~` fragment is lowercased and otherwise kept
-  as typed, being no member of anything; a `Stamp` field's value is read as an
-  instant and kept as its `model.StampText`; every other value goes through the
-  field's `canonical` (9.2).
-
-Stamps (`instant`, `parse.go`): `now`; `now-N` or `now+N`, `N` a whole
-number of `m`, `h`, `d` (24 hours) or `w` (7 days), offset from the `now`
-`Parse` was handed; or an RFC 3339 instant read by `model.ParseStamp`. A value
-not starting `now` that `ParseStamp` refuses →
-`a stamp is now, now-6h, now+2d (m h d w) or an instant like 2026-01-02T15:04:05Z`;
-a bad sign, count or unit after `now` →
-`a stamp from now is now-N or now+N with a unit of m, h, d or w, like now-6h`.
-
-## 9.5 `ParseAtom` and `Is` — `parse.go`
-
-- `ParseAtom(schema, now, path string, op Op, values ...string) (Selector, error)`
-  — one atom given as its parts: `path` read by the path grammar of 9.4, with
-  trailing text refused as `unexpected %q after %s`
-  (`model.ValidationError{"selector path %q: <reason>"}`), then `op` and
-  `values` through `finish`
-  (`model.ValidationError{"selector <path><op><values joined by ,>: <reason>"}`).
-  Each value is taken whole, needing no quotes, and is refused and
-  canonicalized exactly as the same value written in a selector's text. Pinned
-  by `TestParseAtomReadsAsTheSameAtomInText`, `selector_test.go`.
-- `Is(f *Field, values ...string) Selector` — the atom `f=values` as
-  `ParseAtom` reads it, through the same `finish`, for a program building a
-  selector from values it states. A refusal is the program's mistake and
-  panics `selector: <field>=<values joined by ,>: <reason>`, so no value, an
-  empty value, or one the field's parser refuses never builds an atom. A stamp
-  field panics `selector: <field> is a stamp, read against the command's now
-  through ParseAtom`. Pinned by `TestIsReadsAsTheSameAtomInText`,
-  `selector_test.go`.
-
-## 9.6 `Describe(schema Schema, examples []Example) string` — `describe.go`
-
-The whole reference a reader learns selectors from, every row read from the
-tables, so a field added to a table is described with no other edit:
-1. A fixed paragraph: the three atom forms, the operators, `!=` holding where
-   `=` does not, `~` as case-blind contains, paths, `(selector)`, `/count`,
-   the leading `/`, quoting, and stamps (`now, now-6h, now+2d (units m h d w),
-   read once when the command starts`).
-2. `Kinds:` — one row per kind in declaration order, then the count row: name,
-   its forms (` /count` appended for a list kind), its `says` text.
-3. `Fields of ` + the root table's name with its article (`Fields of an
-   issue:`): one row per field — name, kind name, doc, an enum's doc followed
-   by `One of <members joined by ", ">.`
-4. When the schema has an anchor, `Fields of the <anchor>, after a leading /:`
-   in the same form.
-5. When there are examples, `Examples:` — each `Example{Text, Says}` with its
-   text padded to the widest.
-
-Pinned by `TestDescribeListsWhatTheTableHolds`, `selector_test.go`, which also
-holds that a field added to the table is listed and parsed.
+## 9.6 Sort expression grammar (`storage.ParseSortSpecs`, consumed by `sort:`)
+`internal/storage/sort.go`: comma-separated; each part trimmed; empty parts
+skipped; a bare field defaults to ascending; `field:asc` / `field:desc`
+(direction lowercased and trimmed); any other direction →
+`ValidationError{Message: "unsupported sort direction \"<d>\""}`. Splitting is
+`SplitN(spec, ":", 2)`. If nothing was produced, returns `(nil, nil)`. Field
+names are not validated here.
 
 ---
 
@@ -1957,8 +1795,7 @@ cancellation.
 
 1. Every sealed vocabulary exposes its enumeration as a **fresh slice per call**
    rather than an exported slice variable: `model.IssueTypes()`
-   (`issue_type.go`), `lifecycle.Actions()` and `lifecycle.States()`
-   (`lifecycle.go`), `lifecycle.Resolutions()` (`resolution.go`),
+   (`issue_type.go`), `lifecycle.Actions()` (`lifecycle.go`),
    `annotation.Kinds()` (`annotation.go`).
 2. Parsers differ in normalization: `ParseState` and `ParseIssueType` and
    `ParseAction` lowercase + trim (`lifecycle.go`, `issue_type.go`,
@@ -1972,7 +1809,7 @@ cancellation.
    (`status_states.go`).
 4. Unhydrated lifecycle reads panic on the accessor path
    (`model.go`) but become errors at the JSON boundary
-   (`model.go`) and at `PlanStatus` (`model.go`).
+   (`model.go`) and at `Apply` (`model.go`).
 5. Container-ness is decided by `IssueType` alone (`issue_type.go`,
    `model.go`), never by the lifecycle shape.
 6. Two orthogonal axes: activity (`State`, driven by `StatusAction`) and

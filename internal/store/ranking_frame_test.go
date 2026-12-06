@@ -215,7 +215,7 @@ func TestPlacementMakesRoomBetweenKeysThatPadToTheSameValue(t *testing.T) {
 		{"created at the top past the only ranked row, all zeros", "", "0", func(t *testing.T, ctx context.Context, st *Store, ids noRoomFixture) []model.ID {
 			// The issue being created is not stored yet, so the respace around
 			// "0" finds that one row and nothing else.
-			if err := st.ExecRawForTest(ctx, "UPDATE issues SET deleted_at = ? WHERE id = ?", "2026-01-01T00:00:00.000000000Z", ids.moved); err != nil {
+			if err := st.ExecRawForTest(ctx, "UPDATE issues SET deleted_at = ? WHERE id = ?", "2026-01-01T00:00:00Z", ids.moved); err != nil {
 				t.Fatalf("delete the moved issue: %v", err)
 			}
 			created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Created"), Lane: storage.SharedLane, Topic: "rank", IssueType: "epic", Placement: storage.RankTop})
@@ -244,7 +244,7 @@ func TestPlacementMakesRoomBetweenKeysThatPadToTheSameValue(t *testing.T) {
 			planted := map[model.ID]string{ids.lower: tc.lower, ids.moved: "z"}
 			if tc.upper != "" {
 				planted[ids.upper] = tc.upper
-			} else if err := st.ExecRawForTest(ctx, "UPDATE issues SET deleted_at = ? WHERE id = ?", "2026-01-01T00:00:00.000000000Z", ids.upper); err != nil {
+			} else if err := st.ExecRawForTest(ctx, "UPDATE issues SET deleted_at = ? WHERE id = ?", "2026-01-01T00:00:00Z", ids.upper); err != nil {
 				t.Fatalf("delete the upper neighbor: %v", err)
 			}
 			for id, r := range planted {
@@ -630,8 +630,8 @@ func TestRankToEdgeReportsAnUnmovableIssue(t *testing.T) {
 		}
 	}
 
-	// A no-op writes nothing at all — not the same rank back, which would land
-	// a commit for a move that did not happen.
+	// A no-op writes nothing at all — not the same rank back, which would bump
+	// updated_at and land a commit for a move that did not happen.
 	after := currentRanks(t, ctx, st, all)
 	for id, r := range before {
 		if after[id] != r {
@@ -708,13 +708,13 @@ func TestWriteRankRefusesAnIssueDeletedUnderTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue(before) error = %v", err)
 	}
-	if err := st.ExecRawForTest(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`, "2026-09-11T00:00:00.000000000Z", issue.ID); err != nil {
+	if err := st.ExecRawForTest(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`, "2026-09-11T00:00:00Z", issue.ID); err != nil {
 		t.Fatalf("soft-delete %s: %v", issue.ID, err)
 	}
 
 	var writeErr error
 	if err := st.withMutation(ctx, "write-rank-under-lock-test", func(ctx context.Context, tx *sql.Tx) error {
-		writeErr = writeRankTx(ctx, tx, issue.ID, "zzzz")
+		writeErr = writeRankTx(ctx, tx, issue.ID, "zzzz", "2026-09-11T00:00:01Z")
 		return nil
 	}); err != nil {
 		t.Fatalf("withMutation error = %v", err)
@@ -815,7 +815,7 @@ func TestFrameResolutionRefusesADeletedNamedIssue(t *testing.T) {
 	fx := newFrameFixture(t, ctx, st)
 	child := fx.children[0]
 
-	if err := st.ExecRawForTest(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`, "2026-09-11T00:00:00.000000000Z", child.ID); err != nil {
+	if err := st.ExecRawForTest(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`, "2026-09-11T00:00:00Z", child.ID); err != nil {
 		t.Fatalf("soft-delete %s: %v", child.ID, err)
 	}
 
@@ -1282,7 +1282,7 @@ func TestRankSetOverEveryTopLevelIssueTakesADistinctKey(t *testing.T) {
 			t.Errorf("rank set wrote %q onto %s, the key %s holds inside the epic; a rank orders one issue", after[id], id, opener.ID)
 		}
 	}
-	listed, err := st.ListIssues(ctx, storage.Listing{})
+	listed, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues error = %v", err)
 	}
@@ -1399,7 +1399,7 @@ func TestRankSetReversingALargeFrameHandsRoundEveryKey(t *testing.T) {
 	st := openIssueStore(t, ctx)
 
 	ids := makeTopLevelIssues(t, ctx, st, 2*idChunkSize+3, "row %d")
-	before, err := st.ListIssues(ctx, storage.Listing{})
+	before, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1408,7 +1408,7 @@ func TestRankSetReversingALargeFrameHandsRoundEveryKey(t *testing.T) {
 	if _, err := st.RankSet(ctx, named); err != nil {
 		t.Fatalf("RankSet error = %v", err)
 	}
-	after, err := st.ListIssues(ctx, storage.Listing{})
+	after, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1437,7 +1437,7 @@ func TestRankSetWritesOnlyTheIssuesItNamed(t *testing.T) {
 	if _, err := st.RankSet(ctx, named); err != nil {
 		t.Fatalf("RankSet error = %v", err)
 	}
-	after, err := st.ListIssues(ctx, storage.Listing{})
+	after, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1479,7 +1479,7 @@ func TestRankSetHandsRoundTheKeysOfTheIssuesLeadingTheFrame(t *testing.T) {
 
 func storedKeys(t *testing.T, ctx context.Context, st *Store) map[model.ID]string {
 	t.Helper()
-	listed, err := st.ListIssues(ctx, storage.Listing{})
+	listed, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1490,67 +1490,90 @@ func storedKeys(t *testing.T, ctx context.Context, st *Store) map[model.ID]strin
 	return keys
 }
 
-// TestRankSetCountsTouchedByPlaceAndNotByKey pins that a rank set's Touched
-// count follows an issue's place in the frame and not whether its key changed.
-// Joining D below A and B gives the set a key past the frame's top, so A and B
-// take new keys while standing exactly where they stood, and only D moved.
-func TestRankSetCountsTouchedByPlaceAndNotByKey(t *testing.T) {
+// TestRankSetStampsOnlyTheIssuesItNamed pins whose clock a rank set moves. The
+// named issue that changed place is updated now; a frame-mate the stack merely
+// displaced keeps its order among the unnamed and keeps its updated_at, which
+// is what says how long a ticket has sat untouched.
+func TestRankSetStampsOnlyTheIssuesItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	st.clock = func() time.Time { return created }
 
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "frame", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
-	issues := makeChildrenOf(t, ctx, st, epic.ID, "A", "B", "C", "D")
-	a, b, d := issues[0], issues[1], issues[3]
+	issues := makeChildrenOf(t, ctx, st, epic.ID, "A", "B", "C")
+	a, b, c := issues[0], issues[1], issues[2]
 
-	var accounts []RankSetAccount
-	heard := WithRankObserver(ctx, RankObserver{
-		Wrote:           func(int) {},
-		Respaced:        func(Respace) {},
-		ReadParentEdges: func(int) {},
-		Ancestry:        func(storage.AncestryShape) {},
-		RankSet:         func(account RankSetAccount) { accounts = append(accounts, account) },
-	})
-	if _, err := st.RankSet(heard, []model.ID{a.ID, b.ID, d.ID}); err != nil {
-		t.Fatalf("RankSet(A, B, D) error = %v", err)
+	ranked := created.Add(time.Hour)
+	st.clock = func() time.Time { return ranked }
+	if _, err := st.RankSet(ctx, []model.ID{c.ID, a.ID}); err != nil {
+		t.Fatalf("RankSet(C, A) error = %v", err)
 	}
-	if len(accounts) != 1 || accounts[0].Named != 3 || accounts[0].Touched != 1 {
-		t.Fatalf("RankSet(A, B, D) accounts = %+v; want one naming 3 that touched 1: A and B stand where they stood, and only D moved", accounts)
+
+	for _, want := range []struct {
+		issue model.Issue
+		at    time.Time
+		why   string
+	}{
+		{c, ranked, "it was named and moved to the top"},
+		{a, ranked, "it was named and moved below C"},
+		{b, b.UpdatedAt, "it was not named; the stack only displaced it"},
+	} {
+		got, err := st.GetIssue(ctx, want.issue.ID)
+		if err != nil {
+			t.Fatalf("GetIssue(%s) error = %v", want.issue.ID, err)
+		}
+		if !got.UpdatedAt.Equal(want.at) {
+			t.Errorf("%s updated_at = %s, want %s: %s", got.Title, got.UpdatedAt, want.at, want.why)
+		}
 	}
 }
 
-// TestRankSetWritesOnlyTheKeysThatChange pins that a rank set's Rewritten count
-// is the keys it changed. Raising D above A and B gives D a key past the frame's
-// top and hands A and B back the keys they held, so all three changed place and
-// one key was written.
-func TestRankSetWritesOnlyTheKeysThatChange(t *testing.T) {
+// TestRankSetStampsByPlaceAndNotByKey pins that a stamp follows an issue's place
+// in the frame and not whether its key changed. Joining D below A and B gives the
+// set a key past the frame's top, so A and B take new keys while standing exactly
+// where they stood, and only D moved.
+func TestRankSetStampsByPlaceAndNotByKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	st.clock = func() time.Time { return created }
 
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "frame", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
 	issues := makeChildrenOf(t, ctx, st, epic.ID, "A", "B", "C", "D")
-	a, b, d := issues[0], issues[1], issues[3]
+	a, b, c, d := issues[0], issues[1], issues[2], issues[3]
 
-	var accounts []RankSetAccount
-	heard := WithRankObserver(ctx, RankObserver{
-		Wrote:           func(int) {},
-		Respaced:        func(Respace) {},
-		ReadParentEdges: func(int) {},
-		Ancestry:        func(storage.AncestryShape) {},
-		RankSet:         func(account RankSetAccount) { accounts = append(accounts, account) },
-	})
-	if _, err := st.RankSet(heard, []model.ID{d.ID, a.ID, b.ID}); err != nil {
-		t.Fatalf("RankSet(D, A, B) error = %v", err)
+	ranked := created.Add(time.Hour)
+	st.clock = func() time.Time { return ranked }
+	if _, err := st.RankSet(ctx, []model.ID{a.ID, b.ID, d.ID}); err != nil {
+		t.Fatalf("RankSet(A, B, D) error = %v", err)
 	}
-	if len(accounts) != 1 || accounts[0].Touched != 3 || accounts[0].Minted != 1 || accounts[0].Rewritten != 1 {
-		t.Fatalf("RankSet(D, A, B) accounts = %+v; want one that touched 3, minted 1 and rewrote 1: only D's key changed", accounts)
+
+	for _, want := range []struct {
+		issue model.Issue
+		at    time.Time
+		why   string
+	}{
+		{a, a.UpdatedAt, "it stands where it stood"},
+		{b, b.UpdatedAt, "it stands where it stood"},
+		{c, c.UpdatedAt, "it was not named"},
+		{d, ranked, "it was named and moved above C"},
+	} {
+		got, err := st.GetIssue(ctx, want.issue.ID)
+		if err != nil {
+			t.Fatalf("GetIssue(%s) error = %v", want.issue.ID, err)
+		}
+		if !got.UpdatedAt.Equal(want.at) {
+			t.Errorf("%s updated_at = %s, want %s: %s", got.Title, got.UpdatedAt, want.at, want.why)
+		}
 	}
 }
 
@@ -1585,13 +1608,13 @@ func TestRankSetOverIssuesSharingAKey(t *testing.T) {
 			if tc.reversed {
 				named = []model.ID{high, low}
 			}
-			before, err := st.ListIssues(ctx, storage.Listing{})
+			before, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 			if err != nil {
 				t.Fatalf("ListIssues() error = %v", err)
 			}
 
 			_, err = st.RankSet(ctx, named)
-			after, listErr := st.ListIssues(ctx, storage.Listing{})
+			after, listErr := st.ListIssues(ctx, storage.ListIssuesFilter{})
 			if listErr != nil {
 				t.Fatalf("ListIssues() error = %v", listErr)
 			}
@@ -1659,7 +1682,7 @@ func TestRankSetNeverHandsOnAKeyAnUnnamedIssueShares(t *testing.T) {
 	if _, err := st.RankSet(ctx, []model.ID{low, other}); err != nil {
 		t.Fatalf("RankSet error = %v", err)
 	}
-	after, err := st.ListIssues(ctx, storage.Listing{})
+	after, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1708,7 +1731,7 @@ func TestRankSetMintsPastATieItCannotHandRound(t *testing.T) {
 			if _, err := st.RankSet(ctx, named); err != nil {
 				t.Fatalf("RankSet(%v) error = %v", named, err)
 			}
-			after, err := st.ListIssues(ctx, storage.Listing{})
+			after, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 			if err != nil {
 				t.Fatalf("ListIssues() error = %v", err)
 			}
@@ -1825,7 +1848,7 @@ func TestRankSetReadsATieInIDOrder(t *testing.T) {
 				if _, err := st.RankSet(ctx, []model.ID{ids[at]}); err != nil {
 					t.Fatalf("RankSet error = %v", err)
 				}
-				byID, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueID.Is(ids...)}})
+				byID, err := st.ListIssues(ctx, storage.ListIssuesFilter{IDs: ids})
 				if err != nil {
 					t.Fatalf("ListIssues() error = %v", err)
 				}
@@ -1856,7 +1879,7 @@ func TestRankSetPlacesANamedIssueThatHoldsNoKey(t *testing.T) {
 	if _, err := st.RankSet(ctx, []model.ID{b, c}); err != nil {
 		t.Fatalf("RankSet naming an unranked issue error = %v", err)
 	}
-	after, err := st.ListIssues(ctx, storage.Listing{})
+	after, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}

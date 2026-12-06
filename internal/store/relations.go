@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -243,8 +244,8 @@ func (s *Store) relationsByEndpoint(ctx context.Context, column string, ids []mo
 }
 
 // queryRelations reads the relations that from — the FROM clause onward —
-// selects, in storage.RelationOrdering. The order is taken in Go, not in SQL, so
-// the contract's rule is the one both engines sort by. The column
+// selects, in storage.RelationOrdering. The order is taken in Go, not in SQL: created_at
+// is a varchar, and ORDER BY on it sorts a stamp by its spelling. The column
 // list lives here beside the Scan that reads it by position, so no caller can
 // name src and dst the other way round and read every edge reversed.
 func queryRelations(ctx context.Context, q rowQueryer, from string, args ...any) ([]model.Relation, error) {
@@ -462,7 +463,7 @@ func issueTypeTx(ctx context.Context, tx *sql.Tx, issueID model.ID) (model.Issue
 // caller's responsibility; this is the raw write.
 // [LAW:one-source-of-truth] The relations INSERT statement lives only here.
 func insertRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)`, rel.SrcID, rel.DstID, rel.Type, model.StampText(rel.CreatedAt), rel.CreatedBy); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)`, rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy); err != nil {
 		return fmt.Errorf("insert relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)
 	}
 	return nil
@@ -634,6 +635,9 @@ const blocksPrecedesQuery = `WITH RECURSIVE reach(id) AS (
 		SELECT ? UNION SELECT r.src_id FROM reach, ` + liveBlocksEdges + ` AND r.dst_id = reach.id
 	) SELECT COUNT(*) FROM reach WHERE id = ?`
 
+// epicParentPredicate keeps the parent edges whose parent is an epic.
+var epicParentPredicate = fmt.Sprintf("p.issue_type IN (%s)", quotedIssueTypeList(model.ContainerTypes()))
+
 // epicTreeAbove is the containment above ids: every edge to an epic that a climb
 // from one of them can take, with each child's type. That is all of the tree
 // storage.RejectBlocksWithinEpic reads about two endpoints, and a parent loop
@@ -646,7 +650,7 @@ func epicTreeAbove(ctx context.Context, q rowQueryer, ids ...model.ID) (storage.
 		if _, placed := tree[at]; placed {
 			continue
 		}
-		edges, err := queryParentEdges(ctx, q, "r.src_id = ? AND "+containerAt("p"), at)
+		edges, err := queryParentEdges(ctx, q, "r.src_id = ? AND "+epicParentPredicate, at)
 		if err != nil {
 			return nil, err
 		}
@@ -662,7 +666,7 @@ func epicTreeAbove(ctx context.Context, q rowQueryer, ids ...model.ID) (storage.
 // answers storage.RejectBlocksWithinEpic for any pair, so a check over many
 // edges asks the store once where epicTreeAbove asks it once per climb step.
 func loadEpicTree(ctx context.Context, q rowQueryer) (storage.EpicTree, error) {
-	edges, err := queryParentEdges(ctx, q, containerAt("p"))
+	edges, err := queryParentEdges(ctx, q, epicParentPredicate)
 	if err != nil {
 		return nil, err
 	}

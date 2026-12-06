@@ -173,7 +173,7 @@ func TestDoctorNamesAStoredParentCycle(t *testing.T) {
 	// does not run the write boundary's guard.
 	if _, err := st.db.ExecContext(ctx,
 		`INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, 'parent-child', ?, 'import')`,
-		chain[0].ID, chain[1].ID, model.StampText(time.Now())); err != nil {
+		chain[0].ID, chain[1].ID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("seed cyclic parent edge error = %v", err)
 	}
 
@@ -289,7 +289,7 @@ func seedParentEdge(t *testing.T, ctx context.Context, st *Store, childID, paren
 	t.Helper()
 	if _, err := st.db.ExecContext(ctx,
 		`INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, 'parent-child', ?, 'import')`,
-		childID, parentID, model.StampText(time.Now())); err != nil {
+		childID, parentID, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("seed parent edge %s -> %s: %v", childID, parentID, err)
 	}
 }
@@ -459,7 +459,7 @@ func TestTheCycleRuleSeesAnEdgeThroughADeletedIssue(t *testing.T) {
 	parent, child := chain[0], chain[1]
 
 	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`,
-		model.StampText(time.Now()), child.ID); err != nil {
+		time.Now().UTC().Format(time.RFC3339Nano), child.ID); err != nil {
 		t.Fatalf("soft-delete %s: %v", child.ID, err)
 	}
 
@@ -518,12 +518,12 @@ func TestAReadRefusesAStoredLoopOfEpicsByName(t *testing.T) {
 	st := openIssueStore(t, ctx)
 	chain := parentChain(t, ctx, st, "E", "F")
 	// The tree reads before the loop closes, so a refusal below is the loop's.
-	if _, err := st.ListIssues(ctx, storage.Listing{}); err != nil {
+	if _, err := st.ListIssues(ctx, storage.ListIssuesFilter{}); err != nil {
 		t.Fatalf("ListIssues() on a tree error = %v", err)
 	}
 	seedParentEdge(t, ctx, st, chain[0].ID, chain[1].ID)
 
-	_, err := st.ListIssues(ctx, storage.Listing{})
+	_, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	var refusal storage.ParentCycleError
 	if !errors.As(err, &refusal) {
 		t.Fatalf("ListIssues() over a loop error = %v, want a ParentCycleError", err)
@@ -592,7 +592,7 @@ func TestRestoreCutsALoopTheExportHolds(t *testing.T) {
 	if got := parentOf(t, ctx, st, chain); got[hi] != "" || got[lo] != hi {
 		t.Errorf("parents after restore = %v, want %s under %s and %s at the top level", got, lo, hi, hi)
 	}
-	if _, err := st.ListIssues(ctx, storage.Listing{}); err != nil {
+	if _, err := st.ListIssues(ctx, storage.ListIssuesFilter{}); err != nil {
 		t.Errorf("ListIssues() after the restore error = %v, want the store readable", err)
 	}
 }
@@ -737,7 +737,7 @@ func TestAChildWithTwoParentsIsReportedAndRepairable(t *testing.T) {
 	seedParentEdge(t, ctx, st, child.ID, second[0].ID)
 	lower := min(first[0].ID, second[0].ID)
 
-	listed, err := st.ListIssues(ctx, storage.Listing{})
+	listed, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v, want the workspace listed", err)
 	}

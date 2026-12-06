@@ -2,19 +2,11 @@ package model
 
 import (
 	"errors"
-	"slices"
 	"testing"
 	"time"
-
-	"github.com/promptctl/links-issue-tracker/internal/model/lifecycle"
-	"github.com/promptctl/links-issue-tracker/internal/model/stamp"
 )
 
 var phaseClock = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-
-// handed is the write's stamp at phaseClock, built through the stamp rule
-// like every stamp: no history, so the clock's reading.
-func handed() stamp.Instant { return stamp.Next(phaseClock, time.Time{}) }
 
 // at is the n-th instant of a history, so a case states its order by number.
 func at(n int) time.Time { return phaseClock.Add(time.Duration(n) * time.Minute) }
@@ -99,49 +91,6 @@ func TestPhaseOf(t *testing.T) {
 	}
 }
 
-// TestConfigurationOf: a ticket is in its status, the phase its history puts
-// it at while it has one, and its retention, each region outermost first.
-func TestConfigurationOf(t *testing.T) {
-	leaf := func(state State) func(t *testing.T) Issue {
-		return func(t *testing.T) Issue { return hydratedIssue(t, Issue{ID: "T", IssueType: "task"}, state) }
-	}
-	cases := []struct {
-		name   string
-		issue  func(t *testing.T) Issue
-		events []IssueEvent
-		want   []string
-	}{
-		{"an open leaf", leaf(StateOpen), nil, []string{"open", "live"}},
-		{"an in-progress leaf at its phase", leaf(StateInProgress),
-			[]IssueEvent{startEvent("e1", 1), phaseEvent("e2", 2, PhasePlan, PhaseReview)}, []string{"in_progress", "review", "live"}},
-		{"a phase a newer lit named, as recorded", leaf(StateInProgress),
-			[]IssueEvent{startEvent("e1", 1), phaseEvent("e2", 2, PhasePlan, "design")}, []string{"in_progress", "design", "live"}},
-		{"an in-progress epic has no phase", func(t *testing.T) Issue {
-			epic, err := HydrateAllOf(Issue{ID: "E", IssueType: "epic"}, []Issue{hydratedIssue(t, Issue{ID: "c", IssueType: "task"}, StateInProgress)})
-			if err != nil {
-				t.Fatalf("HydrateAllOf() error = %v", err)
-			}
-			return epic
-		}, nil, []string{"in_progress", "live"}},
-		{"an archived closed leaf", func(t *testing.T) Issue {
-			issue := hydratedIssue(t, Issue{ID: "T", IssueType: "task"}, StateClosed)
-			issue.SetRetention(lifecycle.Archived{At: phaseClock})
-			return issue
-		}, nil, []string{"closed", "archived"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var got []string
-			for _, node := range ConfigurationOf(tc.issue(t), tc.events) {
-				got = append(got, node.String())
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("ConfigurationOf() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPlanPhase(t *testing.T) {
 	history := []IssueEvent{startEvent("e1", 1), phaseEvent("e2", 2, PhasePlan, PhaseReview)}
 
@@ -196,13 +145,10 @@ func TestPlanPhase(t *testing.T) {
 	}
 }
 
-// TestStampNext states the stamp a write takes against the history it
+// TestNextEventInstant states the stamp a write takes against the history it
 // saw: the clock's reading when it is past all of it, and otherwise the
 // instant just past the newest event, whichever order the history arrives in.
-// Each case runs with its history in UTC and again in a fixed offset, and the
-// stamp is in UTC either way, the one form a recorded instant takes, whatever
-// zone the history it follows reads in.
-func TestStampNext(t *testing.T) {
+func TestNextEventInstant(t *testing.T) {
 	history := []IssueEvent{startEvent("e3", 3), startEvent("e1", 1), startEvent("e2", 2)}
 	for _, c := range []struct {
 		name string
@@ -215,29 +161,17 @@ func TestStampNext(t *testing.T) {
 		{"a clock behind the history steps past its newest event", at(2), history, at(3).Add(time.Nanosecond)},
 		{"a clock at the newest event steps past it", at(3), history, at(3).Add(time.Nanosecond)},
 	} {
-		for _, zone := range []*time.Location{time.UTC, time.FixedZone("UTC-5", -5*60*60)} {
-			t.Run(c.name+"/"+zone.String(), func(t *testing.T) {
-				seen := make([]IssueEvent, len(c.seen))
-				for i, event := range c.seen {
-					event.CreatedAt = event.CreatedAt.In(zone)
-					seen[i] = event
+		t.Run(c.name, func(t *testing.T) {
+			got := NextEventInstant(c.now, NewestInstant(c.seen))
+			if !got.Equal(c.want) {
+				t.Fatalf("NextEventInstant = %s, want %s", got, c.want)
+			}
+			for _, event := range c.seen {
+				written := IssueEvent{ID: "e0", CreatedAt: got}
+				if CompareEventRecency(written, event) <= 0 {
+					t.Errorf("the written event sorts at or before %s, which it was written against", event.ID)
 				}
-				// The clock's reading is UTC, as storage.Clock gives it; the
-				// history is what may arrive in another zone.
-				got := stamp.Next(c.now, NewestInstant(seen)).Time()
-				if !got.Equal(c.want) {
-					t.Fatalf("stamp.Next = %s, want %s", got, c.want)
-				}
-				if got.Location() != time.UTC {
-					t.Fatalf("stamp.Next = %s in %s, want UTC", got, got.Location())
-				}
-				for _, event := range seen {
-					written := IssueEvent{ID: "e0", CreatedAt: got}
-					if CompareEventRecency(written, event) <= 0 {
-						t.Errorf("the written event sorts at or before %s, which it was written against", event.ID)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }

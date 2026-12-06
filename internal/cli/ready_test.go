@@ -118,7 +118,7 @@ func (h readyTestHarness) applyAction(issueID model.ID, action model.Action, rea
 
 func (h readyTestHarness) backdateUpdatedAt(issueID model.ID, age time.Duration) {
 	h.t.Helper()
-	backdated := model.StampText(time.Now().Add(-age))
+	backdated := time.Now().UTC().Add(-age).Format(time.RFC3339Nano)
 	// Backdating plants a state the contract cannot express, which is what the
 	// test-support capability is for. Asking rather than asserting means an
 	// engine that does not offer it fails here by name instead of at a nil
@@ -164,13 +164,13 @@ func (h readyTestHarness) addDependencyWithinEpic(dependentID, dependencyID mode
 // blocked items kept inline at their ranked position. It inspects the same
 // prepared rows the text renderer consumes, so annotation/parent-epic assertions
 // read real domain values rather than re-parsing text. [LAW:single-enforcer]
-func (h readyTestHarness) runWorkableAnnotated(rf workableFilter, limit storage.Limit) []annotation.AnnotatedIssue {
+func (h readyTestHarness) runWorkableAnnotated(rf workableFilter, limit int) []annotation.AnnotatedIssue {
 	h.t.Helper()
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(h.t), h.ap, rf)
 	if err != nil {
 		h.t.Fatalf("gatherWorkableAnnotated(%+v) error = %v", rf, err)
 	}
-	return storage.Cut(gathered.rows, limit)
+	return applyLimit(gathered.rows, limit)
 }
 
 func (h readyTestHarness) runWorkableText(args ...string) string {
@@ -407,7 +407,7 @@ func TestRunReadySupportsAssigneeAndLimit(t *testing.T) {
 		Lane:      storage.MustParseLane("bob"),
 	})
 
-	got := h.runWorkableAnnotated(filterOf(t, "assignee=alice"), 1)
+	got := h.runWorkableAnnotated(workableFilter{Assignees: []string{"alice"}}, 1)
 
 	if len(got) != 1 {
 		t.Fatalf("len(got) = %d, want 1; got=%#v", len(got), got)

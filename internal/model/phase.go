@@ -10,7 +10,6 @@ import (
 
 type Phase = lifecycle.Phase
 type SetPhase = lifecycle.SetPhase
-type StateNode = lifecycle.StateNode
 
 const (
 	PhasePlan   = lifecycle.PhasePlan
@@ -19,17 +18,12 @@ const (
 	PhaseMerge  = lifecycle.PhaseMerge
 
 	ActionPhase = lifecycle.ActionPhase
-
-	PhasedState = lifecycle.PhasedState
 )
 
 var (
 	Phases     = lifecycle.Phases
 	ParsePhase = lifecycle.ParsePhase
 	JoinPhases = lifecycle.JoinPhases
-
-	StateNodes     = lifecycle.StateNodes
-	ParseStateNode = lifecycle.ParseStateNode
 )
 
 // PhaseField is the change-row field a phase move records, on an event whose
@@ -43,6 +37,24 @@ const PhaseField = "phase"
 // agreeing about which event that is. [LAW:single-enforcer]
 func CompareEventRecency(a, b IssueEvent) int {
 	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+}
+
+// NextEventInstant is the instant an event written at now takes when newest is
+// the newest instant in the history it was written against: now, unless newest
+// is at or after it, and then the instant just past newest. No history is the
+// zero time, which is before every clock in use. It is a hybrid logical clock:
+// the wall clock, held back from ever running behind the history a write
+// observed. CompareEventRecency orders by the stamp, so a clone whose clock runs
+// behind would otherwise write an event that sorts before history it already
+// synced and planned against, and the phase and the lane holder would both be
+// read off the older event. The nanosecond step also parts a write from an
+// event stamped at the same instant, which the id tie-break orders arbitrarily.
+// [LAW:single-enforcer] the one statement of the rule both engines stamp by.
+func NextEventInstant(now, newest time.Time) time.Time {
+	if newest.Before(now) {
+		return now
+	}
+	return newest.Add(time.Nanosecond)
 }
 
 // NewestInstant is the latest instant in events, whichever order they arrive
@@ -67,15 +79,9 @@ func NewestInstant(events []IssueEvent) time.Time {
 // name rather than as an older phase it has left. [LAW:one-source-of-truth]
 func PhaseOf(issue Issue, events []IssueEvent) (Phase, bool) {
 	caps := issue.Capabilities()
-	if caps.Status == nil || caps.Status.Value != PhasedState {
+	if caps.Status == nil || caps.Status.Value != StateInProgress {
 		return "", false
 	}
-	return PhaseFrom(events), true
-}
-
-// PhaseFrom is the phase an in-progress leaf's history puts it in, by the rule
-// PhaseOf states: the newest phase-setting event's, and plan when none set one.
-func PhaseFrom(events []IssueEvent) Phase {
 	phase := PhasePlan
 	var latest IssueEvent
 	found := false
@@ -85,14 +91,14 @@ func PhaseFrom(events []IssueEvent) Phase {
 			latest, phase, found = event, set, true
 		}
 	}
-	return phase
+	return phase, true
 }
 
 // phaseSetBy is the phase an event puts its issue in, if it sets one: a start
 // into in_progress enters plan, and a phase move enters the phase it names.
 func phaseSetBy(event IssueEvent) (Phase, bool) {
 	for _, change := range event.Changes {
-		if change.Field == "status" && change.To == string(PhasedState) {
+		if change.Field == "status" && change.To == string(StateInProgress) {
 			return PhasePlan, true
 		}
 		if event.Action == string(ActionPhase) && change.Field == PhaseField {
@@ -100,20 +106,6 @@ func phaseSetBy(event IssueEvent) (Phase, bool) {
 		}
 	}
 	return "", false
-}
-
-// ConfigurationOf is every state node issue's row and history put it in,
-// outermost first within each region: its status, then the phase PhaseOf
-// reads while it has one, then its retention. A transition's crossings are
-// the difference between the configurations on either side of its write, and
-// they read this order as the nesting: walked backward it is innermost first,
-// the order a statechart exits in. [LAW:one-source-of-truth]
-func ConfigurationOf(issue Issue, events []IssueEvent) []StateNode {
-	nodes := []StateNode{lifecycle.StatusNode(issue.State())}
-	if phase, ok := PhaseOf(issue, events); ok {
-		nodes = append(nodes, lifecycle.PhaseNode(phase))
-	}
-	return append(nodes, lifecycle.RetentionNode(issue.Retention()))
 }
 
 // PhaseChange is a planned phase move: the phase the ticket is in and the one
