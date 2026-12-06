@@ -305,8 +305,8 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 	// that writes a remote, and every line of it that does runs through
 	// fenced, which refuses any origin but the script's throwaway remote. A
 	// write is a command, so a line is judged by what the shell runs of it:
-	// not its comment, and not a single-quoted string it hands another program
-	// (a printf format, a jq program), which names refs and events it reads.
+	// not its comment, and not a single-quoted string it hands printf or jq
+	// as data (dataPrograms), which names refs and events it reads.
 	const crossVersion = "scripts/cross-version-check.sh"
 	writesRemote := regexp.MustCompile(`sync\s+push|refs/dolt|report-to-lit|git\s+push|--remote`)
 	for rel := range scripts {
@@ -337,27 +337,38 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 	}
 }
 
+// dataPrograms are the commands whose single-quoted arguments are data to
+// them, a format or a program in their own language, never shell: the refs
+// and events those name are read, not written. A single-quoted argument of
+// any other command is kept, since bash -c, eval or ssh runs it as shell.
+var dataPrograms = map[string]bool{"printf": true, "jq": true}
+
 // shellRuns is a shell script's text line by line with what the shell itself
 // does not run taken out: each comment, and the contents of each
-// single-quoted string. Quoting carries across lines, as a single-quoted
-// program can span several, and a command substitution quotes afresh inside
-// double quotes. A backslash outside single quotes escapes the character after
-// it, and a "#" starts a comment only where a word starts: after a blank or an
-// operator character. A here-document's body is text that only the end of its
-// delimiter line tells apart from code, and a script that ends inside a quote
-// or a substitution was not followed; either is an error rather than lines
-// read wrong.
+// single-quoted argument of a dataPrograms command. Quoting carries across
+// lines, as a single-quoted program can span several, and a command
+// substitution quotes afresh inside double quotes. A backslash-newline joins
+// its line to the next, whose run holds the whole command; any other
+// backslash outside single quotes escapes the character after it. A "#"
+// starts a comment only where a word starts: after a blank or an operator
+// character. A command starts at a line, after ; & | or (, and inside $( ).
+// A here-document's body or a backtick substitution is text this reader
+// cannot tell apart from code, and a script that ends inside a quote or a
+// substitution was not followed; each is an error rather than lines read
+// wrong.
 func shellRuns(body string) ([]string, error) {
 	// A frame is one quoting context: the script's own, a double-quoted
-	// string, or a command substitution, with the parentheses opened in it.
+	// string, or a command substitution, with the parentheses opened in it
+	// and where in the run its current command starts.
 	type frame struct {
-		double bool
-		parens int
+		double   bool
+		parens   int
+		cmdStart int
 	}
 	stack := []frame{{}}
 	var runs []string
 	var run strings.Builder
-	single, comment, wordStart := false, false, true
+	single, data, comment, wordStart := false, false, false, true
 	for i := 0; i < len(body); i++ {
 		c := body[i]
 		top := &stack[len(stack)-1]
@@ -366,18 +377,29 @@ func shellRuns(body string) ([]string, error) {
 			runs = append(runs, run.String())
 			run.Reset()
 			comment = false
+			for f := range stack {
+				stack[f].cmdStart = 0
+			}
 		case comment:
 		case single:
 			if c == '\'' {
 				single = false
+			}
+			if c == '\'' || !data {
 				run.WriteByte(c)
 			}
-		case c == '\\' && i+1 < len(body) && body[i+1] != '\n':
+		case c == '\\' && i+1 < len(body) && body[i+1] == '\n':
+			runs = append(runs, "")
+			run.WriteByte(' ')
+			i++
+		case c == '\\' && i+1 < len(body):
 			run.WriteString(body[i : i+2])
 			i++
+		case c == '`':
+			return nil, fmt.Errorf("line %d holds a backtick substitution, which this reader does not follow", len(runs)+1)
 		case c == '$' && i+1 < len(body) && body[i+1] == '(':
-			stack = append(stack, frame{})
 			run.WriteString("$(")
+			stack = append(stack, frame{cmdStart: run.Len()})
 			i++
 		case top.double:
 			if c == '"' {
@@ -392,14 +414,18 @@ func shellRuns(body string) ([]string, error) {
 		case c == '#' && wordStart:
 			comment = true
 		case c == '\'':
-			single = true
+			command := strings.Fields(run.String()[top.cmdStart:])
+			single, data = true, len(command) > 0 && dataPrograms[command[0]]
 			run.WriteByte(c)
 		case c == '"':
 			stack = append(stack, frame{double: true})
 			run.WriteByte(c)
-		case c == '(':
-			top.parens++
+		case c == ';' || c == '&' || c == '|' || c == '(':
+			if c == '(' {
+				top.parens++
+			}
 			run.WriteByte(c)
+			top.cmdStart = run.Len()
 		case c == ')' && top.parens > 0:
 			top.parens--
 			run.WriteByte(c)
@@ -418,9 +444,10 @@ func shellRuns(body string) ([]string, error) {
 }
 
 // shellRuns keeps what the shell runs of each line and drops what it does not:
-// comments, and the contents of single-quoted strings, across lines and inside
-// a command substitution within double quotes. What it cannot follow is an
-// error.
+// comments, and the contents of a single-quoted argument printf or jq reads as
+// data, across lines and inside a command substitution within double quotes.
+// A single-quoted argument any other command takes is kept, since it may run
+// as shell. What it cannot follow is an error.
 func TestShellRunsKeepsWhatTheShellRuns(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -430,17 +457,20 @@ func TestShellRunsKeepsWhatTheShellRuns(t *testing.T) {
 		{"a comment", "a # sync push\nb", []string{"a ", "b"}},
 		{"a comment after an operator", "a;# sync push", []string{"a;"}},
 		{"a hash inside a word", "a#b", []string{"a#b"}},
-		{"a single-quoted string across lines", "jq 'x\nsync push' f", []string{"jq '", "' f"}},
-		{"a substitution in double quotes", `v="$(printf '%s' sync push)" # c`, []string{`v="$(printf '' sync push)" `}},
-		{"a here-string", "cat <<< 'sync push'", []string{"cat <<< ''"}},
+		{"a jq program across lines", "jq 'x\nsync push' f", []string{"jq '", "' f"}},
+		{"a jq program after a pipe", "x | jq '.sync push'", []string{"x | jq ''"}},
+		{"a printf format in a substitution in double quotes", `v="$(printf '%s' sync push)" # c`, []string{`v="$(printf '' sync push)" `}},
+		{"a command a shell runs", "bash -c 'git push origin HEAD'", []string{"bash -c 'git push origin HEAD'"}},
+		{"a here-string", "cat <<< 'sync push'", []string{"cat <<< 'sync push'"}},
 		{"a heredoc marker in double quotes", `echo "a<<b"`, []string{`echo "a<<b"`}},
+		{"a continued command", "lit sync \\\n  push", []string{"", "lit sync    push"}},
 	} {
 		got, err := shellRuns(c.script)
 		if err != nil || !slices.Equal(got, c.want) {
 			t.Errorf("%s: shellRuns(%q) = (%q, %v), want %q", c.name, c.script, got, err, c.want)
 		}
 	}
-	for _, script := range []string{"cat <<EOF\nit's\nEOF\nsync push\n: isn't", "echo 'open", `echo "$(cat`} {
+	for _, script := range []string{"cat <<EOF\nit's\nEOF\nsync push\n: isn't", "echo `git push`", "echo 'open", `echo "$(cat`} {
 		if got, err := shellRuns(script); err == nil {
 			t.Errorf("shellRuns(%q) = %q, want an error", script, got)
 		}
