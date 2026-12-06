@@ -8,13 +8,13 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// `lit ls` reads the repo's ready policy only for a projection that names a
-// readiness-sourced column. That is not a performance note about one file read:
-// config.Load validates the WHOLE config — snapshot.retention_budget,
-// sync.cadence, claims.freshness_window — and returns an error for any of them,
-// so reading it unconditionally would make `lit ls` fail on defects in settings
-// it does not render. A repo with a bad sync.cadence could not list its own
-// tickets, which is precisely when someone needs to.
+// `lit ls` reads the store's ready policy only for a projection that names a
+// readiness-sourced column. That is not a performance note about one read: the
+// config in force is checked WHOLE — snapshot.retention_budget, sync.cadence,
+// claims.freshness_window — and a newer lit's apply can set any of them to a
+// value this lit refuses, so reading it unconditionally would make `lit ls`
+// fail on settings it does not render. A store a newer lit configured could
+// not list its own tickets, which is precisely when someone needs to.
 //
 // The guarantee is invisible from inside — "we did not call config.Load" is not
 // something the output shows — so it is pinned from outside, by breaking the
@@ -26,7 +26,7 @@ func TestListReadsReadyPolicyOnlyWhenProjected(t *testing.T) {
 	// Invalid for a reason that has nothing to do with listing, and not the
 	// required-fields key this path consumes: a test that broke [ready] itself
 	// could pass while `lit ls` still read config for every projection.
-	h.useProjectConfig("[sync]\ncadence = \"not-a-cadence\"\n")
+	h.useConfigFromNewerLit("[sync]\ncadence = \"not-a-cadence\"\n")
 
 	epic := h.createIssue(storage.CreateIssueInput{
 		Prefix: "policy", Title: storage.MustParseTitle("Home epic"),

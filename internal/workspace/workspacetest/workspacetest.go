@@ -3,6 +3,7 @@
 package workspacetest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,17 +16,17 @@ import (
 // test opens a store under when that store must belong to it.
 const WorkspaceID = "test-workspace-id"
 
-// New, StoreAt and Handed build a workspace.Info, so a test names only the
-// fields its assertion depends on, and a field added to workspace.Info is given
-// its default here and in no test file. [LAW:one-source-of-truth]
-// [LAW:composability]
+// New, StoreAt, Handed and Checkout build a workspace.Info, so a test names
+// only the fields its assertion depends on, and a field added to
+// workspace.Info is given its default here and in no test file.
+// [LAW:one-source-of-truth] [LAW:composability]
 //
 // Each is a shape production has, its geometry whole: New and StoreAt a store
-// with no checkout, Handed the root and store a detached worker is handed.
-// [LAW:types-are-the-program] Each starts with the workspace id WorkspaceID,
-// the issue prefix "test", and the project config handed as a value that
-// configures nothing, which the With functions change. A real checkout's
-// workspace is Resolved, whose identity and config are the ones on disk.
+// with no checkout, Handed the root and store a detached worker is handed, and
+// Checkout the checkout a command run in a repository holds.
+// [LAW:types-are-the-program] Each starts with the workspace id WorkspaceID
+// and the issue prefix "test", which the With functions change. A real
+// checkout's workspace is Resolved, whose identity is the one on disk.
 
 // New is a workspace of t's own with no checkout: a store geometry under a
 // fresh temp directory, whose storage directory exists and whose store has not
@@ -68,6 +69,30 @@ func Handed(t testing.TB, env environ.Env, root string) workspace.Info {
 	ws := New(t, env)
 	ws.RootDir = checkout.String()
 	ws.Remotes = workspace.HandedRemotes(env, ws.Location.Repository(), checkout, "")
+	return ws
+}
+
+// Checkout is the workspace of a checkout of t's own, the shape a command run
+// in a repository holds: a git repository with no commit yet at a fresh temp
+// root, its store geometry under that repository's git directory, and that
+// directory as the checkout's own. Nothing about identity or config is read
+// from disk, so a test gets New's identity on a checkout git can answer for.
+func Checkout(t testing.TB, env environ.Env) workspace.Info {
+	t.Helper()
+	root, err := workspace.ParseCheckoutRoot(canonical(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("checkout root: %v", err)
+	}
+	if out, err := env.Git(context.Background(), root.String(), nil, "init", "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v: %s", root, err, out)
+	}
+	gitDir := filepath.Join(root.String(), ".git")
+	ws := StoreAt(t, env, workspace.LocationFromGitCommonDir(gitDir).StorageDir)
+	if err := os.MkdirAll(ws.StorageDir, 0o755); err != nil {
+		t.Fatalf("make the workspace's storage dir: %v", err)
+	}
+	ws.RootDir, ws.PrivateGitDir = root.String(), gitDir
+	ws.Remotes = workspace.NewRemotes(env, ws.Location.Repository(), root)
 	return ws
 }
 

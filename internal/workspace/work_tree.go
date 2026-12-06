@@ -21,8 +21,16 @@ type WorkTree struct {
 	root   string
 }
 
-// WorkTree is this checkout as git sees it.
-func (i Info) WorkTree() WorkTree { return WorkTree{gitDir: i.PrivateGitDir, root: i.RootDir} }
+// WorkTree is this checkout as git sees it. A workspace handed to a worker,
+// or opened at a store path, has no checkout git directory, and asking git
+// about its files is refused here rather than run on an empty --git-dir.
+// [LAW:parse-dont-validate]
+func (i Info) WorkTree() (WorkTree, error) {
+	if i.PrivateGitDir == "" || i.RootDir == "" {
+		return WorkTree{}, fmt.Errorf("the workspace at %s has no checkout git directory to ask about its files", i.StorageDir)
+	}
+	return WorkTree{gitDir: i.PrivateGitDir, root: i.RootDir}, nil
+}
 
 func (w WorkTree) git(ctx context.Context, env environ.Env, args ...string) (string, error) {
 	return gitStdout(ctx, env.Without(localRepoEnv...), w.root, append([]string{"--git-dir", w.gitDir, "--work-tree", w.root}, args...)...)

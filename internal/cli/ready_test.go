@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func newTestCLIApp(t testing.TB) *app.App {
 	t.Helper()
 	setRunEnv(t, "XDG_CONFIG_HOME", t.TempDir())
 	ctx := context.Background()
-	ws := withTemplateStore(t, workspacetest.Handed(t, runEnv(t), t.TempDir()))
+	ws := withTemplateStore(t, workspacetest.Checkout(t, runEnv(t)))
 	st, err := engine.Open(ctx, runEnv(t), testStderr(t), engine.ReadWrite, ws.DatabasePath, ws.WorkspaceID)
 	if err != nil {
 		t.Fatalf("engine.Open() error = %v", err)
@@ -58,6 +59,12 @@ func newReadyTestHarness(t *testing.T) readyTestHarness {
 // content.
 func (h readyTestHarness) useProjectConfig(content string) {
 	configtest.Apply(h.t, h.ap.Store, content)
+}
+
+// useConfigFromNewerLit puts content in force as a newer lit's apply: a
+// config this lit cannot run on, the one way such a config is ever in force.
+func (h readyTestHarness) useConfigFromNewerLit(content string) {
+	configtest.ApplyFromNewerLit(h.t, h.ap.Store, content)
 }
 
 func (h readyTestHarness) writeReadyConfig(requiredFields ...string) {
@@ -910,17 +917,18 @@ func TestRunReadyOrdersLeavesInTreeOrder(t *testing.T) {
 	}
 }
 
-func TestRunReadyReturnsConfigErrorForInvalidProjectConfig(t *testing.T) {
+func TestRunReadyRefusesAConfigInForceItCannotRunOn(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	h.useProjectConfig("[ready\nrequired_fields = [\"description\"]")
+	h.useConfigFromNewerLit("[ready\nrequired_fields = [\"description\"]")
 
 	err := h.runWorkableErr()
-	if err == nil {
-		t.Fatal("runReady expected config parse error")
+	var cannotRun CannotRunError
+	if !errors.As(err, &cannotRun) {
+		t.Fatalf("runReady error = %v, want the refusal naming the apply this lit cannot run on", err)
 	}
-	if !strings.Contains(err.Error(), "parse config") {
-		t.Fatalf("runReady error = %q, want parse config context", err.Error())
+	if !strings.Contains(err.Error(), "parsing config") {
+		t.Fatalf("runReady error = %q, want the fault in the apply named", err.Error())
 	}
 }
 

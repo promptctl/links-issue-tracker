@@ -35,7 +35,10 @@ func readConfigFile(ctx context.Context, env environ.Env, ws workspace.Info) (co
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return configFile{}, fmt.Errorf("read %s: %w", path, statErr)
 	}
-	tree := ws.WorkTree()
+	tree, err := ws.WorkTree()
+	if err != nil {
+		return configFile{}, err
+	}
 	content, committed, err := tree.Committed(ctx, env, projectFileRel)
 	if err != nil {
 		return configFile{}, err
