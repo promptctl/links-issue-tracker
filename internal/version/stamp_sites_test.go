@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,9 +342,11 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 // single-quoted string. Quoting carries across lines, as a single-quoted
 // program can span several, and a command substitution quotes afresh inside
 // double quotes. A backslash outside single quotes escapes the character after
-// it, and a "#" starts a comment only where a word starts. A script that ends
-// inside a quote or a substitution was not followed, so it is an error rather
-// than lines read wrong.
+// it, and a "#" starts a comment only where a word starts: after a blank or an
+// operator character. A here-document's body is text that only the end of its
+// delimiter line tells apart from code, and a script that ends inside a quote
+// or a substitution was not followed; either is an error rather than lines
+// read wrong.
 func shellRuns(body string) ([]string, error) {
 	// A frame is one quoting context: the script's own, a double-quoted
 	// string, or a command substitution, with the parentheses opened in it.
@@ -381,6 +384,11 @@ func shellRuns(body string) ([]string, error) {
 				stack = stack[:len(stack)-1]
 			}
 			run.WriteByte(c)
+		case strings.HasPrefix(body[i:], "<<<"):
+			run.WriteString("<<<")
+			i += 2
+		case strings.HasPrefix(body[i:], "<<"):
+			return nil, fmt.Errorf("line %d opens a here-document, whose body this reader does not follow", len(runs)+1)
 		case c == '#' && wordStart:
 			comment = true
 		case c == '\'':
@@ -401,12 +409,42 @@ func shellRuns(body string) ([]string, error) {
 		default:
 			run.WriteByte(c)
 		}
-		wordStart = c == '\n' || c == ' ' || c == '\t'
+		wordStart = strings.IndexByte(" \t\n;&|()<>", c) >= 0
 	}
 	if single || len(stack) != 1 {
 		return nil, fmt.Errorf("the script ends inside a quote or a command substitution (single quote open: %v, contexts open: %d)", single, len(stack)-1)
 	}
 	return append(runs, run.String()), nil
+}
+
+// shellRuns keeps what the shell runs of each line and drops what it does not:
+// comments, and the contents of single-quoted strings, across lines and inside
+// a command substitution within double quotes. What it cannot follow is an
+// error.
+func TestShellRunsKeepsWhatTheShellRuns(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, script string
+		want         []string
+	}{
+		{"a comment", "a # sync push\nb", []string{"a ", "b"}},
+		{"a comment after an operator", "a;# sync push", []string{"a;"}},
+		{"a hash inside a word", "a#b", []string{"a#b"}},
+		{"a single-quoted string across lines", "jq 'x\nsync push' f", []string{"jq '", "' f"}},
+		{"a substitution in double quotes", `v="$(printf '%s' sync push)" # c`, []string{`v="$(printf '' sync push)" `}},
+		{"a here-string", "cat <<< 'sync push'", []string{"cat <<< ''"}},
+		{"a heredoc marker in double quotes", `echo "a<<b"`, []string{`echo "a<<b"`}},
+	} {
+		got, err := shellRuns(c.script)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: shellRuns(%q) = (%q, %v), want %q", c.name, c.script, got, err, c.want)
+		}
+	}
+	for _, script := range []string{"cat <<EOF\nit's\nEOF\nsync push\n: isn't", "echo 'open", `echo "$(cat`} {
+		if got, err := shellRuns(script); err == nil {
+			t.Errorf("shellRuns(%q) = %q, want an error", script, got)
+		}
+	}
 }
 
 // TestSchemaCeilingReadsTheStamp pins the stamp's grammar and the
