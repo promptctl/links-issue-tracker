@@ -174,8 +174,9 @@ func scaffoldFilenameSlug(input string) string {
 // loaded definition into the activation dimension it names, in one
 // deterministic order, the one `lit workflows --help` documents:
 //
-//  1. Explicit `<state>:enter` / `<state>:exit` — states are open strings by
-//     design, so this needs no validation against a known set.
+//  1. Explicit `<state>:enter` / `<state>:exit` — any state: a definition file
+//     can serve more than one workspace, and `lit workflows` flags a binding
+//     this workspace's statuses never reach.
 //  2. A name in the event catalog — an event.
 //  3. One of the built-in lifecycle states or phases, bare (defaults to enter).
 //  4. Anything else — a label; labels are open vocabulary too.

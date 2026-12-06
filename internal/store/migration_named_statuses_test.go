@@ -74,6 +74,12 @@ var phaseHistory = []phaseTicket{
 		phase("offset-1", "2026-03-01T12:00:00+02:00", "plan", "merge"),
 		phase("offset-2", "2026-03-01T11:00:00Z", "merge", "impl"),
 	}},
+	// 12:00+02:00 and 10:00Z are one instant spelled two ways, so the newer is
+	// the greater id, as model.EventOrdering breaks a tie.
+	{id: "offset-tie", issueType: "task", status: "in_progress", events: []phaseEvent{
+		phase("offset-tie-b", "2026-03-01T12:00:00+02:00", "plan", "merge"),
+		phase("offset-tie-a", "2026-03-01T10:00:00Z", "merge", "review"),
+	}},
 	{id: "deleted", issueType: "task", status: "in_progress", deleted: "2026-03-02T00:00:00Z", events: []phaseEvent{
 		phase("deleted-1", "2026-03-01T10:00:00Z", "plan", "review"),
 	}},
@@ -202,6 +208,7 @@ func TestNamedStatusesPlaceEachTicketByItsPhaseHistory(t *testing.T) {
 		"tenths":           "impl",
 		"tie":              "merge",
 		"offset":           "impl",
+		"offset-tie":       "merge",
 		"deleted":          "review",
 		"archived":         "merge",
 		"unknown-phase":    "plan",
@@ -238,6 +245,8 @@ func TestNamedStatusesRewriteHistoryOntoOneStatus(t *testing.T) {
 		"tie-b":              {"move status review->merge"},
 		"offset-1":           {"move status plan->merge"},
 		"offset-2":           {"move status merge->impl"},
+		"offset-tie-a":       {"move status merge->review"},
+		"offset-tie-b":       {"move status plan->merge"},
 		"deleted-1":          {"move status plan->review"},
 		"archived-1":         {"move status plan->merge"},
 		"unknown-phase-1":    {"move status plan->qa"},

@@ -70,11 +70,11 @@ func TestWorkflowsOverviewPlacesProjectDefinitionAtEveryBoundDimension(t *testin
 	}
 }
 
-// TestWorkflowsOverviewSurfacesCustomStateOnTheSpine confirms a definition
-// bound to a state that isn't one of the built-ins still puts that
-// state on the spine — custom stages are the same shape as built-in ones by
-// design (states are open strings, not a closed enum).
-func TestWorkflowsOverviewSurfacesCustomStateOnTheSpine(t *testing.T) {
+// TestWorkflowsOverviewWarnsOfAStateNoStatusReaches: a ticket only stands in
+// a status of the workspace's set, so a definition bound to another name
+// never fires here, and the overview lists that binding under Warnings with
+// the statuses it could have named.
+func TestWorkflowsOverviewWarnsOfAStateNoStatusReaches(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 	writeCLIWorkflow(t, root, "verify.md",
@@ -84,8 +84,8 @@ func TestWorkflowsOverviewSurfacesCustomStateOnTheSpine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(workflows) error = %v", err)
 	}
-	if !strings.Contains(output, "  verify\n    enter  [verify-reminder (project)]\n    exit\n") {
-		t.Fatalf("workflows output = %q, want the custom \"verify\" state on the spine with enter bound", output)
+	if !strings.Contains(output, `project verify.md: its enter binding never fires: "verify" is not a status of this workspace (statuses: open, plan, impl, review, merge, closed)`) {
+		t.Fatalf("workflows output = %q, want the verify binding warned of", output)
 	}
 }
 
@@ -443,25 +443,20 @@ func TestWorkflowsDryRunNoMatchesReportsNone(t *testing.T) {
 	}
 }
 
-// A state name is an open string that can carry a comma, so the occasion
-// line keeps one state named foo,bar apart from the two states foo and bar.
-func TestWorkflowsDryRunOccasionLineSeparatesStates(t *testing.T) {
+// A ticket only enters or exits a status of the workspace's set, so a
+// hypothetical naming another state is refused at exit 3, naming the set,
+// rather than answered with "nothing fires".
+func TestWorkflowsDryRunRefusesAStateTheWorkspaceDoesNotDefine(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"--enter", "foo,bar"}, `entered=["foo,bar"] exited=[]`},
-		{[]string{"--enter", "foo", "--enter", "bar"}, `entered=["foo","bar"] exited=[]`},
-	} {
-		output, err := runLit(t, root, append([]string{"workflows", "dry-run"}, tc.args...)...)
-		if err != nil {
-			t.Fatalf("Run(workflows dry-run %v) error = %v", tc.args, err)
+	for _, args := range [][]string{{"--enter", "drafting"}, {"--exit", "drafting"}, {"--enter", "plan", "--enter", "drafting"}} {
+		output, err := runLit(t, root, append([]string{"workflows", "dry-run"}, args...)...)
+		if got := ExitCode(err); got != ExitValidation {
+			t.Errorf("dry-run %v exit = %d (%v), want %d", args, got, err, ExitValidation)
 		}
-		if !strings.Contains(output, tc.want) {
-			t.Errorf("dry-run %v output = %q, want it to contain %q", tc.args, output, tc.want)
+		if err == nil || !strings.Contains(err.Error(), `"drafting" is not a status of this workspace (statuses: open, plan, impl, review, merge, closed)`) {
+			t.Errorf("dry-run %v = %q, %v; want the state refused naming the statuses", args, output, err)
 		}
 	}
 }
@@ -508,23 +503,23 @@ func TestWorkflowsDryRunNeverRecordsAFiringTrace(t *testing.T) {
 
 // A hypothetical can enter several states, and dry-run can say so: --enter
 // repeats, the occasion line lists every state entered, and each definition
-// names the one state that matched it — a status and a custom stage alike.
+// names the one state that matched it.
 func TestWorkflowsDryRunEntersEveryRepeatedState(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 	writeCLIWorkflow(t, root, "plan.md", "---\nid: plan-note\nstates: [plan]\n---\nPlan <id> first.")
-	writeCLIWorkflow(t, root, "working.md", "---\nid: working-note\nstates: [drafting]\n---\nWorking on <id>.")
+	writeCLIWorkflow(t, root, "working.md", "---\nid: working-note\nstates: [impl]\n---\nWorking on <id>.")
 
-	output, err := runLit(t, root, "workflows", "dry-run", "--event", "work_started", "--exit", "open", "--enter", "drafting", "--enter", "plan", "--issue", "lit-7")
+	output, err := runLit(t, root, "workflows", "dry-run", "--event", "work_started", "--exit", "open", "--enter", "impl", "--enter", "plan", "--issue", "lit-7")
 	if err != nil {
 		t.Fatalf("Run(workflows dry-run) error = %v", err)
 	}
 	for _, want := range []string{
-		`occasion: event=work_started labels=- entered=["drafting","plan"] exited=["open"] issue=lit-7` + "\n",
-		"Fired (3)\n",
+		`occasion: event=work_started labels=- entered=["impl","plan"] exited=["open"] issue=lit-7` + "\n",
+		"Fired (4)\n",
 		`phase-plan "Plan the ticket, then record when the code starts" (embedded)  [state:plan(enter)]` + "\n",
 		"plan-note (project)  [state:plan(enter)]\n",
-		"working-note (project)  [state:drafting(enter)]\n",
+		"working-note (project)  [state:impl(enter)]\n",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("dry-run output = %q, want it to contain %q", output, want)

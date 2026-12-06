@@ -119,30 +119,6 @@ func workspaceStatuses(ctx context.Context, inv Invocation, ws workspace.Info) (
 	return held.Statuses()
 }
 
-// spineStates returns the states the overview walks: the built-in states, in
-// lifecycle order, followed by any custom stage a loaded definition binds to
-// that isn't one of them, alphabetically. Custom stages are first-class by
-// design (states are open strings, never a closed enum — see workflows.go),
-// so a definition authored against one is what puts it on the spine at all.
-func spineStates(set workflows.Set, statuses model.StatusSet) []string {
-	seen := map[string]bool{}
-	states := builtinStates(statuses)
-	for _, s := range states {
-		seen[s] = true
-	}
-	var custom []string
-	for _, def := range set.Definitions {
-		for _, activation := range def.States {
-			if !seen[activation.State] {
-				seen[activation.State] = true
-				custom = append(custom, activation.State)
-			}
-		}
-	}
-	sort.Strings(custom)
-	return append(states, custom...)
-}
-
 // spineLabels returns every label any loaded definition binds to, sorted, so
 // the overview's label section only shows labels actually in play rather than
 // every label ever used on a ticket.
@@ -193,7 +169,7 @@ func renderWorkflowsOverview(w io.Writer, set workflows.Set, statuses model.Stat
 	if _, err := fmt.Fprintln(w, "\nStates"); err != nil {
 		return err
 	}
-	for _, state := range spineStates(set, statuses) {
+	for _, state := range builtinStates(statuses) {
 		if _, err := fmt.Fprintf(w, "  %s\n", state); err != nil {
 			return err
 		}
@@ -237,7 +213,7 @@ func renderWorkflowsOverview(w io.Writer, set workflows.Set, statuses model.Stat
 		}
 	}
 
-	return printWorkflowWarnings(w, set.WarningsByLayer())
+	return printWorkflowWarnings(w, append(set.WarningsByLayer(), set.StatusWarnings(statuses)...))
 }
 
 // printSpinePoint renders one lifecycle point's label followed by every

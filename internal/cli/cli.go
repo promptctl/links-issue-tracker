@@ -858,11 +858,7 @@ func parseStatusFlag(ctx context.Context, st storage.Store, values []string, che
 	if err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
 	}
-	held, err := st.ConfigInForce(ctx)
-	if err != nil {
-		return nil, err
-	}
-	set, err := held.Statuses()
+	set, err := statusesInForce(ctx, st)
 	if err != nil {
 		return nil, err
 	}

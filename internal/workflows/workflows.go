@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/templates"
 )
 
@@ -42,14 +43,33 @@ const (
 	WhenExit  When = "exit"
 )
 
-// StateActivation binds a definition to one state from one side. State names
-// are open strings, deliberately not a closed enum: the statuses a
-// workspace puts in force and any custom stage are the same shape, so a new
-// status name needs zero new machinery here.
+// StateActivation binds a definition to one state from one side. A state is a
+// status name, held as text: the statuses are each workspace's to define, and
+// one definition file can serve more than one workspace, so loading checks no
+// name against a set. A binding to a name the workspace's set does not define
+// never fires there, and lit workflows says so (Set.StatusWarnings).
 // [LAW:one-type-per-behavior]
 type StateActivation struct {
 	State string
 	When  When
+}
+
+// StatusWarnings is a warning for every state binding a definition makes to a
+// name statuses does not define: a ticket only ever stands in a status of the
+// workspace's set, so that binding never fires in it. In definition order.
+// [LAW:no-silent-failure]
+func (s Set) StatusWarnings(statuses model.StatusSet) []Warning {
+	var warnings []Warning
+	for _, def := range s.Definitions {
+		for _, activation := range def.States {
+			name := model.StatusName(activation.State)
+			if !statuses.Defines(name) {
+				warnings = append(warnings, Warning{Source: def.Source, Path: def.Path,
+					Message: fmt.Sprintf("its %s binding never fires: %v", activation.When, model.UnknownStatusError{Name: name, Set: statuses})})
+			}
+		}
+	}
+	return warnings
 }
 
 // Definition is one loaded workflow definition: its identity, the activation

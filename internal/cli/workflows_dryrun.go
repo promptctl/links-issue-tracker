@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,8 +22,10 @@ import (
 // and a real firing explain themselves identically. [LAW:single-enforcer]
 //
 // Never writes a firing trace itself — nothing actually fired, there is
-// nothing to record — and needs no store access, only the loaded definition
-// Set, so it stays a wsCmd like the rest of `lit workflows`.
+// nothing to record — and reads the store only to peek at the status set in
+// force, as the overview does, so it stays a wsCmd like the rest of
+// `lit workflows`. A state the set does not define is refused: no ticket here
+// can enter or exit it.
 func workflowsDryRunLeaf() wsLeaf {
 	fs := newCobraFlagSet("workflows dry-run")
 	event := fs.String("event", "", "Semantic event the hypothetical occasion fires (see the event catalog in 'lit workflows')")
@@ -30,7 +33,19 @@ func workflowsDryRunLeaf() wsLeaf {
 	enter := fs.StringArray("enter", "State the hypothetical ticket enters (repeatable: a start from open exits open and enters plan)")
 	exit := fs.StringArray("exit", "State the hypothetical ticket exits (repeatable)")
 	issue := fs.String("issue", "", "Issue id to interpolate into <id> in previewed bodies")
-	return wsLeaf{fs: fs, positionals: 0, usage: workflowsUsage, work: func(_ context.Context, inv Invocation, ws workspace.Info, _ []string) error {
+	return wsLeaf{fs: fs, positionals: 0, usage: workflowsUsage, work: func(ctx context.Context, inv Invocation, ws workspace.Info, _ []string) error {
+		statuses, err := workspaceStatuses(ctx, inv, ws)
+		if err != nil {
+			return err
+		}
+		// A ticket only ever enters or exits a status of the workspace's set,
+		// so an occasion naming another state is one that cannot happen here.
+		// [LAW:no-silent-failure] refused, never answered with "nothing fires".
+		for _, state := range append(slices.Clone(*enter), *exit...) {
+			if name := model.StatusName(state); !statuses.Defines(name) {
+				return model.ValidationError{Message: "dry-run: " + model.UnknownStatusError{Name: name, Set: statuses}.Error()}
+			}
+		}
 
 		occasion := workflows.Occasion{
 			Event:   workflows.Event(*event),
@@ -56,9 +71,6 @@ func printDryRunOccasion(w io.Writer, o workflows.Occasion) error {
 }
 
 // stateList renders states as a list of quoted names, [] when there are none.
-// Labels can join on a bare comma because a label cannot contain one; a state
-// name is an open string that can, so each name is quoted to keep one state
-// named "foo,bar" apart from the two states foo and bar.
 func stateList(states []string) string {
 	quoted := make([]string, len(states))
 	for i, state := range states {
