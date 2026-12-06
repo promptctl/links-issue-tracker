@@ -33,6 +33,13 @@ import (
 // result a plain push gives. The result is zero for a push that reached no
 // verdict.
 //
+// An expected of "" is a lease on the branch's absence: the push creates it.
+// Dolt's lease names a commit, so this one is the plain push, whose
+// fast-forward check refuses a branch created since unless the source holds
+// its head, and a push that holds the head replaces nothing. That refusal is
+// the stale lease. [LAW:one-type-per-behavior] one lease, whatever the
+// remote held.
+//
 // A transport retry that finds its own earlier attempt landed reports it
 // held: a remote branch already at the pushed commit satisfies the lease
 // (Patch 9 in FORKS.md). The verdict is the last attempt's, so a peer that
@@ -48,16 +55,12 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err != nil {
 		return "", none, err
 	}
-	trimmedExpected := strings.TrimSpace(expected)
-	if !isDoltCommitHash(trimmedExpected) {
-		return "", none, fmt.Errorf("leased push to %s/%s: %q is not a Dolt commit hash", remote, trimmedBranch, expected)
-	}
 	// [LAW:single-enforcer] the same schema refusals every push runs, with R
 	// read from the one commit a held lease can replace: expected. The
 	// tracking ref may lag it, and a lease over a head at a newer schema than
 	// the source's would lower the shared remote, which the lowering verdict
 	// refuses unless the source is held.
-	remoteHead, err := s.remoteHeadAt(ctx, trimmedExpected, remote, trimmedBranch)
+	remoteHead, lease, err := s.leaseOn(ctx, remote, trimmedBranch, strings.TrimSpace(expected))
 	if err != nil {
 		return "", none, err
 	}
@@ -68,7 +71,7 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, raise); err != nil {
 		return "", none, err
 	}
-	args := []string{"--force-with-lease=" + trimmedBranch + ":" + trimmedExpected}
+	args := lease
 	if setUpstream {
 		args = append(args, "--set-upstream")
 	}
@@ -82,13 +85,30 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	result.Message = nullStringValue(message)
 	// [LAW:parse-dont-validate] the stale verdict is classified once, here,
 	// and travels on as the outcome. DOLT_PUSH wraps datas.ErrStaleInfo for a
-	// stale target, and the driver's error unwraps to it.
+	// stale target, and the driver's error unwraps to it; a lease on absence
+	// is stale on the fast-forward check's refusal, which a lease on a commit
+	// skips.
 	switch {
-	case errors.Is(pushErr, datas.ErrStaleInfo):
+	case errors.Is(pushErr, datas.ErrStaleInfo), isPushRefusal(pushErr):
 		return storage.LeaseStale, none, nil
 	case pushErr != nil:
 		return storage.LeaseUnsettled, none, classifyPushFailure(remote, pushErr)
 	default:
 		return storage.LeaseHeld, result, nil
 	}
+}
+
+// leaseOn is the lease a push to remote/branch holds on expected: the remote
+// head the verdicts judge, read at expected, and DOLT_PUSH's lease argument,
+// none for a lease on absence ("", a branch with no head), whose remote head
+// is unknown.
+func (s *Store) leaseOn(ctx context.Context, remote storage.RemoteName, branch, expected string) (remoteSchema, []string, error) {
+	if expected == "" {
+		return unknownRemoteSchema(), nil, nil
+	}
+	if !isDoltCommitHash(expected) {
+		return remoteSchema{}, nil, fmt.Errorf("leased push to %s/%s: %q is not a Dolt commit hash", remote, branch, expected)
+	}
+	remoteHead, err := s.remoteHeadAt(ctx, expected, remote, branch)
+	return remoteHead, []string{"--force-with-lease=" + branch + ":" + expected}, err
 }

@@ -1050,10 +1050,16 @@ func classifyPushFailure(remote storage.RemoteName, pushErr error) error {
 	if errors.As(pushErr, new(RemoteUnreachableError)) {
 		return wrapped
 	}
-	if slices.ContainsFunc(pushRefusals, func(refusal error) bool { return errors.Is(pushErr, refusal) }) {
+	if isPushRefusal(pushErr) {
 		return pushRefusedError{remote: remote.String(), cause: pushErr}
 	}
 	return wrapped
+}
+
+// isPushRefusal reports whether DOLT_PUSH's error is the fast-forward
+// check's refusal (pushRefusals).
+func isPushRefusal(pushErr error) bool {
+	return slices.ContainsFunc(pushRefusals, func(refusal error) bool { return errors.Is(pushErr, refusal) })
 }
 
 // pushMutation is one push as its own sync mutation.

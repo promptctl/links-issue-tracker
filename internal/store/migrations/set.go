@@ -151,6 +151,18 @@ func (s Set) PendingAbove(level int64) (Contract, bool) {
 	return Contract{}, false
 }
 
+// Between is every contract above level lo and at or below hi, in ascending
+// version order: what a store at lo takes to reach hi.
+func (s Set) Between(lo, hi int64) []Contract {
+	var out []Contract
+	for _, c := range s.contracts {
+		if lo < c.Version && c.Version <= hi {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // FloorAt is the write floor of a store at contract level: the floor of the
 // highest contract at or below level, which every writer must carry to write
 // the shape those contracts enforce, and false below every contract.

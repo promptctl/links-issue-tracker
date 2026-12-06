@@ -19,14 +19,16 @@ import (
 // its push, so the data branch moves only once the remote took it.
 const leasedScratchPrefix = "lit-leased/"
 
-// takenHead is remote/branch's fetched head, which this store's head holds:
-// the premise every leased edit of it stands on. [LAW:parse-dont-validate]
-// only takenHeadAt builds one.
+// takenHead is remote/branch's fetched head, which this store's head holds,
+// or the fact that the branch has none: the premise every leased edit of it
+// stands on. [LAW:parse-dont-validate] only takenHeadAt builds one.
 type takenHead struct {
 	remote storage.RemoteName
 	branch string
 	// hash is the remote head as of the last fetch, the commit the lease
-	// names; local is this store's head, a fast-forward of it.
+	// names, or "" for a branch with no head, whose push creates it (a lease
+	// on its absence, pushLeasedWithinLock); local is this store's head, a
+	// fast-forward of hash.
 	hash, local string
 }
 
@@ -63,11 +65,16 @@ func (s *Store) readTakenHead(ctx context.Context, remote storage.RemoteName, br
 // takenHeadAt is remote/branch's fetched head hash, which the caller read, as
 // a taken head: refused unless this store's head is a fast-forward of it. A
 // caller that judged the remote at hash takes it here, so the lease names
-// the head it judged. [LAW:one-source-of-truth]
+// the head it judged. "" is a branch with no head, which every head
+// fast-forwards. [LAW:one-source-of-truth]
 func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, branch, hash string) (takenHead, error) {
 	local, err := s.headCommitWithinLock(ctx)
 	if err != nil {
 		return takenHead{}, err
+	}
+	head := takenHead{remote: remote, branch: branch, hash: hash, local: local}
+	if hash == "" {
+		return head, nil
 	}
 	base, err := mergeBase(ctx, s.db, local, hash)
 	if err != nil {
@@ -76,17 +83,17 @@ func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, bran
 	if shared, ok := base.shared(); !ok || shared != hash {
 		return takenHead{}, &RemoteHeadNotTakenError{Remote: remote, Branch: branch}
 	}
-	return takenHead{remote: remote, branch: branch, hash: hash, local: local}, nil
+	return head, nil
 }
 
-// leasedEdit runs edit on a scratch branch off head.local, commits it as
-// message, pushes it to head's remote with a lease on head.hash, which may
+// leasedEdit runs edit on a scratch branch off head.local, commits it with
+// stamp, pushes it to head's remote with a lease on head.hash, which may
 // carry the remote to raise, and on a held lease lands the data branch on
 // what it pushed. It reports the lease and the push beside any error: a held
 // lease means the remote took the edit, so a landing that failed after it
 // still reports what landed. A stale lease is no error: the caller decides
 // what losing the race means.
-func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, stamp commitStamp, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	home, err := activeBranch(ctx, s.db)
 	if err != nil {
 		return "", storage.SyncPushResult{}, err
@@ -98,8 +105,8 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 		if err := edit(); err != nil {
 			return err
 		}
-		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: message}); err != nil {
-			return fmt.Errorf("commit %q: %w", message, err)
+		if err := s.commitWorkingSetOnce(ctx, s.db, stamp); err != nil {
+			return fmt.Errorf("commit %q: %w", stamp.Message, err)
 		}
 		var err error
 		lease, pushed, err = s.pushLeasedWithinLock(ctx, head.remote, scratch, head.branch, head.hash, setUpstream, raise)

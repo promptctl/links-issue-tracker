@@ -30,29 +30,43 @@ var noContractRaise = contractRaise{}
 type ContractSendRefusedError struct {
 	Remote string
 	Branch string
-	// RemoteLevel is the remote head's contract level as of the last fetch.
+	// RemoteLevel is the remote head's contract level as of the last fetch,
+	// meaningful only when RemoteKnown is true.
 	RemoteLevel int64
+	// RemoteKnown is false when this store holds no head of the remote's
+	// branch, so the push creates it and every contract it holds is a raise.
+	RemoteKnown bool
 	// CommitLevel is the contract level of the head the push would send.
 	CommitLevel int64
 }
 
 func (e *ContractSendRefusedError) Error() string {
 	if e.CommitLevel > e.RemoteLevel {
-		return fmt.Sprintf("refusing to push to %s/%s: this backlog holds contract v%d and %s/%s holds contract level %d, and a remote is raised to a contract only by the gated `lit sync push` from a release carrying it, once the minimum wait has passed and every writer in the remote's record supports it",
-			e.Remote, e.Branch, e.CommitLevel, e.Remote, e.Branch, e.RemoteLevel)
+		remoteHolds := fmt.Sprintf("%s/%s has no head here, so the push creates it", e.Remote, e.Branch)
+		if e.RemoteKnown {
+			remoteHolds = fmt.Sprintf("%s/%s holds contract level %d", e.Remote, e.Branch, e.RemoteLevel)
+		}
+		return fmt.Sprintf("refusing to push to %s/%s: this backlog holds contract v%d and %s, and a remote is raised to a contract only by the gated `lit sync push` from a release carrying it, once the minimum wait has passed and every writer in the remote's record supports it",
+			e.Remote, e.Branch, e.CommitLevel, remoteHolds)
 	}
 	return fmt.Sprintf("refusing to push to %s/%s: it would step %s/%s back from contract level %d to %d with a head that holds no contract hold there, and a remote's contracts are stepped back only by `lit downgrade --schema %d --remote %s`, whose head holds them off",
 		e.Remote, e.Branch, e.Remote, e.Branch, e.RemoteLevel, e.CommitLevel, e.CommitLevel, e.Remote)
 }
 
-// EventRecord is the remote refused and both contract levels.
+// EventRecord is the remote refused, both contract levels, and whether the
+// remote's was known: an unknown remote has no level, and a 0 would read as
+// one holding no contract.
 func (e *ContractSendRefusedError) EventRecord() (map[string]any, map[string]int) {
-	return map[string]any{
+	fields := map[string]any{
 		"contract_send.remote":       e.Remote,
 		"contract_send.branch":       e.Branch,
-		"contract_send.remote_level": e.RemoteLevel,
+		"contract_send.remote_known": e.RemoteKnown,
 		"contract_send.commit_level": e.CommitLevel,
-	}, nil
+	}
+	if e.RemoteKnown {
+		fields["contract_send.remote_level"] = e.RemoteLevel
+	}
+	return fields, nil
 }
 
 var _ model.RecordedError = (*ContractSendRefusedError)(nil)
@@ -64,7 +78,7 @@ var _ model.RecordedError = (*ContractSendRefusedError)(nil)
 // at or above its own level and below the remote's: the step-back the remote
 // downgrade wrote, never a hold an earlier undo left on a remote since
 // raised. A remote this store holds no head of holds no contract, so a push
-// that creates it carries none.
+// that creates it carries none but the gate's.
 // [LAW:effects-at-boundaries] a pure verdict on the values the caller read.
 func refuseContractSend(remote storage.RemoteName, branch string, remoteHead remoteSchema, commitLevel int64, commitHold metaSchemaVersion, raise contractRaise) error {
 	if commitHold.malformed != nil {
@@ -80,6 +94,7 @@ func refuseContractSend(remote storage.RemoteName, branch string, remoteHead rem
 		Remote:      remote.String(),
 		Branch:      branch,
 		RemoteLevel: remoteHead.contract,
+		RemoteKnown: remoteHead.known,
 		CommitLevel: commitLevel,
 	}
 }

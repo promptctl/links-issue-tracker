@@ -272,8 +272,9 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 
 // SyncForgetWriter drops writer's row from the writer record of
 // remote/branch, for a checkout that is gone and so never rewrites its own
-// row: a row the gate cannot judge, or one naming a lit behind a contract,
-// holds that contract until it ages out. The delete is a leased edit of the
+// row: a row naming a lit behind a contract holds that contract until it ages
+// out, and a row the gate cannot judge holds it with no day the record trusts
+// to age it from, until its checkout writes it again. The delete is a leased edit of the
 // remote's head (leased_edit.go): a reconcile replays backlog content only,
 // so a delete made locally would be dropped the first time this checkout's
 // push reconciled. A lost lease is an error naming the race. This checkout's
@@ -309,7 +310,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if held == 0 {
 			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
 		}
-		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, "writer record: forget "+writer, func() error {
+		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, commitStamp{Message: "writer record: forget " + writer}, func() error {
 			return s.clearMetaRows(ctx, nil, key)
 		})
 		switch {

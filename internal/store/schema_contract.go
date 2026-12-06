@@ -280,7 +280,7 @@ func columnChanges(before, after map[string]string) []string {
 type contractPlanKind int
 
 const (
-	// planNone: no contract this lit carries is pending for the remote.
+	// planNone: the push raises the remote to no contract this lit carries.
 	planNone contractPlanKind = iota
 	// planSkipped: a forced push, which runs no gate.
 	planSkipped
@@ -291,7 +291,7 @@ const (
 )
 
 // contractPlan is what the gate's first stage decided for a push: its kind,
-// the pending contract, and, held, the holds. [LAW:types-are-the-program] a
+// the contract its raise reaches, and, held, the holds. [LAW:types-are-the-program] a
 // due plan carries no step: the second stage decides the step it reports.
 type contractPlan struct {
 	kind     contractPlanKind
@@ -313,76 +313,124 @@ func (p contractPlan) reported() storage.ContractStep {
 	panic(fmt.Sprintf("contract plan kind %d has no reported step", p.kind))
 }
 
-// planContract is the gate's first stage, from what this store already knows
-// of remote/branch: the contract pending above the contract level of the
-// branch's tracking head, and every hold that needs no fetch: the minimum
-// wait (judgeReleases) and whether this lit is a release, the only kind that
-// raises a remote.
-func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, branch string, force bool) (contractPlan, error) {
-	set := s.env.Migrations()
-	if len(set.Contracts()) == 0 {
-		return contractPlan{}, nil
+// contractSpan is a raise of a remote to the contract to: every contract it
+// carries the remote through, which the gate judges, and those of them above
+// the backlog's own level, which the raise applies on the way.
+// [LAW:types-are-the-program] both gate stages judge one value, so the raise
+// the first stage found worth a fetch is the shape the second admits.
+type contractSpan struct {
+	to      migrations.Contract
+	judged  []migrations.Contract
+	applied []migrations.Contract
+}
+
+// raiseSpan is the raise a push from a backlog at contract level local makes
+// of a remote at level from. A remote below the backlog is raised to the
+// backlog's own level, whose contracts the backlog holds, so the raise applies
+// none; a remote at the backlog's level is raised to the next contract this
+// lit carries, applied on the way. A remote with no head holds no contract,
+// so the push that creates it raises it from none. A backlog below its remote
+// raises nothing (its push is a step-back, refuseContractSend's to judge), and
+// neither does a backlog at a level this lit does not carry, whose contracts
+// it cannot judge.
+func raiseSpan(set migrations.Set, from, local int64) (contractSpan, bool) {
+	var to migrations.Contract
+	var carried bool
+	switch {
+	case local < from:
+		return contractSpan{}, false
+	case local == from:
+		to, carried = set.PendingAbove(from)
+	default:
+		to, carried = set.Contract(local)
 	}
-	// A branch never fetched here holds no contract, as the send verdict
-	// judges it: its contract is pending, and the second stage holds it.
+	if !carried {
+		return contractSpan{}, false
+	}
+	return contractSpan{to: to, judged: set.Between(from, to.Version), applied: set.Between(local, to.Version)}, true
+}
+
+// binding is the contract of the span whose expand is highest: a writer whose
+// lit carries that expand carries every expand the span's contracts rely on.
+func (sp contractSpan) binding() migrations.Contract {
+	binding := sp.to
+	for _, c := range sp.judged {
+		if c.Expand > binding.Expand {
+			binding = c
+		}
+	}
+	return binding
+}
+
+// judgeWait is every hold on span that needs no read of the remote: the
+// minimum wait (judgeReleases) of each contract it carries the remote
+// through, and whether this lit is a release, the only kind that raises a
+// remote. Both gate stages run it: the first so a held push fetches nothing,
+// the second on the span the fetch revealed. [LAW:single-enforcer]
+func (s *Store) judgeWait(span contractSpan) []storage.ContractHold {
+	var holds []storage.ContractHold
+	for _, c := range span.judged {
+		holds = append(holds, judgeReleases(c, s.env.Facts().Releases(), s.clock.Now())...)
+	}
+	if !s.env.RaisePolicy().Release {
+		holds = append(holds, storage.ContractHold{Kind: storage.ContractNotRelease,
+			Reason: fmt.Sprintf("this lit is no release, and only a release raises a remote to contract v%d", span.to.Version)})
+	}
+	return holds
+}
+
+// planContract is the gate's first stage, from what this store already knows
+// of remote/branch: the raise its push would make (raiseSpan), from the
+// contract level of the branch's tracking head to this backlog's, and every
+// hold that needs no fetch (judgeWait).
+func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, branch string, force bool) (contractPlan, error) {
 	remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
 	if err != nil {
 		return contractPlan{}, err
 	}
-	c, pending := set.PendingAbove(remoteHead.contract)
-	if !pending {
+	local, err := s.contractLevel(ctx)
+	if err != nil {
+		return contractPlan{}, err
+	}
+	span, raises := raiseSpan(s.env.Migrations(), remoteHead.contract, local)
+	switch {
+	case !raises:
 		return contractPlan{}, nil
+	case force:
+		return contractPlan{kind: planSkipped, contract: span.to}, nil
 	}
-	if force {
-		return contractPlan{kind: planSkipped, contract: c}, nil
+	if holds := s.judgeWait(span); len(holds) > 0 {
+		return contractPlan{kind: planHeld, contract: span.to, holds: holds}, nil
 	}
-	holds := judgeReleases(c, s.env.Facts().Releases(), s.clock.Now())
-	if !s.env.RaisePolicy().Release {
-		holds = append(holds, storage.ContractHold{Kind: storage.ContractNotRelease,
-			Reason: fmt.Sprintf("this lit is no release, and only a release raises a remote to contract v%d", c.Version)})
-	}
-	if len(holds) > 0 {
-		return contractPlan{kind: planHeld, contract: c, holds: holds}, nil
-	}
-	return contractPlan{kind: planDue, contract: c}, nil
+	return contractPlan{kind: planDue, contract: span.to}, nil
 }
 
-// contractWithinLock is the gate's second stage on contract c, under the
-// commit lock, after the fetch: it re-reads its premise at the fresh tracking
-// head (c the remote's next contract, this store fast-forward of it with c
-// its next contract too) and judges the contract hold and the writer record
-// at the head it sends, then raises the remote by a leased edit: c applied
-// and this checkout's entry recorded, on the head it judged. The step is
-// raised the moment the lease holds, where the remote took c, so a landing
-// that fails after it reports the raise beside its error. A contract that
-// does not apply is held, named, and the push sends as usual.
-// [LAW:no-silent-failure]
-func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, c migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
-	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: c.Version}
+// contractWithinLock is the gate's second stage on the planned contract,
+// under the commit lock, after the fetch: it reads the raise afresh at the
+// tracking head (this store's head a fast-forward of it, or the branch absent,
+// which the push creates), judges every contract the raise carries the remote
+// through on the minimum wait, the head this push sends and the writer record
+// there, and raises the remote by a leased edit: the contracts the backlog
+// does not yet hold applied and this checkout's entry recorded, on the head
+// it judged. The step is raised the moment the lease holds, where the remote
+// took the raise, so a landing that fails after it reports the raise beside
+// its error. A contract that does not apply is held, named, and the push
+// sends as usual. [LAW:no-silent-failure]
+func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, planned migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
+	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: planned.Version}
 	none := storage.SyncPushResult{}
 	held := func(kind storage.ContractHoldKind, format string, args ...any) (storage.ContractStep, storage.SyncPushResult, error) {
 		step.Holds = append(step.Holds, storage.ContractHold{Kind: kind, Reason: fmt.Sprintf(format, args...)})
 		return step, none, nil
 	}
-	hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+	remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
 	if err != nil {
 		return step, none, err
 	}
-	if !synced {
-		return held(storage.ContractRemoteNotReady, "%v", &RemoteHeadNotTakenError{Remote: remote, Branch: branch, Unfetched: true})
+	if remoteHead.contract >= planned.Version {
+		return storage.ContractStep{Outcome: storage.ContractTaken, Schema: planned.Version}, none, nil
 	}
-	remoteLevel, err := s.contractLevelAt(ctx, hash)
-	if err != nil {
-		return step, none, err
-	}
-	if remoteLevel >= c.Version {
-		return storage.ContractStep{Outcome: storage.ContractTaken, Schema: c.Version}, none, nil
-	}
-	set := s.env.Migrations()
-	if next, ok := set.PendingAbove(remoteLevel); !ok || next.Version != c.Version {
-		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is not v%d", remote, branch, remoteLevel, c.Version)
-	}
-	head, err := s.takenHeadAt(ctx, remote, branch, hash)
+	head, err := s.takenHeadAt(ctx, remote, branch, remoteHead.head)
 	var notTaken *RemoteHeadNotTakenError
 	if errors.As(err, &notTaken) {
 		return held(storage.ContractRemoteNotReady, "%v", notTaken)
@@ -390,15 +438,29 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
+	local, err := s.contractLevel(ctx)
+	if err != nil {
+		return step, none, err
+	}
+	span, raises := raiseSpan(s.env.Migrations(), remoteHead.contract, local)
+	if !raises {
+		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d and this backlog %d, and no contract this lit carries raises it", remote, branch, remoteHead.contract, local)
+	}
+	step.Schema = span.to.Version
+	if holds := s.judgeWait(span); len(holds) > 0 {
+		step.Holds = holds
+		return step, none, nil
+	}
 	// A contract sits only on a schema that carries its expand, and never on a
 	// remote whose owner holds its schema back: the head this push sends is
 	// judged on both. [LAW:single-enforcer] the gate is the one raise.
+	binding := span.binding()
 	schema, err := s.remoteHeadSchema(ctx, head.local)
 	if err != nil {
 		return step, none, err
 	}
-	if schema < c.Expand {
-		return held(storage.ContractRemoteNotReady, "this backlog's head is at schema %d, below contract v%d's expand %d", schema, c.Version, c.Expand)
+	if schema < binding.Expand {
+		return held(storage.ContractRemoteNotReady, "this backlog's head is at schema %d, below contract v%d's expand %d", schema, binding.Version, binding.Expand)
 	}
 	schemaHold, err := s.schemaHoldAt(ctx, head.local, "the head this push sends")
 	if err != nil {
@@ -406,10 +468,6 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	}
 	if schemaHold.Bound == version.BoundHold {
 		return held(storage.ContractSchemaHeld, "%s/%s's schema is held at %d (meta.schema_hold); `lit upgrade --remote %s` lifts it", remote, branch, schemaHold.Max, remote)
-	}
-	localLevel, err := s.contractLevel(ctx)
-	if err != nil {
-		return step, none, err
 	}
 	// The contract hold is read at the head this push sends, as the writer
 	// record is: it fast-forwards the remote's, so it holds the remote's hold
@@ -421,24 +479,27 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if undone.malformed != nil {
 		return step, none, undone.malformed
 	}
-	if undone.present && undone.version < c.Version {
-		return held(storage.ContractUndone, "%s/%s was stepped back below contract v%d (meta.%s = %d); `lit upgrade --remote %s` lifts it", remote, branch, c.Version, contractHoldKey, undone.version, remote)
-	}
-	if next, ok := set.PendingAbove(localLevel); !ok || next.Version != c.Version {
-		return held(storage.ContractRemoteNotReady, "this backlog holds contract level %d, and %s/%s holds %d", localLevel, remote, branch, remoteLevel)
+	if undone.present && undone.version < span.to.Version {
+		return held(storage.ContractUndone, "%s/%s was stepped back below contract v%d (meta.%s = %d); `lit upgrade --remote %s` lifts it", remote, branch, span.to.Version, contractHoldKey, undone.version, remote)
 	}
 	stamp := s.writerStamp()
 	record, err := s.writerRecordAt(ctx, head.local, stamp.now)
 	if err != nil {
 		return step, none, err
 	}
-	if holds := judgeWriters(c, record); len(holds) > 0 {
+	if holds := judgeWriters(binding, record); len(holds) > 0 {
 		step.Holds = holds
 		return step, none, nil
 	}
-	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: c.Version}, fmt.Sprintf("contract: schema %d", c.Version), func() error {
-		if err := s.applyContract(ctx, c); err != nil {
-			return err
+	// A raise to the backlog's own level applies nothing and may find this
+	// checkout's entry current, so its commit may change nothing: it is the
+	// raise's record in the history all the same.
+	edit := commitStamp{Message: fmt.Sprintf("contract: schema %d", span.to.Version), AllowEmpty: true}
+	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: span.to.Version}, edit, func() error {
+		for _, c := range span.applied {
+			if err := s.applyContract(ctx, c); err != nil {
+				return err
+			}
 		}
 		_, err := s.recordOver(ctx, nil, stamp)
 		return err
@@ -446,13 +507,15 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	// A push whose transport ran and whose answer was lost may have raised
 	// the remote, so it is announced as one that may have.
 	// [LAW:no-silent-failure]
+	announced := func(outcome storage.ContractOutcome) storage.ContractStep {
+		return storage.ContractStep{Outcome: outcome, Schema: span.to.Version, Lowest: span.judged[0].Version,
+			LockedOutThrough: lockedOutThrough(span.to.Floor, s.env.Facts().Releases())}
+	}
 	switch lease {
 	case storage.LeaseHeld:
-		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c.Floor, s.env.Facts().Releases())
-		return step, pushed, err
+		return announced(storage.ContractRaised), pushed, err
 	case storage.LeaseUnsettled:
-		step.Outcome, step.LockedOutThrough = storage.ContractRaiseUnsettled, lockedOutThrough(c.Floor, s.env.Facts().Releases())
-		return step, none, err
+		return announced(storage.ContractRaiseUnsettled), none, err
 	}
 	var failed *contractApplyError
 	if errors.As(err, &failed) {

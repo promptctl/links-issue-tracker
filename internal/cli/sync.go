@@ -1346,14 +1346,14 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 
 // raiseConsequences is what a raise, taken or possibly taken, means for
 // writers: the newest release it locks out, and the command that undoes it,
-// which names the remote when the push named one, since the bare command
-// steps back the sync remote.
+// stepping back every contract the raise carried, which names the remote
+// when the push named one, since the bare command steps back the sync remote.
 func raiseConsequences(step storage.ContractStep, remote storage.RemoteName, remoteNamed bool) []string {
 	var lines []string
 	if step.LockedOutThrough != "" {
 		lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
 	}
-	undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1)
+	undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Lowest-1)
 	if remoteNamed {
 		undo += " --remote " + remote.String()
 	}

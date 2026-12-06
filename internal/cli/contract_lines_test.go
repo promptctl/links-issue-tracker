@@ -8,15 +8,15 @@ import (
 )
 
 // A push that raised the remote to a contract, or may have, says so in every
-// mode: the
-// schema, the lit versions it locked out, and the undo, which names the
-// remote when the push named one. A hold a person must act on prints on every
+// mode: the schema, the lit versions it locked out, and the undo, which steps
+// back every contract the raise carried and names the remote when the push
+// named one. A hold a person must act on prints on every
 // push; every other hold, a lost race and a skipped gate print only under
 // --verbose.
 func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 	t.Parallel()
 	origin := remoteName(t, "origin")
-	raised := storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13, LockedOutThrough: "0.29.0"}
+	raised := storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13, Lowest: 13, LockedOutThrough: "0.29.0"}
 	held := storage.ContractStep{Outcome: storage.ContractHeld, Schema: 13, Holds: []storage.ContractHold{
 		{Kind: storage.ContractWriterBehind, Writer: "ws-b", Reason: "writer ws-b runs lit 0.29.0"},
 		{Kind: storage.ContractMalformed, Writer: "ws-c", Reason: "writer ws-c cannot be judged"},
@@ -33,7 +33,8 @@ func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 	}{
 		{"raised", raised, false, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12"}},
 		{"raised on a named remote", raised, true, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12 --remote origin"}},
-		{"raised, locking out no release", storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13}, false, false, []string{"raised origin/master to schema 13", "undo: lit downgrade --schema 12"}},
+		{"raised, locking out no release", storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13, Lowest: 13}, false, false, []string{"raised origin/master to schema 13", "undo: lit downgrade --schema 12"}},
+		{"raised through two contracts", storage.ContractStep{Outcome: storage.ContractRaised, Schema: 15, Lowest: 13}, false, false, []string{"raised origin/master to schema 15", "undo: lit downgrade --schema 12"}},
 		{"held", held, false, false, []string{
 			"contract v13 is held: writer ws-c cannot be judged; `lit sync forget-writer ws-c` drops a row whose checkout is gone",
 			"contract v13 is held: contract v13 does not apply: it changes columns (adds t.c int)",
@@ -48,7 +49,7 @@ func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 		{"race lost, verbose", raced, false, true, []string{"contract v13: another push moved origin/master first; the next push gates it again"}},
 		{"skipped", skipped, false, false, nil},
 		{"skipped, verbose", skipped, false, true, []string{"contract v13: a forced push runs no gate; the next push gates it"}},
-		{"possibly raised", storage.ContractStep{Outcome: storage.ContractRaiseUnsettled, Schema: 13, LockedOutThrough: "0.29.0"}, false, false, []string{
+		{"possibly raised", storage.ContractStep{Outcome: storage.ContractRaiseUnsettled, Schema: 13, Lowest: 13, LockedOutThrough: "0.29.0"}, false, false, []string{
 			"may have raised origin/master to schema 13: the push carrying it reached the remote and its answer was lost; `lit sync fetch --remote origin` shows whether it took it",
 			"lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12",
 		}},

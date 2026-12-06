@@ -283,49 +283,27 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 	// [LAW:dataflow-not-control-flow] the report fills in as the pipeline
 	// advances; every return from here carries it, at whatever step it stopped.
 	done := &storage.Downgraded{From: state.appliedVersion}
-	// Contracts step back first, ahead of any forward Down: a contract's
-	// constraints rely on its expand, so none outlives the forward schema it
-	// sits on. A contract is what locks writers out, so the remote form
-	// (holdAtTarget, `lit downgrade --schema <v>`, the owner's undo) steps
-	// back only the contracts above v while the remote holds any, and holds
-	// them off; the forward chain and its hold stay where they are, so every
-	// lit that wrote before the undo still writes.
-	stepped, err := s.stepContractsBack(ctx, targetSchemaVersion, hold, remoteContracts, done)
-	if err != nil || stepped {
+	level, err := s.contractLevel(ctx)
+	if err != nil {
 		return done, err
 	}
-	if targetSchemaVersion == done.From {
-		// Nothing to reverse, so the hold has no reversal commit to ride in
-		// and lands in one of its own; already held there, nothing is written.
-		var written bool
-		done.Hold, written, err = s.holdWorkingSet(ctx, targetSchemaVersion, hold)
-		if err != nil || !written {
-			return done, err
-		}
-		return done, s.commitWorkingSet(ctx, schemaHoldCommitMessage(targetSchemaVersion))
+	// Everything the downgrade refuses is refused before it writes, and
+	// every reversal, a contract's among them, runs after the recovery
+	// snapshot. A downgrade that reverses nothing only holds, and takes none.
+	plan := planDowngrade(s.env.Migrations(), done.From, level, targetSchemaVersion, hold, remoteContracts)
+	if err := plan.refusal(state.support); err != nil {
+		return done, err
 	}
-	if targetSchemaVersion > done.From {
-		return done, &DowngradeTargetAheadError{Current: done.From, Target: targetSchemaVersion}
+	if !plan.reverses() {
+		return done, s.reverseTo(ctx, plan, hold, done)
 	}
-	if targetSchemaVersion < baselineVersion {
-		return done, &DowngradeBelowBaselineError{Target: targetSchemaVersion}
-	}
-	// Below-baseline is refused first: no lit reverses past the baseline, so
-	// that target is wrong whichever binary runs it. What can still fail
-	// Covers here is the top of the span — a workspace a newer lit migrated.
-	if !state.support.Covers(targetSchemaVersion, done.From) {
-		return done, &DowngradeSpanUnsupportedError{Current: done.From, Target: targetSchemaVersion, Support: state.support}
-	}
-
 	guard := newSnapshotGuard(s.stderr, s.doltRootDir, formatDowngradeSnapshotLabel(time.Now()))
 	snap, err := guard.ensure(ctx)
 	if err != nil {
 		return done, fmt.Errorf("downgrade: %w", err)
 	}
 	done.Snapshot = recoverySnapshot(snap)
-
-	done.Reversed, done.Hold, err = s.applyDownMigrations(ctx, targetSchemaVersion, hold)
-	if err != nil {
+	if err := s.reverseTo(ctx, plan, hold, done); err != nil {
 		return done, &DowngradeRollbackError{Snapshot: snap.Snapshot, Cause: err}
 	}
 	// [LAW:single-enforcer] pruneAutomaticSnapshots is the one retention
@@ -339,6 +317,89 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 		done.PruneErr = fmt.Errorf("prune downgrade snapshots: %w", err)
 	}
 	return done, nil
+}
+
+// downgradePlan is what a downgrade to target does, decided from the store
+// before anything is written: the contract level it keeps
+// (contractLevelKept), whether stepping contracts back and holding them off
+// is the whole downgrade, and the forward schema it lands at.
+type downgradePlan struct {
+	target int64
+	// from is the forward schema applied; level the contract level held.
+	from, level int64
+	// keep is the contract level the downgrade leaves.
+	keep int64
+	// contractsOnly is the remote undo (holdAtTarget) while the store or the
+	// remote's head holds contracts above target: a contract is what locks
+	// writers out, so it steps back only those and holds them off, and the
+	// forward chain and its hold stay where they are, so every lit that wrote
+	// before the undo still writes.
+	contractsOnly bool
+	// forwardTo is the forward schema the downgrade lands at: from under
+	// contractsOnly, else target.
+	forwardTo int64
+}
+
+// planDowngrade is the plan of a downgrade to target of a store at forward
+// schema from and contract level level, under hold, pushed to a remote whose
+// head holds contract level remoteContracts (0 for none, and for the local
+// form, which judges no remote).
+func planDowngrade(set migrations.Set, from, level, target int64, hold holdPolicy, remoteContracts int64) downgradePlan {
+	keep := contractLevelKept(set, target, hold)
+	plan := downgradePlan{target: target, from: from, level: level, keep: keep, forwardTo: target,
+		contractsOnly: hold == holdAtTarget && (level > keep || remoteContracts > target)}
+	if plan.contractsOnly {
+		plan.forwardTo = from
+	}
+	return plan
+}
+
+// refusal is why this binary does not run the plan, nil when it does: a
+// forward target ahead of the store, below the baseline, or in a span whose
+// down-migrations this binary does not carry. Below-baseline is refused
+// before the span: no lit reverses past the baseline, so that target is
+// wrong whichever binary runs it, and what can still fail Covers is the top
+// of the span, a workspace a newer lit migrated.
+func (p downgradePlan) refusal(support version.SchemaSupport) error {
+	switch {
+	case p.forwardTo > p.from:
+		return &DowngradeTargetAheadError{Current: p.from, Target: p.forwardTo}
+	case p.forwardTo < baselineVersion:
+		return &DowngradeBelowBaselineError{Target: p.forwardTo}
+	case p.forwardTo < p.from && !support.Covers(p.forwardTo, p.from):
+		return &DowngradeSpanUnsupportedError{Current: p.from, Target: p.forwardTo, Support: support}
+	}
+	return nil
+}
+
+// reverses reports whether the plan reverts anything: a contract above the
+// level it keeps, or a forward migration.
+func (p downgradePlan) reverses() bool {
+	return p.level > p.keep || p.forwardTo < p.from
+}
+
+// reverseTo runs the plan: contracts step back first, ahead of any forward
+// Down, since a contract's constraints rely on its expand, so none outlives
+// the forward schema it sits on; then, unless that was the whole downgrade,
+// the forward chain steps down to its target, holding it there under
+// holdAtTarget. A store already at its forward target is held in a commit of
+// its own, and one already held there commits nothing.
+func (s *Store) reverseTo(ctx context.Context, plan downgradePlan, hold holdPolicy, done *storage.Downgraded) error {
+	if err := s.stepContractsBack(ctx, plan, done); err != nil || plan.contractsOnly {
+		return err
+	}
+	if plan.forwardTo == plan.from {
+		var written bool
+		var err error
+		done.Hold, written, err = s.holdWorkingSet(ctx, plan.forwardTo, hold)
+		if err != nil || !written {
+			return err
+		}
+		return s.commitWorkingSet(ctx, schemaHoldCommitMessage(plan.forwardTo))
+	}
+	var err error
+	done.Reversed, done.Hold, err = s.applyDownMigrations(ctx, plan.forwardTo, hold)
+	return err
 }
 
 // applyDownMigrations steps the workspace from its recorded version down to
@@ -456,40 +517,35 @@ func contractLevelKept(set migrations.Set, target int64, hold holdPolicy) int64 
 }
 
 // stepContractsBack reverts every contract the store holds above the level
-// the downgrade keeps (contractLevelKept), in a commit of its own, and says whether that was the whole downgrade. Under
-// holdAtTarget it is whenever the store held contracts above target or the
-// remote's head does (remoteContracts, its contract level; a re-run after a
-// failed push finds the store stepped back and the remote not): the
-// step-back writes the contract hold at target, which keeps those contracts
-// off the store and every head pushed from it until `lit upgrade --remote`
-// lifts it, and lowers no forward migration. Once the remote holds none
-// above target, the same command is the forward step-back. Under holdNone it
-// never is: the forward reverse follows.
-func (s *Store) stepContractsBack(ctx context.Context, target int64, hold holdPolicy, remoteContracts int64, done *storage.Downgraded) (bool, error) {
-	reverted, err := s.revertContractsAbove(ctx, contractLevelKept(s.env.Migrations(), target, hold))
+// the plan keeps, in a commit of its own. Under contractsOnly it then writes
+// the contract hold at the target, which keeps those contracts off the store
+// and every head pushed from it until `lit upgrade --remote` lifts it, and
+// lowers no forward migration; a re-run after a failed push finds the store
+// stepped back and the remote not, and holds again, committing nothing when
+// the hold is already there. Once the remote holds none above the target,
+// the same command is the forward step-back.
+func (s *Store) stepContractsBack(ctx context.Context, plan downgradePlan, done *storage.Downgraded) error {
+	reverted, err := s.revertContractsAbove(ctx, plan.keep)
 	done.ContractsReverted = reverted
 	if err != nil {
-		return false, err
+		return err
 	}
-	if hold != holdAtTarget {
+	if !plan.contractsOnly {
 		if reverted == 0 {
-			return false, nil
+			return nil
 		}
-		return false, s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d", target))
+		return s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d", plan.target))
 	}
-	if reverted == 0 && remoteContracts <= target {
-		return false, nil
-	}
-	done.ContractHold = target
+	done.ContractHold = plan.target
 	held, err := s.readContractHold(ctx)
 	if err != nil {
-		return true, err
+		return err
 	}
-	if reverted == 0 && held.present && held.version == target {
-		return true, nil
+	if reverted == 0 && held.present && held.version == plan.target {
+		return nil
 	}
-	if err := s.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: strconv.FormatInt(target, 10)}}); err != nil {
-		return true, err
+	if err := s.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: strconv.FormatInt(plan.target, 10)}}); err != nil {
+		return err
 	}
-	return true, s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d and hold them there", target))
+	return s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d and hold them there", plan.target))
 }

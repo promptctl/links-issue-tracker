@@ -166,22 +166,28 @@ func syncAs(t *testing.T, ctx context.Context, env environ.Env, root, workspace 
 // syncPush is `lit sync push` from st to origin/master.
 func syncPush(t *testing.T, ctx context.Context, st *Store) storage.SyncPushResult {
 	t.Helper()
-	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	return syncPushTo(t, ctx, st, "origin")
+}
+
+// syncPushTo is `lit sync push --remote <remote>` from st to its master.
+func syncPushTo(t *testing.T, ctx context.Context, st *Store, remote string) storage.SyncPushResult {
+	t.Helper()
+	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, remote), "master", unfiredBound(t), false, false)
 	if err != nil {
-		t.Fatalf("SyncCompactAndPush = %v", err)
+		t.Fatalf("SyncCompactAndPush(%s) = %v", remote, err)
 	}
 	return result
 }
 
-// remoteAt is origin/master's schema and contract level, freshly fetched.
-func remoteAt(t *testing.T, ctx context.Context, st *Store) (int64, int64) {
+// remoteAt is remote/master's schema and contract level, freshly fetched.
+func remoteAt(t *testing.T, ctx context.Context, st *Store, remote string) (int64, int64) {
 	t.Helper()
-	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
+	if err := st.SyncFetch(ctx, remoteName(t, remote)); err != nil {
 		t.Fatal(err)
 	}
-	hash, _, err := st.trackingHeadHash(ctx, remoteName(t, "origin"), "master")
-	if err != nil {
-		t.Fatal(err)
+	hash, synced, err := st.trackingHeadHash(ctx, remoteName(t, remote), "master")
+	if err != nil || !synced {
+		t.Fatalf("%s/master's tracking head = %q, %v (synced %v)", remote, hash, err, synced)
 	}
 	schema, err := st.remoteHeadSchema(ctx, hash)
 	if err != nil {
@@ -241,7 +247,7 @@ func TestAContractReachesTheRemoteByItselfOnceItsGatePasses(t *testing.T) {
 	p := probeVersions()
 	set := probeSet(t, "", probeContractUp, false)
 	_, st := raisedRemote(t, ctx, probeEnv(set, waited(t)))
-	if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != p.contract {
+	if schema, level := remoteAt(t, ctx, st, "origin"); schema != p.expand || level != p.contract {
 		t.Fatalf("origin is at schema %d, contract level %d; want %d, %d", schema, level, p.expand, p.contract)
 	}
 	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
@@ -249,6 +255,63 @@ func TestAContractReachesTheRemoteByItselfOnceItsGatePasses(t *testing.T) {
 	}
 	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
 		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	}
+}
+
+// A backlog that holds a contract reaches a remote with nothing on it: the
+// gate judges the contract against the record the backlog carries and
+// raises the remote as its push creates it, applying nothing, and the undo
+// names the contract.
+func TestAContractedBacklogRaisesARemoteItsPushCreates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if err := st.SyncAddRemote(ctx, remoteName(t, "fresh"), "file://"+filepath.Join(t.TempDir(), "fresh")); err != nil {
+		t.Fatal(err)
+	}
+	created := syncPushTo(t, ctx, st, "fresh")
+	if created.Contract.Outcome != storage.ContractRaised || created.Contract.Schema != p.contract || created.Contract.Lowest != p.contract {
+		t.Fatalf("the push creating fresh = %+v, want raised to contract v%d from v%d", created.Contract, p.contract, p.contract)
+	}
+	if schema, level := remoteAt(t, ctx, st, "fresh"); schema != p.expand || level != p.contract {
+		t.Fatalf("fresh is at schema %d, contract level %d; want %d, %d", schema, level, p.expand, p.contract)
+	}
+}
+
+// A backlog that holds a contract raises a second remote still below it, by
+// the gate: the push that found the template's writer behind the expand
+// created the remote below the contract and holds it there, and once that
+// writer is forgotten it catches the remote up to the backlog's own level.
+func TestAContractedBacklogRaisesASecondRemoteBehindIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	if err := st.SyncAddRemote(ctx, remoteName(t, "backup"), "file://"+filepath.Join(t.TempDir(), "backup")); err != nil {
+		t.Fatal(err)
+	}
+	if first := syncPushTo(t, ctx, st, "backup"); first.Contract.Outcome != storage.ContractHeld || !holds(first.Contract, storage.ContractWriterBehind) {
+		t.Fatalf("the push creating backup = %+v, want held on the template's writer", first.Contract)
+	}
+	if _, level := remoteAt(t, ctx, st, "backup"); level != 0 {
+		t.Fatalf("backup holds contract level %d, want none", level)
+	}
+	if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
+		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
+	}
+	if raised := syncPush(t, ctx, st); raised.Contract.Outcome != storage.ContractRaised {
+		t.Fatalf("the push to origin = %+v, want raised", raised.Contract)
+	}
+	behind := syncPushTo(t, ctx, st, "backup")
+	if behind.Contract.Outcome != storage.ContractRaised || behind.Contract.Schema != p.contract || behind.Contract.Lowest != p.contract {
+		t.Fatalf("the push to backup = %+v, want raised to contract v%d", behind.Contract, p.contract)
+	}
+	if schema, level := remoteAt(t, ctx, st, "backup"); schema != p.expand || level != p.contract {
+		t.Fatalf("backup is at schema %d, contract level %d; want %d, %d", schema, level, p.expand, p.contract)
 	}
 }
 
@@ -306,7 +369,7 @@ func TestAForwardMigrationAboveAPendingContractAppliesAndSyncs(t *testing.T) {
 	if result.Contract.Outcome != storage.ContractHeld || !holds(result.Contract, storage.ContractReleasesShort) {
 		t.Fatalf("the push's contract = %+v, want held on the release history", result.Contract)
 	}
-	if schema, level := remoteAt(t, ctx, st); schema != p.later || level != 0 {
+	if schema, level := remoteAt(t, ctx, st, "origin"); schema != p.later || level != 0 {
 		t.Fatalf("origin is at schema %d, contract level %d; want %d, 0", schema, level, p.later)
 	}
 }
@@ -413,7 +476,7 @@ func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
 		t.Fatalf("after the undo the write floor = %q (%v), want none", floor, err)
 	}
 	pushed := syncPush(t, ctx, st)
-	if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != 0 {
+	if schema, level := remoteAt(t, ctx, st, "origin"); schema != p.expand || level != 0 {
 		t.Fatalf("after the undo's push origin is at schema %d, contract level %d; want %d, 0", schema, level, p.expand)
 	}
 	if again := syncPush(t, ctx, st); again.Contract.Outcome != storage.ContractHeld || !holds(again.Contract, storage.ContractUndone) {
@@ -492,7 +555,7 @@ func TestAnUnheldContractStepBackIsNeverSent(t *testing.T) {
 	if !errors.As(err, &refused) || refused.RemoteLevel != p.contract || refused.CommitLevel != 0 {
 		t.Fatalf("the push of the unheld step-back = %v, want refused from contract level %d to 0", err, p.contract)
 	}
-	if _, level := remoteAt(t, ctx, st); level != p.contract {
+	if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {
 		t.Fatalf("origin's contract level = %d, want %d kept", level, p.contract)
 	}
 }
@@ -564,6 +627,7 @@ func TestRefuseContractSend(t *testing.T) {
 		{"below it, held under its level", at(7), 5, heldAt(4), noContractRaise, true},
 		{"below it, a hold the remote has since passed", at(7), 5, heldAt(7), noContractRaise, true},
 		{"a contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, true},
+		{"the gate's contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, contractRaise{to: 8}, false},
 		{"no contract to a remote this store holds no head of", unknownRemoteSchema(), 0, none, noContractRaise, false},
 	}
 	for _, c := range cases {
@@ -603,7 +667,7 @@ func TestARaiseWhoseLandingFailsIsStillReported(t *testing.T) {
 		if result.Contract.Outcome != storage.ContractRaised {
 			t.Errorf("%s: the push = %+v, %v; want the raise reported", tc.name, result.Contract, err)
 		}
-		if _, level := remoteAt(t, ctx, st); level != p.contract {
+		if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {
 			t.Errorf("%s: origin holds contract level %d, want %d", tc.name, level, p.contract)
 		}
 		if local, err := st.contractLevel(ctx); tc.name == "once, retried" && (err != nil || local != p.contract) {
@@ -653,7 +717,7 @@ ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT N
 		if level, err := st.contractLevel(ctx); err != nil || level != 0 {
 			t.Errorf("%s: this store holds contract level %d (%v), want 0", tc.name, level, err)
 		}
-		if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != 0 {
+		if schema, level := remoteAt(t, ctx, st, "origin"); schema != p.expand || level != 0 {
 			t.Errorf("%s: origin is at schema %d, contract level %d; want %d, 0", tc.name, schema, level, p.expand)
 		}
 	}
@@ -782,7 +846,7 @@ func TestAGateWhoseHeadMovedLosesTheRaceAndRaisesNothing(t *testing.T) {
 	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaceLost {
 		t.Fatalf("the gate's push after another landed = %+v, %v; want the race lost and the push refused as behind", lost.Contract, err)
 	}
-	if _, level := remoteAt(t, ctx, st); level != 0 {
+	if _, level := remoteAt(t, ctx, st, "origin"); level != 0 {
 		t.Fatalf("origin's contract level = %d, want 0: a lost race raises nothing", level)
 	}
 }
@@ -825,7 +889,7 @@ func TestTheGateHoldsAHeldSchemaAndOneBelowTheExpand(t *testing.T) {
 		if pushed.Contract.Outcome != storage.ContractHeld || !holds(pushed.Contract, tc.kind) {
 			t.Errorf("%s: the held head's push = %+v, want held as %s", tc.name, pushed.Contract, tc.kind)
 		}
-		if _, level := remoteAt(t, ctx, st); level != 0 {
+		if _, level := remoteAt(t, ctx, st, "origin"); level != 0 {
 			t.Errorf("%s: origin's contract level = %d, want 0", tc.name, level)
 		}
 	}
