@@ -34,10 +34,13 @@ type operability struct {
 	// so it may still read, and `lit upgrade` can still read the workspace's
 	// schema version to fetch a lit that writes it.
 	minWriterSchemaErr error
-	// contractLevel is the highest contract the store holds (the contract
-	// table), 0 for none: the contract a refused writer's remote owner steps
-	// back below. Read beside minWriterSchema, on the same terms.
-	contractLevel int64
+	// lockingContract is the lowest contract the store holds above
+	// maxSupported (the contract table), 0 for none: the contract a refused
+	// writer's remote owner steps back below. A contract at or below
+	// maxSupported declares an expand below it, which this lit carries, so
+	// stepping back below lockingContract clears every contract that can lock
+	// this lit out. Read beside minWriterSchema, on the same terms.
+	lockingContract int64
 }
 
 func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
@@ -84,7 +87,7 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 	if err != nil {
 		return op, err
 	}
-	op.contractLevel, err = s.contractLevel(ctx)
+	op.lockingContract, err = s.lowestContractAbove(ctx, maxSupported)
 	return op, err
 }
 
@@ -149,7 +152,7 @@ func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *Unsuppo
 		MissingBaseline:     op.missingBaseline,
 		MinWriterSchema:     op.minWriterSchema,
 		MinWriterSchemaErr:  op.minWriterSchemaErr,
-		ContractLevel:       op.contractLevel,
+		LockingContract:     op.lockingContract,
 		SnapshotName:        search.snapshot,
 		SnapshotLookupErr:   search.err,
 		SnapshotsExamined:   search.examined,

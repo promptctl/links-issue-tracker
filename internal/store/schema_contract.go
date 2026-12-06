@@ -66,6 +66,20 @@ func (s *Store) readContractLevel(ctx context.Context, from string) (int64, erro
 	return level.Int64, nil
 }
 
+// lowestContractAbove is the lowest contract the working set holds above v,
+// 0 for none or no contract table.
+func (s *Store) lowestContractAbove(ctx context.Context, v int64) (int64, error) {
+	var lowest sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(version_id) FROM `+contractVersionTable+` WHERE version_id > ?`, v).Scan(&lowest)
+	switch {
+	case isMissingTableError(err):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("read the contracts above v%d: %w", v, err)
+	}
+	return lowest.Int64, nil
+}
+
 // readContractHold is the working set's contract hold (contractHoldKey).
 func (s *Store) readContractHold(ctx context.Context) (metaSchemaVersion, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, contractHoldKey)
@@ -178,10 +192,19 @@ func (s *Store) applyContract(ctx context.Context, c migrations.Contract) error 
 }
 
 // revertContractsAbove reverts every contract the store holds above v,
-// newest first, and settles the write floor; it says how many it reverted.
+// newest first, and says how many it reverted. The write floor is settled at
+// every level the store passes through, the one it starts at included, so a
+// step that fails leaves the floor of the level it stopped at, and a re-run
+// repairs a floor an earlier failure left. [LAW:one-source-of-truth] the
+// contract table is the fact; the floor row follows it at every step.
 func (s *Store) revertContractsAbove(ctx context.Context, v int64) (int, error) {
 	level, err := s.contractLevel(ctx)
-	if err != nil || level <= v {
+	if err != nil {
+		return 0, err
+	}
+	// goose builds no provider over a set with no contracts, which has none
+	// to revert.
+	if err := s.settleWriteFloor(ctx, level); err != nil || level <= v {
 		return 0, err
 	}
 	provider, err := s.newContractProvider()
@@ -201,8 +224,11 @@ func (s *Store) revertContractsAbove(ctx context.Context, v int64) (int, error) 
 		if level >= result.Source.Version {
 			return reverted, fmt.Errorf("reverting contract v%d left the store at contract level %d", result.Source.Version, level)
 		}
+		if err := s.settleWriteFloor(ctx, level); err != nil {
+			return reverted, err
+		}
 	}
-	return reverted, s.settleWriteFloor(ctx, level)
+	return reverted, nil
 }
 
 // columnShape is every column of every table in the store but the version

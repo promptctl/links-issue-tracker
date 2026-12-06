@@ -258,10 +258,11 @@ type UnsupportedSchemaVersionError struct {
 	// schema version. The minimum is then unknown, so this binary reads the
 	// workspace but does not write to it.
 	MinWriterSchemaErr error
-	// ContractLevel is the highest contract the workspace holds, 0 for none:
-	// when it is what refuses this binary's writes, the refusal names the
-	// command that steps the shared remote back below it (the owner's rule 7).
-	ContractLevel int64
+	// LockingContract is the lowest contract the workspace holds above
+	// MaxSupported, 0 for none: when the write floor refuses this binary, the
+	// refusal names the command that steps the shared remote back below it,
+	// which steps back every contract that can lock this binary out.
+	LockingContract int64
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -310,10 +311,10 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	fmt.Fprintf(&b,
 		"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)",
 		e.WorkspaceVersion)
-	if e.MinWriterSchema > e.MaxSupported && e.ContractLevel > 0 {
+	if e.MinWriterSchema > e.MaxSupported && e.LockingContract > 0 {
 		fmt.Fprintf(&b,
 			"\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries that contract:\n  lit downgrade --schema %d",
-			e.ContractLevel, e.ContractLevel-1)
+			e.LockingContract, e.LockingContract-1)
 	}
 	switch {
 	case e.SnapshotName != "":

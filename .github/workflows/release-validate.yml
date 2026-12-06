@@ -325,7 +325,9 @@ jobs:
           mkdir -p "$SMOKE_GOCACHE"
           ARGS="release --snapshot --clean"
           if [ "${{ steps.kind.outputs.release }}" = "true" ]; then
-            git tag "v${{ steps.kind.outputs.version }}"
+            # Annotated, so the release's day in the history below is the
+            # day it is built, as the published tag's is (tools/release-history).
+            git -c user.name=lit-release -c user.email=lit-release@users.noreply.github.com tag -a -m "v${{ steps.kind.outputs.version }}" "v${{ steps.kind.outputs.version }}"
             ARGS="release --clean"
           fi
           # The release history every lit build stamps (scripts/version-ldflags.sh
@@ -790,8 +792,8 @@ jobs:
             echo "::error::artifact tag ($MTAG) != pending version (v${{ needs.validate.outputs.version }})"; exit 1
           fi
 
-      # gh release create makes the tag at --target (the validated commit) AND
-      # publishes in one step. Asset globs mirror goreleaser's name_template
+      # The annotated tag is made at the validated commit through the API, then
+      # gh release create publishes on it. Asset globs mirror goreleaser's name_template
       # (`lit_<version>_<goos>_<goarch>`); tar.gz covers linux/darwin, zip windows.
       # Re-runs after a CLEAN success are safe: once this tag exists on origin,
       # validate's kind resolver sees it and this job no longer runs. A PARTIAL
@@ -820,13 +822,24 @@ jobs:
             echo "::error::no release assets found under $DIST — refusing to publish an empty release" >&2
             exit 1
           fi
-          if ! gh release create "$TAG" \
+          # The tag is annotated and dated now: a contract's minimum wait counts
+          # from the day a release was published (tools/release-history), and
+          # a run re-triggered on an older commit is published today, not on
+          # that commit's day. A failure from here on is the partial release
+          # the message below recovers from.
+          if ! TAG_OBJECT=$(gh api "repos/${{ github.repository }}/git/tags" \
+              -f tag="$TAG" -f message="$TAG" -f object="${{ github.sha }}" -f type=commit \
+              -f "tagger[name]=github-actions[bot]" \
+              -f "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" \
+              -f "tagger[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --jq .sha) ||
+            ! gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/$TAG" -f sha="$TAG_OBJECT" >/dev/null ||
+            ! gh release create "$TAG" \
             --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
+            --verify-tag \
             --title "$TAG" \
             --generate-notes \
             "${assets[@]}"; then
-            echo "::error::gh release create failed for $TAG. A tag and/or partial release may now exist on origin; validate's kind resolver would then see the tag and skip this publish on every re-run, silently dropping the release. Recovery: 'gh release delete $TAG --repo ${{ github.repository }} --cleanup-tag --yes' removes both the partial release and the tag, then re-run via workflow_dispatch or a fresh master push." >&2
+            echo "::error::tagging or publishing $TAG failed. A tag and/or partial release may now exist on origin; validate's kind resolver would then see the tag and skip this publish on every re-run, silently dropping the release. Recovery: 'gh release delete $TAG --repo ${{ github.repository }} --cleanup-tag --yes' removes a partial release and its tag ('gh api -X DELETE repos/${{ github.repository }}/git/refs/tags/$TAG' removes a tag with no release), then re-run via workflow_dispatch or a fresh master push." >&2
             exit 1
           fi
           echo "published $TAG at ${{ github.sha }}"

@@ -324,6 +324,43 @@ func TestALitBelowTheFloorIsRefusedWithBothRemedies(t *testing.T) {
 	}
 }
 
+// The contract a refused lit names is the lowest one above its schema: the
+// contracts at or below it declare expands it carries, and stepping back
+// below the lowest one above it steps back every contract that can lock it
+// out.
+func TestTheLockingContractIsTheLowestAboveTheLitsSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO `+contractVersionTable+` (version_id, is_applied) VALUES (?, 1)`, p.contract+5); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ above, want int64 }{{p.contract - 1, p.contract}, {p.contract, p.contract + 5}, {p.contract + 5, 0}} {
+		if got, err := st.lowestContractAbove(ctx, c.above); err != nil || got != c.want {
+			t.Errorf("lowestContractAbove(%d) = %d, %v; want %d", c.above, got, err, c.want)
+		}
+	}
+}
+
+// A revert settles the write floor at the level the store stands at, even
+// with nothing to revert, so a re-run repairs a floor a failed step left.
+func TestARevertWithNothingToRevertRepairsTheFloor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if err := st.setMetaRows(ctx, nil, []metaRow{{key: minWriterSchemaKey, value: "99"}}); err != nil {
+		t.Fatal(err)
+	}
+	if reverted, err := st.revertContractsAbove(ctx, p.contract); err != nil || reverted != 0 {
+		t.Fatalf("revertContractsAbove(%d) = %d, %v; want nothing reverted", p.contract, reverted, err)
+	}
+	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
+		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	}
+}
+
 // The undo steps the contract back alone: the remote's forward schema stays,
 // the contract hold keeps the gate from raising it again until `lit upgrade
 // --remote` lifts it, and a lit below the floor writes again.

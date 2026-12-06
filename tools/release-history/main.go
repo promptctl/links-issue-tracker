@@ -1,7 +1,7 @@
 // Command release-history prints the release history a lit build stamps into
 // internal/version.ReleaseHistory (version.FormatReleaseHistory): for each
-// release tag, oldest first, the tag's version, the UTC day of its tagged
-// commit, and the highest forward migration its registry holds, read by
+// release tag, oldest first, the tag's version, the UTC day the tag was
+// made, and the highest forward migration its registry holds, read by
 // tools/internal/releasetag, the reader the install guard uses. It reads the
 // release tags on stdin, as scripts/release-tags.sh's release_tags selects
 // and orders them, so the shape of a release tag has one definition.
@@ -30,9 +30,13 @@ func main() {
 	fmt.Println(history)
 }
 
-// readRelease is the release tag names, read through git.
+// readRelease is the release tag names, read through git. A release's day is
+// its tag's creation day: release-validate.yml publishes an annotated tag
+// dated when it publishes, so a run re-triggered on an older commit is dated
+// the day it released, not the day of the commit; a lightweight tag, as every
+// release before annotated tags was cut, is dated by its commit.
 func readRelease(tag string) (version.Release, error) {
-	cmd := exec.Command("git", "log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d", tag)
+	cmd := exec.Command("git", "for-each-ref", "--format=%(creatordate:format-local:%Y-%m-%d)", "refs/tags/"+tag)
 	// The day is a UTC day, whatever zone this machine is in.
 	cmd.Env = append(os.Environ(), "TZ=UTC")
 	cmd.Stderr = os.Stderr

@@ -13,7 +13,8 @@ import (
 
 // ReleaseHistory is every published release of lit the producer of this
 // binary knew, as FormatReleaseHistory writes it: each release tag's version,
-// the UTC day of its tagged commit, and the highest forward schema its
+// the UTC day it was released (its tag's creation day), and the highest
+// forward schema its
 // registry carries, oldest first. A contract's minimum wait is counted on it.
 // Empty when the producer read no release tag. See ReadReleaseHistory.
 var ReleaseHistory string
@@ -35,7 +36,7 @@ var releaseTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.
 func IsReleaseTag(s string) bool { return releaseTagPattern.MatchString(s) }
 
 // Release is one published release of lit: its version (the release tag
-// without its v), the UTC day its tagged commit was made, and the highest
+// without its v), the UTC day it was released, and the highest
 // forward schema its registry carries.
 type Release struct {
 	Version string
