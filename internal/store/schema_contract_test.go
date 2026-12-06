@@ -617,6 +617,65 @@ func TestAForcedPushSkipsTheGateAndANonReleaseHoldsIt(t *testing.T) {
 	}
 }
 
+// A push that lands on the remote after the gate judged its head beats the
+// gate's lease: the gate loses the race, the remote keeps the head the other
+// push sent, no contract reaches it, and the push after the gate is refused
+// as behind, as any push a peer beat is.
+func TestAGateWhoseHeadMovedLosesTheRaceAndRaisesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set := probeSet(t, "", probeContractUp, false)
+	env := probeEnv(set, waited(t))
+	devEnv := envWith(func(p *suiteenv.FactParts) {
+		p.ReleasedSchema = ceilingAt(set.Registry().MaxVersion())
+		p.RaisePolicy = version.RaisePolicy{Release: false}
+		p.Releases = waited(t)
+	}).WithMigrations(set)
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, remoteURL)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	origin := remoteName(t, "origin")
+	syncPush(t, ctx, st)
+	if _, err := st.SyncForgetWriter(ctx, origin, "master", templateWorkspace); err != nil {
+		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
+	}
+	peerRoot := migratedDoltDir(t)
+	adopt := syncAs(t, ctx, devEnv, peerRoot, "ws-p")
+	if err := adopt.SyncAddRemote(ctx, origin, remoteURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.SyncFetch(ctx, origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.SyncResetToRemoteHead(ctx, origin, "master"); err != nil {
+		t.Fatal(err)
+	}
+	if err := adopt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	openAs(t, ctx, devEnv, peerRoot, "ws-p")
+	peer := syncAs(t, ctx, devEnv, peerRoot, "ws-p")
+	fired := false
+	st.commitWorkingSetHookForTest = func() error {
+		if fired {
+			return nil
+		}
+		fired = true
+		_, err := peer.SyncCompactAndPush(ctx, ctx, origin, "master", unfiredBound(t), false, false)
+		return err
+	}
+	lost, err := st.SyncCompactAndPush(ctx, ctx, origin, "master", unfiredBound(t), false, false)
+	st.commitWorkingSetHookForTest = nil
+	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaceLost {
+		t.Fatalf("the gate's push after another landed = %+v, %v; want the race lost and the push refused as behind", lost.Contract, err)
+	}
+	if _, level := remoteAt(t, ctx, st); level != 0 {
+		t.Fatalf("origin's contract level = %d, want 0: a lost race raises nothing", level)
+	}
+}
+
 // forget-writer refuses this checkout's own row and a row the remote holds
 // none of.
 func TestForgetWriterRefusesItsOwnRowAndAnAbsentOne(t *testing.T) {

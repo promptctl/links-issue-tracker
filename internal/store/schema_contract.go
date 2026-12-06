@@ -16,8 +16,9 @@ import (
 )
 
 // A contract migration reaches a store apart from the forward chain. Every
-// open applies the forward chain; nothing but a gated push (the owner's rule
-// 4) or a downgrade (rules 5 and 7) runs a contract, through its own goose
+// open applies the forward chain; nothing but a gated push (once the minimum
+// wait has passed and every writer in the record supports it) or a downgrade
+// (the undo a contracting push names) runs a contract, through its own goose
 // provider and its own version table, so a contract pending on a remote never
 // makes a later forward migration wait. A contract changes no column, so it
 // commutes with the forward chain and with the backlog's content.
@@ -377,7 +378,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		return storage.ContractStep{}, none, nil
 	}
 	set := s.env.Migrations()
-	if next, _ := set.PendingAbove(remoteLevel); next.Version != c.Version {
+	if next, ok := set.PendingAbove(remoteLevel); !ok || next.Version != c.Version {
 		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is v%d, not v%d", remote, branch, remoteLevel, next.Version, c.Version)
 	}
 	localHead, err := s.headCommitWithinLock(ctx)
@@ -408,13 +409,10 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if undone.present && undone.version < c.Version {
 		return held(storage.ContractUndone, "%s/%s was stepped back below contract v%d (meta.%s = %d); `lit upgrade --remote %s` lifts it", remote, branch, c.Version, contractHoldKey, undone.version, remote)
 	}
-	if next, _ := set.PendingAbove(localLevel); localLevel >= c.Version || next.Version != c.Version {
+	if next, ok := set.PendingAbove(localLevel); !ok || next.Version != c.Version {
 		return held(storage.ContractRemoteNotReady, "this backlog holds contract level %d, and %s/%s holds %d", localLevel, remote, branch, remoteLevel)
 	}
-	stamp, err := s.writerStamp()
-	if err != nil {
-		return step, none, err
-	}
+	stamp := s.writerStamp()
 	record, err := s.writerRecordAt(ctx, localHead, stamp.now)
 	if err != nil {
 		return step, none, err
@@ -427,7 +425,6 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
-	floor, _ := set.FloorAt(c.Version)
 	scratch := contractScratchPrefix + branch
 	var lease storage.LeaseOutcome
 	var pushed storage.SyncPushResult
@@ -441,17 +438,12 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: fmt.Sprintf("contract: schema %d", c.Version)}); err != nil {
 			return fmt.Errorf("commit contract v%d: %w", c.Version, err)
 		}
-		if s.contractLeaseHookForTest != nil {
-			if err := s.contractLeaseHookForTest(); err != nil {
-				return err
-			}
-		}
 		var err error
 		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, setUpstream, contractRaise{to: c.Version})
 		if err != nil || lease != storage.LeaseHeld {
 			return err
 		}
-		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(floor, s.env.Facts().Releases())
+		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c.Floor, s.env.Facts().Releases())
 		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
 	})
 	if step.Outcome == storage.ContractRaised {

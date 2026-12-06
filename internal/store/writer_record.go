@@ -196,9 +196,8 @@ type writerStamp struct {
 }
 
 // writerStamp is what a write by this run, now, records.
-func (s *Store) writerStamp() (writerStamp, error) {
-	support := s.schemaSupport()
-	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
+func (s *Store) writerStamp() writerStamp {
+	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: s.schemaSupport().Max, now: s.clock.Now()}
 }
 
 // key is the meta key of the checkout's entry.
@@ -258,12 +257,9 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 	if err := s.commitStandingWrites(ctx); err != nil {
 		return storage.WriterRecordNotReached, err
 	}
-	stamp, err := s.writerStamp()
-	if err != nil {
-		return storage.WriterRecordNotReached, err
-	}
+	stamp := s.writerStamp()
 	var outcome storage.WriterRecordOutcome
-	err = s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		outcome, err = s.recordOver(ctx, tx, stamp)
 		return err

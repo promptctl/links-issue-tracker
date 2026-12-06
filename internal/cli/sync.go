@@ -677,7 +677,7 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 	recordPushedAdvertisement(inv.Stderr, ws, outcome.proven)
 	if outcome.pushErr != nil {
 		// A raise the remote took prints before the failure after it: the
-		// owner's rule 5 announcement reaches a person whatever failed.
+		// contracting push announces itself whatever failed after it.
 		// [LAW:no-silent-failure]
 		if err := printContractLines(inv.Stdout, outcome, options.verbose); err != nil {
 			return err
@@ -1289,8 +1289,8 @@ func printContractLines(w io.Writer, o syncPushOutcome, verbose bool) error {
 }
 
 // contractLines is what a push prints about the contract its lit carries
-// pending. A raise prints in every mode, as the owner's rule 5 requires: the
-// schema it raised the remote to, which lit versions can no longer write to
+// pending. A raise prints in every mode, since the contracting push
+// announces itself: the schema it raised the remote to, which lit versions can no longer write to
 // it, and the command that undoes it, which names the remote when the push
 // named one, since the bare command steps back the sync remote. A hold a
 // person must act on prints on every push: a writer row the gate cannot

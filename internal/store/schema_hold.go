@@ -182,10 +182,7 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err := s.clearMetaRows(ctx, nil, schemaHoldKey, contractHoldKey); err != nil {
 			return err
 		}
-		stamp, err := s.writerStamp()
-		if err != nil {
-			return err
-		}
+		stamp := s.writerStamp()
 		recorded, err := s.recordOver(ctx, nil, stamp)
 		if err != nil {
 			return err

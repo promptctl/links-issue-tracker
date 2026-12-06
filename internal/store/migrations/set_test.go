@@ -45,7 +45,7 @@ func TestASetReadsItsContractsApartFromTheForwardChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Contracts(); len(got) != 1 || got[0] != (Contract{Version: 3, Expand: 2, Name: "00003_contract_b.sql"}) {
+	if got := s.Contracts(); len(got) != 1 || got[0] != (Contract{Version: 3, Expand: 2, Floor: 2, Name: "00003_contract_b.sql"}) {
 		t.Fatalf("Contracts = %+v", got)
 	}
 	if got := s.Registry().MaxVersion(); got != 4 {
@@ -84,6 +84,7 @@ func TestASetRefusesABadContract(t *testing.T) {
 		"an expand that is a contract":           {map[string]string{"00001_a.sql": "", "00002_contract_b.sql": "-- lit:contract expand=1\n", "00003_contract_c.sql": "-- lit:contract expand=2\n"}, "not a forward migration below it"},
 		"a contract sharing a forward version":   {map[string]string{"00001_a.sql": "", "00002_b.sql": "", "00002_contract_b.sql": "-- lit:contract expand=1\n"}, "claimed by both"},
 		"only contracts":                         {map[string]string{"00002_contract_b.sql": "-- lit:contract expand=1\n"}, "registry is empty"},
+		"two contracts sharing an expand":        {map[string]string{"00001_a.sql": "", "00002_contract_b.sql": "-- lit:contract expand=1\n", "00003_contract_c.sql": "-- lit:contract expand=1\n"}, "both declare expand 1"},
 	} {
 		if _, err := NewSet(dir(tc.files)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: NewSet = %v, want refused with %q", name, err, tc.want)

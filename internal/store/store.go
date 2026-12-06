@@ -237,12 +237,6 @@ type Store struct {
 	// above.
 	landHookForTest func() error
 
-	// contractLeaseHookForTest, if non-nil, fires between a contract's commit
-	// and its leased push (contractWithinLock), so a test moves the remote
-	// there and proves the lease refuses a head it did not judge. Production
-	// callers leave it nil. Same per-Store seam rationale as above.
-	contractLeaseHookForTest func() error
-
 	// createScratchHookForTest, if non-nil, fires at the top of every attempt
 	// to create a scratch branch (runOnScratch), and its error, if any, stands
 	// in for that attempt failing. Production callers leave it nil. Same

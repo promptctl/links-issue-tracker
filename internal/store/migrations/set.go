@@ -17,13 +17,15 @@ import (
 const contractDeclaration = "-- lit:contract"
 
 // Contract is a contract migration: its own version, the version of the
-// expand it contracts, and its file's name. Its version is its identity in
+// expand it contracts, the write floor a store holding it stands at (the
+// highest expand any contract at or below it declares), and its file's name. Its version is its identity in
 // the forward chain's version space ("schema N"), though no open applies it:
 // a contract reaches a store apart from the forward chain (internal/store,
 // schema_contract.go).
 type Contract struct {
 	Version int64
 	Expand  int64
+	Floor   int64
 	Name    string
 }
 
@@ -42,7 +44,8 @@ type Set struct {
 // declares one is named as one: a misspelling in either reads as the two
 // disagreeing, never as an ordinary migration every open applies.
 // [LAW:no-silent-failure] A declaration names an expand that is a forward
-// migration below the contract; anything else is refused.
+// migration below the contract and that no other contract names; anything
+// else is refused.
 func NewSet(fsys fs.FS) (Set, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -61,6 +64,8 @@ func NewSet(fsys fs.FS) (Set, error) {
 		forward[m.Version] = true
 	}
 	set := Set{fsys: fsys, registry: registry}
+	contracted := map[int64]string{}
+	var floor int64
 	for _, m := range append(registry.Migrations(), registry.Contracts()...) {
 		data, err := fs.ReadFile(fsys, m.Name)
 		if err != nil {
@@ -79,7 +84,12 @@ func NewSet(fsys fs.FS) (Set, error) {
 		if expand >= m.Version || !forward[expand] {
 			return Set{}, fmt.Errorf("contract %q declares expand %d, which is not a forward migration below it", m.Name, expand)
 		}
-		set.contracts = append(set.contracts, Contract{Version: m.Version, Expand: expand, Name: m.Name})
+		if other, taken := contracted[expand]; taken {
+			return Set{}, fmt.Errorf("contracts %q and %q both declare expand %d, and an expand has one contract", other, m.Name, expand)
+		}
+		contracted[expand] = m.Name
+		floor = max(floor, expand)
+		set.contracts = append(set.contracts, Contract{Version: m.Version, Expand: expand, Floor: floor, Name: m.Name})
 	}
 	return set, nil
 }
@@ -141,17 +151,17 @@ func (s Set) PendingAbove(level int64) (Contract, bool) {
 	return Contract{}, false
 }
 
-// FloorAt is the write floor of a store at contract level: the highest expand
-// any contract at or below level declares, which every writer must carry to
-// write the shape those contracts enforce, and false below every contract.
+// FloorAt is the write floor of a store at contract level: the floor of the
+// highest contract at or below level, which every writer must carry to write
+// the shape those contracts enforce, and false below every contract.
 func (s Set) FloorAt(level int64) (int64, bool) {
-	var floor int64
+	var at Contract
 	for _, c := range s.contracts {
-		if c.Version <= level && c.Expand > floor {
-			floor = c.Expand
+		if c.Version <= level {
+			at = c
 		}
 	}
-	return floor, floor > 0
+	return at.Floor, at.Floor > 0
 }
 
 // ReadFile reads the named migration file of the set.

@@ -824,10 +824,7 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 	if err != nil {
 		return nil, fmt.Errorf("read reconcile spine base state: %w", err)
 	}
-	stamp, err := s.writerStamp()
-	if err != nil {
-		return nil, err
-	}
+	stamp := s.writerStamp()
 	held, err := s.getMeta(ctx, nil, stamp.key())
 	if err != nil {
 		return nil, fmt.Errorf("read this checkout's writer record entry on the spine: %w", err)

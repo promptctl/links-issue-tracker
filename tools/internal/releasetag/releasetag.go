@@ -22,13 +22,13 @@ const RegistryInTree = "internal/store/migrations/"
 
 // SchemaMax is the highest forward migration tag's registry holds, read
 // through migrations.ParseRegistry, so a registry the runner would refuse is
-// refused here too.
+// refused here too. It needs the file names alone, so it reads no file.
 func SchemaMax(tag string, stderr io.Writer) (int64, error) {
-	ups, err := Ups(tag, stderr)
+	blobs, err := treeBlobs(tag, stderr)
 	if err != nil {
 		return 0, err
 	}
-	registry, err := Registry(tag, ups)
+	registry, err := parseNames(tag, slices.Collect(maps.Keys(blobs)))
 	if err != nil {
 		return 0, err
 	}
@@ -37,15 +37,9 @@ func SchemaMax(tag string, stderr io.Writer) (int64, error) {
 
 // Ups is the UpIdentity of every migration file in tag's registry.
 func Ups(tag string, stderr io.Writer) (UpIDs, error) {
-	var out bytes.Buffer
-	cmd := exec.Command("git", "ls-tree", "-z", "refs/tags/"+tag, "--", RegistryInTree)
-	cmd.Stdout, cmd.Stderr = &out, stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("list %s at %s: %w", RegistryInTree, tag, err)
-	}
-	blobs, err := parseLsTree(out.String())
+	blobs, err := treeBlobs(tag, stderr)
 	if err != nil {
-		return nil, fmt.Errorf("%s at %s: %w", RegistryInTree, tag, err)
+		return nil, err
 	}
 	ups := UpIDs{}
 	for name, blob := range blobs {
@@ -60,10 +54,30 @@ func Ups(tag string, stderr io.Writer) (UpIDs, error) {
 	return ups, nil
 }
 
+// treeBlobs is the blob id of every file in tag's registry, by name.
+func treeBlobs(tag string, stderr io.Writer) (map[string]string, error) {
+	var out bytes.Buffer
+	cmd := exec.Command("git", "ls-tree", "-z", "refs/tags/"+tag, "--", RegistryInTree)
+	cmd.Stdout, cmd.Stderr = &out, stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("list %s at %s: %w", RegistryInTree, tag, err)
+	}
+	blobs, err := parseLsTree(out.String())
+	if err != nil {
+		return nil, fmt.Errorf("%s at %s: %w", RegistryInTree, tag, err)
+	}
+	return blobs, nil
+}
+
 // Registry reads release's file names by the rule the runner reads
 // its own: migrations.ParseRegistry. [LAW:one-source-of-truth]
 func Registry(tag string, release UpIDs) (migrations.Registry, error) {
-	registry, err := migrations.ParseRegistry(slices.Collect(maps.Keys(release)))
+	return parseNames(tag, slices.Collect(maps.Keys(release)))
+}
+
+// parseNames is the registry tag's file names make, by ParseRegistry.
+func parseNames(tag string, names []string) (migrations.Registry, error) {
+	registry, err := migrations.ParseRegistry(names)
 	if err != nil {
 		return migrations.Registry{}, fmt.Errorf("%s at %s: %w", RegistryInTree, tag, err)
 	}

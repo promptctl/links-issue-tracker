@@ -9,7 +9,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
-// The owner's rule 2: a contract takes effect only once its expand has been
+// The minimum wait: a contract takes effect only once its expand has been
 // released for at least contractReleases releases and at least contractWait.
 const (
 	contractReleases = 5
