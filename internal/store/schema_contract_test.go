@@ -1470,20 +1470,24 @@ func TestARaiseWhoseAnswerIsLostToContentionIsAnnouncedAsPossiblyTaken(t *testin
 	ctx := context.Background()
 	p := probeVersions()
 	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	base := t.TempDir()
+	remoteDir := filepath.Join(base, "remote")
 	root := migratedDoltDir(t)
-	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	seedReconcileRemote(t, ctx, root, "file://"+remoteDir)
 	st := preRaise(t, ctx, env, root)
-	fired := false
-	st.pushAnswerHookForTest = func(err error) error {
-		if fired || err != nil {
-			return err
-		}
-		fired = true
-		return errors.New("cannot update manifest: database is read only")
+	// A copy of the remote keeps the head before the raise, where the failed
+	// write of the tracking ref leaves origin's.
+	staleDir := filepath.Join(base, "stale")
+	if err := os.CopyFS(staleDir, os.DirFS(remoteDir)); err != nil {
+		t.Fatal(err)
 	}
+	stale := remoteName(t, "stale")
+	if err := st.SyncAddRemote(ctx, stale, "file://"+staleDir); err != nil {
+		t.Fatal(err)
+	}
+	fired := loseTheNextPushAnswer(t, ctx, st, stale)
 	lost, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
-	st.pushAnswerHookForTest = nil
-	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaiseUnsettled || lost.Contract.Schema != p.contract {
+	if !*fired || err == nil || lost.Contract.Outcome != storage.ContractRaiseUnsettled || lost.Contract.Schema != p.contract {
 		t.Fatalf("the raise whose answer was lost = %+v, %v; want contract v%d possibly raised beside the failure", lost.Contract, err, p.contract)
 	}
 	if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {

@@ -119,10 +119,11 @@ func TestAForcedPushWithNoTrackingRefSendsNothing(t *testing.T) {
 }
 
 // A forced push the remote took, whose answer came back as online-GC
-// contention, is reported as a failed push and never run again: a retry
-// would lease on the head the force replaced and report the force it landed
-// as a remote that moved.
-func TestAForcedPushWhoseAnswerIsLostToContentionIsNotReportedAsAMovedRemote(t *testing.T) {
+// contention, lands when the transient retry runs it again. The contention is
+// the failed write of the tracking ref, which still names the head the force
+// replaced, but the retry sends the same commit, which the remote already
+// holds, so it lands as a no-op whatever the lease names.
+func TestAForcedPushWhoseAnswerIsLostToContentionLandsOnItsRetry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	base := t.TempDir()
@@ -137,6 +138,15 @@ func TestAForcedPushWhoseAnswerIsLostToContentionIsNotReportedAsAMovedRemote(t *
 	if _, err := st.SyncPush(ctx, origin, "master", true, false); err != nil {
 		t.Fatalf("SyncPush(seed) = %v", err)
 	}
+	// A second remote keeps the seed head, where the failed write of the
+	// tracking ref leaves origin's.
+	seedHead := remoteName(t, "seed")
+	if err := st.SyncAddRemote(ctx, seedHead, "file://"+filepath.Join(base, "seed")); err != nil {
+		t.Fatalf("SyncAddRemote(seed) = %v", err)
+	}
+	if _, err := st.SyncPush(ctx, seedHead, "master", false, false); err != nil {
+		t.Fatalf("SyncPush(seed copy) = %v", err)
+	}
 	if err := st.ExecRawForTest(ctx, `INSERT INTO meta (meta_key, meta_value) VALUES ('forced_after_the_seed', 'x')`); err != nil {
 		t.Fatal(err)
 	}
@@ -144,18 +154,10 @@ func TestAForcedPushWhoseAnswerIsLostToContentionIsNotReportedAsAMovedRemote(t *
 		t.Fatal(err)
 	}
 	forced := headCommit(t, ctx, st)
-	fired := false
-	st.pushAnswerHookForTest = func(err error) error {
-		if fired || err != nil {
-			return err
-		}
-		fired = true
-		return errors.New("cannot update manifest: database is read only")
-	}
+	fired := loseTheNextPushAnswer(t, ctx, st, seedHead)
 	_, err := st.SyncPush(ctx, origin, "master", false, true)
-	st.pushAnswerHookForTest = nil
-	if !fired || err == nil || errors.As(err, new(storage.ForcedPushLeaseError)) {
-		t.Fatalf("forced SyncPush whose answer was lost = %v, want the push's failure, not a moved remote", err)
+	if !*fired || err != nil {
+		t.Fatalf("forced SyncPush whose answer was lost = %v (answer lost: %v), want it landed on its retry", err, *fired)
 	}
 	if err := AdoptRemoteByClone(ctx, testEnv(), testStderr(), filepath.Join(base, "clone"), "ws", origin, remoteURL, "master"); err != nil {
 		t.Fatalf("clone after the force = %v", err)
