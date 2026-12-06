@@ -52,6 +52,11 @@ var (
 	// may move an existing workspace's schema to, and the highest schema a
 	// commit it pushes may be at. See ReadReleasedSchemaCeiling for its grammar.
 	ReleasedSchema string
+	// ReleaseHistory is every release of lit the producer of this binary
+	// knew, from its release tags (tools/release-history): comma-separated
+	// `<version>:<date>:<schema>` entries, oldest first. Empty when the
+	// producer read no tags. See ReadReleaseHistory.
+	ReleaseHistory string
 )
 
 // ReleasedSchemaCarried is goreleaser's stamp for ReleasedSchema on a real
@@ -160,6 +165,45 @@ func ReadReleasedSchemaCeiling() (SchemaCeiling, error) {
 		return SchemaCeiling{Max: n, Source: "the checkout this lit was built from had no release tag", Bound: BoundReleased}, nil
 	}
 	return SchemaCeiling{Max: n, Source: "stamped at build time from release tag " + label + " in the checkout this lit was built from", Bound: BoundReleased}, nil
+}
+
+// Release is one published release of lit: its version, the UTC day it was
+// tagged, and the highest schema its registry carries.
+type Release struct {
+	Version string
+	Date    time.Time
+	Schema  int64
+}
+
+// ReadReleaseHistory reads the ReleaseHistory stamp: no releases when it is
+// empty (a bare `go build`, or a checkout with no release tag), so nothing
+// this binary decides on release history passes. Any other stamp that is not
+// `<version>:<YYYY-MM-DD>:<schema>` entries is a broken producer, reported
+// rather than read as some history. [LAW:parse-dont-validate]
+// [LAW:no-silent-failure] cmd/lit reads it once and hands it down on the
+// run's facts.
+func ReadReleaseHistory() ([]Release, error) {
+	return parseReleaseHistory(ReleaseHistory)
+}
+
+func parseReleaseHistory(stamp string) ([]Release, error) {
+	if stamp == "" {
+		return nil, nil
+	}
+	var releases []Release
+	for _, entry := range strings.Split(stamp, ",") {
+		parts := strings.Split(entry, ":")
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
+		}
+		date, dateErr := time.Parse(time.DateOnly, parts[1])
+		schema, schemaErr := strconv.ParseInt(parts[2], 10, 64)
+		if parts[0] == "" || dateErr != nil || schemaErr != nil || schema < 1 {
+			return nil, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
+		}
+		releases = append(releases, Release{Version: parts[0], Date: date, Schema: schema})
+	}
+	return releases, nil
 }
 
 // OriginRelease is the only value meaning "this binary will not be refreshed

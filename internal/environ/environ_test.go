@@ -72,11 +72,11 @@ func TestWithoutAndWithDeriveAChildsEnvironment(t *testing.T) {
 	if got, want := parent.List(), []string{"A=1", "B=2", "a=3"}; !slices.Equal(got, want) {
 		t.Errorf("deriving changed the parent: List() = %q, want %q", got, want)
 	}
-	facts, err := runfacts.Of(deadline.Shipped(), version.SchemaCeiling{Max: 7, Source: "test", Bound: version.BoundReleased}, version.RaisePolicy{Release: true}, "0.1.0")
+	facts, err := runfacts.Of(deadline.Shipped(), version.SchemaCeiling{Max: 7, Source: "test", Bound: version.BoundReleased}, version.RaisePolicy{Release: true}, "0.1.0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if derived := parent.WithFacts(facts).Without("A").With("C=4"); derived.Facts() != facts {
+	if derived := parent.WithFacts(facts).Without("A").With("C=4"); derived.Facts().Lit() != facts.Lit() || derived.Facts().ReleasedSchema() != facts.ReleasedSchema() {
 		t.Errorf("deriving dropped the run facts: %+v", derived.Facts())
 	}
 }

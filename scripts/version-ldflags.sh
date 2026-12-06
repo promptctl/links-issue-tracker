@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 # version-ldflags.sh — single source of truth for the git commit, build
 # timestamp, provenance and released-schema ceiling every from-source build
-# stamps into internal/version.{Commit,Date,Origin,ReleasedSchema}.
+# stamps into internal/version.{Commit,Date,Origin,ReleasedSchema,ReleaseHistory}.
 # Source it, then build with:
 #
 #     source scripts/version-ldflags.sh
-#     go build -ldflags "-X ${pkg}.Commit=$LIT_BUILD_COMMIT -X ${pkg}.Date=$LIT_BUILD_DATE -X ${pkg}.Origin=$LIT_BUILD_ORIGIN -X ${pkg}.ReleasedSchema=$LIT_BUILD_RELEASED_SCHEMA" ...
+#     go build -ldflags "-X ${pkg}.Commit=$LIT_BUILD_COMMIT -X ${pkg}.Date=$LIT_BUILD_DATE -X ${pkg}.Origin=$LIT_BUILD_ORIGIN -X ${pkg}.ReleasedSchema=$LIT_BUILD_RELEASED_SCHEMA -X ${pkg}.ReleaseHistory=$LIT_BUILD_RELEASE_HISTORY" ...
 #
 # None of the four needs the network: Commit and Date come from local commands
 # (git rev-parse --short HEAD, the local system clock), Origin is a literal,
@@ -73,5 +73,17 @@ fi
 # <version>@<tag it was read from>, or @none with no release tag, so `lit
 # version` and a refusal can say where the ceiling came from.
 LIT_BUILD_RELEASED_SCHEMA="${_lit_released}@${_lit_newest_tag:-none}"
-unset _lit_root _lit_newest_tag _lit_released
-export LIT_BUILD_COMMIT LIT_BUILD_DATE LIT_BUILD_ORIGIN LIT_BUILD_RELEASED_SCHEMA
+# The release history, every local release tag's version, day and schema
+# (tools/release-history), which a contract's minimum wait is counted on.
+# With no .git of its own the checkout has no tags, and the history is empty.
+_lit_tags=""
+if [ -e "$_lit_root/.git" ]; then
+    _lit_tags="$(git -C "$_lit_root" tag --list | release_tags)"
+fi
+if ! LIT_BUILD_RELEASE_HISTORY="$(cd "$_lit_root" && printf '%s\n' "$_lit_tags" | GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false" go run ./tools/release-history)"; then
+    echo "version-ldflags: could not read the release history of this checkout's tags" >&2
+    unset _lit_root _lit_newest_tag _lit_released _lit_tags
+    return 1
+fi
+unset _lit_root _lit_newest_tag _lit_released _lit_tags
+export LIT_BUILD_COMMIT LIT_BUILD_DATE LIT_BUILD_ORIGIN LIT_BUILD_RELEASED_SCHEMA LIT_BUILD_RELEASE_HISTORY

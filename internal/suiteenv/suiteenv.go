@@ -84,6 +84,7 @@ type FactParts struct {
 	ReleasedSchema version.SchemaCeiling
 	RaisePolicy    version.RaisePolicy
 	Lit            string
+	Releases       []version.Release
 }
 
 // Parts is the suite's run facts: a released-schema ceiling at this tree's own
@@ -107,7 +108,7 @@ func Parts() FactParts {
 // Facts is p built into a run's facts. Parts that runfacts.Of refuses panic,
 // as Deadlines does: they are the test's own constants.
 func (p FactParts) Facts() runfacts.Facts {
-	facts, err := runfacts.Of(p.Deadlines, p.ReleasedSchema, p.RaisePolicy, p.Lit)
+	facts, err := runfacts.Of(p.Deadlines, p.ReleasedSchema, p.RaisePolicy, p.Lit, p.Releases)
 	if err != nil {
 		panic("build a suite run's facts: " + err.Error())
 	}

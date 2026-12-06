@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
@@ -27,6 +28,7 @@ type Facts struct {
 	releasedSchema version.SchemaCeiling
 	raisePolicy    version.RaisePolicy
 	lit            string
+	releases       []version.Release
 }
 
 // Of is the run facts d, released, policy and lit give, or why they give none:
@@ -34,7 +36,12 @@ type Facts struct {
 // ceiling must be the released bound a build stamp or a suite names, since that
 // is the one bound a run is composed with (a store's hold lowers it later), and
 // it must name the lit it runs as. [LAW:parse-dont-validate]
-func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy, lit string) (Facts, error) {
+//
+// releases is every release of lit the run's build stamp knew, oldest first,
+// none for a build that read no release tag. None is held as an empty list,
+// which a handoff writes as [] and Parse reads back, never as the null a
+// missing history reads as.
+func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.RaisePolicy, lit string, releases []version.Release) (Facts, error) {
 	if d.IsZero() {
 		return Facts{}, errors.New("the run facts carry no deadlines")
 	}
@@ -44,11 +51,12 @@ func Of(d deadline.Deadlines, released version.SchemaCeiling, policy version.Rai
 	if strings.TrimSpace(lit) == "" {
 		return Facts{}, errors.New("the run facts name no lit version")
 	}
-	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy, lit: lit}, nil
+	return Facts{deadlines: d, releasedSchema: released, raisePolicy: policy, lit: lit, releases: append([]version.Release{}, releases...)}, nil
 }
 
-// IsZero reports whether f is the zero Facts, which Of never builds.
-func (f Facts) IsZero() bool { return f == Facts{} }
+// IsZero reports whether f is the zero Facts, which Of never builds: Of
+// refuses zero deadlines, so only the zero Facts carries them.
+func (f Facts) IsZero() bool { return f.deadlines.IsZero() }
 
 // facts is f, read through the one check that f is a run's.
 // [LAW:single-enforcer]
@@ -70,6 +78,10 @@ func (f Facts) ReleasedSchema() version.SchemaCeiling { return f.facts().release
 // RaisePolicy is whether the run may raise a remote's schema.
 func (f Facts) RaisePolicy() version.RaisePolicy { return f.facts().raisePolicy }
 
+// Releases is every release of lit the run's build knew, oldest first: the
+// history a contract's minimum wait is counted on (schema_contract.go).
+func (f Facts) Releases() []version.Release { return slices.Clone(f.facts().releases) }
+
 // Lit is the version of lit the run is, as version.Info.Name names it: what a
 // write records in the remote's writer record.
 func (f Facts) Lit() string { return f.facts().lit }
@@ -83,6 +95,7 @@ type wire struct {
 	ReleasedSchema *wireCeiling        `json:"released_schema"`
 	RaisePolicy    *wirePolicy         `json:"raise_policy"`
 	Lit            *string             `json:"lit_version"`
+	Releases       *[]version.Release  `json:"release_history"`
 }
 
 type wireCeiling struct {
@@ -103,6 +116,7 @@ func (f Facts) MarshalJSON() ([]byte, error) {
 		ReleasedSchema: &wireCeiling{Max: &f.releasedSchema.Max, Source: &f.releasedSchema.Source, Bound: &f.releasedSchema.Bound},
 		RaisePolicy:    &wirePolicy{Release: &f.raisePolicy.Release},
 		Lit:            &f.lit,
+		Releases:       &f.releases,
 	})
 }
 
@@ -156,11 +170,15 @@ func Parse(data []byte) (Facts, error) {
 	if w.Lit == nil {
 		missing = append(missing, "lit_version")
 	}
+	if w.Releases == nil {
+		missing = append(missing, "release_history")
+	}
 	if len(missing) > 0 {
 		return Facts{}, fmt.Errorf("the run facts carry no %s", strings.Join(missing, ", "))
 	}
 	return Of(*w.Deadlines,
 		version.SchemaCeiling{Max: *w.ReleasedSchema.Max, Source: *w.ReleasedSchema.Source, Bound: *w.ReleasedSchema.Bound},
 		version.RaisePolicy{Release: *w.RaisePolicy.Release},
-		*w.Lit)
+		*w.Lit,
+		*w.Releases)
 }

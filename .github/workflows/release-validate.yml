@@ -328,7 +328,12 @@ jobs:
             git tag "v${{ steps.kind.outputs.version }}"
             ARGS="release --clean"
           fi
+          # The release history goreleaser stamps (.goreleaser.yml), read
+          # after the ephemeral tag so a release's history includes itself.
+          source scripts/release-tags.sh
+          LIT_RELEASE_HISTORY="$(git tag --list | release_tags | go run ./tools/release-history)"
           docker run --rm \
+            -e LIT_RELEASE_HISTORY="$LIT_RELEASE_HISTORY" \
             -v "$PWD":/go/src/app -w /go/src/app \
             -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
             -v "$SMOKE_GOCACHE":/gocache \

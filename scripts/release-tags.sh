@@ -24,5 +24,11 @@ RELEASE_TAG_ERE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 # exit 1 is its "no lines matched", the real state of a list with no release;
 # every other grep status still fails the pipeline. [LAW:no-silent-failure]
 newest_release_tag() {
-    { grep -E "$RELEASE_TAG_ERE" || [ $? -eq 1 ]; } | sort -V | tail -1
+    release_tags | tail -1
+}
+
+# release_tags reads tag names on stdin, one per line, and prints every release
+# tag, oldest first by version order.
+release_tags() {
+    { grep -E "$RELEASE_TAG_ERE" || [ $? -eq 1 ]; } | sort -V
 }

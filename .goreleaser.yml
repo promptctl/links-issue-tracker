@@ -153,6 +153,10 @@ builds:
       # released-schema ceiling is the schema it embeds. A snapshot is no
       # release, so it gets ceiling 0 and raises no existing workspace.
       - -X github.com/promptctl/links-issue-tracker/internal/version.ReleasedSchema={{ if .IsSnapshot }}0@snapshot{{ else }}carried{{ end }}
+      # Every release tag's version, day and schema (tools/release-history),
+      # computed by release-validate.yml from the checkout's tags, this
+      # release's ephemeral one included. A build given none stamps no history.
+      - -X github.com/promptctl/links-issue-tracker/internal/version.ReleaseHistory={{ index .Env "LIT_RELEASE_HISTORY" }}
 
 archives:
   - id: lit
