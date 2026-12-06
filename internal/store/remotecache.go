@@ -190,7 +190,9 @@ func legacyRemoteCacheBase(doltRootDir string) string {
 	return filepath.Join(gitCacheRootFor(doltRootDir), dbfactory.DoltDir, dbsnapshot.RemoteCacheDirName)
 }
 
-// listRemoteCacheKeys returns the cache keys present under base. A base that
+// listRemoteCacheKeys returns the cache keys present under base: the
+// directories dbfactory names with a cache key. Everything else in a base —
+// its root file, Dolt's spools of table files — is not a mirror. A base that
 // does not exist is a store that has never opened a git remote — zero keys is
 // the true answer to "which mirrors are on disk", not a failure swallowed.
 func listRemoteCacheKeys(base string) ([]string, error) {
@@ -201,20 +203,13 @@ func listRemoteCacheKeys(base string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("read git remote cache %s: %w", base, err)
 	}
-	return remoteCacheKeysIn(entries), nil
-}
-
-// remoteCacheKeysIn names the mirrors among a base's entries: the directories
-// dbfactory names with a cache key. Everything else in a base — its root
-// file, Dolt's spools of table files — is not a mirror.
-func remoteCacheKeysIn(entries []fs.DirEntry) []string {
 	keys := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() && isRemoteCacheKey(entry.Name()) {
 			keys = append(keys, entry.Name())
 		}
 	}
-	return keys
+	return keys, nil
 }
 
 // bytesUnder totals the apparent bytes of the files under root, so an

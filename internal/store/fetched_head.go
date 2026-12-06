@@ -568,17 +568,25 @@ func resolveRefHead(ctx context.Context, ddb *doltdb.DoltDB, r ref.DoltRef) (has
 	return addr, true, nil
 }
 
+// loadDoltDB opens the Dolt database at url without a SQL engine, with params
+// beside what every such open in this package carries: the storage format
+// lit's stores are, the local filesystem, and no seat in dolt's in-process
+// singleton cache, so the caller's handle is the only one and its Close ends
+// the open. [LAW:one-source-of-truth] every open outside the engine is this
+// one.
+func loadDoltDB(ctx context.Context, url string, params map[string]any) (*doltdb.DoltDB, error) {
+	opened := map[string]any{dbfactory.DisableSingletonCacheParam: struct{}{}}
+	maps.Copy(opened, params)
+	return doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, url, filesys.LocalFS, opened)
+}
+
 // openCloneChunkStore opens a clone's Dolt database without a SQL engine. The
 // clone belongs to the one caller that made it, so there is no holder to wait
 // out and no holder record to leave: the open is dolt's loader with the
 // journal on and the singleton cache off, and nothing else.
 func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB, error) {
 	nomsDir := filepath.Join(cloneRoot, doltDatabaseName, dbfactory.DoltDataDir)
-	params := map[string]any{
-		dbfactory.ChunkJournalParam:          struct{}{},
-		dbfactory.DisableSingletonCacheParam: struct{}{},
-	}
-	ddb, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, params)
+	ddb, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
 	if err != nil {
 		return nil, fmt.Errorf("open the clone's chunk store at %s: %w", nomsDir, err)
 	}

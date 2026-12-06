@@ -13,7 +13,6 @@ import (
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
-	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 	"github.com/dolthub/dolt/go/store/chunks"
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/dolthub/dolt/go/store/hash"
@@ -143,12 +142,13 @@ func collectRemoteView(ctx context.Context, remoteDB *doltdb.DoltDB, scratch, br
 		return gc, fmt.Errorf("list the collected table files: %w", err)
 	}
 	files, pending, err := uploadTableFiles(ctx, sources, remote)
+	// Each uploaded file stays protected from collection until the manifest
+	// names it, so its handle closes only once the GC has ended, on every
+	// path out of it.
+	defer func() { err = errors.Join(err, closeAll(pending)) }()
 	if err != nil {
 		return gc, err
 	}
-	// Each uploaded file stays protected from collection until the manifest
-	// names it, so its handle closes only once the GC has ended.
-	defer func() { err = errors.Join(err, closeAll(pending)) }()
 
 	pointed, err := pointRootAt(ctx, collectedCS, sources.Root, remote, viewRoot)
 	if err != nil {
@@ -210,7 +210,7 @@ func buildCollectedSet(ctx context.Context, dir string, source *doltdb.DoltDB, b
 			return nil, fmt.Errorf("create the remote GC's scratch store: %w", err)
 		}
 	}
-	collected, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, map[string]any{dbfactory.DisableSingletonCacheParam: struct{}{}})
+	collected, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), nil)
 	if err != nil {
 		return nil, fmt.Errorf("open the remote GC's scratch store: %w", err)
 	}
@@ -232,18 +232,12 @@ func buildCollectedSet(ctx context.Context, dir string, source *doltdb.DoltDB, b
 // the caller does once the manifest names it or the GC has ended. Writing a
 // table file does not touch the remote's manifest. A chunk journal or an
 // appendix is not a shape the collected store writes, so either one is an
-// error rather than a file left behind. On an error, the handles of the
-// files already written are closed.
+// error rather than a file left behind. An error comes back with the handles
+// of the files already written, which are the caller's to close as well.
 func uploadTableFiles(ctx context.Context, sources chunks.TableFileSources, remote chunks.TableFileStore) (files map[hash.Hash]uint32, pending []io.Closer, err error) {
 	if len(sources.AppendixTableFiles) > 0 {
 		return nil, nil, fmt.Errorf("the collected store lists %d appendix table files, which the remote's GC does not write", len(sources.AppendixTableFiles))
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, closeAll(pending))
-			pending = nil
-		}
-	}()
 	files = make(map[hash.Hash]uint32, len(sources.TableFiles))
 	for _, file := range sources.TableFiles {
 		name, ok := hash.MaybeParse(file.FileID())
@@ -344,8 +338,7 @@ func (s *Store) openRemoteDB(ctx context.Context, remote storage.RemoteName) (*d
 		return nil, err
 	}
 	addGitRemoteParams(params, base)
-	params[dbfactory.DisableSingletonCacheParam] = struct{}{}
-	remoteDB, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, remoteURL, filesys.LocalFS, params)
+	remoteDB, err := loadDoltDB(ctx, remoteURL, params)
 	if err != nil {
 		return nil, fmt.Errorf("open remote %q (%s): %w", remote, remoteURL, err)
 	}

@@ -156,21 +156,19 @@ func mirrorBaseOpenedBy(mirrorRoot, doltRootDir string) string {
 // process's scratch copies of table files, which the clone's own opens make
 // afresh. The clone's base is created with its own root file before any
 // mirror is copied into it, so a copy cut short is collected with the clone. A
-// live store that has opened no git remote has no base, and the clone starts
-// with none.
+// live store that keeps no mirror — it has opened no git remote, or its base
+// holds only spools — gives the clone no base.
 func SeedCloneMirrors(ctx context.Context, mirrorRoot, liveRoot, cloneRoot string) error {
 	live := MirrorBase(mirrorRoot, liveRoot)
-	entries, err := os.ReadDir(live)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("read the live git mirror base %s: %w", live, err)
+	keys, err := listRemoteCacheKeys(live)
+	if err != nil || len(keys) == 0 {
+		return err
 	}
 	clone, err := ensureMirrorBase(mirrorRoot, cloneRoot)
 	if err != nil {
 		return err
 	}
-	for _, key := range remoteCacheKeysIn(entries) {
+	for _, key := range keys {
 		if err := dbsnapshot.CloneTree(ctx, filepath.Join(live, key), filepath.Join(clone, key)); err != nil {
 			return fmt.Errorf("copy the live git mirror %s to the clone's base %s: %w", key, clone, err)
 		}

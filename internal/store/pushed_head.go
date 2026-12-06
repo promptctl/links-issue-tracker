@@ -15,10 +15,8 @@ import (
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
-	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 	"github.com/dolthub/dolt/go/store/hash"
 	"github.com/dolthub/dolt/go/store/nbs"
-	"github.com/dolthub/dolt/go/store/types"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
@@ -350,11 +348,10 @@ func openChunkStoreForRefWrite(ctx context.Context, root string, hold *lockHold)
 	open := func() error {
 		params := map[string]any{
 			dbfactory.ChunkJournalParam:             struct{}{},
-			dbfactory.DisableSingletonCacheParam:    struct{}{},
 			dbfactory.FailOnJournalLockTimeoutParam: struct{}{},
 		}
 		opened, err := within(hold, func() (*doltdb.DoltDB, error) {
-			return doltdb.LoadDoltDBWithParams(hold.under(ctx), types.Format_DOLT, urlStr, filesys.LocalFS, params)
+			return loadDoltDB(hold.under(ctx), urlStr, params)
 		})
 		if err != nil {
 			if errors.Is(err, nbs.ErrDatabaseLocked) {

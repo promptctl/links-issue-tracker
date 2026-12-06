@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,36 +28,22 @@ import (
 func gitRemote(t *testing.T) (url, gitDir string) {
 	t.Helper()
 	gitDir = filepath.Join(t.TempDir(), "remote.git")
-	runGit(t, "", "init", "-q", "--bare", gitDir)
+	gitAt(t, gitDir, nil, "", "init", "-q", "--bare")
 	// Dolt pushes only to a remote that has a branch.
-	empty := runGit(t, gitDir, "hash-object", "-t", "tree", "-w", "/dev/null")
-	runGit(t, gitDir, "update-ref", "refs/heads/main", runGit(t, gitDir, "commit-tree", empty, "-m", "init"))
+	empty := gitAt(t, gitDir, nil, "", "hash-object", "-t", "tree", "-w", "/dev/null")
+	gitAt(t, gitDir, nil, "", "update-ref", "refs/heads/main", gitAt(t, gitDir, nil, "", "commit-tree", empty, "-m", "init"))
 	return "git+file://" + filepath.ToSlash(gitDir), gitDir
 }
 
 // remoteRefs is every ref the bare git repository gitDir holds, sorted.
 func remoteRefs(t *testing.T, gitDir string) []string {
 	t.Helper()
-	return strings.Fields(runGit(t, gitDir, "for-each-ref", "--format=%(refname)"))
+	return strings.Fields(gitAt(t, gitDir, nil, "", "for-each-ref", "--format=%(refname)"))
 }
 
 // litsRemoteRefs is what a remote holds once lit has pushed to it: the data
 // ref beside the branch gitRemote seeded, and no info branch.
 var litsRemoteRefs = []string{"refs/dolt/data", "refs/heads/main"}
-
-func runGit(t *testing.T, gitDir string, args ...string) string {
-	t.Helper()
-	if gitDir != "" {
-		args = append([]string{"--git-dir", gitDir}, args...)
-	}
-	cmd := exec.Command("git", args...)
-	cmd.Env = append(cmd.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
 
 // dataTree is the table files of the tree the remote's refs/dolt/data names,
 // read with git rather than through Dolt: how many there are and their bytes.
@@ -67,7 +52,7 @@ func runGit(t *testing.T, gitDir string, args ...string) string {
 func dataTree(t *testing.T, gitDir string) (files int, bytes int64) {
 	t.Helper()
 	names := map[string]bool{}
-	for _, line := range strings.Split(runGit(t, gitDir, "ls-tree", "-r", "--long", "refs/dolt/data"), "\n") {
+	for _, line := range strings.Split(gitAt(t, gitDir, nil, "", "ls-tree", "-r", "--long", "refs/dolt/data"), "\n") {
 		meta, path, ok := strings.Cut(line, "\t")
 		if !ok {
 			t.Fatalf("ls-tree line %q has no path", line)
