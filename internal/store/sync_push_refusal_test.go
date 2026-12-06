@@ -16,15 +16,17 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// Only a push the remote refused on its history can be a re-root, so only a
-// refusal is fetched, followed and retried. A refusal is recognized by the
-// Dolt error DOLT_PUSH wraps for it; every other failure — a stale lease, the
-// transport giving out, a remote that never opened, a write the remote's
-// storage failed, the caller's context ending, a lock or compaction that
-// failed before any push — passes through untouched, with nothing fetched:
-// the zero Store here has no engine, so a fetch would panic. The refusals are
-// built as DOLT_PUSH wraps them; the other failures' texts are the ones
-// DOLT_PUSH returned for each, measured.
+// A leased push's verdict is read off the error DOLT_PUSH returned: a lease
+// the remote refused is stale, whether as a stale target or, for a lease on a
+// branch's absence, as the fast-forward check's refusal, and every other
+// failure is unsettled and kept as it came: the transport giving out, a
+// remote that never opened, a write the remote's storage failed, the caller's
+// context ending. The refusals are built as DOLT_PUSH wraps them; the other
+// failures' texts are the ones DOLT_PUSH returned for each, measured. Only a
+// plain push's stale lease is a refusal (pushRefusedError), so only it is
+// fetched, followed and retried; every other failure passes through
+// retryPushAfterFollow untouched, with nothing fetched: the zero Store here
+// has no engine, so a fetch would panic.
 func TestOnlyARefusedPushIsFollowedAndRetried(t *testing.T) {
 	live := context.Background()
 	noAncestor := fmt.Errorf("%w; %w", actions.ErrUnknownPushErr, doltdb.ErrNoCommonAncestor)
@@ -32,33 +34,39 @@ func TestOnlyARefusedPushIsFollowedAndRetried(t *testing.T) {
 		return fmt.Errorf("To file:///r\n ! [rejected]            HEAD -> master\n%w", fmt.Errorf("%w: %w", doltenv.ErrFailedToPush.New("file:///r"), cause))
 	}
 	for _, tc := range []struct {
-		name        string
-		pushErr     error
-		wantRefused bool
+		name    string
+		pushErr error
+		want    storage.LeaseOutcome
 	}{
-		{"refused, no common ancestor", noAncestor, true},
-		{"refused, can't fast-forward", rejected(actions.ErrCantFF), true},
-		{"refused, remote is ahead", rejected(doltdb.ErrIsAhead), true},
-		{"refused, merge needed", rejected(datas.ErrMergeNeeded), true},
-		{"stale lease", rejected(datas.ErrStaleInfo), false},
-		{"transport gave out", RemoteUnreachableError{Attempts: 3, Symptom: "connection refused", Cause: noAncestor}, false},
-		{"remote never opened", errors.New("Error 1105: failed to get remote db; the remote: gone 'file:///r' could not be accessed; operation not valid on a file"), false},
-		{"remote not configured", errors.New("Error 1105: fatal: remote 'no-such-remote' not found.\nPlease make sure the remote exists."), false},
-		{"remote's storage failed the write", errors.New("Error 1105: unknown push error; open /r/.git permission denied"), false},
-		{"git remote declined the write", errors.New("Error 1105: unknown push error; git command failed (exit 1)\ncommand: git push --porcelain --force-with-lease=refs/dolt/data:abc origin refs/dolt/blobstore:refs/dolt/data\noutput:\nTo /r\n!\trefs/dolt/blobstore:refs/dolt/data\t[remote rejected] (pre-receive hook declined)\nDone\nerror: failed to push some refs to '/r'"), false},
-		{"context ended", context.Canceled, false},
+		{"pushed", nil, storage.LeaseHeld},
+		{"refused, no common ancestor", noAncestor, storage.LeaseStale},
+		{"refused, can't fast-forward", rejected(actions.ErrCantFF), storage.LeaseStale},
+		{"refused, remote is ahead", rejected(doltdb.ErrIsAhead), storage.LeaseStale},
+		{"refused, merge needed", rejected(datas.ErrMergeNeeded), storage.LeaseStale},
+		{"stale lease", rejected(datas.ErrStaleInfo), storage.LeaseStale},
+		{"transport gave out", RemoteUnreachableError{Attempts: 3, Symptom: "connection refused", Cause: noAncestor}, storage.LeaseUnsettled},
+		{"remote never opened", errors.New("Error 1105: failed to get remote db; the remote: gone 'file:///r' could not be accessed; operation not valid on a file"), storage.LeaseUnsettled},
+		{"remote not configured", errors.New("Error 1105: fatal: remote 'no-such-remote' not found.\nPlease make sure the remote exists."), storage.LeaseUnsettled},
+		{"remote's storage failed the write", errors.New("Error 1105: unknown push error; open /r/.git permission denied"), storage.LeaseUnsettled},
+		{"git remote declined the write", errors.New("Error 1105: unknown push error; git command failed (exit 1)\ncommand: git push --porcelain --force-with-lease=refs/dolt/data:abc origin refs/dolt/blobstore:refs/dolt/data\noutput:\nTo /r\n!\trefs/dolt/blobstore:refs/dolt/data\t[remote rejected] (pre-receive hook declined)\nDone\nerror: failed to push some refs to '/r'"), storage.LeaseUnsettled},
+		{"context ended", context.Canceled, storage.LeaseUnsettled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			classified := classifyPushFailure(remoteName(t, "origin"), tc.pushErr)
-			var refusal pushRefusedError
-			if errors.As(classified, &refusal) != tc.wantRefused {
-				t.Fatalf("classifyPushFailure(%v) = %#v; refusal %v, want %v", tc.pushErr, classified, !tc.wantRefused, tc.wantRefused)
+			outcome, err := leaseOutcome(remoteName(t, "origin"), tc.pushErr)
+			if outcome != tc.want {
+				t.Fatalf("leaseOutcome(%v) = %q, want %q", tc.pushErr, outcome, tc.want)
 			}
-			if !errors.Is(classified, tc.pushErr) && !errors.As(classified, new(RemoteUnreachableError)) {
-				t.Fatalf("classifyPushFailure(%v) = %v; the cause is not kept", tc.pushErr, classified)
+			if tc.want != storage.LeaseUnsettled {
+				if err != nil {
+					t.Fatalf("leaseOutcome(%v) = %q with error %v, want no error", tc.pushErr, outcome, err)
+				}
+				return
 			}
-			if classified.Error() != `push remote "origin": `+tc.pushErr.Error() {
-				t.Fatalf("classifyPushFailure(%v).Error() = %q; want the push's own wording", tc.pushErr, classified.Error())
+			if !errors.Is(err, tc.pushErr) {
+				t.Fatalf("leaseOutcome(%v) error = %v; the cause is not kept", tc.pushErr, err)
+			}
+			if err.Error() != `push remote "origin": `+tc.pushErr.Error() {
+				t.Fatalf("leaseOutcome(%v) error = %q; want the push's own wording", tc.pushErr, err.Error())
 			}
 		})
 	}
@@ -66,9 +74,10 @@ func TestOnlyARefusedPushIsFollowedAndRetried(t *testing.T) {
 	for _, pushErr := range []error{
 		nil,
 		lockTimeout,
-		classifyPushFailure(remoteName(t, "origin"), RemoteUnreachableError{Attempts: 3, Symptom: "connection refused", Cause: noAncestor}),
-		classifyPushFailure(remoteName(t, "origin"), errors.New("Error 1105: failed to get remote db; the remote: gone 'file:///r' could not be accessed; operation not valid on a file")),
-		classifyPushFailure(remoteName(t, "origin"), errors.New("Error 1105: unknown push error; open /r/.git permission denied")),
+		fmt.Errorf("push remote %q: %w", "origin", RemoteUnreachableError{Attempts: 3, Symptom: "connection refused", Cause: noAncestor}),
+		fmt.Errorf("push remote %q: %w", "origin", errors.New("Error 1105: failed to get remote db; the remote: gone 'file:///r' could not be accessed; operation not valid on a file")),
+		fmt.Errorf("push remote %q: %w", "origin", errors.New("Error 1105: unknown push error; open /r/.git permission denied")),
+		fmt.Errorf("leased push: %w", storage.ForcedPushLeaseError{}),
 	} {
 		pushed := storage.SyncPushResult{Head: "h"}
 		result, gotErr, followErr := (&Store{}).retryPushAfterFollow(live, remoteName(t, "origin"), "master", false, pushed, pushErr)

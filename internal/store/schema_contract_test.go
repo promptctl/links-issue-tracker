@@ -11,6 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/dolthub/dolt/go/libraries/doltcore/env/actions"
+	"github.com/dolthub/dolt/go/store/datas"
+
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
@@ -801,26 +804,22 @@ func TestRefuseContractSend(t *testing.T) {
 		hold    metaSchemaVersion
 		raise   contractRaise
 		refused bool
-		// aside is a head the push does not replace (headHoldsRemote).
-		aside bool
 	}{
-		{"at the remote's level", at(7), 7, none, noContractRaise, false, false},
-		{"above it, unadmitted", at(7), 8, none, noContractRaise, true, false},
-		{"above it, the gate's contract", at(7), 8, none, contractRaise{to: 8}, false, false},
-		{"above the gate's contract", at(7), 9, none, contractRaise{to: 8}, true, false},
-		{"below it, unheld", at(7), 5, none, noContractRaise, true, false},
-		{"below it, held at its level", at(7), 5, heldAt(5), noContractRaise, false, false},
-		{"below it, held above its level", at(7), 5, heldAt(6), noContractRaise, false, false},
-		{"below it, held under its level", at(7), 5, heldAt(4), noContractRaise, true, false},
-		{"below it, a hold the remote has since passed", at(7), 5, heldAt(7), noContractRaise, true, false},
-		{"a contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, true, false},
-		{"the gate's contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, contractRaise{to: 8}, false, false},
-		{"below it, unheld, on a head the push does not replace", at(7), 5, none, noContractRaise, false, true},
-		{"above it, unadmitted, on a head the push does not replace", at(7), 8, none, noContractRaise, true, true},
-		{"no contract to a remote this store holds no head of", unknownRemoteSchema(), 0, none, noContractRaise, false, false},
+		{"at the remote's level", at(7), 7, none, noContractRaise, false},
+		{"above it, unadmitted", at(7), 8, none, noContractRaise, true},
+		{"above it, the gate's contract", at(7), 8, none, contractRaise{to: 8}, false},
+		{"above the gate's contract", at(7), 9, none, contractRaise{to: 8}, true},
+		{"below it, unheld", at(7), 5, none, noContractRaise, true},
+		{"below it, held at its level", at(7), 5, heldAt(5), noContractRaise, false},
+		{"below it, held above its level", at(7), 5, heldAt(6), noContractRaise, false},
+		{"below it, held under its level", at(7), 5, heldAt(4), noContractRaise, true},
+		{"below it, a hold the remote has since passed", at(7), 5, heldAt(7), noContractRaise, true},
+		{"a contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, noContractRaise, true},
+		{"the gate's contract to a remote this store holds no head of", unknownRemoteSchema(), 8, none, contractRaise{to: 8}, false},
+		{"no contract to a remote this store holds no head of", unknownRemoteSchema(), 0, none, noContractRaise, false},
 	}
 	for _, c := range cases {
-		err := refuseContractSend(remoteName(t, "origin"), "master", c.remote, c.commit, c.hold, !c.aside, c.raise)
+		err := refuseContractSend(remoteName(t, "origin"), "master", c.remote, c.commit, c.hold, c.raise)
 		var refused *ContractSendRefusedError
 		if got := errors.As(err, &refused); got != c.refused || (!got && err != nil) {
 			t.Errorf("%s: refuseContractSend = %v, want refused %v", c.name, err, c.refused)
@@ -914,50 +913,109 @@ func TestAForgetWhoseLandingFailsIsStillReported(t *testing.T) {
 	}
 }
 
-// A plain push whose head does not hold the remote head this store last
-// fetched is judged on a raise all the same: the remote moved since, back to
-// a head this one holds, so the push lands on whatever it sends. A contract
-// applied outside the gate is refused, never sent.
-func TestAPlainPushOverAStaleTrackingRefIsJudgedOnARaise(t *testing.T) {
+// A plain push lands only on the remote head its verdicts judged: the
+// tracking ref's head as of the last fetch, R. Here the remote moved since,
+// back to a head this checkout holds, which takes any fast-forward of it. A
+// head that does not hold R is refused as behind, whatever it carries: a
+// contract applied outside the gate, or a contract step-back with no hold.
+// A head that holds R is refused on its lease. Either way the remote keeps
+// its head.
+func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
-	set := probeSet(t, "", probeContractUp, false)
-	env := probeEnv(set, waited(t))
 	origin := remoteName(t, "origin")
-	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
-	root := migratedDoltDir(t)
-	seedReconcileRemote(t, ctx, root, remoteURL)
-	openAs(t, ctx, env, root, "ws-a")
-	st := syncAs(t, ctx, env, root, "ws-a")
-	seeded, _, err := st.trackingHeadHash(ctx, origin, "master")
-	if err != nil {
-		t.Fatal(err)
+	// setUp is a checkout ws-a of a fresh remote, built by open, and a peer
+	// that pushes on the remote's head and leaves ws-a's last fetch behind.
+	setUp := func(t *testing.T, env environ.Env, open func(root string) *Store) (st, peer *Store, before string) {
+		remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+		root := migratedDoltDir(t)
+		seedReconcileRemote(t, ctx, root, remoteURL)
+		st = open(root)
+		before, _, err := st.trackingHeadHash(ctx, origin, "master")
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer = peerOf(t, ctx, env, remoteURL, "ws-p")
+		if _, err := peer.pushMutation(ctx, origin, "master", false, false); err != nil {
+			t.Fatalf("the peer's push = %v", err)
+		}
+		if err := st.SyncFetch(ctx, origin); err != nil {
+			t.Fatal(err)
+		}
+		return st, peer, before
 	}
-	peer := peerOf(t, ctx, env, remoteURL, "ws-p")
-	if _, err := peer.pushMutation(ctx, origin, "master", false, false); err != nil {
-		t.Fatalf("the peer's push = %v", err)
+	moveBack := func(t *testing.T, peer *Store, head string) {
+		if _, err := peer.db.ExecContext(ctx, `CALL DOLT_BRANCH('back', ?)`, head); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peer.db.ExecContext(ctx, `CALL DOLT_PUSH('--force', 'origin', 'back:master')`); err != nil {
+			t.Fatalf("moving origin back to %s = %v", head, err)
+		}
 	}
-	if err := st.SyncFetch(ctx, origin); err != nil {
-		t.Fatal(err)
+	refused := func(t *testing.T, err error, cause error) {
+		var refusal pushRefusedError
+		if !errors.As(err, &refusal) || !errors.Is(err, cause) {
+			t.Fatalf("the plain push = %v, want a refusal on %v", err, cause)
+		}
 	}
-	if _, err := peer.db.ExecContext(ctx, `CALL DOLT_BRANCH('back', ?)`, seeded); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := peer.db.ExecContext(ctx, `CALL DOLT_PUSH('--force', 'origin', 'back:master')`); err != nil {
-		t.Fatalf("moving origin back to the seeded head = %v", err)
-	}
-	if err := applyContracts(ctx, st, p.contract); err != nil {
-		t.Fatal(err)
-	}
-	_, err = st.pushMutation(ctx, origin, "master", false, false)
-	var refused *ContractSendRefusedError
-	if !errors.As(err, &refused) {
-		t.Fatalf("a plain push of contract v%d over a stale tracking ref = %v, want ContractSendRefusedError", p.contract, err)
-	}
-	if _, level := remoteAt(t, ctx, st, "origin"); level != 0 {
-		t.Fatalf("origin's contract level = %d, want 0: nothing raised it through the gate", level)
-	}
+
+	t.Run("a contract applied outside the gate", func(t *testing.T) {
+		t.Parallel()
+		env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+		st, peer, seeded := setUp(t, env, func(root string) *Store {
+			openAs(t, ctx, env, root, "ws-a")
+			return syncAs(t, ctx, env, root, "ws-a")
+		})
+		moveBack(t, peer, seeded)
+		if err := applyContracts(ctx, st, p.contract); err != nil {
+			t.Fatal(err)
+		}
+		_, err := st.pushMutation(ctx, origin, "master", false, false)
+		refused(t, err, actions.ErrCantFF)
+		if _, level := remoteAt(t, ctx, st, "origin"); level != 0 {
+			t.Fatalf("origin's contract level = %d, want 0: nothing raised it through the gate", level)
+		}
+	})
+
+	t.Run("a contract step-back with no hold", func(t *testing.T) {
+		t.Parallel()
+		env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+		st, peer, raised := setUp(t, env, func(root string) *Store { return raiseOn(t, ctx, env, root) })
+		moveBack(t, peer, raised)
+		if reverted, err := st.revertContractsAbove(ctx, 0); err != nil || reverted != 1 {
+			t.Fatalf("revertContractsAbove(0) = %d, %v, want the contract stepped back", reverted, err)
+		}
+		if err := st.commitWorkingSet(ctx, "step the contract back, unheld"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := st.pushMutation(ctx, origin, "master", false, false)
+		refused(t, err, actions.ErrCantFF)
+		if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {
+			t.Fatalf("origin's contract level = %d, want %d kept: nothing held the step-back", level, p.contract)
+		}
+	})
+
+	t.Run("a head that holds the remote head it judged", func(t *testing.T) {
+		t.Parallel()
+		env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+		st, peer, seeded := setUp(t, env, func(root string) *Store {
+			openAs(t, ctx, env, root, "ws-a")
+			return syncAs(t, ctx, env, root, "ws-a")
+		})
+		if err := st.SyncResetToRemoteHead(ctx, origin, "master"); err != nil {
+			t.Fatal(err)
+		}
+		moveBack(t, peer, seeded)
+		_, err := st.pushMutation(ctx, origin, "master", false, false)
+		refused(t, err, datas.ErrStaleInfo)
+		if err := st.SyncFetch(ctx, origin); err != nil {
+			t.Fatal(err)
+		}
+		if head, _, err := st.trackingHeadHash(ctx, origin, "master"); err != nil || head != seeded {
+			t.Fatalf("origin's head = %s (%v), want %s kept: the push judged another head", head, err, seeded)
+		}
+	})
 }
 
 // A checkout behind a forward schema raise is refused as behind, never as

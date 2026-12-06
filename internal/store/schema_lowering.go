@@ -51,11 +51,10 @@ var _ model.RecordedError = (*SchemaLoweringRequiresHoldError)(nil)
 // refuseSchemaLowering refuses a push of an unheld head at commitSchema to
 // remote/branch whose head is at remoteHead, when the push lowers the remote.
 // A push at or above the remote's schema is no lowering; a remote this store
-// holds no head of is not lowered, nor is a head the push does not replace;
-// a held head lowers the remote on purpose.
+// holds no head of is not lowered; a held head lowers the remote on purpose.
 // [LAW:effects-at-boundaries] a pure verdict on the values the caller read.
-func refuseSchemaLowering(remote storage.RemoteName, branch string, remoteHead remoteSchema, commitSchema int64, replaces bool, commitHold version.SchemaCeiling) error {
-	lowers := replaces && remoteHead.known && commitSchema < remoteHead.version
+func refuseSchemaLowering(remote storage.RemoteName, branch string, remoteHead remoteSchema, commitSchema int64, commitHold version.SchemaCeiling) error {
+	lowers := remoteHead.known && commitSchema < remoteHead.version
 	if !lowers || commitHold.Bound == version.BoundHold {
 		return nil
 	}

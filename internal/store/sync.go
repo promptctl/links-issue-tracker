@@ -1010,11 +1010,12 @@ func joinFollowFailure(pushErr, followErr error) error {
 	return pushErr
 }
 
-// pushRefusedError is a push the remote refused on its history: it holds
-// commits the pushed head does not descend from, or shares no ancestor with
-// it. Only a refusal can be a re-root of the remote's history, so it is the
-// one push failure retryPushAfterFollow acts on. [LAW:parse-dont-validate]
-// the failure is classified once, where DOLT_PUSH returns it.
+// pushRefusedError is a plain push refused on the remote's history: the head
+// does not hold the remote head as of the last fetch, or the remote moved
+// since (pushFastForwardWithinLock). Only a refusal can be a re-root of the
+// remote's history, so it is the one push failure retryPushAfterFollow acts
+// on. [LAW:parse-dont-validate] the refusal is classified once, from the
+// leased push's outcome.
 type pushRefusedError struct {
 	remote string
 	cause  error
@@ -1034,27 +1035,10 @@ func (e pushRefusedError) Unwrap() error { return e.cause }
 //   - doltdb.ErrNoCommonAncestor is a re-rooted remote, which shares no
 //     ancestor with the push.
 //
-// All come from the fast-forward check, which a forced push skips, so a
-// forced push is never refused on its history: its lease is what refuses it
-// (pushForcedWithinLock), and a lost lease is storage.ForcedPushLeaseError,
-// never one of these.
+// All come from the fast-forward check, which only a lease on a branch's
+// absence runs: a lease on a commit skips it, and is refused as stale
+// instead. pushLeasedWithinLock reads either as a stale lease.
 var pushRefusals = []error{doltdb.ErrIsAhead, actions.ErrCantFF, datas.ErrMergeNeeded, doltdb.ErrNoCommonAncestor}
-
-// classifyPushFailure is DOLT_PUSH's error as pushRefusedError when the remote
-// refused it, and otherwise the failure as it came: an unreachable remote, one
-// that never opened, a write the remote's storage failed, or the caller's
-// context ending. An unreachable remote is already a parsed type, so its
-// rendering is never read [LAW:parse-dont-validate].
-func classifyPushFailure(remote storage.RemoteName, pushErr error) error {
-	wrapped := fmt.Errorf("push remote %q: %w", remote, pushErr)
-	if errors.As(pushErr, new(RemoteUnreachableError)) {
-		return wrapped
-	}
-	if isPushRefusal(pushErr) {
-		return pushRefusedError{remote: remote.String(), cause: pushErr}
-	}
-	return wrapped
-}
 
 // isPushRefusal reports whether DOLT_PUSH's error is the fast-forward
 // check's refusal (pushRefusals).
@@ -1307,75 +1291,72 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	if force {
 		return s.pushForcedWithinLock(ctx, remote, trimmedBranch, setUpstream)
 	}
-	// R is the tracking ref's head as of the last fetch, read once for every
-	// verdict the push runs (refuseSchemaSend); Dolt's fast-forward check then
-	// refuses the push if the remote moved past it. A remote whose head is at
-	// a schema above this binary's is no refusal here: a head at or below R
-	// regresses nothing, and the open decided what this binary may write
-	// (design-docs/schema-reversibility.md, "A push at the remote's own
-	// schema lands"). [LAW:single-enforcer]
-	remoteHead, err := s.trackingHeadSchema(ctx, remote, trimmedBranch)
+	return s.pushFastForwardWithinLock(ctx, remote, trimmedBranch, setUpstream)
+}
+
+// errHeadLacksRemoteHead and errRemoteMovedSinceFetch are the two refusals of
+// a plain push before the remote takes it, each wrapping the Dolt sentinel
+// that names it, so a caller reads them as Dolt's own fast-forward refusal
+// and stale lease.
+var (
+	errHeadLacksRemoteHead   = fmt.Errorf("%w: the head does not hold the remote's head as of the last fetch", actions.ErrCantFF)
+	errRemoteMovedSinceFetch = fmt.Errorf("%w: the remote's branch moved since the last fetch", datas.ErrStaleInfo)
+)
+
+// pushFastForwardWithinLock is a plain push: it lands only as a fast-forward
+// of R, the tracking ref's head as of the last fetch, and only while the
+// remote's branch still names R. A head that does not hold R is refused as
+// behind before anything is sent, a checkout behind a raise included, so it
+// never reads as stepping the raise back. A head that holds it is sent as the
+// leased push on R, so the remote head the verdicts judge (refuseSchemaSend,
+// in pushLeasedWithinLock) is the head the push replaces: a remote that moved
+// since the last fetch keeps its head, whatever head this one holds. Both
+// refusals are pushRefusedError, the fast-forward check's refusal, so the
+// fetch and follow that take a peer's commits take them too. With no R the
+// lease is on the branch's absence, and the push creates it. A remote whose
+// head is at a schema above this binary's is no refusal here: a head at or
+// below R regresses nothing, and the open decided what this binary may write
+// (design-docs/schema-reversibility.md, "A push at the remote's own schema
+// lands"). [LAW:one-source-of-truth] [LAW:single-enforcer]
+func (s *Store) pushFastForwardWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool) (storage.SyncPushResult, error) {
+	expected, _, err := s.trackingHeadHash(ctx, remote, branch)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	// HEAD is read BEFORE the push: the caller holds the commit lock, so HEAD
-	// cannot move between this read and the push, and a read that fails
-	// fails an attempt that has sent nothing. Read afterwards, a failure
-	// (the push landing just inside its deadline, the read just outside)
-	// would report a landed push as failed. [LAW:no-ambient-temporal-coupling]
 	head, err := s.headCommitWithinLock(ctx)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	// A head that does not hold R lowers nothing: it lands only on a head
-	// it fast-forwards, which a step-back it does not carry never is, and a
-	// checkout merely behind a raise is refused as behind, never as stepping
-	// it back. It is judged on every raise all the same: R is as of the last
-	// fetch, and a remote that moved since to a head this one holds takes
-	// whatever it sends.
-	replaces, err := s.headHoldsRemote(ctx, head, remoteHead)
+	holds, err := s.headHolds(ctx, head, expected)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head, replaces, noContractRaise); err != nil {
+	if !holds {
+		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), cause: errHeadLacksRemoteHead}
+	}
+	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream, noContractRaise)
+	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	args := []string{}
-	if setUpstream {
-		args = append(args, "--set-upstream")
+	if outcome == storage.LeaseStale {
+		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), cause: errRemoteMovedSinceFetch}
 	}
-	args = append(args, remote.String(), fmt.Sprintf("HEAD:%s", trimmedBranch))
-	query := buildProcedureCall("DOLT_PUSH", len(args))
-	var result storage.SyncPushResult
-	var message sql.NullString
-	// One dropped SSH connection must not fail the whole push: the transport
-	// retry absorbs it, and only a failure that survives the budget reaches the
-	// caller — as RemoteUnreachableError naming the transport symptom, never as
-	// the backend's misrendered authentication failure.
-	pushErr := s.runRemoteIO(ctx, func(ctx context.Context) error {
-		return s.db.QueryRowContext(ctx, query, stringArgsToAny(args)...).Scan(&result.Status, &message)
-	})
-	if pushErr != nil {
-		return storage.SyncPushResult{}, classifyPushFailure(remote, pushErr)
-	}
-	result.Message = nullStringValue(message)
-	result.Head = head
 	return result, nil
 }
 
-// headHoldsRemote reports whether head holds remoteHead's commit, so that a
-// plain push of it replaces that commit: a remote this store holds no head of
-// is replaced by any head, since the push creates it.
-func (s *Store) headHoldsRemote(ctx context.Context, head string, remoteHead remoteSchema) (bool, error) {
-	if !remoteHead.known {
+// headHolds reports whether head holds the commit remoteHead, so that a push
+// of it fast-forwards that commit. A branch with no head ("") is held by
+// every head: the push creates it.
+func (s *Store) headHolds(ctx context.Context, head, remoteHead string) (bool, error) {
+	if remoteHead == "" {
 		return true, nil
 	}
-	base, err := mergeBase(ctx, s.db, head, remoteHead.head)
+	base, err := mergeBase(ctx, s.db, head, remoteHead)
 	if err != nil {
 		return false, err
 	}
 	shared, ok := base.shared()
-	return ok && shared == remoteHead.head, nil
+	return ok && shared == remoteHead, nil
 }
 
 // pushForcedWithinLock is a forced push: it replaces only the head it judged.
@@ -1415,13 +1396,11 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 // lowering only a held head makes (refuseSchemaLowering); and H's contract
 // level differs from R's only by raise, the gate's contract, or by a held
 // step-back (refuseContractSend). A head at R passes all four: it is judged
-// against R alone, whatever this binary's own schema or ceiling. replaces is
-// whether the head replaces R: only a head that does lowers it, so the
-// lowering verdicts judge it alone, and every head is judged on a raise.
-// Every DOLT_PUSH runs it: the plain push here and the leased push in
-// push_lease.go, whose lease replaces the head it names.
-// [LAW:single-enforcer] [LAW:one-source-of-truth]
-func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string, replaces bool, raise contractRaise) error {
+// against R alone, whatever this binary's own schema or ceiling. Every
+// DOLT_PUSH runs it, in the leased push (push_lease.go), whose lease makes R
+// the head the push replaces: the plain push, the forced push and the gate
+// are each that lease. [LAW:single-enforcer] [LAW:one-source-of-truth]
+func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string, raise contractRaise) error {
 	commitSchema, err := s.remoteHeadSchema(ctx, commitHash)
 	if err != nil {
 		return err
@@ -1445,10 +1424,10 @@ func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName,
 	if err := refuseSchemaRaise(remote, branch, remoteHead, commitSchema, s.env.RaisePolicy()); err != nil {
 		return err
 	}
-	if err := refuseSchemaLowering(remote, branch, remoteHead, commitSchema, replaces, commitHold); err != nil {
+	if err := refuseSchemaLowering(remote, branch, remoteHead, commitSchema, commitHold); err != nil {
 		return err
 	}
-	return refuseContractSend(remote, branch, remoteHead, commitContract, commitContractHold, replaces, raise)
+	return refuseContractSend(remote, branch, remoteHead, commitContract, commitContractHold, raise)
 }
 
 // headCommitWithinLock reads HEAD's hash under the commit lock the caller

@@ -28,10 +28,9 @@ import (
 // the remote to: the gate's, and none for every other leased push.
 //
 // Beside the outcome is the push as the engine reported it, with Head the
-// source's commit read under the lock, as pushWithinLock reports a plain push:
-// the forced push is this lease (pushWithinLock), and its callers read the
-// result a plain push gives. The result is zero for a push that reached no
-// verdict.
+// source's commit read under the lock: the plain and the forced push are each
+// this lease (pushWithinLock), and their callers read the result it gives.
+// The result is zero for a push that reached no verdict.
 //
 // An expected of "" is a lease on the branch's absence: the push creates it.
 // Dolt's lease names a commit, so this one is the plain push, whose
@@ -68,7 +67,7 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err != nil {
 		return "", none, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, true, raise); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, raise); err != nil {
 		return "", none, err
 	}
 	args := lease
@@ -83,18 +82,32 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 		return s.db.QueryRowContext(ctx, query, stringArgsToAny(args)...).Scan(&result.Status, &message)
 	})
 	result.Message = nullStringValue(message)
-	// [LAW:parse-dont-validate] the stale verdict is classified once, here,
-	// and travels on as the outcome. DOLT_PUSH wraps datas.ErrStaleInfo for a
-	// stale target, and the driver's error unwraps to it; a lease on absence
-	// is stale on the fast-forward check's refusal, which a lease on a commit
-	// skips.
+	outcome, err := leaseOutcome(remote, pushErr)
+	if outcome != storage.LeaseHeld {
+		return outcome, none, err
+	}
+	return outcome, result, nil
+}
+
+// leaseOutcome is the verdict DOLT_PUSH's error gives a leased push: held on
+// no error, stale on a lease the remote refused, and unsettled, with the
+// failure, on any other error, since an attempt before the last may have
+// landed. DOLT_PUSH wraps datas.ErrStaleInfo for a stale target, and the
+// driver's error unwraps to it; a lease on absence is stale on the
+// fast-forward check's refusal (pushRefusals), which a lease on a commit
+// skips. An unreachable remote is unsettled whatever its cause wraps: it is
+// already a parsed type, the transport's verdict, never the remote's.
+// [LAW:parse-dont-validate] the stale verdict is classified once, here, and
+// travels on as the outcome.
+func leaseOutcome(remote storage.RemoteName, pushErr error) (storage.LeaseOutcome, error) {
+	refused := errors.Is(pushErr, datas.ErrStaleInfo) || isPushRefusal(pushErr)
 	switch {
-	case errors.Is(pushErr, datas.ErrStaleInfo), isPushRefusal(pushErr):
-		return storage.LeaseStale, none, nil
-	case pushErr != nil:
-		return storage.LeaseUnsettled, none, classifyPushFailure(remote, pushErr)
+	case pushErr == nil:
+		return storage.LeaseHeld, nil
+	case refused && !errors.As(pushErr, new(RemoteUnreachableError)):
+		return storage.LeaseStale, nil
 	default:
-		return storage.LeaseHeld, result, nil
+		return storage.LeaseUnsettled, fmt.Errorf("push remote %q: %w", remote, pushErr)
 	}
 }
 
