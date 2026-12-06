@@ -976,11 +976,15 @@ A push of the live backlog (`lit sync push`, the pre-push hook, and the push
 lit that carries a schema contract the remote has not taken raises the remote
 to it by itself, once the contract's expand has shipped in 5 releases and the
 first of them is a week old, and every writer in the remote's writer record
-runs a lit that carries the expand. A head below the contract's expand, or one
-whose schema is held (`meta.schema_hold`), holds the contract. The push prints
-the schema it raised the remote to, which lit versions can no longer write to
-it, and the undo, `lit downgrade --schema <N-1>`; a raise whose answer was
-lost prints the same, as one that may have landed. A writer record row the
+runs a lit that carries the expand. A backlog that already holds contracts a
+remote lacks, a second remote behind it or one its push creates, raises that
+remote to the backlog's own level the same way, each contract between judged.
+A head below the contract's expand, or one whose schema is held
+(`meta.schema_hold`), holds the contract. The push prints the schema it raised
+the remote to, which lit versions can no longer write to it, and the undo,
+`lit downgrade --schema <N-1>`, where N is the lowest contract the push raised
+the remote to; a raise whose answer was lost prints the same, as one that may
+have landed. A writer record row the
 gate cannot judge, and a contract that does not apply, print on every push;
 `--verbose` prints every other hold. Every other push sends the remote's own
 contract level: a head that holds a contract the remote lacks, or that steps
