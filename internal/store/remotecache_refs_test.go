@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -211,7 +212,7 @@ func TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAncho
 		t.Fatalf("OpenSync() error = %v", err)
 	}
 	defer session.Close()
-	outcome := session.sweepOrphanedInstanceRefs(ctx)
+	outcome := session.sweepOrphanedRefs(ctx)
 
 	if outcome.Problem != "" || outcome.Removed != 3 {
 		t.Fatalf("sweep outcome = %+v, want 3 refs removed and no problem", outcome)
@@ -249,7 +250,7 @@ func TestSweepKeepsAnExistingAnchor(t *testing.T) {
 		t.Fatalf("OpenSync() error = %v", err)
 	}
 	defer session.Close()
-	if outcome := session.sweepOrphanedInstanceRefs(ctx); outcome.Problem != "" || outcome.Removed != 1 {
+	if outcome := session.sweepOrphanedRefs(ctx); outcome.Problem != "" || outcome.Removed != 1 {
 		t.Fatalf("sweep outcome = %+v, want 1 ref removed and no problem", outcome)
 	}
 	want := []string{anchorRef("origin/dolt/data") + " " + head}
@@ -391,31 +392,43 @@ func TestBackgroundReceiveLandsTheClonesAnchor(t *testing.T) {
 	}
 }
 
-// A mirror an older lit left holds that lit's last-known ref,
-// refs/dolt/last-known/<remote>/<ref>, beside the anchor. The next fetch's
-// store deletes it when it is torn down, so the mirror holds only the anchor
-// again and nothing pins the old ref's snapshot against git gc.
-func TestAFetchLeavesAMirrorAnOlderLitLeftHoldingOnlyItsAnchor(t *testing.T) {
+// TestSweepMovesAnOlderLitsAnchorToTheAnchor drives the sweep over a mirror
+// an older lit left, holding that lit's anchor under refs/dolt/last-known/.
+// The remote held the state it names, so with no anchor it becomes the
+// anchor; beside an anchor it is only an orphan. Either way it goes, and
+// nothing pins its snapshot against git gc.
+func TestSweepMovesAnOlderLitsAnchorToTheAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	doltRoot, remote, mirror := pushedMirror(t)
-	head := gitRevParse(t, remote, "refs/dolt/data")
-	gitAt(t, mirror, nil, "", "update-ref", "refs/dolt/last-known/origin/dolt/data", head)
+	for _, c := range []struct {
+		name       string
+		withAnchor bool
+	}{{"with no anchor", false}, {"beside an anchor", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			doltRoot, remote, mirror := pushedMirror(t)
+			anchor := anchorRef("origin/dolt/data")
+			head := gitRevParse(t, remote, "refs/dolt/data")
+			older, _ := orphanSnapshot(t, mirror, 1024)
+			legacy, want := older, older
+			if c.withAnchor {
+				want = head
+			} else {
+				gitAt(t, mirror, nil, "", "update-ref", "-d", anchor)
+			}
+			gitAt(t, mirror, nil, "", "update-ref", "refs/dolt/last-known/origin/dolt/data", legacy)
 
-	session, err := OpenSync(ctx, testEnv(), testStderr(), doltRoot, "ws")
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	fetchErr := session.SyncFetch(ctx, remoteName(t, "origin"))
-	if err := session.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-	if fetchErr != nil {
-		t.Fatalf("SyncFetch() error = %v", fetchErr)
-	}
-
-	want := []string{anchorRef("origin/dolt/data") + " " + head}
-	if got := mirrorRefValues(t, mirror); strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("mirror refs =\n  %s\nwant exactly\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			session, err := OpenSync(ctx, testEnv(), testStderr(), doltRoot, "ws")
+			if err != nil {
+				t.Fatalf("OpenSync() error = %v", err)
+			}
+			defer session.Close()
+			if outcome := session.sweepOrphanedRefs(ctx); outcome.Problem != "" || outcome.Removed != 1 {
+				t.Fatalf("sweep outcome = %+v, want 1 ref removed and no problem", outcome)
+			}
+			if got, want := mirrorRefValues(t, mirror), []string{anchor + " " + want}; !slices.Equal(got, want) {
+				t.Fatalf("mirror refs after sweep = %v, want %v", got, want)
+			}
+		})
 	}
 }

@@ -789,7 +789,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 }
 
 // compactWithinLock runs DOLT_GC at the requested depth, rotates the
-// connection, and then sweeps the remote cache's orphaned instance refs. The
+// connection, and then sweeps the remote cache's orphaned refs. The
 // caller must already hold the commit lock; SyncCompact and
 // SyncCompactAndPush both compose over this helper so the compact step has one
 // implementation regardless of whether it runs as a standalone mutation or as
@@ -804,7 +804,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 // was followed by a failure. [LAW:types-are-the-program]
 //
 // The sweep is here, after the rotation, because this is the one moment
-// orphaned instance refs can be told from live ones: this process holds no
+// orphaned refs can be told from live ones: this process holds no
 // remote database open (rotateAfterGC), nothing has opened one since, and
 // Dolt's LOCK and the commit lock keep every other writer of the mirrors —
 // another write engine, a receive's landing — off the store. So every path that
@@ -834,7 +834,7 @@ func (s *Store) compactWithinLock(ctx context.Context, mode GCMode) (storage.Com
 	if attempt.Rotation, err = s.rotateAfterGC(ctx); err != nil {
 		return attempt, refSweepOutcome{}, err
 	}
-	return attempt, s.sweepOrphanedInstanceRefs(ctx), nil
+	return attempt, s.sweepOrphanedRefs(ctx), nil
 }
 
 // rotateAfterGC gets a pass a usable connection back, which also owes the sweep

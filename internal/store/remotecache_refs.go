@@ -22,7 +22,8 @@ import (
 // keeps the newer one. So between operations a mirror holds exactly its
 // anchors, and an instance ref on disk is one whose store was never torn down:
 // left by a lit whose fetches never closed their blobstore, or by a process
-// that died holding one.
+// that died holding one. A mirror an older lit used also holds that lit's
+// anchor for each remote ref, under refs/dolt/last-known/.
 //
 // Each such ref pins the remote snapshot it last saw, so git gc can never
 // release it. The sweep below is what collects them.
@@ -39,6 +40,9 @@ const (
 	// (OwnedLocalRef), which can name a commit the remote never received — a
 	// push the remote refused, or a writer that died before pushing.
 	localRefNamespace = "refs/dolt/blobstore/"
+	// legacyAnchorNamespace is where an older lit kept each remote ref's
+	// anchor, followed by `<remote>/<ref>`.
+	legacyAnchorNamespace = "refs/dolt/last-known/"
 )
 
 // anchorRef is the anchor of remoteRef, a `<remote>/<ref>` name.
@@ -46,55 +50,85 @@ func anchorRef(remoteRef string) string {
 	return trackingRefNamespace + remoteRef + "/" + anchorLeaf
 }
 
-// isAnchorRef reports whether name is a remote ref's anchor. Instance refs
-// share its namespace and differ only in the last segment, a UUID.
-func isAnchorRef(name string) bool {
-	rest, underTracking := strings.CutPrefix(name, trackingRefNamespace)
-	remoteRef, endsInLeaf := strings.CutSuffix(rest, "/"+anchorLeaf)
-	return underTracking && endsInLeaf && remoteRef != ""
+// mirrorRefKind is what a ref under refs/dolt/ in a mirror is, read off its
+// name.
+type mirrorRefKind int
+
+const (
+	// refUnknown is a name none of the shapes below matches. It is not a ref
+	// this code is unsure about; it is not one lit or the blobstore writes, so
+	// nothing here copies or deletes it.
+	refUnknown mirrorRefKind = iota
+	// refAnchor is the one ref a mirror keeps per remote ref between
+	// operations.
+	refAnchor
+	// refTrackingInstance is an instance's view of the remote.
+	refTrackingInstance
+	// refLocalInstance is an instance's local working ref.
+	refLocalInstance
+	// refLegacyAnchor is the anchor an older lit kept per remote ref,
+	// `<legacyAnchorNamespace><remote>/<ref>`.
+	refLegacyAnchor
+)
+
+// orphaned reports whether a ref of kind k is the sweep's to delete once no
+// blobstore is open on its mirror: an instance ref whose store was never torn
+// down, or an older lit's anchor that the anchor replaced.
+func (k mirrorRefKind) orphaned() bool {
+	return k == refTrackingInstance || k == refLocalInstance || k == refLegacyAnchor
 }
 
-// instanceRefNamespaces are the two namespaces Dolt names per-instance refs in,
-// each followed by `<remote>/<ref>/<uuid>`.
-var instanceRefNamespaces = [...]string{trackingRefNamespace, localRefNamespace}
+// heldByRemote reports whether a ref of kind k names a state the remote really
+// held, so it can stand as its remote ref's anchor. A local ref can name a
+// commit the remote never received.
+func (k mirrorRefKind) heldByRemote() bool {
+	return k == refTrackingInstance || k == refLegacyAnchor
+}
 
-// instanceRef is one blobstore instance's ref, read off its name.
-type instanceRef struct {
+// classifiedRef is a mirror ref with what its name says it is.
+type classifiedRef struct {
 	mirrorRef
-	// namespace is which of instanceRefNamespaces the name sits in.
-	namespace string
-	// anchor is the anchor this instance's Teardown would have recorded its
-	// head in: the same `<remote>/<ref>`'s anchorRef.
+	kind mirrorRefKind
+	// anchor is the anchor of the remote ref this ref is about: itself for an
+	// anchor, and "" for refUnknown.
 	anchor string
 }
 
-// parseInstanceRef reads a ref name as an instance ref, and reports false for
-// anything else. A name that fails is not an instance ref this code is unsure
-// about; it is not an instance ref at all, and so never one the sweep may
-// delete. [LAW:parse-dont-validate] The UUID must be in exactly the canonical
-// form uuid.NewString writes — uuid.Parse also accepts braced, URN and
-// undashed spellings Dolt never produces — so the round trip is the test.
-func parseInstanceRef(ref mirrorRef) (instanceRef, bool) {
-	for _, namespace := range instanceRefNamespaces {
-		rest, found := strings.CutPrefix(ref.name, namespace)
-		if !found {
+// instanceNamespaces are the two namespaces Dolt names per-instance refs in,
+// each followed by `<remote>/<ref>/<uuid>`, with the kind each holds.
+var instanceNamespaces = [...]struct {
+	prefix string
+	kind   mirrorRefKind
+}{{trackingRefNamespace, refTrackingInstance}, {localRefNamespace, refLocalInstance}}
+
+// classifyMirrorRef reads what a mirror ref is off its name.
+// [LAW:one-source-of-truth] it is the one reading of the names in a mirror:
+// the sweep and the landing both classify through it. [LAW:parse-dont-validate]
+// An instance's UUID must be in exactly the canonical form uuid.NewString
+// writes — uuid.Parse also accepts braced, URN and undashed spellings Dolt
+// never produces — so the round trip is the test.
+func classifyMirrorRef(ref mirrorRef) classifiedRef {
+	if remoteRef, found := strings.CutPrefix(ref.name, legacyAnchorNamespace); found && remoteRef != "" {
+		return classifiedRef{mirrorRef: ref, kind: refLegacyAnchor, anchor: anchorRef(remoteRef)}
+	}
+	for _, namespace := range instanceNamespaces {
+		rest, found := strings.CutPrefix(ref.name, namespace.prefix)
+		slash := strings.LastIndexByte(rest, '/')
+		if !found || slash <= 0 {
 			continue
 		}
-		slash := strings.LastIndexByte(rest, '/')
-		if slash <= 0 {
-			return instanceRef{}, false
+		remoteRef, leaf := rest[:slash], rest[slash+1:]
+		if namespace.kind == refTrackingInstance && leaf == anchorLeaf {
+			return classifiedRef{mirrorRef: ref, kind: refAnchor, anchor: ref.name}
 		}
-		id, err := uuid.Parse(rest[slash+1:])
-		if err != nil || id.String() != rest[slash+1:] {
-			return instanceRef{}, false
+		if id, err := uuid.Parse(leaf); err == nil && id.String() == leaf {
+			return classifiedRef{mirrorRef: ref, kind: namespace.kind, anchor: anchorRef(remoteRef)}
 		}
-		return instanceRef{mirrorRef: ref, namespace: namespace, anchor: anchorRef(rest[:slash])}, true
 	}
-	return instanceRef{}, false
+	return classifiedRef{mirrorRef: ref}
 }
 
-// refSweepOutcome is what one sweep of orphaned instance refs has to say for
-// itself.
+// refSweepOutcome is what one sweep of orphaned refs has to say for itself.
 type refSweepOutcome remoteCacheCollection
 
 // Report renders the sweep's line; see remoteCacheCollection.report.
@@ -115,8 +149,9 @@ func (o refSweepOutcome) plus(next refSweepOutcome) refSweepOutcome {
 	}
 }
 
-// sweepOrphanedInstanceRefs removes every instance ref from the mirrors of this
-// store's configured remotes and collects what they alone kept alive.
+// sweepOrphanedRefs removes every orphaned ref (mirrorRefKind.orphaned) from
+// the mirrors of this store's configured remotes and collects what they alone
+// kept alive.
 //
 // It is safe only where no git blobstore is open on those mirrors in any
 // process, and it owns no lock that makes that true — its caller does. Two facts
@@ -125,13 +160,13 @@ func (o refSweepOutcome) plus(next refSweepOutcome) refSweepOutcome {
 // within this process no remote database is open, because the engine has either
 // reached no remote or just been rotated (rotateAfterGC). So at the one call
 // site, between compaction's rotation and the push, every instance ref on disk
-// is an orphan. [LAW:no-ambient-temporal-coupling] the precondition is that call
+// is an orphan, and so is every older lit's anchor. [LAW:no-ambient-temporal-coupling] the precondition is that call
 // site's, and it is stated there too.
 //
 // A mirror of a remote that is no longer configured is left to the prune, which
 // removes it whole after the push; collecting it first would repack a directory
 // about to be deleted.
-func (s *Store) sweepOrphanedInstanceRefs(ctx context.Context) refSweepOutcome {
+func (s *Store) sweepOrphanedRefs(ctx context.Context) refSweepOutcome {
 	keys, err := s.remoteMirrorKeys(ctx)
 	if err != nil {
 		return refSweepOutcome{Problem: err.Error()}
@@ -160,19 +195,18 @@ func (s *Store) sweepOrphanedInstanceRefs(ctx context.Context) refSweepOutcome {
 	return outcome
 }
 
-// sweepMirror deletes every instance ref in one mirror and collects the objects
-// only they reached, returning how many refs it removed and the bytes that
-// freed.
+// sweepMirror deletes every orphaned ref in one mirror and collects the
+// objects only they reached, returning how many refs it removed and the bytes
+// that freed.
 //
 // Before deleting, it makes sure the mirror keeps one ref per remote ref: one
-// whose anchor is absent gets the newest of its tracking refs recorded there.
-// That is the state of a mirror no store was ever torn down on — instance refs
-// and nothing else — and deleting them all would leave it negotiating its next
-// fetch with no haves, which downloads the whole remote snapshot again. Only a
-// tracking ref is a candidate, because only it names a state the remote held;
-// a local ref can name a commit the remote never received. An anchor already
-// present is kept as it is: a torn-down store recorded it, which is the same
-// standing any orphan would have.
+// whose anchor is absent gets the newest of its orphans the remote held
+// (mirrorRefKind.heldByRemote) recorded there. That is the state of a mirror
+// no store was ever torn down on — instance refs and nothing else — and of one
+// an older lit left holding its own anchors. Deleting them all would leave it
+// negotiating its next fetch with no haves, which downloads the whole remote
+// snapshot again. An anchor already present is kept as it is: a torn-down
+// store recorded it, which is the same standing any orphan would have.
 //
 // The record and the deletes are one `git update-ref --stdin` transaction, each
 // conditioned on the value just listed, so the mirror is never seen with the
@@ -185,10 +219,10 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 		return 0, 0, err
 	}
 	present := map[string]bool{}
-	var orphans []instanceRef
+	var orphans []classifiedRef
 	for _, listed := range refs {
 		present[listed.name] = true
-		if ref, ok := parseInstanceRef(listed); ok {
+		if ref := classifyMirrorRef(listed); ref.kind.orphaned() {
 			orphans = append(orphans, ref)
 		}
 	}
@@ -198,7 +232,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 
 	var transaction strings.Builder
 	for _, ref := range orphans {
-		if ref.namespace == trackingRefNamespace && !present[ref.anchor] {
+		if ref.kind.heldByRemote() && !present[ref.anchor] {
 			// `create` fails if the ref exists, and the whole transaction
 			// with it, so nothing is deleted. An anchor appearing since the
 			// listing means a store was torn down on this mirror mid-sweep,
