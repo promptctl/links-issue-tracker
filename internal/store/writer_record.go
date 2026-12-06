@@ -296,7 +296,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 	var pushed storage.SyncPushResult
 	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
 		if pushed.Head != "" {
-			return s.landLeased(ctx, pushed.Head)
+			return s.landLeased(ctx, pushed.Head, upstream{})
 		}
 		head, err := s.readTakenHead(ctx, remote, branch)
 		if err != nil {
@@ -313,7 +313,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if held == 0 {
 			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
 		}
-		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, "writer record: forget "+writer, func() error {
+		lease, result, err := s.leasedEdit(ctx, head, upstream{}, noContractRaise, "writer record: forget "+writer, func() error {
 			return s.clearMetaRows(ctx, nil, key)
 		})
 		pushed = result

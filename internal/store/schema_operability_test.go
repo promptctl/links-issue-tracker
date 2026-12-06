@@ -12,8 +12,9 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
-// declareMinWriterSchema runs the statement migrations/README.md gives a
-// migration that changes a write rule, with value as the version it records.
+// declareMinWriterSchema writes meta.min_writer_schema as value directly,
+// standing in for the contract level that settles it, so a test can put any
+// row, a malformed one included, in front of the operability read.
 func declareMinWriterSchema(t *testing.T, ctx context.Context, st *Store, value string) {
 	t.Helper()
 	mustExec(t, ctx, st,

@@ -452,6 +452,41 @@ func TestARaiseSetsTheDataBranchsUpstream(t *testing.T) {
 	}
 }
 
+// A raise whose upstream step fails on online-GC contention, after the remote
+// took it, is finished by the retry: the data branch gets its upstream as
+// well as its landing, so the retry does no less than the attempt.
+func TestARetriedRaiseStillSetsTheUpstream(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	st := preRaise(t, ctx, env, root)
+	fired := false
+	st.upstreamHookForTest = func() error {
+		if fired {
+			return nil
+		}
+		fired = true
+		return errors.New("this connection was established when this server performed an online garbage collection. please reconnect.")
+	}
+	raised, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), true, false)
+	st.upstreamHookForTest = nil
+	if !fired || err != nil || raised.Contract.Outcome != storage.ContractRaised {
+		t.Fatalf("the raise whose upstream step failed once = %+v, %v (failed: %v); want raised", raised.Contract, err, fired)
+	}
+	var remote, branch string
+	if err := st.db.QueryRowContext(ctx, `SELECT remote, branch FROM dolt_branches WHERE name = 'master'`).Scan(&remote, &branch); err != nil {
+		t.Fatal(err)
+	}
+	if remote != "origin" || branch != "master" {
+		t.Fatalf("master's upstream = %q/%q, want origin/master", remote, branch)
+	}
+	if head := headCommit(t, ctx, st); head != raised.Head {
+		t.Fatalf("master is at %s, want %s, the raise the remote took", head, raised.Head)
+	}
+}
+
 // The push that creates a remote with a raise loses the race to a store that
 // created the branch first: its lease on the branch's absence is stale, it
 // raises nothing, and its push is refused.

@@ -1274,12 +1274,16 @@ func (s *Store) contractGate(ctx context.Context, remote storage.RemoteName, bra
 	if err := s.SyncFetch(ctx, remote); err != nil {
 		return step, storage.SyncPushResult{}, err
 	}
+	var track upstream
+	if setUpstream {
+		track = upstream{remote: remote, branch: branch}
+	}
 	var raised storage.SyncPushResult
 	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
 		if step.Outcome == storage.ContractRaised {
-			return s.landLeased(ctx, raised.Head)
+			return s.landLeased(ctx, raised.Head, track)
 		}
-		judged, contracted, err := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
+		judged, contracted, err := s.contractWithinLock(ctx, remote, branch, track, plan.contract)
 		if err == nil || judged.Outcome.Announced() {
 			step, raised = judged, contracted
 		}

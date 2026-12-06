@@ -118,8 +118,9 @@ func (s *Store) readWriteFloor(ctx context.Context) (string, error) {
 // highest expand any contract at or below it declares, or no row below every
 // contract. [LAW:single-enforcer] the one writer of minWriterSchemaKey; a
 // forward migration's SQL that changes it fails its step (refuseFloorWrite).
-// The row is kept only because released lits read it: what a store holds is
-// the contract table.
+// The row is what a lit reads to refuse a write, this one (operability) and
+// every released one; what the store holds is the contract table, and the
+// row follows it.
 func (s *Store) settleWriteFloor(ctx context.Context, level int64) error {
 	floor, governed := s.env.Migrations().FloorAt(level)
 	if !governed {
@@ -415,7 +416,7 @@ func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, bra
 // took the raise, so a landing that fails after it reports the raise beside
 // its error. A contract that does not apply is held, named, and the push
 // sends as usual. [LAW:no-silent-failure]
-func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, planned migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
+func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, track upstream, planned migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
 	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: planned.Version}
 	none := storage.SyncPushResult{}
 	held := func(kind storage.ContractHoldKind, format string, args ...any) (storage.ContractStep, storage.SyncPushResult, error) {
@@ -490,7 +491,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Holds = holds
 		return step, none, nil
 	}
-	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: span.to.Version}, fmt.Sprintf("contract: schema %d", span.to.Version), func() error {
+	lease, pushed, err := s.leasedEdit(ctx, head, track, contractRaise{to: span.to.Version}, fmt.Sprintf("contract: schema %d", span.to.Version), func() error {
 		for _, c := range span.applied {
 			if err := s.applyContract(ctx, c); err != nil {
 				return err

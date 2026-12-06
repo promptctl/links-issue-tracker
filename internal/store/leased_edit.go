@@ -94,11 +94,9 @@ func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, bran
 // what it pushed. It reports the lease and the push beside any error: a held
 // lease means the remote took the edit, so a landing that failed after it
 // still reports what landed. A stale lease is no error: the caller decides
-// what losing the race means. setUpstream (`lit sync push --set-upstream`)
-// gives the data branch head's remote branch as its upstream once the lease
-// holds, ahead of the landing: the push sends the scratch branch, whose
-// upstream would go with it.
-func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+// what losing the race means. Once the lease holds it finishes as a retry
+// does (finishHeldLease).
+func (s *Store) leasedEdit(ctx context.Context, head takenHead, track upstream, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	home, err := activeBranch(ctx, s.db)
 	if err != nil {
 		return "", storage.SyncPushResult{}, err
@@ -118,12 +116,7 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 		if err != nil || lease != storage.LeaseHeld {
 			return err
 		}
-		if setUpstream {
-			if _, err := callIntProcedure(ctx, s.db, "DOLT_BRANCH", "--set-upstream-to", head.remote.String()+"/"+head.branch, home); err != nil {
-				return fmt.Errorf("set %s's upstream to %s/%s: %w", home, head.remote, head.branch, err)
-			}
-		}
-		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
+		return s.finishHeldLease(ctx, home, pushed.Head, track)
 	})
 	if lease == storage.LeaseUnsettled {
 		// The remote may have taken the edit, so the caller reports it as
@@ -134,11 +127,46 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 	return lease, pushed, err
 }
 
-// landLeased moves the data branch onto head, the edit a held lease landed on
-// the remote, when a landing that failed left it below: a retry after a held
-// lease lands it, and never judges the remote again, whose tracking ref
-// already names head.
-func (s *Store) landLeased(ctx context.Context, head string) error {
+// upstream is the upstream `lit sync push --set-upstream` gives the data
+// branch: a remote's branch, or none (the zero value).
+type upstream struct {
+	remote storage.RemoteName
+	branch string
+}
+
+// setOn makes u home's upstream; none sets nothing.
+func (u upstream) setOn(ctx context.Context, s *Store, home string) error {
+	if u == (upstream{}) {
+		return nil
+	}
+	if hook := s.upstreamHookForTest; hook != nil {
+		if err := hook(); err != nil {
+			return fmt.Errorf("set %s's upstream to %s/%s: %w", home, u.remote, u.branch, err)
+		}
+	}
+	if _, err := callIntProcedure(ctx, s.db, "DOLT_BRANCH", "--set-upstream-to", u.remote.String()+"/"+u.branch, home); err != nil {
+		return fmt.Errorf("set %s's upstream to %s/%s: %w", home, u.remote, u.branch, err)
+	}
+	return nil
+}
+
+// finishHeldLease is everything a leased edit does once its lease holds:
+// home's upstream set to track, ahead of the landing, since the push sent the
+// scratch branch, whose upstream would go with it, and then home landed on
+// head, the commit the remote took. The edit's attempt and a retry after it
+// both run it. [LAW:single-enforcer] a retry finishes what the attempt began.
+func (s *Store) finishHeldLease(ctx context.Context, home, head string, track upstream) error {
+	if err := track.setOn(ctx, s, home); err != nil {
+		return err
+	}
+	return s.landScratch(ctx, home, head, attemptOnce)
+}
+
+// landLeased finishes a held lease (finishHeldLease) whose attempt failed
+// before home reached head: a retry after a held lease never judges the
+// remote again, whose tracking ref already names head. Home lands only once
+// its upstream is set, so a home at head has nothing left to finish.
+func (s *Store) landLeased(ctx context.Context, head string, track upstream) error {
 	local, err := s.headCommitWithinLock(ctx)
 	if err != nil || local == head {
 		return err
@@ -147,5 +175,5 @@ func (s *Store) landLeased(ctx context.Context, head string) error {
 	if err != nil {
 		return err
 	}
-	return s.landScratch(ctx, home, head, attemptOnce)
+	return s.finishHeldLease(ctx, home, head, track)
 }

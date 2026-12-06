@@ -236,6 +236,12 @@ type Store struct {
 	// per-Store seam rationale as above.
 	pushAnswerHookForTest func(error) error
 
+	// upstreamHookForTest, if non-nil, fires before a held lease sets the data
+	// branch's upstream (upstream.setOn), and its error, if any, stands in for
+	// that step failing. Production callers leave it nil. Same per-Store seam
+	// rationale as above.
+	upstreamHookForTest func() error
+
 	// landHookForTest, if non-nil, fires at the top of every attempt of a
 	// scratch run's landing (landScratch), and its error, if any, stands in
 	// for that attempt failing. Production callers leave it nil; the batch
