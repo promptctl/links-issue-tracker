@@ -429,6 +429,29 @@ func TestAStrandedWriteRidesARaise(t *testing.T) {
 	}
 }
 
+// A raise from `lit sync push --set-upstream` gives the data branch its
+// upstream, though the push sent the scratch branch: no plain push follows a
+// raise to set it.
+func TestARaiseSetsTheDataBranchsUpstream(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	st := preRaise(t, ctx, env, root)
+	raised, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), true, false)
+	if err != nil || raised.Contract.Outcome != storage.ContractRaised {
+		t.Fatalf("the raise with --set-upstream = %+v, %v; want raised", raised.Contract, err)
+	}
+	var remote, branch string
+	if err := st.db.QueryRowContext(ctx, `SELECT remote, branch FROM dolt_branches WHERE name = 'master'`).Scan(&remote, &branch); err != nil {
+		t.Fatal(err)
+	}
+	if remote != "origin" || branch != "master" {
+		t.Fatalf("master's upstream = %q/%q, want origin/master", remote, branch)
+	}
+}
+
 // The push that creates a remote with a raise loses the race to a store that
 // created the branch first: its lease on the branch's absence is stale, it
 // raises nothing, and its push is refused.

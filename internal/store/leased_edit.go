@@ -94,7 +94,10 @@ func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, bran
 // what it pushed. It reports the lease and the push beside any error: a held
 // lease means the remote took the edit, so a landing that failed after it
 // still reports what landed. A stale lease is no error: the caller decides
-// what losing the race means.
+// what losing the race means. setUpstream (`lit sync push --set-upstream`)
+// gives the data branch head's remote branch as its upstream once the lease
+// holds, ahead of the landing: the push sends the scratch branch, whose
+// upstream would go with it.
 func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	home, err := activeBranch(ctx, s.db)
 	if err != nil {
@@ -111,9 +114,14 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 			return fmt.Errorf("commit %q: %w", message, err)
 		}
 		var err error
-		lease, pushed, err = s.pushLeasedWithinLock(ctx, head.remote, scratch, head.branch, head.hash, setUpstream, raise)
+		lease, pushed, err = s.pushLeasedWithinLock(ctx, head.remote, scratch, head.branch, head.hash, false, raise)
 		if err != nil || lease != storage.LeaseHeld {
 			return err
+		}
+		if setUpstream {
+			if _, err := callIntProcedure(ctx, s.db, "DOLT_BRANCH", "--set-upstream-to", head.remote.String()+"/"+head.branch, home); err != nil {
+				return fmt.Errorf("set %s's upstream to %s/%s: %w", home, head.remote, head.branch, err)
+			}
 		}
 		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
 	})
