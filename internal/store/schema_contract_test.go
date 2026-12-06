@@ -484,6 +484,24 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 	}
 }
 
+// A downgrade it refuses steps no contract back: a release's downgrade below
+// the baseline, which would revert the contract its target cannot carry, is
+// refused with the store still holding it.
+func TestARefusedDowngradeStepsNoContractBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	done, err := st.Downgrade(ctx, baselineVersion-1)
+	var below *DowngradeBelowBaselineError
+	if !errors.As(err, &below) || done.ContractsReverted != 0 || done.Snapshot != nil {
+		t.Fatalf("Downgrade(%d) = %+v, %v; want refused below the baseline before any snapshot or step-back", baselineVersion-1, done, err)
+	}
+	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
+		t.Fatalf("after the refusal the store holds contract level %d (%v), want %d", level, err, p.contract)
+	}
+}
+
 // A contract pending on a remote makes no later migration wait: an open
 // applies the forward migration above it, and the push carries it to the
 // remote while the contract holds.
@@ -599,8 +617,8 @@ func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DowngradeAndHold(%d) = %v", p.contract-1, err)
 	}
-	if done.ContractsReverted != 1 || done.ContractHold != p.contract-1 || done.Reversed != 0 {
-		t.Fatalf("the undo = %+v, want one contract stepped back and held, no forward migration reversed", done)
+	if done.ContractsReverted != 1 || done.ContractHold != p.contract-1 || done.Reversed != 0 || done.Snapshot == nil {
+		t.Fatalf("the undo = %+v, want one contract stepped back and held after a recovery snapshot, no forward migration reversed", done)
 	}
 	if applied, err := st.recordedMigrationVersion(ctx); err != nil || applied != p.expand {
 		t.Fatalf("after the undo the store stands at %d (%v), want %d", applied, err, p.expand)
