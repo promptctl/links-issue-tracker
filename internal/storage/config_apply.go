@@ -57,15 +57,20 @@ type ApplyPlan struct {
 }
 
 // PlanApply plans in against held, the config in force, whose heads are
-// heads, over leaves, every issue as held's statuses read it.
-// [LAW:single-enforcer] both engines plan an apply here, so two engines given
-// one store write one history.
-func PlanApply(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput, leaves []model.Issue) (ApplyPlan, error) {
+// heads, over every issue leavesUnder reads under held's statuses.
+// [LAW:single-enforcer] both engines plan an apply here, under the one
+// derivation of held's statuses, so two engines given one store write one
+// history.
+func PlanApply(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput, leavesUnder func(prior model.StatusSet) ([]model.Issue, error)) (ApplyPlan, error) {
 	apply, err := ConfigApplyOf(held, heads, in)
 	if err != nil {
 		return ApplyPlan{}, err
 	}
 	prior, err := held.Statuses()
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	leaves, err := leavesUnder(prior)
 	if err != nil {
 		return ApplyPlan{}, err
 	}

@@ -22,20 +22,18 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}
-	prior, err := held.Statuses()
-	if err != nil {
-		return model.ConfigApplied{}, nil, err
-	}
-	pos := e.positions()
-	leaves := make([]model.Issue, 0, len(e.issues))
-	for _, rec := range e.issues {
-		issue, err := e.hydrate(rec, pos, prior)
-		if err != nil {
-			return model.ConfigApplied{}, nil, err
+	plan, err := storage.PlanApply(held, model.ConfigHeads(applies), in, func(prior model.StatusSet) ([]model.Issue, error) {
+		pos := e.positions()
+		leaves := make([]model.Issue, 0, len(e.issues))
+		for _, rec := range e.issues {
+			issue, err := e.hydrate(rec, pos, prior)
+			if err != nil {
+				return nil, err
+			}
+			leaves = append(leaves, issue)
 		}
-		leaves = append(leaves, issue)
-	}
-	plan, err := storage.PlanApply(held, model.ConfigHeads(applies), in, leaves)
+		return leaves, nil
+	})
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}

@@ -242,6 +242,8 @@ func TestAReadAnApplyLandsUnderIsRetakenUnderTheStatusesItPutsInForce(t *testing
 	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply start error = %v", err)
 	}
+	var notices strings.Builder
+	st.stderr = &notices
 	// landAmidTheRead lands content once, at the first read of the set after
 	// it is armed; the apply's own reads pass through the hook disarmed.
 	landAmidTheRead := func(content string) {
@@ -271,5 +273,8 @@ func TestAReadAnApplyLandsUnderIsRetakenUnderTheStatusesItPutsInForce(t *testing
 	}
 	if len(listed) != 1 || listed[0].StatusName() != "doing" || listed[0].Category() != model.CategoryActive {
 		t.Errorf("ListIssues amid an apply = %+v, want the ticket in doing (active), as the apply carried it", listed)
+	}
+	if got := strings.Count(notices.String(), "a config apply landed while this read ran"); got != 2 {
+		t.Errorf("retake notices = %d in %q, want 2, one per read an apply landed under", got, notices.String())
 	}
 }

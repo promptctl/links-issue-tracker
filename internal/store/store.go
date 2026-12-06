@@ -2931,6 +2931,8 @@ func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.St
 // means none landed.
 // [LAW:no-ambient-temporal-coupling] the set a read hydrates under is the one
 // in force across the whole read, never whichever one each statement met.
+// [LAW:nothing-unseen] each retake is announced on the operator channel, so a
+// read slowed by applies reads apart from a slow read.
 func readUnderStatuses[T any](ctx context.Context, s *Store, read func(set model.StatusSet) (T, error)) (T, error) {
 	var none T
 	for {
@@ -2956,6 +2958,7 @@ func readUnderStatuses[T any](ctx context.Context, s *Store, read func(set model
 		if model.SameInForce(before, after) {
 			return got, nil
 		}
+		fmt.Fprintln(s.stderr, "lit: a config apply landed while this read ran; reading again under the statuses it put in force")
 	}
 }
 
