@@ -1,24 +1,24 @@
 package model
 
 import (
+	"cmp"
 	"slices"
 	"time"
 )
 
 // ConfigApply is one apply of a project config into a store: the content of
 // the committed .lit/config.toml that `lit config apply` (or `lit init`) put in
-// force, who put it there, and when. Applies are append-only: a newer apply
-// replaces an older one in force and leaves it in the store, so the history of
-// every config the store ran on can be read back. The id is minted per apply,
-// never derived from the content, so applying content an older apply carried
-// is a new apply, and the newest.
+// force, who put it there, and when. Applies are append-only: an apply
+// replaces the one it was decided over and leaves it in the store, so the
+// history of every config the store ran on can be read back. The id is minted
+// per apply, never derived from the content, so applying content an older
+// apply carried is a new apply, and the one in force.
 type ConfigApply struct {
 	ID      ID     `json:"id"`
 	Content string `json:"content"`
 	// Over is the apply this one was decided against, the config in force
-	// when it was made; empty, the defaults. Two applies made concurrently
-	// over one predecessor name the same one, which recency alone cannot
-	// tell from a sequence.
+	// when it was made; empty, the defaults. It orders applies by what each
+	// applier saw, which no clock can reorder (InForce).
 	Over      ID        `json:"over,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy Text      `json:"created_by"`
@@ -66,15 +66,40 @@ func (c ConfigDefaults) identity() string        { return c.Fact() }
 func (c ConfigApplied) identity() string         { return "applied:" + c.Apply.ID.Raw() }
 func (c ConfigPredatesApplies) identity() string { return c.Fact() }
 
-// InForce is the config in force in a store that holds applies: the newest
-// apply by lit's one recency order, or the defaults when it holds none.
-// [LAW:single-enforcer] the one place an apply list becomes the config in
-// force.
+// InForce is the config in force in a store that holds applies: the defaults
+// when it holds none, else the apply of the highest generation, the number of
+// applies on its Over chain, itself included. An apply decided over another
+// is a generation past it, so it is in force whatever either applier's clock
+// said; lit's recency order decides only between applies of one generation,
+// made concurrently, each over what its applier saw. Generation is git's
+// commit-graph generation number, over Over. [LAW:single-enforcer] the one
+// place an apply list becomes the config in force.
+// [LAW:no-ambient-temporal-coupling] a clock breaks ties and orders nothing
+// an applier saw.
 func InForce(applies []ConfigApply) ConfigInForce {
 	if len(applies) == 0 {
 		return ConfigDefaults{}
 	}
-	return ConfigApplied{Apply: slices.MaxFunc(applies, ConfigApplyOrdering)}
+	byID := make(map[ID]ConfigApply, len(applies))
+	for _, a := range applies {
+		byID[a.ID] = a
+	}
+	generations := make(map[ID]int, len(applies))
+	var generation func(a ConfigApply) int
+	generation = func(a ConfigApply) int {
+		if g, ok := generations[a.ID]; ok {
+			return g
+		}
+		g := 1
+		if over, ok := byID[a.Over]; ok {
+			g += generation(over)
+		}
+		generations[a.ID] = g
+		return g
+	}
+	return ConfigApplied{Apply: slices.MaxFunc(applies, func(a, b ConfigApply) int {
+		return cmp.Or(cmp.Compare(generation(a), generation(b)), ConfigApplyOrdering(a, b))
+	})}
 }
 
 // SameInForce reports whether a and b are one config in force: the same arm,

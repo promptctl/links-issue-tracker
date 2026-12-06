@@ -262,8 +262,9 @@ var (
 	CommentOrdering    = recency(func(c Comment) (time.Time, ID) { return c.CreatedAt, c.ID })
 )
 
-// ConfigApplyOrdering is the same rule over config applies, and it is what
-// picks the apply in force: the newest. An export carries applies in it.
+// ConfigApplyOrdering is the same rule over config applies: the order an
+// export carries them in, and the one InForce breaks a tie between applies of
+// one generation by.
 var ConfigApplyOrdering = recency(func(a ConfigApply) (time.Time, ID) { return a.CreatedAt, a.ID })
 
 // recency is the order lit means by "newer" over records stamped with an
