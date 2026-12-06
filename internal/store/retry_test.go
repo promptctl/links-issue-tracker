@@ -131,12 +131,12 @@ func TestRetryTransientGCContentionPromotesExhaustedManifestReadOnly(t *testing.
 
 // TestRetryTransientGCContentionKeepsALostPushAnswerOnItsRetry: a leased
 // edit's lost answer on the run after the rotation is no foreign holder, even
-// in manifest-read-only text: it reaches the caller as the non-retryable
-// failure it is, not as WorkspaceWriteBlockedError.
+// over a transient its chain carries: it reaches the caller as the
+// non-retryable failure it is, not as WorkspaceWriteBlockedError.
 func TestRetryTransientGCContentionKeepsALostPushAnswerOnItsRetry(t *testing.T) {
 	t.Parallel()
 	readOnly := errors.New("Error 1105: cannot update manifest: database is read only")
-	lost := nonRetryableError{err: readOnly}
+	lost := nonRetryableError{err: wrapCommitWorkingSetError(readOnly)}
 	op := &fakeRetryOperation{results: []error{wrapCommitWorkingSetError(readOnly), lost}}
 
 	err := retryTransientGCContention(
@@ -151,6 +151,26 @@ func TestRetryTransientGCContentionKeepsALostPushAnswerOnItsRetry(t *testing.T) 
 	}
 	if op.calls != 2 {
 		t.Fatalf("op.calls = %d, want 2", op.calls)
+	}
+}
+
+// TestRetryTransientGCContentionNeverRunsALostPushAnswerAgain: a lost answer
+// on the first run is returned at once, even over a transient its chain
+// carries, and the operation is not run a second time.
+func TestRetryTransientGCContentionNeverRunsALostPushAnswerAgain(t *testing.T) {
+	t.Parallel()
+	lost := nonRetryableError{err: wrapCommitWorkingSetError(errors.New("Error 1105: cannot update manifest: database is read only"))}
+	op := &fakeRetryOperation{results: []error{lost, nil}}
+
+	err := retryTransientGCContention(
+		heldCommitLock(context.Background(), 0),
+		testStderr(),
+		suiteenv.Deadlines(),
+		op.run,
+		noRotate,
+	)
+	if !errors.As(err, new(nonRetryableError)) || op.calls != 1 {
+		t.Fatalf("error = %v after %d runs, want the lost answer after one", err, op.calls)
 	}
 }
 

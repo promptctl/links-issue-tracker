@@ -256,7 +256,7 @@ func retryTransientGCContention(ctx context.Context, stderr io.Writer, d deadlin
 	}
 	runStart := time.Now()
 	err := classifyTransientGCError(operation(ctx))
-	if !errors.Is(err, ErrTransientGCContention) {
+	if !retryable(err) {
 		return err
 	}
 	firstRun := time.Since(runStart)
@@ -305,12 +305,12 @@ func (e WorkspaceWriteBlockedError) Unwrap() error { return e.Cause }
 // writer holding the store — not a transient this process can clear. A
 // persistent GC-reset or any non-manifest error passes through unchanged, so
 // only the genuinely cross-process case is reclassified. It promotes only
-// what classifyTransientGCError classed transient, so a nonRetryableError
-// (a lost push answer) keeps its own headline. [LAW:single-enforcer]
+// what the classifier's verdict calls retryable, so a nonRetryableError (a
+// lost push answer) keeps its own headline.
 // [LAW:types-are-the-program] the accept/reject decision lives in the type the
 // surface dispatches on, not in message-string matching at the CLI.
 func exhaustedContentionError(err error) error {
-	if errors.Is(err, ErrTransientGCContention) && isManifestReadOnlyError(err) {
+	if retryable(err) && isManifestReadOnlyError(err) {
 		return WorkspaceWriteBlockedError{Cause: err}
 	}
 	return err
@@ -528,17 +528,29 @@ func (e nonRetryableError) Error() string { return e.err.Error() }
 
 func (e nonRetryableError) Unwrap() error { return e.err }
 
+// classifyTransientGCError is the retry's verdict on an operation's failure:
+// online-GC contention, typed or in Dolt's text, comes back as a
+// transientGCContentionError at its top, and anything else, a
+// nonRetryableError whatever its chain holds among them, comes back as it
+// was. [LAW:single-enforcer] the one place the marker is read.
 func classifyTransientGCError(err error) error {
-	if err == nil || errors.As(err, new(nonRetryableError)) {
+	switch {
+	case err == nil, errors.As(err, new(nonRetryableError)):
 		return err
-	}
-	if errors.Is(err, ErrTransientGCContention) {
+	case retryable(err):
 		return err
+	case errors.Is(err, ErrTransientGCContention), isTransientGCContentionError(err):
+		return transientGCContentionError{err: err}
 	}
-	if !isTransientGCContentionError(err) {
-		return err
-	}
-	return transientGCContentionError{err: err}
+	return err
+}
+
+// retryable reads the verdict classifyTransientGCError returned: its type at
+// the top, never a transient class deeper in the chain, which a
+// nonRetryableError may wrap.
+func retryable(classified error) bool {
+	_, ok := classified.(transientGCContentionError)
+	return ok
 }
 
 // isTransientGCContentionError is the single predicate deciding whether a raw
