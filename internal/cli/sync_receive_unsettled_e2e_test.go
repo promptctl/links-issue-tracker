@@ -59,7 +59,7 @@ func TestAReceiveThatFetchedAndKeepsStoppingReachesTheFailureSurface(t *testing.
 
 	ws := workspacetest.Resolved(t, runEnv(t), consumer)
 	sink := filepath.Join(t.TempDir(), "notifications")
-	addOwnerNotifyHook(t, ws, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
+	addOwnerNotifyHook(t, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
 	if err := os.Remove(fetchRecordPath(ws, remoteName(t, "origin"))); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("clear the fetch-success marker: %v", err)
 	}
@@ -213,14 +213,14 @@ func blockTheLanding(t *testing.T, ws workspace.Info) (unblock func()) {
 	return unblock
 }
 
-// addOwnerNotifyHook turns the owner channel on for an initialized workspace:
-// its checkout's whole project config becomes one whose only setting is the
-// owner hook hook.
-func addOwnerNotifyHook(t *testing.T, ws workspace.Info, hook string) {
+// addOwnerNotifyHook turns the owner channel on: the person's whole global
+// config becomes one whose only setting is the owner hook hook, and the
+// automatic sync is back on. The hook is the owner's own channel, and an
+// apply would be a write the checkout then owes the remote.
+func addOwnerNotifyHook(t *testing.T, hook string) {
 	t.Helper()
+	writeGlobalConfig(t, ownerHookConfig(hook))
 	setRunEnv(t, DisableAutoSyncEnvVar, "0")
-	setRunEnv(t, "LIT_CONFIG_GLOBAL_PATH", filepath.Join(t.TempDir(), "global-config.toml"))
-	writeCheckoutProject(t, ws.RootDir, ownerHookConfig(hook))
 }
 
 // receiveTraceStops is the stopped metadata of every receive trace the

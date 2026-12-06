@@ -84,11 +84,11 @@ func driveTheBound(t *testing.T, rounds int) {
 	runCLIInDir(t, r.bravo, "update", r.epic, "--description", "bravo-joins")
 	runCLIInDir(t, r.bravo, "sync", "push")
 	runCLIInDir(t, r.alpha, "sync", "pull")
-	finishSharedCheckouts(t, r, base, func(sink string) string {
+	finishSharedCheckouts(t, r, func(sink string) string {
 		return receivingNotifyConfig(sink) + historyWindowConfig(checkpointReRootAt, checkpointKeep)
 	})
 	remote := filepath.Join(base, "remote.git")
-	alpha := newBoundCheckout(t, "alpha", r.alpha, filepath.Join(base, "alpha-notifications"))
+	alpha := newBoundCheckout(t, "alpha", r.alpha, notifySink(r.alpha))
 	bravo := newBoundCheckout(t, "bravo", r.bravo, r.sink)
 	historyBefore := historyBytes(t, remote, alpha, "before the first re-root")
 	// The seeded history is above the bound, so the first push re-roots, and
