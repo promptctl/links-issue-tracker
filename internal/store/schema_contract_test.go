@@ -200,7 +200,7 @@ func TestAContractReachesTheRemoteThroughItsGate(t *testing.T) {
 	}
 
 	behind := pushProbe(t, ctx, env, root, "ws-a")
-	if behind.Contract.Outcome != storage.ContractHeld || len(behind.Contract.Holds) != 1 || behind.Contract.Holds[0].Kind != storage.ContractWriterBehind || behind.Contract.Holds[0].Writer != templateWorkspace {
+	if behind.Contract.Outcome != storage.ContractHeld || !behind.Contract.RecordRead || len(behind.Contract.Holds) != 1 || behind.Contract.Holds[0].Kind != storage.ContractWriterBehind || behind.Contract.Holds[0].Writer != templateWorkspace {
 		t.Fatalf("the push with %s in the record at schema %d = %+v, want held on that writer alone", templateWorkspace, expand-1, behind.Contract)
 	}
 	if got, _ := remoteSchemaOf(t, ctx, env, root); got != expand {
