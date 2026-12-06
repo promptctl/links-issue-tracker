@@ -10,7 +10,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // RemoteSchemaAheadError reports that the remote head a reconcile would replay
@@ -114,14 +113,11 @@ func (s *Store) freshnessHeadSchema(ctx context.Context, fresh storage.SyncFresh
 // (refuseSchemaAhead), so the owner channel ends the episode on the same
 // judgement the guard raised it from. [LAW:single-enforcer] the one judgement
 // of "remote schema ahead".
-func judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaAhead, error) {
+func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaAhead, error) {
 	if !remoteHead.known {
 		return storage.RemoteSchemaAhead{}, nil
 	}
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return storage.RemoteSchemaAhead{}, err
-	}
+	support := s.schemaSupport()
 	// [LAW:dataflow-not-control-flow] The comparison runs every call; the two
 	// versions are the values that decide, not a mode.
 	if remoteHead.version <= support.Max {
@@ -141,8 +137,8 @@ func judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaAhead, error
 // and runs none either: it adopts the head at any schema, and the open
 // decides what this binary may do with the store it finds. remote and branch
 // are carried only to name the failure for the sync-failure contract.
-func refuseSchemaAhead(remote storage.RemoteName, branch string, remoteHead remoteSchema) error {
-	ahead, err := judgeSchemaAhead(remoteHead)
+func (s *Store) refuseSchemaAhead(remote storage.RemoteName, branch string, remoteHead remoteSchema) error {
+	ahead, err := s.judgeSchemaAhead(remoteHead)
 	if err != nil || !ahead.Ahead() {
 		return err
 	}

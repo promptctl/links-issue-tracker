@@ -154,6 +154,16 @@ func (r Registry) Contracts() []Migration {
 	return slices.Clone(r.contracts)
 }
 
+// Files is every migration file in the registry, forward and contract, in
+// ascending version order: what a check about the files themselves (a
+// released file's frozen Up, a Down section, a reused version) reads, where
+// Migrations is the schema.
+func (r Registry) Files() []Migration {
+	files := append(slices.Clone(r.migrations), r.contracts...)
+	slices.SortFunc(files, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
+	return files
+}
+
 // MaxVersion is the highest version in the registry.
 func (r Registry) MaxVersion() int64 {
 	return r.migrations[len(r.migrations)-1].Version

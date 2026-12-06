@@ -205,7 +205,7 @@ func releaseSchema(tag string, embedded migrations.Registry, stderr io.Writer) (
 // treeUps is the UpIdentity of every migration this binary embeds.
 func treeUps(embedded migrations.Registry) (releasetag.UpIDs, error) {
 	ups := releasetag.UpIDs{}
-	for _, m := range embedded.Migrations() {
+	for _, m := range embedded.Files() {
 		content, err := migrations.FS.ReadFile(m.Name)
 		if err != nil {
 			return nil, fmt.Errorf("read embedded migration %s: %w", m.Name, err)

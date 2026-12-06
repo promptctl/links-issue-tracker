@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // The writer record is who writes a shared history and which lit each one
@@ -196,10 +195,7 @@ type writerStamp struct {
 
 // writerStamp is what a write by this run, now, records.
 func (s *Store) writerStamp() (writerStamp, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return writerStamp{}, err
-	}
+	support := s.schemaSupport()
 	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
 }
 

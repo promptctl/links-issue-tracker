@@ -1002,7 +1002,7 @@ func stepResult(result *goose.MigrationResult, err error) (*goose.MigrationResul
 // [LAW:dataflow-not-control-flow] the binding enters as a value; the lift runs
 // the same loop under whatever ceiling it is handed.
 func (s *Store) liftWorkingSetToRegistry(ctx context.Context, hold version.SchemaCeiling) error {
-	provider, err := newGooseProvider(s.db)
+	provider, err := s.newGooseProvider()
 	if err != nil {
 		return fmt.Errorf("construct schema-lift provider: %w", err)
 	}
@@ -1049,7 +1049,7 @@ func (s *Store) applyPendingMigrations(ctx context.Context, p snapshotted, ceili
 	// construction failure leaves no orphaned branch behind.
 	var provider *goose.Provider
 	if fail := p.attempt(stepMigrationProvider, func() (err error) {
-		provider, err = newGooseProvider(s.db)
+		provider, err = s.newGooseProvider()
 		return err
 	}); fail != nil {
 		return nil, fail
@@ -1490,10 +1490,7 @@ func (s *Store) recordQuarantine(ctx context.Context, q *QuarantineBlockError) e
 // the workspace; the runner reacts to them. No flags, no modes, no
 // "what kind of corruption is this" guessing.
 func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return migrationState{}, err
-	}
+	support := s.schemaSupport()
 	// The store's schema hold is read once, here, and rides the state to
 	// every raise the open decides on (migrationState.ceiling).
 	hold, err := s.schemaHold(ctx)
@@ -1578,17 +1575,15 @@ type migrationColumnAdds struct {
 // not necessarily what an older binary actually ran under that same version
 // number. That gap between "recorded applied" and "current registered
 // content" is exactly what verifyAppliedVersionsMatchRegistry checks for.
-func registryColumnAddsThroughVersion(maxVersion int64) ([]migrationColumnAdds, error) {
-	registry, err := migrations.Embedded()
-	if err != nil {
-		return nil, err
-	}
+func (s *Store) registryColumnAddsThroughVersion(maxVersion int64) ([]migrationColumnAdds, error) {
+	set := s.env.Migrations()
+	registry := set.Registry()
 	var out []migrationColumnAdds
 	for _, m := range registry.Migrations() {
 		if m.Version <= baselineVersion || m.Version > maxVersion {
 			continue
 		}
-		data, err := migrations.FS.ReadFile(m.Name)
+		data, err := set.ReadFile(m.Name)
 		if err != nil {
 			return nil, fmt.Errorf("read migration %q: %w", m.Name, err)
 		}
@@ -1624,7 +1619,7 @@ type missingContentTarget struct {
 // each version should have produced; there is no second hand-maintained list
 // of per-version effects to drift from it.
 func (s *Store) missingVersionContent(ctx context.Context, appliedVersion int64) ([]missingContentTarget, error) {
-	adds, err := registryColumnAddsThroughVersion(appliedVersion)
+	adds, err := s.registryColumnAddsThroughVersion(appliedVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -1980,11 +1975,6 @@ func (s *Store) tableExists(ctx context.Context, table string) (bool, error) {
 	return false, fmt.Errorf("probe table %q: %w", table, err)
 }
 
-// newGooseProvider builds a goose provider over the embedded registry. mysql
-// dialect: Dolt speaks the MySQL protocol.
-func newGooseProvider(db *sql.DB) (*goose.Provider, error) {
-	return goose.NewProvider(goose.DialectMySQL, db, migrations.FS)
-}
 
 // migrationCommitMessage is the one-line Dolt commit message for an applied
 // migration: `migrate: v<N> <file>`.

@@ -758,7 +758,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 	if err != nil {
 		return result, err
 	}
-	if result.RemoteSchemaAhead, err = judgeSchemaAhead(remoteHead); err != nil {
+	if result.RemoteSchemaAhead, err = s.judgeSchemaAhead(remoteHead); err != nil {
 		return result, err
 	}
 	switch fresh.State() {

@@ -12,6 +12,7 @@ package environ
 import (
 	"context"
 	"errors"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 	"io"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,12 @@ type Env struct {
 	// globals below it. Of leaves them the zero Facts, which no fact can be
 	// read from, and cli.Run refuses an invocation whose Env carries none.
 	facts runfacts.Facts
+	// migrations is the migration set every store opened under this Env
+	// migrates by and contracts by: the set this binary embeds, which Of
+	// sets, unless a suite replaces it (WithMigrations). It rides here for
+	// the reason facts do: the store is composed with it, never reaching for
+	// the embedded set below the composition root.
+	migrations migrations.Set
 }
 
 // IsZero reports whether e is the zero Env, which no Env built by Of or
@@ -64,7 +71,7 @@ func Of(list []string) Env {
 }
 
 func of(list []string, goos string) Env {
-	return Env{vars: slices.Clone(list), goos: goos, gitSpawns: new(atomic.Int64)}
+	return Env{vars: slices.Clone(list), goos: goos, gitSpawns: new(atomic.Int64), migrations: migrations.Shipped()}
 }
 
 // Lookup is the value of key, as os.LookupEnv reports it: the last entry for
@@ -167,6 +174,23 @@ func (e Env) WithFacts(facts runfacts.Facts) Env {
 // Facts is the run's facts WithFacts set; the zero Facts when none were.
 func (e Env) Facts() runfacts.Facts {
 	return e.facts
+}
+
+// WithMigrations is the environment whose stores migrate and contract by set.
+// A suite hands a synthetic set through it; the zero Set is no set, and is
+// refused.
+func (e Env) WithMigrations(set migrations.Set) Env {
+	if set.IsZero() {
+		panic("environ: WithMigrations given the zero migrations.Set; build one with migrations.NewSet")
+	}
+	e.migrations = set
+	return e
+}
+
+// Migrations is the migration set stores opened under this Env migrate and
+// contract by.
+func (e Env) Migrations() migrations.Set {
+	return e.migrations
 }
 
 // Deadlines, ReleasedSchema and RaisePolicy read the run's facts off the one

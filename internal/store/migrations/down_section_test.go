@@ -154,7 +154,7 @@ func TestEveryMigrationHasDownSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range registry.Migrations() {
+	for _, m := range registry.Files() {
 		data, err := FS.ReadFile(m.Name)
 		if err != nil {
 			t.Fatalf("read %q: %v", m.Name, err)

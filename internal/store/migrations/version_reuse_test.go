@@ -197,7 +197,7 @@ func TestReleasedMigrationsAreContentPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	var onDisk []migrationFile
-	for _, m := range registry.Migrations() {
+	for _, m := range registry.Files() {
 		if m.Version == Baseline {
 			// [LAW:single-enforcer] v1's content is pinned by baseline_frozen_test.go.
 			continue
