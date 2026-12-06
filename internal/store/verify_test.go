@@ -143,7 +143,7 @@ func TestCountFindingsExcludesConditionalFanOutChildren(t *testing.T) {
 	// nested change rows: if event_changes were count-conserved, expected (0, since
 	// no Always emitter feeds it) vs actual (3) would spuriously fire.
 	export := model.Export{Events: []model.IssueEvent{
-		{ID: "h1", Changes: []model.FieldChange{{Field: "status"}, {Field: "status"}}},
+		{ID: "h1", Changes: []model.FieldChange{{Field: "status"}, {Field: "assignee"}}},
 		{ID: "h2", Changes: []model.FieldChange{{Field: "status"}}},
 	}}
 	if findings := countFindings(dump, m, export); len(findings) != 0 {
