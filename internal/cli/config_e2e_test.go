@@ -24,6 +24,43 @@ func appliedFact(t *testing.T, out string) string {
 	return fact
 }
 
+// A clone whose init adopts a store from its remote runs on the apply that
+// store carries, though the clone has no .lit/config.toml of its own: init
+// reads what it adopted rather than take the defaults a store it created
+// would hold.
+func TestInitRunsOnTheApplyTheStoreItAdoptedCarries(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	base := t.TempDir()
+	runGit(t, base, "init", "--bare", "remote.git")
+	remote := filepath.Join(base, "remote.git")
+	producer := filepath.Join(base, "alpha")
+	runGit(t, base, "clone", remote, "alpha")
+	if err := os.WriteFile(filepath.Join(producer, "readme.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, producer, "add", "-A")
+	runGit(t, producer, "-c", "user.name=alpha", "-c", "user.email=a@a.co", "commit", "-m", "seed")
+	runGit(t, producer, "push", "origin", "HEAD")
+	runCLIInDir(t, producer, "init", "--skip-hooks")
+	newEpicInDir(t, producer, "remote-epic")
+	// The file is committed in alpha alone, never pushed through git: the
+	// apply reaches the remote in the store.
+	writeCheckoutProject(t, producer, "[ready]\nrequired_fields = [\"description\"]\n")
+	fact := appliedFact(t, runCLIInDir(t, producer, "config", "status"))
+	runCLIInDir(t, producer, "sync", "push", "--set-upstream")
+
+	consumer := filepath.Join(base, "bravo")
+	runGit(t, base, "clone", remote, "bravo")
+	out := runCLIInDir(t, consumer, "init", "--skip-hooks")
+	if !strings.Contains(out, "Pulled existing backlog") || !strings.Contains(out, "config: a project config is in force and this checkout has no .lit/config.toml") {
+		t.Fatalf("bravo's init = %q; want the adopted backlog and its apply in force over no file", out)
+	}
+	if ev := lastEvent(t); ev.Facts["config.project"] != fact {
+		t.Fatalf("bravo's init recorded config %v; want the adopted store's %s", ev.Facts["config.project"], fact)
+	}
+}
+
 // One clone applies, both sync, and both run on the applied config, whatever
 // each one's working file says: the other clone never pulled the file through
 // git, and a working file it edits changes nothing until it is applied.
