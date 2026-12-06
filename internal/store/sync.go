@@ -1010,22 +1010,33 @@ func joinFollowFailure(pushErr, followErr error) error {
 	return pushErr
 }
 
-// pushRefusedError is a plain push refused on the remote's history: the head
-// does not hold the remote head as of the last fetch, or the remote moved
-// since (pushFastForwardWithinLock). Only a refusal can be a re-root of the
-// remote's history, so it is the one push failure retryPushAfterFollow acts
-// on. [LAW:parse-dont-validate] the refusal is classified once, from the
-// leased push's outcome.
+// pushRefusal is why a plain push was refused before the remote took it
+// (pushFastForwardWithinLock), worded as the refusal says it.
+type pushRefusal string
+
+const (
+	// refusedBehind: the head does not hold R, the remote head as of the last
+	// fetch, so the push would fast-forward nothing this store knows the
+	// remote holds. Decided here, before anything is sent.
+	refusedBehind pushRefusal = "the head does not hold the remote's head as of the last fetch"
+	// refusedLeaseStale: the remote's branch no longer names the head the
+	// push leased. Decided by the remote.
+	refusedLeaseStale pushRefusal = "the remote's branch is no longer the head this push leased"
+)
+
+// pushRefusedError is a plain push refused on the remote's history, and why.
+// Only a refusal can be a re-root of the remote's history or a remote that
+// moved since the last fetch, so it is the one push failure
+// retryPushAfterFollow acts on. [LAW:parse-dont-validate] the refusal is
+// classified once, from the leased push's outcome.
 type pushRefusedError struct {
-	remote string
-	cause  error
+	remote  string
+	refusal pushRefusal
 }
 
 func (e pushRefusedError) Error() string {
-	return fmt.Sprintf("push remote %q: %v", e.remote, e.cause)
+	return fmt.Sprintf("push remote %q: %s", e.remote, e.refusal)
 }
-
-func (e pushRefusedError) Unwrap() error { return e.cause }
 
 // pushRefusals are the errors DOLT_PUSH wraps when the remote refused the
 // push on its history:
@@ -1060,17 +1071,17 @@ func (s *Store) pushMutation(ctx context.Context, remote storage.RemoteName, bra
 	return result, nil
 }
 
-// retryPushAfterFollow takes the outcome of a push the caller ran. A push the
-// remote refused (pushRefusedError) is followed by a fetch and a follow of a
-// re-root the fetch revealed (moveOntoRemoteReRoot). When the branch crossed
-// the cut, by this follow or by another writer's in the gap before its hold,
-// the refusal was the re-root's and the crossing removed it, so the
-// push runs once more, as a plain push, and that push's outcome is the
-// result. Otherwise the refusal stands, returned as pushErr with the fetch
-// already run, so a caller judging it reads the remote as it stands now. A
-// refusal that stands, the first push's or the retry's, comes back judged by
-// judgeStandingRefusal: every push step's refusal passes through here, so one
-// judgment covers them all. [LAW:single-enforcer]
+// retryPushAfterFollow takes the outcome of a push the caller ran. A refused
+// push (pushRefusedError) is followed by a fetch and a follow of a re-root the
+// fetch revealed (moveOntoRemoteReRoot), and then runs once more, as a plain
+// push judged on the remote head the fetch read, and that push's outcome is
+// the result: a remote that only moved since the last fetch, a peer's push or
+// this store's own push whose record was lost, takes it, and so does a
+// re-root the branch crossed. A head that still does not hold the remote head
+// is refused again before anything is sent. A refusal that stands comes back
+// judged by judgeStandingRefusal, against the remote as it stands now: every
+// push step's refusal passes through here, so one judgment covers them all.
+// [LAW:single-enforcer]
 // followErr is a fetch or follow that failed, beside the refusal it could not
 // explain, for the caller to word. The follow collects nothing, so no GC
 // stands between it and the retry it exists for; a store that outlives the
@@ -1087,32 +1098,29 @@ func (s *Store) retryPushAfterFollow(ctx context.Context, remote storage.RemoteN
 	if err := s.SyncFetch(ctx, remote); err != nil {
 		return storage.SyncPushResult{}, pushErr, err
 	}
-	_, crossed, err := s.moveOntoRemoteReRoot(ctx, remote, trimmedBranch, storage.SyncEntryPush)
-	if err != nil {
+	if _, err := s.moveOntoRemoteReRoot(ctx, remote, trimmedBranch, storage.SyncEntryPush); err != nil {
 		return storage.SyncPushResult{}, pushErr, err
 	}
-	result, pushErr = s.retryOverFollow(ctx, remote, trimmedBranch, setUpstream, crossed, pushErr)
+	result, pushErr = s.retryOverFollow(ctx, remote, trimmedBranch, setUpstream)
 	return result, pushErr, nil
 }
 
 // retryOverFollow is retryPushAfterFollow once the follow finished: the one
-// retry when the branch crossed the cut, then the judgment of a refusal that
-// still stands.
-func (s *Store) retryOverFollow(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, crossed bool, pushErr error) (storage.SyncPushResult, error) {
+// retry, then the judgment of a refusal that still stands. A retry refused
+// on its lease met a remote that moved after the fetch, so the judgment
+// fetches again first; one refused as behind was judged on that fetch.
+func (s *Store) retryOverFollow(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool) (storage.SyncPushResult, error) {
+	result, retryErr := s.pushMutation(ctx, remote, branch, setUpstream, false)
 	var refusal pushRefusedError
-	if crossed {
-		result, retryErr := s.pushMutation(ctx, remote, branch, setUpstream, false)
-		if !errors.As(retryErr, &refusal) {
-			return result, retryErr
-		}
-		pushErr = retryErr
-		// The retry was refused over a remote that moved after the first
-		// fetch, so its judgment reads the remote as it stands now too.
+	if !errors.As(retryErr, &refusal) {
+		return result, retryErr
+	}
+	if refusal.refusal == refusedLeaseStale {
 		if err := s.SyncFetch(ctx, remote); err != nil {
-			return storage.SyncPushResult{}, unjudgedRefusal(pushErr, err)
+			return storage.SyncPushResult{}, unjudgedRefusal(retryErr, err)
 		}
 	}
-	return storage.SyncPushResult{}, s.judgeStandingRefusal(ctx, remote, branch, pushErr)
+	return storage.SyncPushResult{}, s.judgeStandingRefusal(ctx, remote, branch, retryErr)
 }
 
 // judgeStandingRefusal is a refusal that stands, after its fetch, as a
@@ -1294,15 +1302,6 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	return s.pushFastForwardWithinLock(ctx, remote, trimmedBranch, setUpstream)
 }
 
-// errHeadLacksRemoteHead and errRemoteMovedSinceFetch are the two refusals of
-// a plain push before the remote takes it, each wrapping the Dolt sentinel
-// that names it, so a caller reads them as Dolt's own fast-forward refusal
-// and stale lease.
-var (
-	errHeadLacksRemoteHead   = fmt.Errorf("%w: the head does not hold the remote's head as of the last fetch", actions.ErrCantFF)
-	errRemoteMovedSinceFetch = fmt.Errorf("%w: the remote's branch moved since the last fetch", datas.ErrStaleInfo)
-)
-
 // pushFastForwardWithinLock is a plain push: it lands only as a fast-forward
 // of R, the tracking ref's head as of the last fetch, and only while the
 // remote's branch still names R. A head that does not hold R is refused as
@@ -1311,9 +1310,9 @@ var (
 // leased push on R, so the remote head the verdicts judge (refuseSchemaSend,
 // in pushLeasedWithinLock) is the head the push replaces: a remote that moved
 // since the last fetch keeps its head, whatever head this one holds. Both
-// refusals are pushRefusedError, the fast-forward check's refusal, so the
-// fetch and follow that take a peer's commits take them too. With no R the
-// lease is on the branch's absence, and the push creates it. A remote whose
+// refusals are pushRefusedError, which retryPushAfterFollow answers with a
+// fetch, a follow, and the push once more on the head the fetch read. With no
+// R the lease is on the branch's absence, and the push creates it. A remote whose
 // head is at a schema above this binary's is no refusal here: a head at or
 // below R regresses nothing, and the open decided what this binary may write
 // (design-docs/schema-reversibility.md, "A push at the remote's own schema
@@ -1332,14 +1331,14 @@ func (s *Store) pushFastForwardWithinLock(ctx context.Context, remote storage.Re
 		return storage.SyncPushResult{}, err
 	}
 	if !holds {
-		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), cause: errHeadLacksRemoteHead}
+		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), refusal: refusedBehind}
 	}
 	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream, noContractRaise)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
 	if outcome == storage.LeaseStale {
-		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), cause: errRemoteMovedSinceFetch}
+		return storage.SyncPushResult{}, pushRefusedError{remote: remote.String(), refusal: refusedLeaseStale}
 	}
 	return result, nil
 }

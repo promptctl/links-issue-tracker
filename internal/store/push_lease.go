@@ -35,9 +35,10 @@ import (
 // An expected of "" is a lease on the branch's absence: the push creates it.
 // Dolt's lease names a commit, so this one is the plain push, whose
 // fast-forward check refuses a branch created since unless the source holds
-// its head, and a push that holds the head replaces nothing. That refusal is
-// the stale lease. [LAW:one-type-per-behavior] one lease, whatever the
-// remote held.
+// its head. That refusal is the stale lease. A branch created since whose
+// head the source holds is fast-forwarded, judged as the absent branch the
+// verdicts read: this lease alone does not hold. [LAW:one-type-per-behavior]
+// one lease, whatever the remote held.
 //
 // A transport retry that finds its own earlier attempt landed reports it
 // held: a remote branch already at the pushed commit satisfies the lease

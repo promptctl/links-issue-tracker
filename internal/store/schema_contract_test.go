@@ -11,9 +11,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/env/actions"
-	"github.com/dolthub/dolt/go/store/datas"
-
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
@@ -945,8 +942,9 @@ func TestAForgetWhoseAnswerIsLostIsReportedAsPossiblyTaken(t *testing.T) {
 // back to a head this checkout holds, which takes any fast-forward of it. A
 // head that does not hold R is refused as behind, whatever it carries: a
 // contract applied outside the gate, or a contract step-back with no hold.
-// A head that holds R is refused on its lease. Either way the remote keeps
-// its head.
+// A head that holds R is refused on its lease, and the remote keeps its head;
+// the fetch and retry after the refusal judge the head the remote moved to,
+// and a head that fast-forwards it lands there.
 func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -980,10 +978,10 @@ func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 			t.Fatalf("moving origin back to %s = %v", head, err)
 		}
 	}
-	refused := func(t *testing.T, err error, cause error) {
+	refused := func(t *testing.T, err error, want pushRefusal) {
 		var refusal pushRefusedError
-		if !errors.As(err, &refusal) || !errors.Is(err, cause) {
-			t.Fatalf("the plain push = %v, want a refusal on %v", err, cause)
+		if !errors.As(err, &refusal) || refusal.refusal != want {
+			t.Fatalf("the plain push = %v, want refused: %s", err, want)
 		}
 	}
 
@@ -999,7 +997,7 @@ func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := st.pushMutation(ctx, origin, "master", false, false)
-		refused(t, err, actions.ErrCantFF)
+		refused(t, err, refusedBehind)
 		if _, level := remoteAt(t, ctx, st, "origin"); level != 0 {
 			t.Fatalf("origin's contract level = %d, want 0: nothing raised it through the gate", level)
 		}
@@ -1017,7 +1015,7 @@ func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := st.pushMutation(ctx, origin, "master", false, false)
-		refused(t, err, actions.ErrCantFF)
+		refused(t, err, refusedBehind)
 		if _, level := remoteAt(t, ctx, st, "origin"); level != p.contract {
 			t.Fatalf("origin's contract level = %d, want %d kept: nothing held the step-back", level, p.contract)
 		}
@@ -1035,12 +1033,24 @@ func TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged(t *testing.T) {
 		}
 		moveBack(t, peer, seeded)
 		_, err := st.pushMutation(ctx, origin, "master", false, false)
-		refused(t, err, datas.ErrStaleInfo)
+		refused(t, err, refusedLeaseStale)
+		// The peer reads origin, so this checkout's tracking ref stays stale.
+		if err := peer.SyncFetch(ctx, origin); err != nil {
+			t.Fatal(err)
+		}
+		if head, _, err := peer.trackingHeadHash(ctx, origin, "master"); err != nil || head != seeded {
+			t.Fatalf("origin's head = %s (%v), want %s kept: the push judged another head", head, err, seeded)
+		}
+		head := headCommit(t, ctx, st)
+		pushed, err := st.SyncPushFromClone(ctx, ctx, origin, "master", unfiredBound(t), false, false)
+		if err != nil || pushed.Head != head || pushed.Superseded != nil {
+			t.Fatalf("the mirror's push over the tracking ref the remote moved past = %+v, %v; want it landed at %s", pushed, err, head)
+		}
 		if err := st.SyncFetch(ctx, origin); err != nil {
 			t.Fatal(err)
 		}
-		if head, _, err := st.trackingHeadHash(ctx, origin, "master"); err != nil || head != seeded {
-			t.Fatalf("origin's head = %s (%v), want %s kept: the push judged another head", head, err, seeded)
+		if remoteHead, _, err := st.trackingHeadHash(ctx, origin, "master"); err != nil || remoteHead != head {
+			t.Fatalf("origin's head = %s (%v), want the pushed %s", remoteHead, err, head)
 		}
 	})
 }
@@ -1067,7 +1077,7 @@ func TestAPushBehindASchemaRaiseIsRefusedAsBehind(t *testing.T) {
 	}
 	_, err := st.pushMutation(ctx, origin, "master", false, false)
 	var refusal pushRefusedError
-	if !errors.As(err, &refusal) || !errors.Is(err, actions.ErrCantFF) {
+	if !errors.As(err, &refusal) || refusal.refusal != refusedBehind {
 		t.Fatalf("the push behind the raise = %v, want it refused as behind", err)
 	}
 }

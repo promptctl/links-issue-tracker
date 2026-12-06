@@ -209,7 +209,7 @@ func (s *Store) readPublication(ctx context.Context, remote storage.RemoteName, 
 // followCarriedReRoot follows whatever re-root the remote carries, and
 // reports a branch the follow left unrelated to the remote.
 func (s *Store) followCarriedReRoot(ctx context.Context, remote storage.RemoteName, b *storage.HistoryBound, trackingRef string) error {
-	followed, _, err := s.moveOntoRemoteReRoot(ctx, remote, b.Branch, storage.SyncEntryBound)
+	followed, err := s.moveOntoRemoteReRoot(ctx, remote, b.Branch, storage.SyncEntryBound)
 	// The follow's record has a head exactly when the branch moved.
 	if err != nil || followed.Head != "" {
 		return err
