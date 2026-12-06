@@ -5,9 +5,11 @@ package storage
 type ContractOutcome string
 
 const (
-	// ContractNone: no contract this lit carries is pending for the remote,
-	// or another push already raised the remote to it.
+	// ContractNone: no contract this lit carries is pending for the remote.
 	ContractNone ContractOutcome = ""
+	// ContractTaken: the contract was pending as of this store's last fetch,
+	// and the fresh fetch found another push already raised the remote to it.
+	ContractTaken ContractOutcome = "taken"
 	// ContractHeld: a contract is pending and a hold kept the push from
 	// applying it; the push sent as usual.
 	ContractHeld ContractOutcome = "held"

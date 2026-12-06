@@ -273,14 +273,12 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 // SyncForgetWriter drops writer's row from the writer record of
 // remote/branch, for a checkout that is gone and so never rewrites its own
 // row: a row the gate cannot judge, or one naming a lit behind a contract,
-// holds that contract until it ages out. The delete lands on the remote's
-// head itself: a scratch branch off this store's head, which must hold the
-// fetched head, then a commit, a leased push on that head, and the landing.
-// A reconcile replays backlog content only, so a delete made locally would be
-// dropped the first time this checkout's push reconciled. A lost lease is an
-// error naming the race. This checkout's own row is refused (its next write
-// writes it again), and so is a row the head does not hold.
-// [LAW:no-silent-failure]
+// holds that contract until it ages out. The delete is a leased edit of the
+// remote's head (leased_edit.go): a reconcile replays backlog content only,
+// so a delete made locally would be dropped the first time this checkout's
+// push reconciled. A lost lease is an error naming the race. This checkout's
+// own row is refused (its next write writes it again), and so is a row the
+// head does not hold. [LAW:no-silent-failure]
 func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName, branch string, writer string) (storage.SyncPushResult, error) {
 	branch, err := requireSyncArg("branch", branch)
 	if err != nil {
@@ -296,25 +294,11 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
 			return err
 		}
-		hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+		head, err := s.readTakenHead(ctx, remote, branch)
 		if err != nil {
-			return err
+			return fmt.Errorf("forget writer %s: %w", writer, err)
 		}
-		if !synced {
-			return fmt.Errorf("forget writer %s: %s has no %s branch here; fetch it first", writer, remote, branch)
-		}
-		localHead, err := s.headCommitWithinLock(ctx)
-		if err != nil {
-			return err
-		}
-		base, err := mergeBase(ctx, s.db, localHead, hash)
-		if err != nil {
-			return err
-		}
-		if shared, ok := base.shared(); !ok || shared != hash {
-			return fmt.Errorf("forget writer %s: this backlog has not taken %s/%s's head; `lit sync pull --remote %s` takes it", writer, remote, branch, remote)
-		}
-		at, err := atCommit(localHead)
+		at, err := atCommit(head.local)
 		if err != nil {
 			return err
 		}
@@ -325,28 +309,17 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		if held == 0 {
 			return fmt.Errorf("forget writer %s: %s/%s's writer record holds no row for it", writer, remote, branch)
 		}
-		home, err := activeBranch(ctx, s.db)
-		if err != nil {
-			return err
-		}
-		scratch := contractScratchPrefix + "forget/" + branch
-		return s.runOnScratch(ctx, home, []string{scratch}, localHead, attemptOnce, func() error {
-			if err := s.clearMetaRows(ctx, nil, key); err != nil {
-				return err
-			}
-			if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: "writer record: forget " + writer}); err != nil {
-				return err
-			}
-			lease, result, err := s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, false, noContractRaise)
-			if err != nil {
-				return err
-			}
-			if lease != storage.LeaseHeld {
-				return fmt.Errorf("forget writer %s: another push moved %s/%s first (%s); run it again", writer, remote, branch, lease)
-			}
-			pushed = result
-			return s.landScratch(ctx, home, result.Head, attemptOnce)
+		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, "writer record: forget "+writer, func() error {
+			return s.clearMetaRows(ctx, nil, key)
 		})
+		switch {
+		case err != nil:
+			return err
+		case lease != storage.LeaseHeld:
+			return fmt.Errorf("forget writer %s: another push moved %s/%s first (%s); run it again", writer, remote, branch, lease)
+		}
+		pushed = result
+		return nil
 	})
 	return pushed, err
 }

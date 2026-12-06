@@ -1179,24 +1179,10 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	// The contract gate's first stage reads only what this store knows; a
-	// due plan fetches before the lock, so the second stage judges a fresh
-	// head under it.
-	plan, err := s.planContract(ctx, remote, branch, force)
+	step, raised, err := s.contractGate(ctx, remote, branch, setUpstream, force)
 	if err != nil {
-		return storage.SyncPushResult{}, err
+		return storage.SyncPushResult{Contract: step}, err
 	}
-	step := plan.reported()
-	if plan.kind == planDue {
-		if err := s.SyncFetch(ctx, remote); err != nil {
-			return storage.SyncPushResult{}, err
-		}
-	}
-	// decided is whether the second stage decided step, and raised the push
-	// its raise sent: an attempt retried after it decided keeps the outcome,
-	// and one that failed before deciding runs it again.
-	decided := false
-	var raised storage.SyncPushResult
 	var attempt storage.CompactionPass
 	var depthErr error
 	var sweep refSweepOutcome
@@ -1212,21 +1198,9 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		if compactErr != nil {
 			return compactErr
 		}
-		if plan.kind == planDue && !decided {
-			judged, contracted, stepErr := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
-			if stepErr == nil || judged.Outcome == storage.ContractRaised {
-				step, raised, decided = judged, contracted, true
-			}
-			if stepErr != nil {
-				return stepErr
-			}
-		}
-		// A raise sent the head: the retry of one whose landing failed lands
-		// it, and no plain push follows.
+		// A raise sent the head, and the remote's tracking ref may still
+		// name the head before it, so no plain push follows.
 		if step.Outcome == storage.ContractRaised {
-			if err := s.landRaised(ctx, raised.Head); err != nil {
-				return err
-			}
 			result = raised
 			return nil
 		}
@@ -1277,6 +1251,40 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 	result.Maintenance = maintenance
 	result.Contract = step
 	return result, nil
+}
+
+// contractGate runs the contract gate for a push to remote/branch: the first
+// stage from what this store already knows, and for a due plan a fetch, then
+// the second stage under a commit lock of its own, so it decides once. A
+// retry of that lock after the remote took the raise lands it and never
+// judges the remote again; a retry after any other failure judges afresh. It
+// reports the step and the push a raise sent; a failure before the second
+// stage decided reports the first stage's step. A raise whose landing failed
+// for good reports the raise beside the error. [LAW:no-silent-failure]
+func (s *Store) contractGate(ctx context.Context, remote storage.RemoteName, branch string, setUpstream, force bool) (storage.ContractStep, storage.SyncPushResult, error) {
+	plan, err := s.planContract(ctx, remote, branch, force)
+	if err != nil {
+		return storage.ContractStep{}, storage.SyncPushResult{}, err
+	}
+	step := plan.reported()
+	if plan.kind != planDue {
+		return step, storage.SyncPushResult{}, nil
+	}
+	if err := s.SyncFetch(ctx, remote); err != nil {
+		return step, storage.SyncPushResult{}, err
+	}
+	var raised storage.SyncPushResult
+	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
+		if step.Outcome == storage.ContractRaised {
+			return s.landRaised(ctx, raised.Head)
+		}
+		judged, contracted, err := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
+		if err == nil || judged.Outcome == storage.ContractRaised {
+			step, raised = judged, contracted
+		}
+		return err
+	})
+	return step, raised, err
 }
 
 // pushWithinLock runs DOLT_PUSH for the resolved remote and branch. The caller

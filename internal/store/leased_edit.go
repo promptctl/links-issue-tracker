@@ -1,0 +1,104 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+)
+
+// A leased edit changes a remote's head itself, not this store's backlog: the
+// edit is committed on a scratch branch off this store's head, which holds
+// the remote's fetched head, and pushed with a lease on that head, so it
+// lands only on the head it was judged against. A reconcile replays backlog
+// content alone, so an edit to the remote's meta made any other way is
+// dropped by the next reconcile. The contract gate's raise and forget-writer
+// are leased edits. [LAW:single-enforcer] the one sequence for both.
+
+// leasedScratchPrefix names the branch a leased edit is committed on before
+// its push, so the data branch moves only once the remote took it.
+const leasedScratchPrefix = "lit-leased/"
+
+// takenHead is remote/branch's fetched head, which this store's head holds:
+// the premise every leased edit of it stands on. [LAW:parse-dont-validate]
+// only readTakenHead builds one.
+type takenHead struct {
+	remote storage.RemoteName
+	branch string
+	// hash is the remote head as of the last fetch, the commit the lease
+	// names; local is this store's head, a fast-forward of it.
+	hash, local string
+}
+
+// RemoteHeadNotTakenError is a leased edit's premise not holding: this store
+// holds no head of remote/branch, or its head does not hold the fetched one.
+type RemoteHeadNotTakenError struct {
+	Remote storage.RemoteName
+	Branch string
+	// Unfetched is true when this store holds no head of the branch at all.
+	Unfetched bool
+}
+
+func (e *RemoteHeadNotTakenError) Error() string {
+	if e.Unfetched {
+		return fmt.Sprintf("%s has no %s branch here; `lit sync fetch --remote %s` fetches it", e.Remote, e.Branch, e.Remote)
+	}
+	return fmt.Sprintf("this backlog has not taken %s/%s's head; `lit sync pull --remote %s` takes it", e.Remote, e.Branch, e.Remote)
+}
+
+// readTakenHead reads remote/branch's fetched head and this store's head
+// under the commit lock the caller holds, refusing unless the store's head
+// is a fast-forward of the fetched one.
+func (s *Store) readTakenHead(ctx context.Context, remote storage.RemoteName, branch string) (takenHead, error) {
+	hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+	if err != nil {
+		return takenHead{}, err
+	}
+	if !synced {
+		return takenHead{}, &RemoteHeadNotTakenError{Remote: remote, Branch: branch, Unfetched: true}
+	}
+	local, err := s.headCommitWithinLock(ctx)
+	if err != nil {
+		return takenHead{}, err
+	}
+	base, err := mergeBase(ctx, s.db, local, hash)
+	if err != nil {
+		return takenHead{}, err
+	}
+	if shared, ok := base.shared(); !ok || shared != hash {
+		return takenHead{}, &RemoteHeadNotTakenError{Remote: remote, Branch: branch}
+	}
+	return takenHead{remote: remote, branch: branch, hash: hash, local: local}, nil
+}
+
+// leasedEdit runs edit on a scratch branch off head.local, commits it as
+// message, pushes it to head's remote with a lease on head.hash, which may
+// carry the remote to raise, and on a held lease lands the data branch on
+// what it pushed. It reports the lease and the push beside any error: a held
+// lease means the remote took the edit, so a landing that failed after it
+// still reports what landed. A stale lease is no error: the caller decides
+// what losing the race means.
+func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool, raise contractRaise, message string, edit func() error) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+	home, err := activeBranch(ctx, s.db)
+	if err != nil {
+		return "", storage.SyncPushResult{}, err
+	}
+	scratch := leasedScratchPrefix + head.branch
+	var lease storage.LeaseOutcome
+	var pushed storage.SyncPushResult
+	err = s.runOnScratch(ctx, home, []string{scratch}, head.local, attemptOnce, func() error {
+		if err := edit(); err != nil {
+			return err
+		}
+		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: message}); err != nil {
+			return fmt.Errorf("commit %q: %w", message, err)
+		}
+		var err error
+		lease, pushed, err = s.pushLeasedWithinLock(ctx, head.remote, scratch, head.branch, head.hash, setUpstream, raise)
+		if err != nil || lease != storage.LeaseHeld {
+			return err
+		}
+		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
+	})
+	return lease, pushed, err
+}

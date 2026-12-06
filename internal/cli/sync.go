@@ -1290,13 +1290,14 @@ func printContractLines(w io.Writer, o syncPushOutcome, verbose bool) error {
 
 // contractLines is what a push prints about the contract its lit carries
 // pending. A raise prints in every mode, since the contracting push
-// announces itself: the schema it raised the remote to, which lit versions can no longer write to
-// it, and the command that undoes it, which names the remote when the push
-// named one, since the bare command steps back the sync remote. A hold a
-// person must act on prints on every push: a writer row the gate cannot
-// judge, with the command that drops a gone checkout's, and a contract that
-// does not apply. Every other hold, a lost race, and a gate a forced push
-// skipped print under --verbose. Every hold kind is named here, and one that
+// announces itself: the schema it raised the remote to, which lit versions
+// can no longer write to it, and the command that undoes it, which names the
+// remote when the push named one, since the bare command steps back the sync
+// remote. A hold a person must act on prints on every push: a writer row the
+// gate cannot judge, with the command that drops a gone checkout's, and a
+// contract that does not apply. Every other hold, a lost race, a remote
+// another push raised, and a gate a forced push skipped print under
+// --verbose. Every hold kind is named here, and one that
 // is not prints in every mode. [LAW:effects-at-boundaries] a pure rendering.
 func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, remoteNamed, verbose bool) []string {
 	var lines []string
@@ -1331,6 +1332,10 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 	case storage.ContractRaceLost:
 		if verbose {
 			lines = append(lines, fmt.Sprintf("contract v%d: another push moved %s/%s first; the next push gates it again", step.Schema, remote, branch))
+		}
+	case storage.ContractTaken:
+		if verbose {
+			lines = append(lines, fmt.Sprintf("contract v%d: another push already raised %s/%s to it", step.Schema, remote, branch))
 		}
 	case storage.ContractSkipped:
 		if verbose {

@@ -35,10 +35,6 @@ const contractVersionTable = "lit_contract_version"
 // schema_hold, so stepping a contract back holds no forward migration.
 const contractHoldKey = "contract_hold"
 
-// contractScratchPrefix names the branch a contract is applied on before its
-// leased push, so the data branch moves only once the remote took it.
-const contractScratchPrefix = "lit-contract/"
-
 // contractLevel is the working set's contract level: the highest contract it
 // holds, 0 for none or no contract table.
 func (s *Store) contractLevel(ctx context.Context) (int64, error) {
@@ -304,9 +300,10 @@ func (p contractPlan) reported() storage.ContractStep {
 		return storage.ContractStep{Outcome: storage.ContractSkipped, Schema: p.contract.Version}
 	case planHeld:
 		return storage.ContractStep{Outcome: storage.ContractHeld, Schema: p.contract.Version, Holds: p.holds}
-	default:
+	case planNone, planDue:
 		return storage.ContractStep{}
 	}
+	panic(fmt.Sprintf("contract plan kind %d has no reported step", p.kind))
 }
 
 // planContract is the gate's first stage, from what this store already knows
@@ -349,13 +346,12 @@ func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, bra
 // commit lock, after the fetch: it re-reads its premise at the fresh tracking
 // head (c the remote's next contract, this store fast-forward of it with c
 // its next contract too) and judges the contract hold and the writer record
-// at the head it sends,
-// then applies c on a scratch branch off this store's head, records this
-// checkout's entry, commits, and pushes it with a lease on the head it
-// judged. The step is raised the moment the lease holds, where the remote
-// took c, so a landing that fails after it reports the raise beside its
-// error. A contract that does not apply is held, named, and the push sends
-// as usual. [LAW:no-silent-failure]
+// at the head it sends, then raises the remote by a leased edit: c applied
+// and this checkout's entry recorded, on the head it judged. The step is
+// raised the moment the lease holds, where the remote took c, so a landing
+// that fails after it reports the raise beside its error. A contract that
+// does not apply is held, named, and the push sends as usual.
+// [LAW:no-silent-failure]
 func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, c migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
 	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: c.Version}
 	none := storage.SyncPushResult{}
@@ -363,34 +359,24 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Holds = append(step.Holds, storage.ContractHold{Kind: kind, Reason: fmt.Sprintf(format, args...)})
 		return step, none, nil
 	}
-	hash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+	head, err := s.readTakenHead(ctx, remote, branch)
+	var notTaken *RemoteHeadNotTakenError
+	if errors.As(err, &notTaken) {
+		return held(storage.ContractRemoteNotReady, "%v", notTaken)
+	}
 	if err != nil {
 		return step, none, err
 	}
-	if !synced {
-		return held(storage.ContractRemoteNotReady, "%s has no %s branch to raise", remote, branch)
-	}
-	remoteLevel, err := s.contractLevelAt(ctx, hash)
+	remoteLevel, err := s.contractLevelAt(ctx, head.hash)
 	if err != nil {
 		return step, none, err
 	}
 	if remoteLevel >= c.Version {
-		return storage.ContractStep{}, none, nil
+		return storage.ContractStep{Outcome: storage.ContractTaken, Schema: c.Version}, none, nil
 	}
 	set := s.env.Migrations()
 	if next, ok := set.PendingAbove(remoteLevel); !ok || next.Version != c.Version {
-		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is v%d, not v%d", remote, branch, remoteLevel, next.Version, c.Version)
-	}
-	localHead, err := s.headCommitWithinLock(ctx)
-	if err != nil {
-		return step, none, err
-	}
-	base, err := mergeBase(ctx, s.db, localHead, hash)
-	if err != nil {
-		return step, none, err
-	}
-	if shared, ok := base.shared(); !ok || shared != hash {
-		return held(storage.ContractRemoteNotReady, "this backlog has not taken %s/%s's head; `lit sync pull` takes it", remote, branch)
+		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is not v%d", remote, branch, remoteLevel, c.Version)
 	}
 	localLevel, err := s.contractLevel(ctx)
 	if err != nil {
@@ -399,7 +385,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	// The contract hold is read at the head this push sends, as the writer
 	// record is: it fast-forwards the remote's, so it holds the remote's hold
 	// and an owner's lift (`lit upgrade --remote`) this push carries.
-	undone, err := s.contractHoldAt(ctx, localHead)
+	undone, err := s.contractHoldAt(ctx, head.local)
 	if err != nil {
 		return step, none, err
 	}
@@ -413,7 +399,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		return held(storage.ContractRemoteNotReady, "this backlog holds contract level %d, and %s/%s holds %d", localLevel, remote, branch, remoteLevel)
 	}
 	stamp := s.writerStamp()
-	record, err := s.writerRecordAt(ctx, localHead, stamp.now)
+	record, err := s.writerRecordAt(ctx, head.local, stamp.now)
 	if err != nil {
 		return step, none, err
 	}
@@ -421,32 +407,15 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Holds = holds
 		return step, none, nil
 	}
-	home, err := activeBranch(ctx, s.db)
-	if err != nil {
-		return step, none, err
-	}
-	scratch := contractScratchPrefix + branch
-	var lease storage.LeaseOutcome
-	var pushed storage.SyncPushResult
-	err = s.runOnScratch(ctx, home, []string{scratch}, localHead, attemptOnce, func() error {
+	lease, pushed, err := s.leasedEdit(ctx, head, setUpstream, contractRaise{to: c.Version}, fmt.Sprintf("contract: schema %d", c.Version), func() error {
 		if err := s.applyContract(ctx, c); err != nil {
 			return err
 		}
-		if _, err := s.recordOver(ctx, nil, stamp); err != nil {
-			return err
-		}
-		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: fmt.Sprintf("contract: schema %d", c.Version)}); err != nil {
-			return fmt.Errorf("commit contract v%d: %w", c.Version, err)
-		}
-		var err error
-		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, hash, setUpstream, contractRaise{to: c.Version})
-		if err != nil || lease != storage.LeaseHeld {
-			return err
-		}
-		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c.Floor, s.env.Facts().Releases())
-		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
+		_, err := s.recordOver(ctx, nil, stamp)
+		return err
 	})
-	if step.Outcome == storage.ContractRaised {
+	if lease == storage.LeaseHeld {
+		step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c.Floor, s.env.Facts().Releases())
 		return step, pushed, err
 	}
 	var failed *contractApplyError
@@ -456,9 +425,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
-	if lease != storage.LeaseHeld {
-		step.Outcome = storage.ContractRaceLost
-	}
+	step.Outcome = storage.ContractRaceLost
 	return step, none, nil
 }
 
