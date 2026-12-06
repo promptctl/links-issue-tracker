@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -22,6 +25,9 @@ type initReport struct {
 	DBCreated    bool            `json:"db_created"`
 	Hooks        string          `json:"hooks"`
 	Sync         initSyncOutcome `json:"sync"`
+	// Config is what init put in force, or why it put nothing, then how the
+	// checkout's file stands against the config in force.
+	Config []string `json:"config"`
 }
 
 // initLeaf declares `lit init` together with the acquisition it needs, because
@@ -72,6 +78,14 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		if err != nil {
 			return err
 		}
+		// What init would put in force is decided on values before any store
+		// is created or adopted; a refused file is reported and never stops
+		// the workspace from being made. [LAW:effects-at-boundaries]
+		file, err := readConfigFile(ctx, inv.Env, ws)
+		if err != nil {
+			return err
+		}
+		decision := decideInit(file)
 		// Adopt runs BEFORE creating an empty store: when the remote carries a
 		// backlog, adopt clones it directly into the target path, so the path's
 		// first on-disk state is the cloned data (a pre-created empty store would
@@ -127,7 +141,12 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		}
 		telemetry.Set(ctx, "init.db_created", dbCreated)
 
+		configLines, err := applyOnInit(ctx, inv, ws, file, decision)
+		if err != nil {
+			return err
+		}
 		report := initReport{
+			Config:       configLines,
 			Status:       "initialized",
 			WorkspaceID:  ws.WorkspaceID,
 			IssuePrefix:  prefix.Value(),
@@ -219,6 +238,11 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 	if err := writeInitSyncLine(w, report.Sync, buildNote); err != nil {
 		return err
 	}
+	for _, line := range report.Config {
+		if _, err := fmt.Fprintf(w, "  config: %s\n", line); err != nil {
+			return err
+		}
+	}
 	if len(updated) > 0 {
 		if _, err := fmt.Fprintf(w, "  Updated: %s\n", strings.Join(updated, ", ")); err != nil {
 			return err
@@ -238,4 +262,46 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 		return err
 	}
 	return nil
+}
+
+// applyOnInit carries out what init decided about the project config, on the
+// store init just created or adopted: an apply goes in over the defaults, so
+// only into a store with nothing applied — a store that already holds one
+// (an adopted backlog, or another init that won) refuses it inside the
+// write, and keeps its config. It returns the report's lines: what was put
+// in force or why nothing was, then how the file stands against the config
+// in force.
+func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision applyDecision) ([]string, error) {
+	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessWriteRoutine)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
+		switch d := decision.(type) {
+		case applyRefused:
+			lines = append(lines, projectFileRel+" was not put in force: "+strings.Join(d.faults, "; "))
+		case applyContent:
+			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveIdentity(inv.Env, ""), Over: model.ConfigDefaults{}})
+			var changed storage.ConfigChangedError
+			switch {
+			case errors.As(err, &changed):
+				lines = append(lines, "this store already holds a config in force ("+changed.Held.Fact()+"); init left it as it was")
+			case err != nil:
+				return err
+			default:
+				lines = append(lines, projectFileRel+" is in force ("+applied.Fact()+")")
+			}
+		}
+		held, err := ap.Store.ConfigInForce(ctx)
+		if err != nil {
+			return fmt.Errorf("read the config in force: %w", err)
+		}
+		recordConfigInForce(ctx, inv.Stderr, inv.Env, held, nil)
+		if sentence := standingOf(file, held).sentence(); sentence != "" {
+			lines = append(lines, sentence)
+		}
+		return nil
+	})
+	return lines, err
 }

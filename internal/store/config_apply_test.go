@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/config"
@@ -77,6 +78,13 @@ func TestPeekConfigInForceNeitherMigratesNorWaits(t *testing.T) {
 		}
 		if held, err = PeekConfigInForce(ctx, testEnv(), testStderr(), dir, "test-workspace-id"); err != nil || held != (model.ConfigPredatesApplies{}) {
 			t.Fatalf("a second PeekConfigInForce() = %#v, %v; want the peek to have migrated nothing", held, err)
+		}
+	})
+
+	t.Run("a store not created yet", func(t *testing.T) {
+		held, err := PeekConfigInForce(ctx, testEnv(), testStderr(), filepath.Join(t.TempDir(), "dolt"), "test-workspace-id")
+		if err != nil || held != (model.ConfigDefaults{}) {
+			t.Fatalf("PeekConfigInForce() = %#v, %v; want the defaults", held, err)
 		}
 	})
 

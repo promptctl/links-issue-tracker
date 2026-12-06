@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/templates"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -151,20 +151,12 @@ func TestQuickstartRefreshProjectOverrideMasksGlobal(t *testing.T) {
 
 func TestRenderQuickstartGuidanceAppendsSoilSectionWhenEnabled(t *testing.T) {
 	t.Parallel()
-	xdg := t.TempDir()
-	setRunEnv(t, "XDG_CONFIG_HOME", xdg)
-	configDir := filepath.Join(xdg, "links-issue-tracker")
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(config dir) error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[quickstart]\nsoil_mode = true\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile(config.toml) error = %v", err)
-	}
-
 	repo := t.TempDir()
 	runGit(t, repo, "init")
 
-	got, err := renderQuickstartGuidance(runEnv(t), repo, configtest.HandedProject(""))
+	soil := config.Defaults()
+	soil.Quickstart.SoilMode = true
+	got, err := renderQuickstartGuidance(runEnv(t), repo, soil)
 	if err != nil {
 		t.Fatalf("renderQuickstartGuidance() error = %v", err)
 	}
@@ -175,10 +167,7 @@ func TestRenderQuickstartGuidanceAppendsSoilSectionWhenEnabled(t *testing.T) {
 		t.Fatalf("renderQuickstartGuidance() with soil_mode=true: output missing SOIL marker syntax\ngot: %s", got)
 	}
 
-	// Verify default (no config) does not include the soil section.
-	xdg2 := t.TempDir()
-	setRunEnv(t, "XDG_CONFIG_HOME", xdg2)
-	gotDefault, err := renderQuickstartGuidance(runEnv(t), repo, configtest.HandedProject(""))
+	gotDefault, err := renderQuickstartGuidance(runEnv(t), repo, config.Defaults())
 	if err != nil {
 		t.Fatalf("renderQuickstartGuidance() default error = %v", err)
 	}

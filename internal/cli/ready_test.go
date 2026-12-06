@@ -11,6 +11,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -56,7 +57,7 @@ func newReadyTestHarness(t *testing.T) readyTestHarness {
 // useProjectConfig runs every later command of h under the project config
 // content.
 func (h readyTestHarness) useProjectConfig(content string) {
-	h.ap.Workspace = workspacetest.WithProject(h.ap.Workspace, content)
+	configtest.Apply(h.t, h.ap.Store, content)
 }
 
 func (h readyTestHarness) writeReadyConfig(requiredFields ...string) {

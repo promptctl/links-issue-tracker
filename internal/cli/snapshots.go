@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/store"
@@ -74,10 +73,6 @@ func snapshotsNewLeaf() wsLeaf {
 	// v1 specification quotes this exact message, and the docclaims gate holds
 	// the code to what the chapter says ships. [LAW:one-source-of-truth]
 	return wsLeaf{fs: fs, positionals: 0, usage: "usage: lit snapshots new [--label <text>]", work: func(ctx context.Context, inv Invocation, ws workspace.Info, positional []string) error {
-		cfg, err := config.Load(inv.Env, ws.Project)
-		if err != nil {
-			return err
-		}
 		snap, err := takeUserSnapshot(ctx, inv.Stderr, inv.Env.Deadlines(), ws, strings.TrimSpace(*label))
 		// The record prints the moment it exists — before the prune, and even
 		// beside a failure that landed after the take (a lock release, the
@@ -93,6 +88,14 @@ func snapshotsNewLeaf() wsLeaf {
 		}
 		if err != nil {
 			return err
+		}
+		// The snapshot is taken before the config is read: the take needs no
+		// config, and only the retention prune decides on one, read from the
+		// store without migrating it or waiting on its hold.
+		cfg, held, err := peekConfigInForce(ctx, inv, ws)
+		recordConfigInForce(ctx, inv.Stderr, inv.Env, held, err)
+		if err != nil {
+			return fmt.Errorf("%s was taken; snapshots were not pruned: %w", snap.Name, err)
 		}
 		// Prune runs after the workspace hold is released: it deletes only aged
 		// snapshot directories under the storage dir and never reads the Dolt

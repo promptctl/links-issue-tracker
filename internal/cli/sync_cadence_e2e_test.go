@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -127,10 +128,11 @@ func TestDisabledAutoSyncSuppressesTheCompactionBackstop(t *testing.T) {
 func TestUnreadableConfigStillReachesTheCompactionBackstop(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, DisableAutoSyncEnvVar, "0")
-	// Malformed TOML, so config.Load returns an error rather than defaults.
-	ws := workspacetest.WithProject(workspacetest.Handed(t, runEnv(t), t.TempDir()), "this is = = not toml\n")
+	// The config in force could not be read as the command's store closed.
+	ws := workspacetest.Handed(t, runEnv(t), t.TempDir())
+	unreadable := errors.New("the config in force could not be read")
 
-	maybeAutoSyncAfterCommand(underInvocation(t.Context()), workerRun(t, testStderr(t)), app.AccessWrite, ws)
+	maybeAutoSyncAfterCommand(underInvocation(t.Context()), workerRun(t, testStderr(t)), app.AccessWrite, ws, launcherConfig{wire: handedOf(nil, unreadable), err: unreadable})
 
 	if _, err := os.Stat(compactMarkerPath(ws)); err != nil {
 		t.Fatalf("the compaction backstop was never reached after a config failure (%v); a config nobody can read must cost the mirror, not the collection", err)

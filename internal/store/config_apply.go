@@ -87,11 +87,15 @@ func appliesInForce(ctx context.Context, q rowQueryer, holds bool) (model.Config
 // without migrating it and without waiting: a holder rebuilding the directory
 // refuses it at once (ErrWorkspaceBusy). It is for the readers that must
 // answer whatever state the store is in — the quickstart guidance, the
-// snapshot prune — and a store behind the applies migration reads as
-// predating them.
+// snapshot prune. A store behind the applies migration reads as predating
+// them, and a store `lit init` has not created yet holds no apply, so the
+// defaults are in force.
 func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (_ model.ConfigInForce, err error) {
 	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
 		return nil, err
+	}
+	if err := requireInitializedWorkspace(doltRootDir); errors.Is(err, ErrWorkspaceNotInitialized) {
+		return model.ConfigDefaults{}, nil
 	}
 	release, err := holdLiveStore(ctx, stderr, env.Deadlines(), doltRootDir, refuseHeld)
 	if err != nil {

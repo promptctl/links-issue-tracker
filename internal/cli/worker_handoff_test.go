@@ -30,7 +30,7 @@ func workerHandoffStdin(t testing.TB, dir string) string {
 func workerHandoffStdinUnder(t testing.TB, dir string, deadlines deadline.Deadlines) string {
 	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }))
+	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }), launcherOf(t, ""))
 	if err != nil {
 		t.Fatalf("handoffOf(%s): %v", dir, err)
 	}
@@ -86,10 +86,14 @@ func twoRemoteCheckout(t *testing.T) string {
 		runGit(t, root, "push", remote, "HEAD")
 	}
 	runGit(t, root, "branch", "--set-upstream-to", "origin/trunk")
-	writeCheckoutProject(t, root, "[sync]\nreceive = false\n")
 	runCLIInDir(t, root, "init", "--skip-hooks")
+	writeCheckoutProject(t, root, workerProjectConfig)
 	return root
 }
+
+// workerProjectConfig is the project config the two-remote checkout puts in
+// force.
+const workerProjectConfig = "[sync]\nreceive = false\n"
 
 // A worker handed a handoff builds the workspace its launcher had, runs under
 // the launcher's run facts and says so on its event, and a worker that
@@ -107,12 +111,13 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 		p.ReleasedSchema = version.SchemaCeiling{Max: 7, Source: "the launcher's own", Bound: version.BoundReleased}
 		p.RaisePolicy = version.RaisePolicy{Release: false}
 	})
-	handed, err := handoffOf(ctx, ws, launcher)
+	launch := launcherOf(t, workerProjectConfig)
+	handed, err := handoffOf(ctx, ws, launcher, launch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || string(handed.Project) != "[sync]\nreceive = false\n" {
-		t.Fatalf("handoffOf = %+v; want origin, root %s, and the checkout's config", handed, ws.RootDir)
+	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || handed.Config != launch.wire {
+		t.Fatalf("handoffOf = %+v; want origin, root %s, and the launcher's config in force", handed, ws.RootDir)
 	}
 	payload, err := json.Marshal(handed)
 	if err != nil {
@@ -122,8 +127,8 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if !ok {
 		t.Fatalf("buildWorkerWorkspace did not build the handed workspace")
 	}
-	if built.ws.WorkspaceID != ws.WorkspaceID || built.ws.Project.Source() != "handed" {
-		t.Fatalf("built workspace id %q source %q; want %q handed", built.ws.WorkspaceID, built.ws.Project.Source(), ws.WorkspaceID)
+	if built.ws.WorkspaceID != ws.WorkspaceID || built.handed != launch.wire {
+		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.handed, ws.WorkspaceID, launch.wire)
 	}
 	if built.env.Facts() != launcher.Facts() {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
@@ -133,7 +138,10 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
-	reHanded, err := handoffOf(ctx, built.ws, built.env)
+	if want := "launcher:" + launch.wire.Fact; ev.Facts["config.project"] != want {
+		t.Fatalf("the worker's event names config %v; want %q", ev.Facts["config.project"], want)
+	}
+	reHanded, err := handoffOf(ctx, built.ws, built.env, built.launcher())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +169,7 @@ func TestAHandoffWithoutItsRunFactsIsRefused(t *testing.T) {
 	t.Parallel()
 	root := twoRemoteCheckout(t)
 	ws := workspacetest.Resolved(t, runEnv(t), root)
-	handed, err := handoffOf(underInvocation(context.Background()), ws, runEnv(t))
+	handed, err := handoffOf(underInvocation(context.Background()), ws, runEnv(t), launcherOf(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +239,7 @@ func editJSON(t *testing.T, doc []byte, path []string, set json.RawMessage) []by
 // in the environment it was given, reading the handoff's own encoding.
 func TestTheWorkerSpecIsTheSpawnsDecision(t *testing.T) {
 	t.Parallel()
-	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Project: []byte("[sync]\n"), Facts: runEnv(t).Facts()}
+	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Config: handedConfig{Fact: "defaults"}, Facts: runEnv(t).Facts()}
 	from, err := parseSpawner("4242")
 	if err != nil {
 		t.Fatal(err)
@@ -307,8 +315,8 @@ func TestAMirrorWithAnUnreadableHandoffRecordsAFailedPush(t *testing.T) {
 	if owed, err := mirrorOwed(ws); err != nil || owed {
 		t.Fatalf("mirrorOwed = %t, %v; want the claim cleared", owed, err)
 	}
-	if got := lastEvent(t).Facts["config.project"]; got != "none" {
-		t.Fatalf("config.project = %v, want none", got)
+	if got := lastEvent(t).Facts["config.project"]; got != unreadableConfig {
+		t.Fatalf("config.project = %v, want %s", got, unreadableConfig)
 	}
 }
 
@@ -334,8 +342,8 @@ func TestAReceiveWithAnUnreadableHandoffRecordsAReceiveError(t *testing.T) {
 	if len(outcomes) != 1 || !strings.Contains(fmt.Sprint(outcomes[0]), "read the launcher's handoff") {
 		t.Fatalf("receive.outcomes = %v; want one error naming the handoff", outcomes)
 	}
-	if got := event.Facts["config.project"]; got != "none" {
-		t.Fatalf("config.project = %v, want none", got)
+	if got := event.Facts["config.project"]; got != unreadableConfig {
+		t.Fatalf("config.project = %v, want %s", got, unreadableConfig)
 	}
 }
 

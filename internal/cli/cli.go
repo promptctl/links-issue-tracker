@@ -15,7 +15,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
-	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/interrupt"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -159,7 +158,7 @@ func newRootCommand(ctx context.Context, inv Invocation) *cobra.Command {
 			if wsErr != nil {
 				return wsErr
 			}
-			guidance, guidanceErr := renderQuickstartGuidance(inv.Env, ws.RootDir, ws.Project)
+			guidance, guidanceErr := renderQuickstartGuidance(inv.Env, ws.RootDir, guidanceConfig(cmd.Context(), inv, ws))
 			if guidanceErr != nil {
 				return guidanceErr
 			}
@@ -207,11 +206,20 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 		return err
 	}
 	// The engine closes inside runThenMeasure (including on panic), so the close
-	// always precedes the automatic sync below, which needs only the workspace.
+	// always precedes the automatic sync below, which needs only the workspace
+	// and the config in force the store held as it closed: read after the
+	// command's own writes, which can apply one, and before the close, so
+	// every step after the close runs on that one value. [design constraint 1]
+	var launch launcherConfig
 	runErr := runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
 		reportOpenMigration(ctx, inv.Stderr, storage.OpenMigration(ap.Store))
-		return run(ctx, ap)
+		err := run(ctx, ap)
+		launch = closedConfig(ctx, inv.Env, ap.Store)
+		return err
 	})
+	// The command's event names the config it ran on, once.
+	// [LAW:nothing-unseen] [LAW:single-enforcer]
+	recordLauncherConfig(ctx, inv.Stderr, inv.Env, launch)
 	// After the close, so the write happens outside the workspace lock, and
 	// before the error check, because a fact recorded before a failure is still
 	// true: `lit next` reports finding nothing as an error, and that is the fact.
@@ -246,7 +254,7 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 	// a worker's open on the path together, which embedded Dolt forbids. Command
 	// handlers stay unaware of any of this.
 	// [LAW:no-ambient-temporal-coupling]
-	maybeAutoSyncAfterCommand(ctx, inv, accessMode, ws)
+	maybeAutoSyncAfterCommand(ctx, inv, accessMode, ws, launch)
 	return nil
 }
 
@@ -254,8 +262,7 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 // directory, carrying whatever issue prefix the caller's flags asked for — the
 // zero request for every command but `lit init --prefix`.
 // [LAW:single-enforcer] Every command acquires its workspace here, so this is
-// the one translation of ErrNotGitRepo into the typed CLI error and the one
-// place the workspace's config keys are checked.
+// the one translation of ErrNotGitRepo into the typed CLI error.
 func resolveWorkspace(ctx context.Context, stderr io.Writer, env environ.Env, dir WorkingDir, requested workspace.PrefixRequest) (workspace.Info, error) {
 	cwd, err := dir.Path()
 	if err != nil {
@@ -271,7 +278,6 @@ func resolveWorkspace(ctx context.Context, stderr io.Writer, env environ.Env, di
 		return workspace.Info{}, err
 	}
 	recordWorkspaceResolution(ctx, ws)
-	reportConfigLayers(ctx, stderr, env, ws.Project)
 	return ws, nil
 }
 
@@ -620,17 +626,19 @@ func runList(ctx context.Context, inv Invocation, surface listSurface, args []st
 		}
 		return runThenMeasure(ctx, loc.DatabasePath, st.Close, func() error {
 			reportOpenMigration(ctx, inv.Stderr, storage.OpenMigration(st))
-			// noReadyPolicy, for the reason gatherCrossProjectRollup states at its own
-			// foreign-store call: a Location carries no repo root, so there is no ready
-			// policy to read. It opts out of ONLY the field-presence gate; every
-			// store-intrinsic annotation — blockers, the lane gate, reserved blocking
-			// labels — still runs, so `--columns blocked` over a foreign store answers the
-			// registry's question minus the one input that store cannot supply.
-			return l.work(ctx, inv, listScope{store: st, policy: noReadyPolicy}, positional)
+			// The foreign store runs on its own config in force, required_fields
+			// included, which the event names. [LAW:one-source-of-truth] the store
+			// owns it, wherever it is read from.
+			held, err := st.ConfigInForce(ctx)
+			recordConfigInForce(ctx, inv.Stderr, inv.Env, held, err)
+			if err != nil {
+				return fmt.Errorf("read the config in force at %q: %w", atDir.path(), err)
+			}
+			return l.work(ctx, inv, listScope{store: st, policy: heldReadyPolicy(inv.Env, held)}, positional)
 		})
 	}
 	return runWithApp(ctx, inv, app.AccessRead, func(ctx context.Context, ap *app.App) error {
-		return l.work(ctx, inv, listScope{store: ap.Store, policy: workspaceReadyPolicy(inv.Env, ap)}, positional)
+		return l.work(ctx, inv, listScope{store: ap.Store, policy: workspaceReadyPolicy(ctx, inv.Env, ap)}, positional)
 	})
 }
 
@@ -890,9 +898,8 @@ func parseSearchTerms(raw []string) ([]string, error) {
 // policy is the repo's ready policy, resolved HERE rather than by the caller and
 // only on the rung that consults it — `lit ls --columns id,title` never reads
 // config at all, which is what keeps a defect in an unrelated setting from
-// taking out the plain listing. `lit ls --at <dir>` supplies noReadyPolicy: a
-// foreign store has no repo root and so no config, and that opts out of ONLY the
-// field-presence gate, leaving every store-intrinsic annotation to run.
+// taking out the plain listing. `lit ls --at <dir>` supplies the foreign
+// store's own config in force (heldReadyPolicy).
 //
 // [LAW:dataflow-not-control-flow] which data to load is a value (the column
 // set's maximum rung); the switch below branches on that domain enum alone,
@@ -1040,7 +1047,7 @@ func gatherWorkableAnnotated(ctx context.Context, env environ.Env, ap *app.App, 
 // its filter decides which rows it may serve, not which rows its walks may read,
 // so it needs the rows a filter would drop (see routeNext).
 func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (focusedQueue, error) {
-	requiredFields, err := readyRequiredFields(env, ap)
+	requiredFields, err := readyRequiredFields(ctx, env, ap)
 	if err != nil {
 		return focusedQueue{}, err
 	}
@@ -1065,8 +1072,8 @@ func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (foc
 // slice — reads it through here, so the two cannot disagree about which fields
 // a ticket must fill before it counts as startable.
 // [LAW:one-source-of-truth] One read of the policy, one place it is named.
-func readyRequiredFields(env environ.Env, ap *app.App) ([]string, error) {
-	cfg, err := config.Load(env, ap.Workspace.Project)
+func readyRequiredFields(ctx context.Context, env environ.Env, ap *app.App) ([]string, error) {
+	cfg, _, err := configInForce(ctx, env, ap.Store)
 	if err != nil {
 		return nil, err
 	}
@@ -1090,15 +1097,17 @@ func readyRequiredFields(env environ.Env, ap *app.App) ([]string, error) {
 type readyPolicy func() ([]string, error)
 
 // workspaceReadyPolicy reads the repo's policy when asked.
-func workspaceReadyPolicy(env environ.Env, ap *app.App) readyPolicy {
-	return func() ([]string, error) { return readyRequiredFields(env, ap) }
+func workspaceReadyPolicy(ctx context.Context, env environ.Env, ap *app.App) readyPolicy {
+	return func() ([]string, error) { return readyRequiredFields(ctx, env, ap) }
 }
 
-// noReadyPolicy is the policy of a store with no repo root to read one from.
-// A foreign store opened through --at gets this rather than a nil check at the
-// point of use, so the field-presence gate opts out by the value it was handed.
-// [LAW:dataflow-not-control-flow]
-func noReadyPolicy() ([]string, error) { return nil, nil }
+// heldReadyPolicy is the policy of the config in force held, read when asked.
+func heldReadyPolicy(env environ.Env, held model.ConfigInForce) readyPolicy {
+	return func() ([]string, error) {
+		cfg, err := loadInForce(env, held)
+		return cfg.Ready.RequiredFields, err
+	}
+}
 
 // classifyWorkable is the store-facing core of the workable pipeline: list
 // workable leaves, fetch details, annotate against the given required-fields
@@ -2542,7 +2551,7 @@ func quickstartLeaf() wsLeaf {
 	eject := fs.StringOptional("eject", "all", "", "Eject embedded default(s) to the global override path (comma-separated short names; empty = all)")
 	force := fs.Bool("force", false, "With --eject, overwrite existing override files")
 	// The optional topic, declared. [LAW:single-enforcer]
-	return wsLeaf{fs: fs, positionals: 1, usage: quickstartUsage, work: func(_ context.Context, inv Invocation, ws workspace.Info, positional []string) error {
+	return wsLeaf{fs: fs, positionals: 1, usage: quickstartUsage, work: func(ctx context.Context, inv Invocation, ws workspace.Info, positional []string) error {
 		ejectChanged := fs.Changed("eject")
 		ejectValue := *eject
 		if ejectChanged && ejectValue == "" {
@@ -2596,7 +2605,7 @@ func quickstartLeaf() wsLeaf {
 		}
 
 		// [LAW:one-source-of-truth] Quickstart guidance is loaded from the managed quickstart template instead of being re-encoded in CLI data structures.
-		guidance, err := renderQuickstartGuidance(inv.Env, ws.RootDir, ws.Project)
+		guidance, err := renderQuickstartGuidance(inv.Env, ws.RootDir, guidanceConfig(ctx, inv, ws))
 		if err != nil {
 			return err
 		}

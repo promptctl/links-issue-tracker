@@ -1,0 +1,134 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
+)
+
+// configFamily is `lit config`: put the committed project config in force,
+// and say how the checkout's file stands against the config in force.
+var configFamily = commandFamily[appSubcommand]{
+	usage: "usage: lit config <apply|status> ...",
+	subcommands: []subcommandRow[appSubcommand]{
+		{name: "apply", payload: appSubcommand{access: app.AccessWriteRoutine, declare: configApplyLeaf}},
+		{name: "status", payload: appSubcommand{access: app.AccessRead, declare: configStatusLeaf}},
+	},
+}
+
+// configApplyLeaf is `lit config apply`: it decides on values — how the
+// file stands in git, what Check finds in the committed content, the config
+// in force — and only then writes, over the config in force it decided
+// against, so an apply that landed in between refuses it.
+// [LAW:effects-at-boundaries]
+func configApplyLeaf() appLeaf {
+	fs := newCobraFlagSet("config apply")
+	resolveActor := registerActor(fs)
+	const usage = "usage: lit config apply [--by <name>]"
+	return appLeaf{fs: fs, positionals: 0, usage: usage, work: func(ctx context.Context, inv Invocation, ap *app.App, _ []string) error {
+		file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+		if err != nil {
+			return err
+		}
+		held, err := ap.Store.ConfigInForce(ctx)
+		if err != nil {
+			return fmt.Errorf("read the config in force: %w", err)
+		}
+		decision := decideApply(file, held)
+		telemetry.Set(ctx, "config.applied", false)
+		switch d := decision.(type) {
+		case applyRefused:
+			return model.ValidationError{Message: "lit config apply put nothing in force:\n  - " + strings.Join(d.faults, "\n  - ")}
+		case applyAlreadyInForce:
+			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", projectFileRel, held.Fact())
+			return err
+		case applyContent:
+			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Over: held})
+			if err != nil {
+				return err
+			}
+			telemetry.Set(ctx, "config.applied", true)
+			telemetry.Set(ctx, "config.digest", string(applied.Apply.Digest()))
+			_, err = fmt.Fprintf(inv.Stdout, "%s is in force (%s), over %s\n", projectFileRel, applied.Fact(), held.Fact())
+			return err
+		}
+		panic(fmt.Sprintf("lit config apply: no arm for %T", decision))
+	}}
+}
+
+// configStatusLeaf is `lit config status`: the config in force, whether the
+// working file matches HEAD, and how the committed file stands against the
+// config in force.
+func configStatusLeaf() appLeaf {
+	fs := newCobraFlagSet("config status")
+	const usage = "usage: lit config status"
+	return appLeaf{fs: fs, positionals: 0, usage: usage, work: func(ctx context.Context, inv Invocation, ap *app.App, _ []string) error {
+		file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+		if err != nil {
+			return err
+		}
+		held, err := ap.Store.ConfigInForce(ctx)
+		if err != nil {
+			return fmt.Errorf("read the config in force: %w", err)
+		}
+		standing := standingOf(file, held)
+		telemetry.Set(ctx, "config.standing", standing.name())
+		return writeConfigStatus(inv.Stdout, file, held, standing)
+	}}
+}
+
+// writeConfigStatus renders the status: one line for the config in force,
+// one for the file against HEAD, one for the file against the config in
+// force.
+func writeConfigStatus(w io.Writer, file configFile, held model.ConfigInForce, standing standing) error {
+	inForce := "the built-in defaults, under your global config"
+	if applied, ok := held.(model.ConfigApplied); ok {
+		inForce = fmt.Sprintf("%s, applied by %s at %s", held.Fact(), applied.Apply.CreatedBy.Raw(), applied.Apply.CreatedAt.Format(time.RFC3339))
+		if _, err := projectOf(held); err != nil {
+			inForce += "; " + err.Error()
+		}
+	}
+	againstHead := "does not exist"
+	switch {
+	case file.committed && file.differs:
+		againstHead = "differs from HEAD"
+	case file.committed:
+		againstHead = "matches HEAD"
+	case file.working:
+		againstHead = "is not committed"
+	}
+	againstForce := standing.sentence()
+	if againstForce == "" {
+		againstForce = projectFileRel + " and the config in force agree"
+	}
+	_, err := fmt.Fprintf(w, "in force: %s\n%s %s\n%s\n", inForce, projectFileRel, againstHead, againstForce)
+	return err
+}
+
+// configStandingLines is `lit backlog`'s one line when the working file, the
+// committed file and the config in force are not all the same, and none when
+// they agree. [LAW:dataflow-not-control-flow] the standing decides the
+// lines; the caller prints them whatever they are.
+func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) ([]string, error) {
+	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	held, err := ap.Store.ConfigInForce(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the config in force: %w", err)
+	}
+	standing := standingOf(file, held)
+	telemetry.Set(ctx, "config.standing", standing.name())
+	if sentence := standing.sentence(); sentence != "" {
+		return []string{"config: " + sentence}, nil
+	}
+	return nil, nil
+}

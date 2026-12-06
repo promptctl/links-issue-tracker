@@ -57,7 +57,7 @@ func TestAnAutomaticReceivePrunesABranchTheRemoteDeleted(t *testing.T) {
 
 	ws := workspacetest.Resolved(t, runEnv(t), consumer)
 	recorder := telemetry.Begin(telemetry.Event{})
-	receiveOnce(telemetry.With(context.Background(), recorder), workerRun(t, testStderr(t)), ws)
+	receiveOnce(telemetry.With(context.Background(), recorder), workerRun(t, testStderr(t)), ws, launcherOf(t, ""))
 
 	var landing *syncTraceRecord
 	for _, record := range readSyncTraceRecords(t, ws) {

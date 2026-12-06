@@ -122,23 +122,26 @@ func TestRunRefusesAnInvocationGivenNoStream(t *testing.T) {
 	}
 }
 
-// writeCheckoutProject makes toml the whole checkout project config of the
-// checkout at dir, written where config.CheckoutProject reads it, so every lit
-// run there runs under it. It returns the path it wrote.
+// writeCheckoutProject puts toml in force as the project config of the
+// checkout at dir the way a team does: it writes .lit/config.toml, commits it,
+// and runs `lit config apply`. It returns the path it wrote.
 //
-// [LAW:one-source-of-truth] it is the one place a test writes a checkout's
-// config, used where lit resolves the checkout from disk: the config path
-// itself, sync between clones, a worker. Every other test holds its config as
-// a value, through configtest.HandedProject.
-func writeCheckoutProject(t testing.TB, dir, toml string) string {
+// [LAW:one-source-of-truth] it is the one place a test puts a checkout's
+// config in force end to end, used where lit itself runs in the checkout: the
+// config path itself, sync between clones, a worker. A test that holds its
+// config as a value takes it from configtest.
+func writeCheckoutProject(t *testing.T, dir, toml string) string {
 	t.Helper()
-	path := config.CheckoutProjectPath(runEnv(t), pathspec.New(dir)).String()
+	path := config.ProjectFile(pathspec.New(dir)).String()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("make %s: %v", filepath.Dir(path), err)
 	}
 	if err := os.WriteFile(path, []byte(toml), 0o644); err != nil {
 		t.Fatalf("write the project config %s: %v", path, err)
 	}
+	runGit(t, dir, "add", "--", projectFileRel)
+	runGit(t, dir, "-c", "user.name=lit-test", "-c", "user.email=lit-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "project config", "--", projectFileRel)
+	runCLIInDir(t, dir, "config", "apply")
 	return path
 }
 

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
@@ -53,7 +52,6 @@ func StoreAt(t testing.TB, env environ.Env, storageDir string) workspace.Info {
 		WorkspaceID: WorkspaceID,
 		IssuePrefix: prefixState(t, "test"),
 		Remotes:     workspace.NewRemotes(env, loc.Repository(), workspace.CheckoutRoot{}),
-		Project:     configtest.HandedProject(""),
 	}
 }
 
@@ -94,12 +92,6 @@ func WithWorkspaceID(ws workspace.Info, id string) workspace.Info {
 func WithIssuePrefix(t testing.TB, ws workspace.Info, raw string) workspace.Info {
 	t.Helper()
 	ws.IssuePrefix = prefixState(t, raw)
-	return ws
-}
-
-// WithProject is ws running under the handed project config toml.
-func WithProject(ws workspace.Info, toml string) workspace.Info {
-	ws.Project = configtest.HandedProject(toml)
 	return ws
 }
 

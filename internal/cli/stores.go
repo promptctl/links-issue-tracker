@@ -114,6 +114,8 @@ type projectRollup struct {
 	// Migrated is what the open did to the store's shape. It is independent of
 	// both errors above: a migration committed before either could happen.
 	Migrated storage.Migrated
+	// Config names the config in force the store's counts ran on.
+	Config string
 }
 
 // gatherCrossProjectRollup discovers every lit store beneath roots and rolls each
@@ -164,18 +166,23 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 			row.CloseErr = cerr
 		}
 	}()
-	// nil required-fields opts out of ONLY the per-repo required_fields policy (the
-	// field-presence gate driven by that config). Every store-intrinsic annotation
-	// — blockers, the lane gate, reserved blocking labels — still runs, so those
-	// DO cross the boundary; the required_fields policy is repo config, not a
-	// store fact, and a Location carries no repo root. See gatherCrossProjectRollup's callers
-	// (`lit stores --counts`) and its [LAW:one-source-of-truth].
+	// The store's counts run on its own config in force, required_fields
+	// included: the config is the store's, so a store read from anywhere
+	// counts as its own clones count it. [LAW:one-source-of-truth]
+	cfg, held, err := configInForce(ctx, env, st)
+	if held != nil {
+		row.Config = held.Fact()
+	}
+	if err != nil {
+		row.Err = err
+		return row
+	}
 	// classifyWorkable applies no focus scope, and these counts must not get
 	// one. They are whole-project counts, and a project that happens to carry a
 	// focus label would otherwise report "ready" totals that silently meant
 	// "ready on that project's focus path" — the same number, a different fact.
 	// [LAW:no-silent-failure]
-	gathered, err := classifyWorkable(ctx, st, nil)
+	gathered, err := classifyWorkable(ctx, st, cfg.Ready.RequiredFields)
 	if err != nil {
 		row.Err = err
 		return row

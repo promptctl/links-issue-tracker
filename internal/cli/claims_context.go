@@ -8,7 +8,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
-	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -43,7 +42,7 @@ func gatherClaimContext(ctx context.Context, env environ.Env, stdout io.Writer, 
 	if err != nil {
 		return claimContext{}, err
 	}
-	checkouts, err := gatherCheckouts(env, stdout, ap)
+	checkouts, err := gatherCheckouts(ctx, env, stdout, ap)
 	if err != nil {
 		return claimContext{}, err
 	}
@@ -62,8 +61,8 @@ type checkoutFacts struct {
 
 // gatherCheckouts reads those facts, the half of a claim's reading that a read
 // of one lane and a read of the backlog share.
-func gatherCheckouts(env environ.Env, stdout io.Writer, ap *app.App) (checkoutFacts, error) {
-	cfg, err := config.Load(env, ap.Workspace.Project)
+func gatherCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App) (checkoutFacts, error) {
+	cfg, _, err := configInForce(ctx, env, ap.Store)
 	if err != nil {
 		return checkoutFacts{}, err
 	}
