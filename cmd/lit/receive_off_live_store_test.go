@@ -46,18 +46,7 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	}
 	quiet := isolatedEnv(xdgConfigHome, "1")
 
-	runGit(t, base, "init", "--bare", "remote.git")
-	remote := filepath.Join(base, "remote.git")
-	producer := filepath.Join(base, "alpha")
-	runGit(t, base, "clone", remote, "alpha")
-	runGit(t, producer, "config", "user.email", "a@a.co")
-	runGit(t, producer, "config", "user.name", "alpha")
-	if err := os.WriteFile(filepath.Join(producer, "readme.md"), []byte("seed\n"), 0o644); err != nil {
-		t.Fatalf("write seed file: %v", err)
-	}
-	runGit(t, producer, "add", "-A")
-	runGit(t, producer, "commit", "-m", "seed")
-	runGit(t, producer, "push", "origin", "HEAD")
+	remote, producer := seededRemote(t, base)
 	mustLit := func(dir string, env map[string]string, args ...string) string {
 		t.Helper()
 		out, err := runLit(t, dir, self, env, args...)
@@ -73,10 +62,7 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	mustLit(producer, quiet, "new", "--title", "first-ticket", "--topic", "demo", "--type", "task", "--parent", epic)
 	mustLit(producer, quiet, "sync", "push", "--set-upstream")
 
-	consumer := filepath.Join(base, "bravo")
-	runGit(t, base, "clone", remote, "bravo")
-	runGit(t, consumer, "config", "user.email", "b@b.co")
-	runGit(t, consumer, "config", "user.name", "bravo")
+	consumer := gitClone(t, base, remote, "bravo")
 	mustLit(consumer, quiet, "init", "--skip-hooks")
 
 	mustLit(producer, quiet, "new", "--title", "peer-ticket", "--topic", "demo", "--type", "task", "--parent", epic)

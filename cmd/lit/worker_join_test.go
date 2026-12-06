@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -37,12 +38,22 @@ func joinDetachedWorkers(t *testing.T, dir string) {
 		t.Fatalf("locate the store for %s: %v", dir, err)
 	}
 	t.Cleanup(func() {
-		if err := cli.JoinDetachedWorkers(loc.StorageDir, workerJoinPatience); err != nil {
+		if err := workersJoined(t, loc.StorageDir); err != nil {
 			// Loud, because the sweep that runs next is now known to race a
 			// live worker: the RemoveAll error it produces would name the
 			// symptom, and this names the cause. [LAW:no-silent-failure]
-			t.Errorf("%v; the TempDir sweep will race them\nreceive log:\n%s\n%s",
-				err, receiveLog(t, loc.StorageDir), dumpMirrorLog(loc.StorageDir))
+			t.Errorf("%v\nthe TempDir sweep will race them", err)
 		}
 	})
+}
+
+// workersJoined waits for every detached worker of the store at storageDir to
+// end. A worker that outlives workerJoinPatience is reported with the receive
+// and mirror logs, where what it was doing is written.
+func workersJoined(t *testing.T, storageDir string) error {
+	t.Helper()
+	if err := cli.JoinDetachedWorkers(storageDir, workerJoinPatience); err != nil {
+		return fmt.Errorf("%w\nreceive log:\n%s\n%s", err, receiveLog(t, storageDir), dumpMirrorLog(storageDir))
+	}
+	return nil
 }

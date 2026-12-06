@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/dolthub/dolt/go/libraries/utils/gitcmd"
 )
 
 // TestEachCommandAsksGitEachQuestionOnce pins, for the commands an agent runs
@@ -66,24 +68,12 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 		t.Fatalf("lit new task: %v\noutput:\n%s", err, out)
 	}
 
-	log := filepath.Join(base, "git.log")
-	shimDir := filepath.Join(base, "git-shim")
-	if err := os.Mkdir(shimDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\t%%s\\n' \"$PPID\" \"$*\" >> %q\nexec %q \"$@\"\n", log, realGit)
-	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	spawns, shimmedPath := newGitSpawnLog(t, base)
 	measured := isolatedEnv(xdgConfigHome, "0")
-	measured["PATH"] = shimDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	measured["PATH"] = shimmedPath
 	measured["XDG_STATE_HOME"] = stateHome
 
-	geometry := "rev-parse --show-toplevel --git-common-dir --git-dir"
+	geometry := []string{"rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir"}
 	// The remote-HEAD question is the repository's, not the checkout's: it
 	// names the git dir explicitly, as git itself reports it (symlinks
 	// resolved, so /tmp's macOS spelling does not leak into the want).
@@ -92,30 +82,28 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitDir := filepath.Join(resolvedRoot, ".git")
-	remoteHead := "--git-dir " + gitDir + " --work-tree " + gitDir + " symbolic-ref --quiet refs/remotes/origin/HEAD"
+	remoteHead := []string{"--git-dir", gitDir, "--work-tree", gitDir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}
 	// The remote list is the repository's too, asked the same way.
-	remoteList := "--git-dir " + gitDir + " --work-tree " + gitDir + " remote -v"
-	freshness := []string{geometry, remoteList, remoteHead, "worktree list --porcelain -z"}
+	remoteList := []string{"--git-dir", gitDir, "--work-tree", gitDir, "remote", "-v"}
+	freshness := [][]string{geometry, remoteList, remoteHead, {"worktree", "list", "--porcelain", "-z"}}
 	// Order matters only for the receive: the first command that wants one
 	// asks whether there is a remote to receive from, and the debounce keeps
 	// the commands after it from scheduling another.
 	for _, tc := range []struct {
 		args []string
-		want []string
+		want [][]string
 	}{
-		{[]string{"quickstart"}, []string{geometry}},
-		{[]string{"workspace"}, []string{geometry}},
-		{[]string{"ls"}, []string{geometry, remoteList}},
+		{[]string{"quickstart"}, [][]string{geometry}},
+		{[]string{"workspace"}, [][]string{geometry}},
+		{[]string{"ls"}, [][]string{geometry, remoteList}},
 		{[]string{"backlog"}, freshness},
 		{[]string{"next"}, freshness},
-		{[]string{"new", "--type", "epic", "--title", "spawns-write", "--topic", "demo"}, []string{geometry, remoteList}},
+		{[]string{"new", "--type", "epic", "--title", "spawns-write", "--topic", "demo"}, [][]string{geometry, remoteList}},
 	} {
-		if err := os.WriteFile(log, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		spawns.reset(t)
 		pid, out := startLit(t, root, self, measured, tc.args...)
-		if got := gitStartedBy(t, log, pid); !slices.Equal(got, tc.want) {
-			t.Errorf("lit %s started git:\n  %s\nwant:\n  %s\noutput:\n%s", tc.args[0], strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "), out)
+		if got := spawns.startedBy(t, pid); !slices.EqualFunc(got, tc.want, slices.Equal) {
+			t.Errorf("lit %s started git:\n  %q\nwant:\n  %q\noutput:\n%s", tc.args[0], got, tc.want, out)
 		}
 		if got := eventGitSpawns(t, stateHome, pid); got != len(tc.want) {
 			t.Errorf("lit %s event git.lit_spawns = %d, want %d", tc.args[0], got, len(tc.want))
@@ -137,24 +125,6 @@ func startLit(t *testing.T, dir, self string, extraEnv map[string]string, args .
 		t.Fatalf("lit %s: %v\noutput:\n%s", strings.Join(args, " "), err, out.String())
 	}
 	return cmd.Process.Pid, out.String()
-}
-
-// gitStartedBy is the git argv, in order, the shim logged with pid as parent,
-// without the -c core.longpaths=true every lit git carries.
-func gitStartedBy(t *testing.T, log string, pid int) []string {
-	t.Helper()
-	content, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var argvs []string
-	for _, line := range strings.Split(strings.TrimSuffix(string(content), "\n"), "\n") {
-		parent, argv, ok := strings.Cut(line, "\t")
-		if ok && parent == strconv.Itoa(pid) {
-			argvs = append(argvs, strings.TrimPrefix(argv, "-c core.longpaths=true "))
-		}
-	}
-	return argvs
 }
 
 // eventGitSpawns is git.lit_spawns from the event the lit at pid wrote.
@@ -189,4 +159,96 @@ func eventGitSpawns(t *testing.T, stateHome string, pid int) int {
 	}
 	t.Fatalf("no event from pid %d", pid)
 	return 0
+}
+
+// gitSpawnLog records every git a lit run starts through PATH. A /bin/sh git
+// ahead of the run's PATH appends one record per start and then runs the real
+// git. The shim is a /bin/sh script, so the tests that read it are POSIX-only.
+type gitSpawnLog struct{ path string }
+
+// gitSpawn is one logged git: the pid that started it and the arguments its
+// starter gave after the `-c core.longpaths=true` that gitcmd, the one
+// constructor of every git lit and Dolt start, puts first.
+type gitSpawn struct {
+	parent int
+	args   []string
+}
+
+// newGitSpawnLog writes the shim under base and returns the log and the PATH
+// that puts the shim ahead of the real git.
+func newGitSpawnLog(t *testing.T, base string) (gitSpawnLog, string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("find git: %v", err)
+	}
+	dir := filepath.Join(base, "git-shim")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir git shim dir: %v", err)
+	}
+	log := gitSpawnLog{path: filepath.Join(base, "git-spawns.log")}
+	// A record is NUL-terminated fields: the parent pid, the argument count,
+	// then each argument exactly as git received it. [LAW:parse-dont-validate]
+	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$PPID\" \"$#\" \"$@\" >> %q\nexec %q \"$@\"\n", log.path, realGit)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatalf("write git shim: %v", err)
+	}
+	log.reset(t)
+	return log, dir + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// reset empties the log, so what it holds next is one run's.
+func (l gitSpawnLog) reset(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(l.path, nil, 0o644); err != nil {
+		t.Fatalf("empty the git spawn log: %v", err)
+	}
+}
+
+// spawns is every git the log holds, in the order they started.
+func (l gitSpawnLog) spawns(t *testing.T) []gitSpawn {
+	t.Helper()
+	data, err := os.ReadFile(l.path)
+	if err != nil {
+		t.Fatalf("read the git spawn log: %v", err)
+	}
+	rest := string(data)
+	field := func() string {
+		value, after, ok := strings.Cut(rest, "\x00")
+		if !ok {
+			t.Fatalf("the git spawn log ends inside a record: %q", rest)
+		}
+		rest = after
+		return value
+	}
+	var spawns []gitSpawn
+	for rest != "" {
+		parent, perr := strconv.Atoi(field())
+		n, nerr := strconv.Atoi(field())
+		if perr != nil || nerr != nil {
+			t.Fatalf("the git spawn log holds a record with no parent pid or argument count: %v %v", perr, nerr)
+		}
+		argv := make([]string, n)
+		for i := range argv {
+			argv[i] = field()
+		}
+		if len(argv) < 2 || argv[0] != "-c" || argv[1] != gitcmd.LongPaths {
+			t.Fatalf("logged git %q did not come through gitcmd, which puts -c %s first", argv, gitcmd.LongPaths)
+		}
+		spawns = append(spawns, gitSpawn{parent: parent, args: argv[2:]})
+	}
+	return spawns
+}
+
+// startedBy is the arguments, in order, of every git the lit at pid started
+// itself.
+func (l gitSpawnLog) startedBy(t *testing.T, pid int) [][]string {
+	t.Helper()
+	var started [][]string
+	for _, spawn := range l.spawns(t) {
+		if spawn.parent == pid {
+			started = append(started, spawn.args)
+		}
+	}
+	return started
 }
