@@ -52,6 +52,15 @@ const reexecOriginEnvVar = "LIT_TEST_ORIGIN"
 const disableAutoSyncEnvVar = cli.DisableAutoSyncEnvVar
 
 func TestMain(m *testing.M) {
+	// The fetch gate is read first: the git shim that runs it is a child of a
+	// re-executed lit, so it carries reexecEnvVar too.
+	if gate := os.Getenv(fetchGateEnvVar); gate != "" {
+		if err := passFetchGate(gate); err != nil {
+			fmt.Fprintf(os.Stderr, "pass the fetch gate %s: %v\n", gate, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv(reexecEnvVar) == "1" {
 		// Behave as the real lit binary, stamped as a release of this tree is:
 		// its released-schema ceiling is the schema it carries, and its Origin

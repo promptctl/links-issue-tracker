@@ -78,25 +78,23 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 		t.Fatalf("mkdir shim dir: %v", err)
 	}
 	started := filepath.Join(base, "fetch-started")
-	// The gate is a FIFO whose only writer this test holds open. The shim's
-	// read of it returns once that writer closes, when the test releases it or
-	// when the test process ends for any reason, so no gated fetch outlives the
-	// test. Opened read-write because a write-only open of a FIFO blocks until
-	// a reader arrives. Only the first fetch is gated: mkdir of the started
-	// marker is the atomic claim, and every later fetch passes, since opening
-	// a FIFO nobody writes would block it. [LAW:no-ambient-temporal-coupling]
+	// The gate is a lock file this test holds exclusively until it releases
+	// the fetch. Every fetch waits for a shared lock on it (passFetchGate),
+	// which the kernel grants once the test closes the file or its process
+	// ends, so a fetch that reaches the gate at any time, even after the
+	// release or a failed test, passes. [LAW:no-ambient-temporal-coupling]
 	gate := filepath.Join(base, "fetch-gate")
-	if err := syscall.Mkfifo(gate, 0o600); err != nil {
-		t.Fatalf("make the fetch gate: %v", err)
-	}
-	held, err := os.OpenFile(gate, os.O_RDWR, 0)
+	held, err := os.OpenFile(gate, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		t.Fatalf("hold the fetch gate: %v", err)
+		t.Fatalf("make the fetch gate: %v", err)
 	}
 	releaseFetch := sync.OnceValue(held.Close)
 	defer releaseFetch()
-	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    if mkdir %s 2>/dev/null; then read _ < %s; fi\n  fi\ndone\nexec %s \"$@\"\n",
-		shellquote.Quote(started), shellquote.Quote(gate), shellquote.Quote(realGit))
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("hold the fetch gate: %v", err)
+	}
+	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    : > %s\n    %s=%s %s || exit\n  fi\ndone\nexec %s \"$@\"\n",
+		shellquote.Quote(started), fetchGateEnvVar, shellquote.Quote(gate), shellquote.Quote(self), shellquote.Quote(realGit))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
@@ -152,4 +150,19 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if entries, err := os.ReadDir(filepath.Join(consumer, ".git", "links", "receive-clone")); err == nil && len(entries) != 0 {
 		t.Fatalf("the receive left %d clone(s) behind under receive-clone", len(entries))
 	}
+}
+
+// fetchGateEnvVar, set on a child of this test binary, names the fetch gate
+// the child waits at before it exits, instead of running lit or the suite.
+const fetchGateEnvVar = "LIT_TEST_FETCH_GATE"
+
+// passFetchGate returns once it holds a shared lock on the gate file, which is
+// once no test holds the gate's exclusive lock.
+func passFetchGate(gate string) error {
+	f, err := os.Open(gate)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
 }

@@ -642,13 +642,13 @@ func newReleaseServer(t *testing.T) *releaseServer {
 	writeFile(t, filepath.Join(s.stubBin, "curl"), `#!/bin/sh
 out= url= header=
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift;; -H) header=$2; shift;; *://*) url=$1;; esac; shift; done
-echo "$url" >>'`+s.requests+`'
+echo "$url" >>`+shellquote.Quote(s.requests)+`
 case $header in
   '') ;;
-  @-) while IFS= read -r line || [ -n "$line" ]; do echo "$url $line" >>'`+s.headers+`'; done ;;
-  *) echo "$url on argv: $header" >>'`+s.headers+`' ;;
+  @-) while IFS= read -r line || [ -n "$line" ]; do echo "$url $line" >>`+shellquote.Quote(s.headers)+`; done ;;
+  *) echo "$url on argv: $header" >>`+shellquote.Quote(s.headers)+` ;;
 esac
-file='`+s.files+`'/${url##*/}
+file=`+shellquote.Quote(s.files)+`/${url##*/}
 [ -f "$file" ] || exit 22
 if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 `, 0o755)
