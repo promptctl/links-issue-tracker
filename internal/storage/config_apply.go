@@ -11,8 +11,8 @@ import (
 // ConfigStore holds the project config applies: the config a store's
 // decisions run on is state of the store, and this is its one owner.
 type ConfigStore interface {
-	// ApplyConfig records content as the newest apply, decided by
-	// ConfigApplyOf against the config in force the store holds inside the
+	// ApplyConfig records content as an apply decided over the store's heads,
+	// by ConfigApplyOf against the config in force the store holds inside the
 	// write, and returns it in force.
 	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, error)
 	// ConfigInForce is the config the store's decisions run on now.
@@ -25,29 +25,31 @@ type ConfigStore interface {
 type ApplyConfigInput struct {
 	Content config.Checked
 	By      string
-	// Over is the config in force the command read and decided against. The
-	// write refuses when the store holds another by then, so an apply never
-	// replaces one it did not see, and `lit init` applies only into a store
-	// with nothing applied by passing the defaults.
-	Over model.ConfigInForce
+	// Against is the config in force the command read and decided against.
+	// The write refuses when the store holds another by then, so an apply
+	// never replaces one it did not see, and `lit init` applies only into a
+	// store with nothing applied by passing the defaults.
+	Against model.ConfigInForce
 }
 
 // ConfigApplyOf decides the apply a request records into a store whose config
-// in force is held: refused with ConfigChangedError when held is not the
-// config the request was decided against, and with ConfigNotHeldError when
-// the store's schema predates applies. Pure, so every engine records the same
-// apply for the same request and stamps it with its own id and time.
-// [LAW:single-enforcer] [LAW:effects-at-boundaries]
-func ConfigApplyOf(held model.ConfigInForce, in ApplyConfigInput) (model.ConfigApply, error) {
-	if !model.SameInForce(held, in.Over) {
-		return model.ConfigApply{}, ConfigChangedError{Decided: in.Over, Held: held}
+// in force is held and whose heads (model.ConfigHeads) are heads: decided
+// over every head, so it is in force once written; refused with
+// ConfigChangedError when held is not the config the request was decided
+// against, and with ConfigNotHeldError when the store's schema predates
+// applies. Pure, so every engine records the same apply for the same request
+// and stamps it with its own id and time. [LAW:single-enforcer]
+// [LAW:effects-at-boundaries]
+func ConfigApplyOf(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput) (model.ConfigApply, error) {
+	if !model.SameInForce(held, in.Against) {
+		return model.ConfigApply{}, ConfigChangedError{Decided: in.Against, Held: held}
 	}
-	var over model.ID
-	switch held := held.(type) {
-	case model.ConfigPredatesApplies:
+	if _, predates := held.(model.ConfigPredatesApplies); predates {
 		return model.ConfigApply{}, ConfigNotHeldError{}
-	case model.ConfigApplied:
-		over = held.Apply.ID
+	}
+	var over []model.ID
+	for _, head := range heads {
+		over = append(over, head.ID)
 	}
 	return model.ConfigApply{
 		Content:   string(in.Content.Content()),
@@ -66,7 +68,16 @@ type ConfigChangedError struct {
 }
 
 func (e ConfigChangedError) Error() string {
-	return fmt.Sprintf("the config in force changed while this command ran: it decided against %s, and the store now holds %s; nothing was applied", e.Decided.Fact(), e.Held.Fact())
+	return fmt.Sprintf("the config in force changed while this command ran: it decided against %s, and the store now holds %s; nothing was applied", namedApply(e.Decided), namedApply(e.Held))
+}
+
+// namedApply names a config in force down to its apply: two applies of one
+// content share a fact, and a write tells them apart.
+func namedApply(c model.ConfigInForce) string {
+	if applied, ok := c.(model.ConfigApplied); ok {
+		return fmt.Sprintf("%s (apply %s)", c.Fact(), applied.Apply.ID.Raw())
+	}
+	return c.Fact()
 }
 
 // ConfigNotHeldError is an apply into a store whose schema predates applies,

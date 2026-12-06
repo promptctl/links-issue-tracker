@@ -65,7 +65,7 @@ func TestPeekConfigInForceNeitherMigratesNorWaits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		applied, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: "ada", Over: model.ConfigDefaults{}})
+		applied, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: "ada", Against: model.ConfigDefaults{}})
 		if err != nil {
 			t.Fatalf("ApplyConfig() error = %v", err)
 		}

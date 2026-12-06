@@ -195,9 +195,7 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 	// [LAW:single-enforcer] Cobra command registration owns app access selection so startup mode is declared once per entrypoint.
 	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, accessMode)
 	if err != nil {
-		// A store that did not open has no config in force to read, and the
-		// event says so. [LAW:nothing-unseen]
-		recordConfig(ctx, inv.Stderr, inv.Env, configUnreadable{err: fmt.Errorf("open the store: %w", err)})
+		recordUnopened(ctx, inv, err)
 		// The open boundary stamps holder contention so Run's trace can tell a
 		// starved OPEN from a handler-traced mid-command contention, filed under
 		// the workspace it opened in. Open's other failures are not a store
@@ -620,6 +618,7 @@ func runList(ctx context.Context, inv Invocation, surface listSurface, args []st
 		loc := workspace.LocationFromStorageDir(atDir.path())
 		st, err := app.OpenLocationForRead(ctx, inv.Env, inv.Stderr, loc)
 		if err != nil {
+			recordUnopened(ctx, inv, err)
 			// [LAW:no-silent-failure] Name the path so a wrong or un-initialized
 			// store dir is an actionable error, not an empty list. The open
 			// boundary stamps holder contention (inside the wrap — errors.As

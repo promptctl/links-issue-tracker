@@ -124,7 +124,7 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || handed.Config != launch.handed() {
+	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || !reflect.DeepEqual(handed.Config, launch.handed()) {
 		t.Fatalf("handoffOf = %+v; want origin, root %s, and the launcher's config in force", handed, ws.RootDir)
 	}
 	payload, err := json.Marshal(handed)
@@ -135,8 +135,8 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if !ok {
 		t.Fatalf("buildWorkerWorkspace did not build the handed workspace")
 	}
-	if built.ws.WorkspaceID != ws.WorkspaceID || built.handed != launch.handed() {
-		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.handed, ws.WorkspaceID, launch.handed())
+	if built.ws.WorkspaceID != ws.WorkspaceID || !reflect.DeepEqual(built.launched, launch) {
+		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.launched, ws.WorkspaceID, launch)
 	}
 	if built.env.Facts() != launcher.Facts() {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
@@ -146,7 +146,7 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
-	if want := "launcher:" + launch.handed().Fact; ev.Facts["config.project"] != want {
+	if want := "launcher:" + launch.fact(); ev.Facts["config.project"] != want {
 		t.Fatalf("the worker's event names config %v; want %q", ev.Facts["config.project"], want)
 	}
 	reHanded, err := handoffOf(ctx, built.ws, built.env, built.launcher())
@@ -247,7 +247,7 @@ func editJSON(t *testing.T, doc []byte, path []string, set json.RawMessage) []by
 // in the environment it was given, reading the handoff's own encoding.
 func TestTheWorkerSpecIsTheSpawnsDecision(t *testing.T) {
 	t.Parallel()
-	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Config: handedConfig{Fact: "defaults"}, Facts: runEnv(t).Facts()}
+	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Config: handedConfig{InForce: handedDefaults}, Facts: runEnv(t).Facts()}
 	from, err := parseSpawner("4242")
 	if err != nil {
 		t.Fatal(err)

@@ -274,19 +274,19 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 // keeps it, and the write's transaction refuses an apply another init made
 // since. It returns the report's lines: what was put in force or why nothing
 // was, then how the file stands against the config in force.
-func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision applyDecision) ([]string, error) {
+func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision initDecision) ([]string, error) {
 	held, err := initConfigInForce(ctx, inv, ws)
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
 	switch d := decideInitOver(decision, held).(type) {
-	case applyNoFile:
-	case applyRefused:
+	case initNoFile:
+	case initRefused:
 		lines = append(lines, config.ProjectPath+" was not put in force: "+strings.Join(d.faults, "; "))
-	case applyKept:
+	case initKept:
 		lines = append(lines, keptByInit(d.held))
-	case applyContent:
+	case initContent:
 		var line string
 		if held, line, err = applyInitContent(ctx, inv, ws, d.content); err != nil {
 			return nil, err
@@ -341,7 +341,7 @@ func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, co
 	var held model.ConfigInForce
 	var line string
 	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
-		applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Over: model.ConfigDefaults{}})
+		applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Against: model.ConfigDefaults{}})
 		var changed storage.ConfigChangedError
 		switch {
 		case errors.As(err, &changed):

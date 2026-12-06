@@ -44,7 +44,7 @@ var writers = map[string]func(t *testing.T, e *Engine, n int){
 		if err != nil {
 			t.Fatalf("Check: %v", err)
 		}
-		if _, err := e.ApplyConfig(context.Background(), storage.ApplyConfigInput{Content: content, By: "ada", Over: over}); err != nil {
+		if _, err := e.ApplyConfig(context.Background(), storage.ApplyConfigInput{Content: content, By: "ada", Against: over}); err != nil {
 			t.Fatalf("ApplyConfig: %v", err)
 		}
 	},

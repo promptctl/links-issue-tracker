@@ -28,11 +28,11 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 	}
 	var applied model.ConfigApplied
 	err = s.withMutation(ctx, "apply project config", func(ctx context.Context, tx *sql.Tx) error {
-		held, err := appliesInForce(ctx, tx, holds)
+		held, heads, err := appliesInForce(ctx, tx, holds)
 		if err != nil {
 			return err
 		}
-		apply, err := storage.ConfigApplyOf(held, in)
+		apply, err := storage.ConfigApplyOf(held, heads, in)
 		if err != nil {
 			return err
 		}
@@ -53,7 +53,8 @@ func (s *Store) ConfigInForce(ctx context.Context) (model.ConfigInForce, error) 
 	if err != nil {
 		return nil, err
 	}
-	return appliesInForce(ctx, s.db, holds)
+	held, _, err := appliesInForce(ctx, s.db, holds)
+	return held, err
 }
 
 // holdsApplies is whether this store's recorded schema holds applies: its
@@ -78,16 +79,18 @@ func (s *Store) holdsApplies(ctx context.Context) (bool, error) {
 }
 
 // appliesInForce is the config in force q reads in a store that holds applies
-// as holds says.
-func appliesInForce(ctx context.Context, q rowQueryer, holds bool) (model.ConfigInForce, error) {
+// as holds says, and the store's heads (model.ConfigHeads), none for a store
+// that holds no applies.
+func appliesInForce(ctx context.Context, q rowQueryer, holds bool) (model.ConfigInForce, []model.ConfigApply, error) {
 	if !holds {
-		return model.ConfigPredatesApplies{}, nil
+		return model.ConfigPredatesApplies{}, nil, nil
 	}
 	applies, err := recordsWhere(ctx, q, model.ConfigApplies(), "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return model.InForce(applies), nil
+	held, err := model.InForce(applies)
+	return held, model.ConfigHeads(applies), err
 }
 
 // PeekConfigInForce reads the config in force of the workspace at doltRootDir

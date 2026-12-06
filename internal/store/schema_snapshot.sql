@@ -27,7 +27,7 @@ CREATE TABLE `comments` (
 CREATE TABLE `config_applies` (
   `id` varchar(191) NOT NULL,
   `content` longtext NOT NULL,
-  `over_id` varchar(191),
+  `over_ids` text NOT NULL,
   `created_at` varchar(64) NOT NULL,
   `created_by` text NOT NULL,
   PRIMARY KEY (`id`)

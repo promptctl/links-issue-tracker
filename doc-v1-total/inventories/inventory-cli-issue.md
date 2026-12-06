@@ -936,7 +936,7 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
   parent's plan with itself focused; anything else returns nil and **nothing is
   printed**.
 - The target is resolved first, so the `ready.required_fields` policy is read
-  from the store's config in force (`readyRequiredFields` → `configInForce`, `cli.go`)
+  from the store's config in force (`readyRequiredFields` → `readConfig`, `cli.go`)
   **only when a plan slice exists**. An issue in no epic reads no config, so an
   apply this lit cannot run on (for example one a newer lit made, with
   `snapshot.retention_budget <= 0` to this lit) does not affect `lit show` on it; for

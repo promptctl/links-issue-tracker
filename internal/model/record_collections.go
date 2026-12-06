@@ -199,7 +199,7 @@ var configApplies = StoreWide(RecordSpec[ConfigApply]{
 	Columns: []Column[ConfigApply]{
 		TextCol("id", "id", func(a ConfigApply) string { return a.ID.Raw() }),
 		TextCol("content", "content", func(a ConfigApply) string { return a.Content }),
-		NullableTextCol("over_id", "over", func(a ConfigApply) string { return a.Over.Raw() }),
+		TextCol("over_ids", "over", func(a ConfigApply) string { return joinIDs(a.Over) }),
 		InstantCol("created_at", "created_at", func(a ConfigApply) time.Time { return a.CreatedAt }),
 		TextCol("created_by", "created_by", func(a ConfigApply) string { return a.CreatedBy.Raw() }),
 	},
@@ -209,7 +209,7 @@ var configApplies = StoreWide(RecordSpec[ConfigApply]{
 		return ConfigApply{
 			ID:        ID(v.Text("id")),
 			Content:   v.Text("content"),
-			Over:      ID(v.Text("over_id")),
+			Over:      splitIDs(v.Text("over_ids")),
 			CreatedAt: createdAt,
 			CreatedBy: Text(v.Text("created_by")),
 		}, err
@@ -220,6 +220,27 @@ var configApplies = StoreWide(RecordSpec[ConfigApply]{
 	// export was written; an export from before applies says nothing about
 	// them, so the store's stay as they are.
 }, Conflicting[ConfigApply](), ReplaceWhenCarried)
+
+// joinIDs and splitIDs are the over_ids column's encoding: the ids joined by
+// commas, which no apply id holds (storage.NewConfigApplyID); none is the
+// empty text.
+func joinIDs(ids []ID) string {
+	raw := make([]string, len(ids))
+	for i, id := range ids {
+		raw[i] = id.Raw()
+	}
+	return strings.Join(raw, ",")
+}
+
+func splitIDs(column string) []ID {
+	var ids []ID
+	for _, raw := range strings.Split(column, ",") {
+		if raw != "" {
+			ids = append(ids, ID(raw))
+		}
+	}
+	return ids
+}
 
 // joinLaws and splitLaws are the laws column's encoding: the tokens joined by
 // commas, which ParseLaw keeps out of every token; no laws is the empty text.

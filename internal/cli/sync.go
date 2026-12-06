@@ -215,6 +215,7 @@ func withSyncStore(declare syncLeafFn) wsLeafFn {
 func runWithSyncSession(ctx context.Context, inv Invocation, ws workspace.Info, work func(ctx context.Context, session syncSession) error) error {
 	session, closeStore, err := openSyncSession(ctx, inv.Env, inv.Stderr, ws)
 	if err != nil {
+		recordUnopened(ctx, inv, err)
 		// The open boundary stamps holder contention so Run's trace can
 		// tell a starved OPEN from a handler-traced mid-command contention.
 		return markEngineOpenContention(err, ws)

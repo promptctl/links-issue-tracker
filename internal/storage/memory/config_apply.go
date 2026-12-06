@@ -13,7 +13,12 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	apply, err := storage.ConfigApplyOf(model.InForce(*model.ConfigApplies().In(e.rows)), in)
+	applies := *model.ConfigApplies().In(e.rows)
+	held, err := model.InForce(applies)
+	if err != nil {
+		return model.ConfigApplied{}, err
+	}
+	apply, err := storage.ConfigApplyOf(held, model.ConfigHeads(applies), in)
 	if err != nil {
 		return model.ConfigApplied{}, err
 	}
@@ -32,5 +37,5 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 func (e *Engine) ConfigInForce(ctx context.Context) (model.ConfigInForce, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return model.InForce(*model.ConfigApplies().In(e.rows)), nil
+	return model.InForce(*model.ConfigApplies().In(e.rows))
 }

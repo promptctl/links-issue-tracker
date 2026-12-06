@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -30,11 +31,11 @@ func aConfigApplyIsDecidedAgainstTheConfigInForce(t *testing.T, ctx context.Cont
 		if err != nil {
 			t.Fatalf("Check(%q) error = %v", content, err)
 		}
-		return st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: checked, By: "ada", Over: over})
+		return st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: checked, By: "ada", Against: over})
 	}
 	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	clk.Pin(at)
-	if held := inForce(); held != (model.ConfigDefaults{}) {
+	if held := inForce(); !model.SameInForce(held, model.ConfigDefaults{}) {
 		t.Fatalf("a new store's config in force = %#v, want the defaults", held)
 	}
 
@@ -42,7 +43,7 @@ func aConfigApplyIsDecidedAgainstTheConfigInForce(t *testing.T, ctx context.Cont
 	if err != nil {
 		t.Fatalf("ApplyConfig(first) error = %v", err)
 	}
-	if first.Apply.Over != "" || first.Apply.Content != "[snapshot]\nretention_budget = 3\n" || first.Apply.CreatedBy != "ada" || first.Apply.ID == "" {
+	if len(first.Apply.Over) != 0 || first.Apply.Content != "[snapshot]\nretention_budget = 3\n" || first.Apply.CreatedBy != "ada" || first.Apply.ID == "" {
 		t.Fatalf("first apply = %+v, want ada's content over the defaults, with an id", first.Apply)
 	}
 	if held := inForce(); !model.SameInForce(held, first) {
@@ -63,7 +64,7 @@ func aConfigApplyIsDecidedAgainstTheConfigInForce(t *testing.T, ctx context.Cont
 	if err != nil {
 		t.Fatalf("ApplyConfig(second) error = %v", err)
 	}
-	if second.Apply.Over != first.Apply.ID {
+	if !slices.Equal(second.Apply.Over, []model.ID{first.Apply.ID}) {
 		t.Fatalf("second apply is over %q, want the first, %q", second.Apply.Over, first.Apply.ID)
 	}
 

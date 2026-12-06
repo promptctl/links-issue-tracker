@@ -14,5 +14,5 @@ INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, strea
 INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e1', 'status', 'open', NULL);
 INSERT INTO purges (issue_id, issue_created_at, purged_at, purged_by) VALUES ('seed-gone', '2025-12-01T00:00:00Z', '2026-01-07T00:00:00Z', 'alice');
 INSERT INTO plan_reviews (id, issue_id, plan_digest, verdict, laws, created_at, created_by) VALUES ('seed-r1', 'seed-t1', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 'pass', 'single-enforcer', '2026-01-03T00:00:00Z', 'carol');
-INSERT INTO config_applies (id, content, over_id, created_at, created_by) VALUES ('seed-cfg1', '[snapshot]\nretention_budget = 3\n', NULL, '2026-01-08T00:00:00Z', 'alice');
-INSERT INTO config_applies (id, content, over_id, created_at, created_by) VALUES ('seed-cfg2', '[sync]\ncadence = "on-push"\n', 'seed-cfg1', '2026-01-09T00:00:00Z', 'bob');
+INSERT INTO config_applies (id, content, over_ids, created_at, created_by) VALUES ('seed-cfg1', '[snapshot]\nretention_budget = 3\n', '', '2026-01-08T00:00:00Z', 'alice');
+INSERT INTO config_applies (id, content, over_ids, created_at, created_by) VALUES ('seed-cfg2', '[sync]\ncadence = "on-push"\n', 'seed-cfg1', '2026-01-09T00:00:00Z', 'bob');

@@ -182,7 +182,7 @@ func configApply(ns string, i int, by string) model.ConfigApply {
 	return model.ConfigApply{
 		ID:        model.ID(fmt.Sprintf("cfg-%s-%d", ns, i)),
 		Content:   fmt.Sprintf("[snapshot]\nretention_budget = %d\n", i+1),
-		Over:      model.ID(fmt.Sprintf("cfg-%s-%d", ns, i-1)),
+		Over:      []model.ID{model.ID(fmt.Sprintf("cfg-%s-%d", ns, i-1))},
 		CreatedAt: at(i),
 		CreatedBy: model.Text(by),
 	}

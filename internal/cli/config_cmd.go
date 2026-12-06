@@ -51,7 +51,7 @@ func configApplyLeaf() appLeaf {
 			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", config.ProjectPath, held.Fact())
 			return err
 		case applyContent:
-			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Over: held})
+			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Against: held})
 			if err != nil {
 				return err
 			}

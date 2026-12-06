@@ -163,46 +163,20 @@ func (s standing) sentence() string {
 	return sentence
 }
 
-// applyDecision is what `lit config apply` decides on values before it
-// writes: refuse, change nothing, or apply this content.
-type applyDecision interface{ applyDecision() }
-
-// applyRefused names every fault that keeps the file out of force.
-type applyRefused struct{ faults []string }
-
-// applyAlreadyInForce is the committed file already in force.
-type applyAlreadyInForce struct{}
-
-// applyContent is checked content to put in force.
-type applyContent struct{ content config.Checked }
-
-// applyKept is init's checked content left out of force because the store
-// already holds an apply, which init keeps whatever the file says.
-type applyKept struct{ held model.ConfigApplied }
-
-// applyNoFile is init's decision for a checkout with no file at all: it puts
-// nothing in force.
-type applyNoFile struct{}
-
-func (applyRefused) applyDecision()        {}
-func (applyAlreadyInForce) applyDecision() {}
-func (applyContent) applyDecision()        {}
-func (applyKept) applyDecision()           {}
-func (applyNoFile) applyDecision()         {}
-
-// decideApply decides an apply of file against the config in force held. A
-// refusal names every fault: the file missing, not committed or changed since
-// HEAD, and every fault Check finds in the committed content, a key this lit
-// does not read included, since in the applier's own lit that is a typo.
-// [LAW:effects-at-boundaries] pure; the command reads and writes around it.
-func decideApply(file configFile, held model.ConfigInForce) applyDecision {
+// checkFile is the committed content of file that this lit can run on, or
+// every fault that keeps the file out of force: the file missing, not
+// committed or changed since HEAD, and every fault Check finds in the
+// committed content, a key this lit does not read included, since in the
+// applier's own lit that is a typo. Apply and init both judge a file here.
+// [LAW:single-enforcer]
+func checkFile(file configFile) (config.Checked, []string) {
 	var faults []string
 	if refusal := file.refusal(); refusal != "" {
 		faults = append(faults, refusal)
 	}
 	committed, ok := file.(fileCommitted)
 	if !ok {
-		return applyRefused{faults: faults}
+		return config.Checked{}, faults
 	}
 	checked, err := config.Check(committed.content)
 	unknown := checked.UnknownKeys()
@@ -216,23 +190,75 @@ func decideApply(file configFile, held model.ConfigInForce) applyDecision {
 	for _, key := range unknown {
 		faults = append(faults, fmt.Sprintf("%s sets %q, which this version of lit does not read", config.ProjectPath, key))
 	}
-	if len(faults) > 0 {
+	return checked, faults
+}
+
+// applyDecision is what `lit config apply` decides on values before it
+// writes: refuse, change nothing, or apply this content.
+type applyDecision interface{ applyDecision() }
+
+// applyRefused names every fault that keeps the file out of force.
+type applyRefused struct{ faults []string }
+
+// applyAlreadyInForce is the committed file already in force.
+type applyAlreadyInForce struct{}
+
+// applyContent is checked content to put in force.
+type applyContent struct{ content config.Checked }
+
+func (applyRefused) applyDecision()        {}
+func (applyAlreadyInForce) applyDecision() {}
+func (applyContent) applyDecision()        {}
+
+// decideApply decides an apply of file against the config in force held.
+// [LAW:effects-at-boundaries] pure; the command reads and writes around it.
+func decideApply(file configFile, held model.ConfigInForce) applyDecision {
+	checked, faults := checkFile(file)
+	switch {
+	case len(faults) > 0:
 		return applyRefused{faults: faults}
-	}
-	if standingOf(file, held) == standingAgrees {
+	case standingOf(file, held) == standingAgrees:
 		return applyAlreadyInForce{}
 	}
 	return applyContent{content: checked}
 }
 
+// initDecision is what `lit init` decides about the checkout's file: put
+// nothing in force, refuse it, apply this content, or keep the apply the
+// store already holds.
+type initDecision interface{ initDecision() }
+
+// initNoFile is a checkout with no file at all: init puts nothing in force.
+type initNoFile struct{}
+
+// initRefused names every fault that keeps the file out of force.
+type initRefused struct{ faults []string }
+
+// initContent is checked content to put in force over the defaults.
+type initContent struct{ content config.Checked }
+
+// initKept is checked content left out of force because the store already
+// holds an apply, which init keeps whatever the file says.
+type initKept struct{ held model.ConfigApplied }
+
+func (initNoFile) initDecision()  {}
+func (initRefused) initDecision() {}
+func (initContent) initDecision() {}
+func (initKept) initDecision()    {}
+
 // decideInit is what `lit init` would put in force on a store with nothing
-// applied: nothing when the checkout has no file at all, else what apply
-// would decide over the defaults.
-func decideInit(file configFile) applyDecision {
+// applied, decided before it creates or adopts the store: nothing when the
+// checkout has no file at all, else the file's content, or every fault that
+// keeps it out.
+func decideInit(file configFile) initDecision {
 	if _, absent := file.(fileAbsent); absent {
-		return applyNoFile{}
+		return initNoFile{}
 	}
-	return decideApply(file, model.ConfigDefaults{})
+	checked, faults := checkFile(file)
+	if len(faults) > 0 {
+		return initRefused{faults: faults}
+	}
+	return initContent{content: checked}
 }
 
 // decideInitOver is init's decision on the store it made or adopted, holding
@@ -240,10 +266,10 @@ func decideInit(file configFile) applyDecision {
 // an apply, so init opens the store to write only when it will write. The
 // write's own transaction still refuses an apply some other init made since.
 // [LAW:effects-at-boundaries] pure; applyOnInit reads and writes around it.
-func decideInitOver(decision applyDecision, held model.ConfigInForce) applyDecision {
+func decideInitOver(decision initDecision, held model.ConfigInForce) initDecision {
 	applied, holds := held.(model.ConfigApplied)
-	if _, content := decision.(applyContent); content && holds {
-		return applyKept{held: applied}
+	if _, content := decision.(initContent); content && holds {
+		return initKept{held: applied}
 	}
 	return decision
 }

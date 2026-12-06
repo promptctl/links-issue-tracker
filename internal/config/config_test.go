@@ -421,7 +421,7 @@ future_setting = 1
 freshness_window = "2h"
 `
 
-	got, err := UnknownKeys(testEnv(), mustCheck(t, projectContent))
+	got, err := UnknownKeys(testEnv(), mustCheck(t, projectContent).UnknownKeys())
 	if err != nil {
 		t.Fatalf("UnknownKeys error = %v", err)
 	}
@@ -440,7 +440,7 @@ freshness_window = "2h"
 func TestUnknownKeysIsEmptyWithNoConfigFiles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	got, err := UnknownKeys(testEnv(), Checked{})
+	got, err := UnknownKeys(testEnv(), nil)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("UnknownKeys = %#v, %v; want an empty, non-nil list", got, err)
 	}
@@ -459,7 +459,7 @@ func TestUnknownKeysReportsAnUnparseableGlobalFile(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", globalRoot)
 
-	got, err := UnknownKeys(testEnv(), mustCheck(t, "[init]\ninstall_hooks = false\n"))
+	got, err := UnknownKeys(testEnv(), mustCheck(t, "[init]\ninstall_hooks = false\n").UnknownKeys())
 	if err == nil || !strings.Contains(err.Error(), globalFile) {
 		t.Fatalf("UnknownKeys error = %v, want one naming %s", err, globalFile)
 	}

@@ -259,14 +259,15 @@ type UnknownKey struct {
 	File string `json:"file"`
 }
 
-// UnknownKeys lists the keys the global file and the project config in force
-// set that are no setting, in precedence order and alphabetically within
+// UnknownKeys lists the keys the global file sets that are no setting, and
+// project, the ones the project config in force sets (Checked.UnknownKeys, or
+// Faults.Unknown for an apply this lit cannot run on), in precedence order and alphabetically within
 // each. Load does not refuse them: an applied project config may come from a
 // newer lit, and refusing a key it added would break every command on an
 // older one. A global file that does not parse is the error, and hides none
 // of the project config's keys. Keys are as viper reads them, lowercased, which is also how Load
 // matches them to settings.
-func UnknownKeys(env environ.Env, project Checked) ([]UnknownKey, error) {
+func UnknownKeys(env environ.Env, project []string) ([]UnknownKey, error) {
 	unknown := []UnknownKey{}
 	global, err := readGlobal(env)
 	if err == nil {
@@ -275,7 +276,7 @@ func UnknownKeys(env environ.Env, project Checked) ([]UnknownKey, error) {
 			unknown = append(unknown, UnknownKey{Key: key, File: path})
 		}
 	}
-	for _, key := range project.unknown {
+	for _, key := range project {
 		unknown = append(unknown, UnknownKey{Key: key, File: ProjectInForce})
 	}
 	return unknown, err

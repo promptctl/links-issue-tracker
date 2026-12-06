@@ -100,13 +100,13 @@ func TestDecideApply(t *testing.T) {
 // when apply would accept it, and refuses, naming every fault, what apply
 // would refuse.
 func TestDecideInit(t *testing.T) {
-	if got := decideInit(fileAbsent{}); !reflect.DeepEqual(got, applyNoFile{}) {
+	if got := decideInit(fileAbsent{}); !reflect.DeepEqual(got, initNoFile{}) {
 		t.Fatalf("decideInit(no file) = %#v, want nothing to apply", got)
 	}
-	if got, ok := decideInit(fileCommitted{content: []byte("[sync]\nreceive = false\n")}).(applyContent); !ok {
+	if got, ok := decideInit(fileCommitted{content: []byte("[sync]\nreceive = false\n")}).(initContent); !ok {
 		t.Fatalf("decideInit(a committed file) = %#v, want it applied", got)
 	}
-	if got, ok := decideInit(fileUncommitted{}).(applyRefused); !ok || len(got.faults) != 1 {
+	if got, ok := decideInit(fileUncommitted{}).(initRefused); !ok || len(got.faults) != 1 {
 		t.Fatalf("decideInit(an uncommitted file) = %#v, want it refused", got)
 	}
 }
@@ -114,20 +114,20 @@ func TestDecideInit(t *testing.T) {
 // Init applies content only into a store holding no apply: a store that holds
 // one keeps it, and every other decision stands whatever the store holds.
 func TestDecideInitOver(t *testing.T) {
-	content := applyContent{content: configtest.Project(t, "[sync]\nreceive = false\n")}
-	refused := applyRefused{faults: []string{"a fault"}}
+	content := initContent{content: configtest.Project(t, "[sync]\nreceive = false\n")}
+	refused := initRefused{faults: []string{"a fault"}}
 	held := model.ConfigApplied{Apply: model.ConfigApply{ID: "cfg-held", Content: "[sync]\nreceive = true\n"}}
 	for _, tc := range []struct {
 		name     string
-		decision applyDecision
+		decision initDecision
 		held     model.ConfigInForce
-		want     applyDecision
+		want     initDecision
 	}{
-		{"content over an apply is kept out", content, held, applyKept{held: held}},
+		{"content over an apply is kept out", content, held, initKept{held: held}},
 		{"content over the defaults is applied", content, model.ConfigDefaults{}, content},
 		{"content over a schema predating applies is applied", content, model.ConfigPredatesApplies{}, content},
 		{"a refusal over an apply stands", refused, held, refused},
-		{"no file over an apply stands", applyNoFile{}, held, applyNoFile{}},
+		{"no file over an apply stands", initNoFile{}, held, initNoFile{}},
 	} {
 		if got := decideInitOver(tc.decision, tc.held); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: decideInitOver = %#v, want %#v", tc.name, got, tc.want)

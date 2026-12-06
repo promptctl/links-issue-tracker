@@ -2,9 +2,12 @@ package cli
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
 
@@ -12,15 +15,15 @@ import (
 // this lit's accepts.
 var newerLitApply = model.ConfigApplied{Apply: model.ConfigApply{ID: "cfg-newer", Content: "[snapshot]\nretention_budget = -1\n"}}
 
-// A worker handed a read gets back the read its launcher made: a config it
-// runs on, one its launcher could not run on, refused for the launcher's
-// reason, and one its launcher could not read, which stays unreadable even
-// when the reason is missing from the wire.
-func TestAHandedReadIsTheLaunchersRead(t *testing.T) {
+// A worker handed its launcher's config in force reads the config the
+// launcher read from it: one it runs on, one this lit cannot run on, refused
+// for the same reason, and one its launcher could not read, which stays
+// unreadable even when the reason is missing from the wire. A handoff that
+// names no config in force this lit knows is refused.
+func TestAHandedConfigIsTheLaunchersRead(t *testing.T) {
 	env := runEnv(t)
 	runs := launcherOf(t, "[sync]\nreceive = false\n")
 	refused := configOf(env, newerLitApply)
-	globalFault := configRefused{named: runs.fact(), content: "[sync]\nreceive = false\n", err: errors.New("the global config faults under it")}
 	unreadable := configUnreadable{err: errors.New("the store is gone")}
 	for _, tc := range []struct {
 		name     string
@@ -29,17 +32,20 @@ func TestAHandedReadIsTheLaunchersRead(t *testing.T) {
 		wantErr  string
 	}{
 		{"runs", runs.handed(), runs.fact(), ""},
+		{"the defaults", configOf(env, model.ConfigDefaults{}).handed(), "defaults", ""},
 		{"refused", refused.handed(), refused.fact(), "cannot run on"},
-		{"refused by the global config", globalFault.handed(), globalFault.fact(), "the global config faults"},
 		{"unreadable", unreadable.handed(), unreadableConfig, "the store is gone"},
-		{"unreadable with no reason", handedConfig{Fact: unreadableConfig}, unreadableConfig, "could not read"},
+		{"unreadable with no reason", handedConfig{InForce: unreadableConfig}, unreadableConfig, "could not read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.wire.read(env)
+			got, err := tc.wire.read(env)
+			if err != nil {
+				t.Fatalf("read() error = %v, want the launcher's config", err)
+			}
 			if got.fact() != tc.wantFact {
 				t.Fatalf("fact() = %q, want %q", got.fact(), tc.wantFact)
 			}
-			_, err := got.run()
+			_, err = got.run()
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Fatalf("run() error = %v, want a config to run on", err)
@@ -48,9 +54,32 @@ func TestAHandedReadIsTheLaunchersRead(t *testing.T) {
 			}
 		})
 	}
-	cfg, err := runs.handed().read(env).run()
-	if err != nil || cfg.Sync.Receive {
-		t.Fatalf("the handed config = %+v, %v; want the launcher's, receive off", cfg.Sync, err)
+	cfg, err := runs.run()
+	if handed, readErr := runs.handed().read(env); readErr != nil || err != nil || !reflect.DeepEqual(mustRun(t, handed), cfg) {
+		t.Fatalf("the handed config = %+v (%v); want the launcher's, %+v", handed, readErr, cfg)
+	}
+	for _, wire := range []handedConfig{{}, {InForce: "from-a-newer-lit"}, {InForce: handedApplied}} {
+		if got, err := wire.read(env); err == nil {
+			t.Fatalf("read(%+v) = %#v, want the handoff refused", wire, got)
+		}
+	}
+}
+
+func mustRun(t *testing.T, read configRead) config.Config {
+	t.Helper()
+	cfg, err := read.run()
+	if err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+	return cfg
+}
+
+// An apply this lit cannot run on still names the keys it sets that this lit
+// does not read: they are the hint that a newer lit made it.
+func TestARefusedApplyNamesItsUnknownKeys(t *testing.T) {
+	refused := configOf(runEnv(t), model.ConfigApplied{Apply: model.ConfigApply{ID: "cfg-newer", Content: "[sync]\nfuture = 1\n[snapshot]\nretention_budget = -1\n"}})
+	if _, err := refused.run(); err == nil || !slices.Equal(refused.unknownKeys(), []string{"sync.future"}) {
+		t.Fatalf("unknownKeys() = %q (run error %v), want the refused apply's sync.future", refused.unknownKeys(), err)
 	}
 }
 

@@ -132,19 +132,20 @@ const (
 	runFactsOwn = "own"
 )
 
-// builtWorker is a workspace built from the handoff, and the worker process's
-// environment under the run facts the handoff carried.
+// builtWorker is a workspace built from the handoff, the worker process's
+// environment under the run facts the handoff carried, and the launcher's
+// config in force read in it.
 type builtWorker struct {
-	ws     workspace.Info
-	env    environ.Env
-	handed handedConfig
+	ws       workspace.Info
+	env      environ.Env
+	launched configRead
 }
 
 func (b builtWorker) info() workspace.Info { return b.ws }
 
-func (b builtWorker) launcher() configRead { return b.handed.read(b.env) }
+func (b builtWorker) launcher() configRead { return b.launched }
 
-func (b builtWorker) configFact() string { return "launcher:" + b.handed.Fact }
+func (b builtWorker) configFact() string { return "launcher:" + b.launched.fact() }
 
 func (b builtWorker) runOf(inv Invocation) Invocation { return inv.withEnv(b.env) }
 
@@ -197,27 +198,31 @@ func buildWorkerWorkspace(ctx context.Context, stderr io.Writer, env environ.Env
 }
 
 func handedWorkerWorkspace(env environ.Env, loc workspace.Location, stdin io.Reader) workerWorkspace {
-	ws, handedEnv, handed, err := handedWorkspace(env, loc, stdin)
+	ws, handedEnv, launched, err := handedWorkspace(env, loc, stdin)
 	if err != nil {
 		return failedWorker{ws: infoForLocation(loc), err: fmt.Errorf("build the worker's workspace: %w", err)}
 	}
-	return builtWorker{ws: ws, env: handedEnv, handed: handed}
+	return builtWorker{ws: ws, env: handedEnv, launched: launched}
 }
 
-// handedWorkspace is the workspace the handoff on stdin builds, and env under
-// the run facts it carries.
-func handedWorkspace(env environ.Env, loc workspace.Location, stdin io.Reader) (workspace.Info, environ.Env, handedConfig, error) {
+// handedWorkspace is the workspace the handoff on stdin builds, env under
+// the run facts it carries, and the launcher's config in force read in it.
+func handedWorkspace(env environ.Env, loc workspace.Location, stdin io.Reader) (workspace.Info, environ.Env, configRead, error) {
 	handoff, err := decodeHandoff(stdin)
 	if err != nil {
-		return workspace.Info{}, environ.Env{}, handedConfig{}, fmt.Errorf("read the launcher's handoff: %w", err)
+		return workspace.Info{}, environ.Env{}, nil, fmt.Errorf("read the launcher's handoff: %w", err)
 	}
 	handedEnv := env.WithFacts(handoff.Facts)
+	launched, err := handoff.Config.read(handedEnv)
+	if err != nil {
+		return workspace.Info{}, environ.Env{}, nil, fmt.Errorf("read the launcher's handoff: %w", err)
+	}
 	root, err := workspace.HandedCheckoutRoot(handoff.CheckoutRoot)
 	if err != nil {
-		return workspace.Info{}, environ.Env{}, handedConfig{}, err
+		return workspace.Info{}, environ.Env{}, nil, err
 	}
 	ws, err := workspace.Handed(handedEnv, loc, root, handoff.SyncRemote)
-	return ws, handedEnv, handoff.Config, err
+	return ws, handedEnv, launched, err
 }
 
 // workerSpecOf is the detached worker a spawn starts, everything but the holds
