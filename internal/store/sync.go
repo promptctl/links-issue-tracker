@@ -677,8 +677,7 @@ func (s *Store) freshnessOverEveryWrite(ctx context.Context, remote storage.Remo
 // Anything about to hard-reset the branch over a working set it did not write
 // runs it first, so the reset never discards a write that is not its own: a
 // leased edit runs it where its taken head is read (takenHeadAt), under the
-// lock its landing holds. `lit init`'s adopt (SyncResetToRemoteHead) resets a
-// store it just created, which holds none. [LAW:single-enforcer] the one place a
+// lock its landing holds. [LAW:single-enforcer] the one place a
 // stranded write is committed. [LAW:no-silent-failure] [LAW:nothing-unseen]
 // The caller holds the commit lock, so a step that reads interrupted is a dead
 // process's, and the commit would version it: one this binary may write over

@@ -271,6 +271,16 @@ func (s *Store) downgrade(ctx context.Context, targetSchemaVersion int64, hold h
 // Split out so the lock acquisition stays a thin wrapper and the pipeline
 // itself reads as the residue of its constraints.
 func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, hold holdPolicy, readRemoteContracts remoteContractsRead) (*storage.Downgraded, error) {
+	// Writes a failed commit left in the working set are versioned before the
+	// reverse reads anything: the sync open runs no standing-writes gate, so a
+	// hold row a crash left uncommitted would otherwise read as "already
+	// held", commit nothing, and leave HEAD unheld for the push, and a dead
+	// step the commit undoes moves the version the plan starts from.
+	// [LAW:single-enforcer] commitStrandedWrites is the one place a stranded
+	// write lands; the migrating open's gate has already run it for `--to`.
+	if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
+		return nil, err
+	}
 	state, err := s.classifyMigrationState(ctx)
 	if err != nil {
 		return nil, err
@@ -279,15 +289,6 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 		return nil, fmt.Errorf(
 			"downgrade: workspace is not goose-managed (no goose_db_version table); run Open first to adopt or initialize",
 		)
-	}
-	// Writes a failed commit left in the working set are versioned before the
-	// reverse reads it: the sync open runs no standing-writes gate, so a hold
-	// row a crash left uncommitted would otherwise read as "already held",
-	// commit nothing, and leave HEAD unheld for the push.
-	// [LAW:single-enforcer] commitStrandedWrites is the one place a stranded
-	// write lands; the migrating open's gate has already run it for `--to`.
-	if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
-		return nil, err
 	}
 	// [LAW:dataflow-not-control-flow] the report fills in as the pipeline
 	// advances; every return from here carries it, at whatever step it stopped.
