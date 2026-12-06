@@ -222,12 +222,11 @@ instance's UUID-owned refs. The fork carries two things beside that:
   `TestGitBlobstore_Teardown_DeletesTheForksOldAnchor` pins the delete.
 
 **Retire it when** upstream reports a failed close of the remote fetch, pull
-and clone open, and the `require` line moves past that change; and, for the
-`refs/dolt/last-known` delete, when no released `lit` that writes that ref is
-still in use. A `lit` built on a fork pin that kept that anchor recreates the
-ref every time it tears a store down, so while users run such a release beside
-a newer one on the same mirror, dropping the delete leaves the ref pinning a
-superseded snapshot. Retiring the patch does not retire the fork.
+and clone open, and the `require` line moves past that change. The
+`refs/dolt/last-known` delete is lit's to make, and lit makes it: its ref
+sweep carries that ref into the anchor and deletes it at every compaction
+(`internal/store/remotecache_refs.go`), so the fork's delete can go. Retiring
+the patch does not retire the fork.
 
 #### Patch 8 — tell a git remote's URL from any other
 
