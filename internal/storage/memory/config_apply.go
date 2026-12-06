@@ -3,8 +3,6 @@ package memory
 import (
 	"context"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -19,7 +17,7 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 	if err != nil {
 		return model.ConfigApplied{}, err
 	}
-	apply.ID = model.ID("cfg-" + uuid.NewString())
+	apply.ID = storage.NewConfigApplyID()
 	apply.CreatedAt = e.clock.Now()
 	filed, err := model.ConfigApplies().File(apply)
 	if err != nil {

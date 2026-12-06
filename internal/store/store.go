@@ -18,8 +18,6 @@ import (
 	"github.com/dolthub/dolt/go/store/nbs"
 	embedded "github.com/dolthub/driver"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/issueid"
@@ -362,7 +360,7 @@ func openWrite(ctx context.Context, env environ.Env, stderr io.Writer, doltRootD
 }
 
 func OpenForRead(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (_ *Store, err error) {
-	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineRead)
+	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineRead, judgedByCoResidentHolder())
 	if err != nil {
 		return nil, err
 	}
@@ -400,19 +398,19 @@ func OpenForRead(ctx context.Context, env environ.Env, stderr io.Writer, doltRoo
 }
 
 // openInitialized opens an engine on an initialized workspace without
-// migrating it: the shared hold every reader of the Dolt directory takes, then
-// the connection. The Store owns the hold from the moment it exists, so Close
+// migrating it: the shared hold every reader of the Dolt directory takes, with
+// the patience the caller states, then the connection. The Store owns the hold from the moment it exists, so Close
 // releases both. Open and OpenSync do not use it: they create the database
 // when it is missing, where this refuses.
 //
 // [LAW:single-enforcer] The read open and the below-the-gate entry points
 // (DumpRaw, Unquarantine) reach the database through this one sequence, so the
 // post-lock adopt check cannot be left out of any of them.
-func openInitialized(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string, access engineAccess) (*Store, error) {
+func openInitialized(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string, access engineAccess, patience lockPatience) (*Store, error) {
 	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
 		return nil, err
 	}
-	release, err := acquireLiveStoreHold(ctx, stderr, env.Deadlines(), doltRootDir)
+	release, err := holdLiveStore(ctx, stderr, env.Deadlines(), doltRootDir, patience)
 	if err != nil {
 		return nil, err
 	}
@@ -1792,7 +1790,7 @@ func (s *Store) AddComment(ctx context.Context, in storage.AddCommentInput) (mod
 		return model.Comment{}, model.Issue{}, err
 	}
 	now := s.clock.Now()
-	comment := model.Comment{ID: model.ID("cmt-" + uuid.NewString()), IssueID: in.IssueID, Body: body, CreatedAt: now, CreatedBy: model.Text(storage.Actor(in.CreatedBy))}
+	comment := model.Comment{ID: storage.NewCommentID(), IssueID: in.IssueID, Body: body, CreatedAt: now, CreatedBy: model.Text(storage.Actor(in.CreatedBy))}
 	if err := s.withMutation(ctx, "add comment", func(ctx context.Context, tx *sql.Tx) error {
 		return insertRecord(ctx, tx, model.Comments(), comment)
 	}); err != nil {
@@ -2398,7 +2396,7 @@ func (s *Store) listAllLabels(ctx context.Context) ([]model.Label, error) {
 // writers of history cannot stamp an event two ways. [LAW:single-enforcer]
 func (s *Store) newEvent(issueID model.ID, action, reason, actor string, at time.Time, changes []model.FieldChange) model.IssueEvent {
 	event := model.IssueEvent{
-		ID:        model.ID("evt-" + uuid.NewString()),
+		ID:        storage.NewEventID(),
 		IssueID:   issueID,
 		Action:    strings.TrimSpace(action),
 		Reason:    model.Text(strings.TrimSpace(reason)),

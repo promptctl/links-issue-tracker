@@ -7,8 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -33,7 +31,7 @@ func (e *Engine) AddComment(ctx context.Context, in storage.AddCommentInput) (mo
 		return model.Comment{}, model.Issue{}, err
 	}
 	comment := model.Comment{
-		ID:        model.ID("cmt-" + uuid.NewString()),
+		ID:        storage.NewCommentID(),
 		IssueID:   in.IssueID,
 		Body:      body,
 		CreatedAt: e.clock.Now(),

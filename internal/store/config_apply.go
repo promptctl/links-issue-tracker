@@ -6,18 +6,17 @@ import (
 	"errors"
 	"io"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
-// configAppliesSchema is the schema version whose migration creates the
-// config_applies table (00012_config_applies.sql). A store recorded below it
-// holds no applies: an open that does not migrate (a sync session, a
-// maintenance open) can read one.
-const configAppliesSchema = 12
+// configAppliesMigration names the migration that creates the
+// config_applies table. A store recorded below its version holds no applies:
+// an open that does not migrate (a sync session, a maintenance open) can read
+// one.
+const configAppliesMigration = "config_applies"
 
 // ApplyConfig records the apply storage.ConfigApplyOf decides against the
 // config in force this write reads, inside the write, so two applies decided
@@ -37,7 +36,7 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 		if err != nil {
 			return err
 		}
-		apply.ID = model.ID("cfg-" + uuid.NewString())
+		apply.ID = storage.NewConfigApplyID()
 		apply.CreatedAt = s.clock.Now()
 		applied = model.ConfigApplied{Apply: apply}
 		return insertRecord(ctx, tx, model.ConfigApplies(), apply)
@@ -67,7 +66,15 @@ func (s *Store) holdsApplies(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return version >= configAppliesSchema, nil
+	registry, err := migrations.Embedded()
+	if err != nil {
+		return false, err
+	}
+	holding, err := registry.VersionOf(configAppliesMigration)
+	if err != nil {
+		return false, err
+	}
+	return version >= holding, nil
 }
 
 // appliesInForce is the config in force q reads in a store that holds applies
@@ -94,18 +101,16 @@ func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, d
 	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
 		return nil, err
 	}
-	if err := requireInitializedWorkspace(doltRootDir); errors.Is(err, ErrWorkspaceNotInitialized) {
+	switch err := requireInitializedWorkspace(doltRootDir); {
+	case errors.Is(err, ErrWorkspaceNotInitialized):
 		return model.ConfigDefaults{}, nil
+	case err != nil:
+		return nil, err
 	}
-	release, err := holdLiveStore(ctx, stderr, env.Deadlines(), doltRootDir, refuseHeld)
+	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineRead, refuseHeld)
 	if err != nil {
 		return nil, err
 	}
-	s, err := openStoreConnection(ctx, env, stderr, doltRootDir, workspaceID, engineRead)
-	if err != nil {
-		return nil, errors.Join(err, release())
-	}
-	s.releaseWorkspaceLock = release
 	defer func() { err = errors.Join(err, s.Close()) }()
 	return s.ConfigInForce(ctx)
 }

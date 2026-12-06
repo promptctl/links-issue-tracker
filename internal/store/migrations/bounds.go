@@ -125,6 +125,20 @@ func (r Registry) MaxVersion() int64 {
 	return r.migrations[len(r.migrations)-1].Version
 }
 
+// VersionOf is the version of the migration named name: its file name less
+// the version and ".sql" (00012_config_applies.sql is "config_applies").
+// [LAW:one-source-of-truth] the file name holds the number, so code gating on
+// a migration names it and never restates the number a rebase can renumber.
+func (r Registry) VersionOf(name string) (int64, error) {
+	for _, m := range r.migrations {
+		_, rest, _ := strings.Cut(m.Name, "_")
+		if strings.TrimSuffix(rest, ".sql") == name {
+			return m.Version, nil
+		}
+	}
+	return 0, fmt.Errorf("no migration named %q in the registry", name)
+}
+
 // MaxVersion returns the highest version in the embedded registry. It bounds
 // "pending" without touching the database and bounds "schema support" for
 // internal/version without hand-maintaining a constant.

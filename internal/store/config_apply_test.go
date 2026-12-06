@@ -12,12 +12,27 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
+// belowApplies is the schema version just below the migration that holds
+// applies.
+func belowApplies(t testing.TB) int64 {
+	t.Helper()
+	registry, err := migrations.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	holding, err := registry.VersionOf(configAppliesMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return holding - 1
+}
+
 // A store recorded below the applies migration, as an open that does not
 // migrate reads it, holds no applies: its config in force says its schema
 // predates them, which its version decides, not the missing table.
 func TestAStoreBelowTheAppliesMigrationPredatesApplies(t *testing.T) {
 	t.Parallel()
-	st, _, err := openAtVersion(context.Background(), migratedDoltDir(t), migrations.FS, configAppliesSchema-1)
+	st, _, err := openAtVersion(context.Background(), migratedDoltDir(t), migrations.FS, belowApplies(t))
 	if st != nil {
 		t.Cleanup(func() { _ = st.Close() })
 	}
@@ -65,7 +80,7 @@ func TestPeekConfigInForceNeitherMigratesNorWaits(t *testing.T) {
 
 	t.Run("a schema that predates applies stays where it is", func(t *testing.T) {
 		dir := migratedDoltDir(t)
-		st, _, err := openAtVersion(ctx, dir, migrations.FS, configAppliesSchema-1)
+		st, _, err := openAtVersion(ctx, dir, migrations.FS, belowApplies(t))
 		if err == nil {
 			err = st.Close()
 		}
