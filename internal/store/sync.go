@@ -1771,44 +1771,39 @@ func requireSyncArg(field string, value string) (string, error) {
 	return trimmed, nil
 }
 
+// requireEmbeddedSyncSupport checks the Dolt modules this binary embeds
+// against the floors sync relies on, read off the binary's build info.
 func requireEmbeddedSyncSupport() error {
-	versions := readEmbeddedModuleVersions()
-	if len(versions) == 0 {
-		return nil
-	}
-	return validateEmbeddedSyncSupport(versions)
-}
-
-func readEmbeddedModuleVersions() map[string]string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return nil
+		return errors.New("embedded sync checks the versions of the Dolt modules it embeds, and this binary carries no build info to read them from")
 	}
 	versions := map[string]string{}
 	for _, dep := range info.Deps {
 		versions[dep.Path] = dep.Version
 	}
-	return versions
+	return validateEmbeddedSyncSupport(versions)
 }
 
-// embeddedSyncFloors is the oldest version of each embedded module whose
-// behavior sync relies on, keyed by module path as the build info names it.
-var embeddedSyncFloors = map[string]string{
-	"github.com/dolthub/dolt/go":   minEmbeddedDoltVersion,
-	"github.com/dolthub/driver/v2": minEmbeddedDriverVersion,
-}
-
+// validateEmbeddedSyncSupport checks each embedded module sync relies on is at
+// least the oldest version whose behavior it needs, keyed by module path as
+// the build info names it. [LAW:no-silent-failure] a module versions does not
+// name is refused: a floor nothing compares is no floor, as one keyed by a
+// module path the binary no longer links would be.
 func validateEmbeddedSyncSupport(versions map[string]string) error {
-	for modulePath, minimumVersion := range embeddedSyncFloors {
-		actualVersion := strings.TrimSpace(versions[modulePath])
+	for _, floor := range []struct{ modulePath, minimumVersion string }{
+		{"github.com/dolthub/dolt/go", minEmbeddedDoltVersion},
+		{"github.com/dolthub/driver/v2", minEmbeddedDriverVersion},
+	} {
+		actualVersion := strings.TrimSpace(versions[floor.modulePath])
 		if actualVersion == "" {
-			continue
+			return fmt.Errorf("embedded sync requires %s %s or newer, and this binary does not link it", floor.modulePath, floor.minimumVersion)
 		}
-		if semver.Compare(actualVersion, minimumVersion) < 0 {
+		if semver.Compare(actualVersion, floor.minimumVersion) < 0 {
 			return fmt.Errorf(
 				"embedded sync requires %s %s or newer (found %s)",
-				modulePath,
-				minimumVersion,
+				floor.modulePath,
+				floor.minimumVersion,
 				actualVersion,
 			)
 		}

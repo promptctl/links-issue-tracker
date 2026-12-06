@@ -601,15 +601,16 @@ func TestValidateEmbeddedSyncSupportAcceptsRequiredVersions(t *testing.T) {
 	}
 }
 
-// A floor keyed by a path this binary does not link is never compared, so
-// every floor must name a module the build info reports.
-func TestEmbeddedSyncFloorsNameModulesThisBinaryLinks(t *testing.T) {
+// A floored module the build info does not name is refused, not skipped: a
+// floor keyed by a module path the binary no longer links compares nothing.
+func TestValidateEmbeddedSyncSupportRefusesAModuleItDoesNotLink(t *testing.T) {
 	t.Parallel()
-	linked := readEmbeddedModuleVersions()
-	for modulePath := range embeddedSyncFloors {
-		if linked[modulePath] == "" {
-			t.Errorf("embedded sync floor names %s, which this binary does not link", modulePath)
-		}
+	err := validateEmbeddedSyncSupport(map[string]string{
+		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
+		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
+	})
+	if err == nil || !strings.Contains(err.Error(), "github.com/dolthub/driver/v2") {
+		t.Fatalf("validateEmbeddedSyncSupport() without driver/v2 = %v, want it refused by name", err)
 	}
 }
 
