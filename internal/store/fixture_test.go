@@ -65,10 +65,15 @@ func unrelatedDoltDir(t *testing.T) string {
 	return unrelatedStoreTemplate.Copy(t)
 }
 
+// templateWorkspace is the checkout that built the store templates, so every
+// copy's history already carries its writer record entry: a write open under
+// it on the suite's lit lands only its own commits.
+const templateWorkspace = "test-workspace-id"
+
 // buildStoreTemplate opens a new store at dir and closes it, so the template
 // holds no engine.
 func buildStoreTemplate(dir string) error {
-	st, err := Open(context.Background(), testEnv(), testStderr(), dir, "test-workspace-id")
+	st, err := Open(context.Background(), testEnv(), testStderr(), dir, templateWorkspace)
 	if err != nil {
 		return fmt.Errorf("template Open: %w", err)
 	}

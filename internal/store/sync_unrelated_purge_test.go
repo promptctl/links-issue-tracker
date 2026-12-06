@@ -118,7 +118,10 @@ func TestSyncResolveUnrelatedTakeRemoteCarriesTheLocalPurge(t *testing.T) {
 // would: afterwards both histories hold the same ticket.
 func shareIssue(t *testing.T, ctx context.Context, fromRoot, toRoot string, id model.ID) {
 	t.Helper()
-	from := openOrFatal(t, ctx, fromRoot)
+	from, err := OpenForRead(ctx, testEnv(), testStderr(), fromRoot, "ws")
+	if err != nil {
+		t.Fatalf("OpenForRead(%s): %v", fromRoot, err)
+	}
 	source, err := from.Export(ctx)
 	if err != nil {
 		t.Fatalf("Export(from): %v", err)

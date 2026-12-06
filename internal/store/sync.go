@@ -443,6 +443,7 @@ func (s *Store) SyncPull(ctx context.Context, remote storage.RemoteName, branch 
 			}
 			result.Ahead, result.Behind = rec.Ahead, rec.Behind
 			result.Landing = rec.Landing
+			result.WriterRecord = rec.WriterRecord
 			switch rec.State {
 			case storage.SyncReconcileLinearized:
 				result.State = storage.SyncPullLinearized

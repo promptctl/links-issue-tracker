@@ -431,7 +431,7 @@ func syncPullLeaf() syncLeaf {
 			notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, failure.Failure)
 			return failure
 		}
-		landingMetadata(pullTraceMetadata, result.Landing)
+		settleMetadata(pullTraceMetadata, result.Landing, result.WriterRecord)
 		recordSyncCommandTrace(inv.Stderr, inv.Env, ws, "lit sync pull", string(result.State), nil, pullTraceMetadata)
 		// A pull that completed without a held state converged (or found nothing to
 		// converge): the divergence episode, if one was notified, is over, and the

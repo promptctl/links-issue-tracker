@@ -514,3 +514,51 @@ func TestRevertWritesIsHeardOnceItsLockIsReleased(t *testing.T) {
 		t.Errorf("observer took the lock with %v, want one change heard with the lock free", heard)
 	}
 }
+
+// A writer record row says who writes the history, not what a write did to the
+// backlog: a write that also set one reverts, the row left as it is; a commit
+// that set only one lists nothing undo refuses; and any other meta change is
+// still refused.
+func TestUndoReadsAWriterRecordRowAsNoWrite(t *testing.T) {
+	ctx := context.Background()
+	st, _ := newUndoStore(t)
+	epic := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, IssueType: "epic"})
+	task := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("before"), Lane: storage.SharedLane, ParentID: epic.ID})
+	row := `{"lit_version":"0.30.0","schema_max":12,"seen":"2026-12-05"}`
+	if err := st.setMeta(ctx, nil, "writer:beside", row); err != nil {
+		t.Fatalf("setMeta = %v", err)
+	}
+	title := "after"
+	if _, err := st.Apply(ctx, task.ID, storage.Change{Actor: "editor", Fields: storage.UpdateIssueInput{Title: &title}}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	edit := headWrite(t, st)
+	if err := st.setMeta(ctx, nil, "writer:alone", row); err != nil {
+		t.Fatalf("setMeta = %v", err)
+	}
+	if err := st.commitWorkingSet(ctx, "writer record only"); err != nil {
+		t.Fatalf("commit = %v", err)
+	}
+	if err := st.setMeta(ctx, nil, "other", "x"); err != nil {
+		t.Fatalf("setMeta = %v", err)
+	}
+	if err := st.commitWorkingSet(ctx, "another meta key"); err != nil {
+		t.Fatalf("commit = %v", err)
+	}
+	listed, err := st.ListWrites(ctx, 3)
+	if err != nil {
+		t.Fatalf("ListWrites() error = %v", err)
+	}
+	if len(listed) != 3 || len(listed[0].Unrevertable) != 1 || listed[0].Unrevertable[0].What != "the meta table changed" || len(listed[1].Unrevertable) != 0 || len(listed[2].Unrevertable) != 0 {
+		t.Fatalf("ListWrites = %+v; want the other meta key refused, the writer record commit and the edit beside one not", listed)
+	}
+	if _, err := st.RevertWrites(ctx, []string{edit}, "undoer"); err != nil {
+		t.Fatalf("RevertWrites(the edit beside a writer record row) error = %v", err)
+	}
+	if got, _ := st.GetIssue(ctx, task.ID); got.Title != "before" {
+		t.Errorf("after the undo, title = %q, want before", got.Title)
+	}
+	if held, err := st.getMeta(ctx, nil, "writer:beside"); err != nil || held != (heldMeta{value: row, found: true}) {
+		t.Errorf("after the undo, writer:beside = %+v, %v; want it left as it was", held, err)
+	}
+}

@@ -281,7 +281,7 @@ func (s *Store) takeRemoteCarryingPurges(ctx context.Context, result *storage.Sy
 			return err
 		}
 		result.State = storage.SyncReconcileTookRemote
-		result.Landing = landing.landing
+		landing.report(result)
 		return nil
 	})
 }
@@ -342,8 +342,7 @@ func (s *Store) takeLocalOntoRemoteHead(ctx context.Context, result *storage.Syn
 			return err
 		}
 		result.State = storage.SyncReconcileTookLocal
-		result.Replayed = landing.replayed
-		result.Landing = landing.landing
+		landing.report(result)
 		return nil
 	})
 }

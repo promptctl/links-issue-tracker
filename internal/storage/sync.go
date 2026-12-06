@@ -415,6 +415,10 @@ type SyncPullResult struct {
 	// way in, straight off it, so the pull names the same changes `lit sync
 	// reconcile` does. [LAW:one-source-of-truth]
 	Landing
+	// WriterRecord is what that reconcile's marker did with this checkout's
+	// writer record entry, straight off it as Landing is; not reached when
+	// the pull ran no reconcile.
+	WriterRecord WriterRecordOutcome `json:"writer_record"`
 }
 
 // GCMode is how deep a compaction pass collects. The depths nest rather than
@@ -774,6 +778,10 @@ type SyncReconcileResult struct {
 	// sides that each ranked a different pair can merge two rows onto one key).
 	// Empty when the backlog kept both rules, and for every non-mutating outcome.
 	Landing
+	// WriterRecord is what the marker commit did with this checkout's writer
+	// record entry: the head it settled on is this checkout's to push. Not
+	// reached for every non-mutating outcome.
+	WriterRecord WriterRecordOutcome
 	// ProseRecorded counts the change rows the agent's merged text added to
 	// history on a resolved finalize: one per resolved field whose merged text
 	// differs from the provisional value the replay carried. Zero for every

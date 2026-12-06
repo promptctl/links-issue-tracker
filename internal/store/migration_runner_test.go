@@ -546,9 +546,9 @@ func TestFirstSchemaPastTheStampedOnesDropsProducerBinaryVersion(t *testing.T) {
 	})
 
 	head := headVersion(t)
-	want := stamped
+	want := heldMeta{value: stamped, found: true}
 	if head > lastProducerStampedSchemaVersion {
-		want = ""
+		want = heldMeta{}
 	}
 	withStore(t, ctx, doltRoot, func(st *Store) {
 		got, err := st.getMeta(ctx, nil, "producer_binary_version")
@@ -556,7 +556,7 @@ func TestFirstSchemaPastTheStampedOnesDropsProducerBinaryVersion(t *testing.T) {
 			t.Fatalf("getMeta error = %v", err)
 		}
 		if got != want {
-			t.Errorf("at schema v%d, meta.producer_binary_version = %q, want %q: the row stays through v%d, and the first migration past v%d deletes it",
+			t.Errorf("at schema v%d, meta.producer_binary_version = %+v, want %+v: the row stays through v%d, and the first migration past v%d deletes it",
 				head, got, want, lastProducerStampedSchemaVersion, lastProducerStampedSchemaVersion)
 		}
 	})

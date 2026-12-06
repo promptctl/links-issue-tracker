@@ -418,12 +418,13 @@ func TestARemoteLoweredByDowngradeStaysLoweredUntilLifted(t *testing.T) {
 		t.Fatalf("downgrade --remote empty: err = %v, want the empty remote refused before the reverse\noutput:\n%s", err, refusedOut)
 	}
 
-	// A remote holding a peer's commit this backlog lacks refuses the
-	// lowering before the store is touched, naming the pull.
+	// A remote holding a peer's commits this backlog lacks refuses the
+	// lowering before the store is touched, naming the pull. The peer's first
+	// write lands two: its writer record entry, then its ticket.
 	runCLIInDir(t, consumer, "new", "--title", "peer-ticket", "--topic", "demo", "--type", "task", "--parent", epicID)
 	runCLIInDir(t, consumer, "sync", "push")
 	refusedOut, err = runCLIInDirAllowError(t, producer, "downgrade", "--schema", target, "--remote", "origin")
-	if err == nil || !strings.Contains(err.Error()+refusedOut, "origin/master holds 1 commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote origin` first") {
+	if err == nil || !strings.Contains(err.Error()+refusedOut, "origin/master holds 2 commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote origin` first") {
 		t.Fatalf("downgrade --remote over a peer's push: err = %v, want the pull named before the reverse\noutput:\n%s", err, refusedOut)
 	}
 	runCLIInDir(t, producer, "sync", "pull")

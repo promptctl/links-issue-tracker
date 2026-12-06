@@ -36,10 +36,7 @@ func runVersion(stdout io.Writer, released version.SchemaCeiling, args []string)
 		return err
 	}
 
-	ver := info.Version
-	if info.IsDev {
-		ver = "dev"
-	}
+	ver := info.Name()
 	commit := info.Commit
 	if commit == "" {
 		commit = "unknown"

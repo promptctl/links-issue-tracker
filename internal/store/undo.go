@@ -342,6 +342,14 @@ func (s *Store) writeRows(ctx context.Context, w write, headSchema int64) (stora
 			if changes, err = s.changedKeys(ctx, before, after, table, "event_id", "field"); err != nil {
 				return rows, err
 			}
+		case "meta":
+			keys, err := s.changedKeys(ctx, before, after, table, "meta_key")
+			if err != nil {
+				return rows, err
+			}
+			if slices.ContainsFunc(keys, func(key diffKey) bool { return !isWriterRecordKey(slices.Concat(key.from, key.to)[0]) }) {
+				outside("the meta table changed", "")
+			}
 		default:
 			outside(fmt.Sprintf("the %s table changed", table), "")
 		}

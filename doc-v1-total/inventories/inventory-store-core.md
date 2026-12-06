@@ -151,7 +151,7 @@ Test evidence: a foreign holder of `<doltRoot>/links/.dolt/noms/LOCK` makes `Ope
 5. `ensureDoltDatabase(ctx, doltRootDir, workspaceID)` (`store.go`).
 6. `openStoreConnection(ctx, doltRootDir, workspaceID, engineWrite)` (`store.go`).
 7. `s.releaseWorkspaceLock = release` (`store.go`).
-8. Under `s.withCommitLock` (`store.go`): `ensureMasterDefaultBranch(ctx, s.db)` wrapped by `wrapEngineOpenContention`, then `s.migrate(ctx)` (`internal/store/migration_runner.go`).
+8. Under `s.withCommitLock` (`store.go`): `ensureMasterDefaultBranch(ctx, s.db)` wrapped by `wrapEngineOpenContention`, then `s.migrate(ctx)` (`internal/store/migration_runner.go`), then, when the migrate succeeded, `s.recordWriter(context.WithoutCancel(ctx))` (`writer_record.go`), which first lands writes standing in the working set in a commit of their own (`commitStandingWrites`, `migration_runner.go`) and whose answer is `Migrated.WriterRecord`: the migration run has settled the open's outcome, so the caller's cancel does not stop it.
 9. On failure of step 8: `s.db.Close()` — a `context.Canceled` close error is dropped, any other is `errors.Join`ed (`store.go`); `s.releaseWorkspaceLock = nil` (`store.go`) so the deferred release still fires; returns `(nil, err)`.
 10. `success = true`; return the store.
 
@@ -900,22 +900,20 @@ Tests: `TestRestoreNeverUnpurges` (`purge_test.go`) — a pre-purge backup resto
 
 ### 9. Meta
 
-`getMeta(ctx, tx *sql.Tx, key string) (string, error)` (`store.go`): uses `tx` when non-nil, else `s.db`:
+`getMeta(ctx, tx *sql.Tx, key string) (heldMeta, error)` (`store.go`): uses `tx` when non-nil, else `s.db`:
 ```sql
 SELECT meta_value FROM meta WHERE meta_key = ?
 ```
-`sql.ErrNoRows` → `("", nil)` (absence is not an error); other → `fmt.Errorf("get meta %q: %w", key, err)`.
+`sql.ErrNoRows` → `(heldMeta{}, nil)`, whose `found` is false (absence is not an error, and not a row holding `""`); a row → `heldMeta{value, found: true}`; other → `fmt.Errorf("get meta %q: %w", key, err)`.
 
 `setMeta(ctx, tx, key, value string) error` (`store.go`): picks `tx` or `s.db` as the execer, then:
 ```sql
 INSERT INTO meta(meta_key, meta_value) VALUES (?, ?)
         ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value)
 ```
-failure → `fmt.Errorf("set meta %q: %w", key, err)`. Note: called with `tx == nil` from `ensureMetaValue`/`ensureMetaDefault`, i.e. **outside** any transaction.
+failure → `fmt.Errorf("set meta %q: %w", key, err)`. Note: called with `tx == nil` from `ensureMetaValue`, i.e. **outside** any transaction.
 
-`ensureMetaValue(ctx, guard *snapshotGuard, key, value string) (bool, error)` (`store.go`): reads current; equal → `(false, nil)` with no write; else `guard.ensure(ctx)` (failure → `fmt.Errorf("ensure meta %s: %w", key, err)`), then `setMeta`, returning `(true, nil)`.
-
-`ensureMetaDefault(ctx, guard, key, value)` (`store.go`): identical except the skip condition is `strings.TrimSpace(current) != ""` — any existing non-blank value is preserved.
+`ensureMetaValue(ctx, guard *snapshotGuard, key, value string) (bool, error)` (`store.go`): reads current; a row equal to `value` → `(false, nil)` with no write; else `guard.ensure(ctx)` (failure → `fmt.Errorf("ensure meta %s: %w", key, err)`), then `setMeta`, returning `(true, nil)`.
 
 ---
 
@@ -3472,7 +3470,7 @@ Delete error text: `execDelete` wraps as `"delete %s: %w"` and `"delete %s: rows
 
 ### 2.6 Where a delta is committed
 
-`replayDeltaOnScratch(ctx, delta, stamp)` (`sync_reconcile.go`): under `withCommitLock`, one `attemptMutation` whose body is `applyExportDelta`. Deliberately a **single attempt** with no self-rotating transient retry (`sync_reconcile.go`); errors bubble to the outer scratch-rebuilding retry. Error text: `"begin %s tx: %w"` with `stamp.Message` interpolated (`commit_lock.go`).
+`replayDeltaOnScratch(ctx, delta, stamp, meta)` (`sync_reconcile.go`): under `withCommitLock`, one `attemptMutation` whose body is `applyExportDelta`, then `setMetaRows` of `meta`. Deliberately a **single attempt** with no self-rotating transient retry (`sync_reconcile.go`); errors bubble to the outer scratch-rebuilding retry. Error text: `"begin %s tx: %w"` with `stamp.Message` interpolated (`commit_lock.go`).
 
 `spineWriter.land` does `s.checkout(<spine branch>)` first, unconditionally (`sync_reconcile.go`, error `"switch to reconcile spine branch %q: %w"`), then `landed, landing, err := landExport(next)` (an error returned as is), then `replayDeltaOnScratch(ctx, diffExports(w.landed, landed), stamp)`, then advances `w.landed = landed` only on success and returns `landing` (`sync_reconcile.go`).
 

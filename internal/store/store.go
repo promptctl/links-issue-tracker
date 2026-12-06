@@ -327,6 +327,15 @@ func openWrite(ctx context.Context, env environ.Env, stderr io.Writer, doltRootD
 		migrated, err := s.migrate(ctx)
 		migrated.Bootstrap = bootstrap
 		s.migrated = migrated
+		if err != nil {
+			return err
+		}
+		// A write open records this checkout in the writer record
+		// (writer_record.go). It runs out on a context the caller cannot
+		// cancel: the migration run has settled the open's outcome, and a
+		// caller that gives up now cannot turn a migrated workspace into a
+		// failed open. [LAW:no-ambient-temporal-coupling]
+		s.migrated.WriterRecord, err = s.recordWriter(context.WithoutCancel(ctx))
 		return err
 	}); err != nil {
 		if closeErr := s.closeEngine(); closeErr != nil {
@@ -2282,7 +2291,14 @@ func (s *Store) listRelations(ctx context.Context, issueID model.ID) ([]model.Re
 	return mergeRelations(bySrc, byDst), nil
 }
 
-func (s *Store) getMeta(ctx context.Context, tx *sql.Tx, key string) (string, error) {
+// heldMeta is a meta row as a read found it: its value, or no row at all, which
+// is not a row holding "". [LAW:parse-dont-validate]
+type heldMeta struct {
+	value string
+	found bool
+}
+
+func (s *Store) getMeta(ctx context.Context, tx *sql.Tx, key string) (heldMeta, error) {
 	var row *sql.Row
 	if tx != nil {
 		row = tx.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, key)
@@ -2292,11 +2308,11 @@ func (s *Store) getMeta(ctx context.Context, tx *sql.Tx, key string) (string, er
 	var value string
 	if err := row.Scan(&value); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+			return heldMeta{}, nil
 		}
-		return "", fmt.Errorf("get meta %q: %w", key, err)
+		return heldMeta{}, fmt.Errorf("get meta %q: %w", key, err)
 	}
-	return value, nil
+	return heldMeta{value: value, found: true}, nil
 }
 
 func (s *Store) setMeta(ctx context.Context, tx *sql.Tx, key, value string) error {
@@ -2315,35 +2331,32 @@ func (s *Store) setMeta(ctx context.Context, tx *sql.Tx, key, value string) erro
 	return nil
 }
 
+// metaRow is one meta row a commit sets.
+type metaRow struct {
+	key, value string
+}
+
+// setMetaRows sets every row of rows in tx; none sets nothing.
+func (s *Store) setMetaRows(ctx context.Context, tx *sql.Tx, rows []metaRow) error {
+	for _, row := range rows {
+		if err := s.setMeta(ctx, tx, row.key, row.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) ensureMetaValue(ctx context.Context, guard *snapshotGuard, key, value string) (bool, error) {
 	current, err := s.getMeta(ctx, nil, key)
 	if err != nil {
 		return false, err
 	}
-	if current == value {
+	if current.found && current.value == value {
 		return false, nil
 	}
 	if _, err := guard.ensure(ctx); err != nil {
 		return false, fmt.Errorf("ensure meta %s: %w", key, err)
 	}
-	if err := s.setMeta(ctx, nil, key, value); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (s *Store) ensureMetaDefault(ctx context.Context, guard *snapshotGuard, key, value string) (bool, error) {
-	current, err := s.getMeta(ctx, nil, key)
-	if err != nil {
-		return false, err
-	}
-	if strings.TrimSpace(current) != "" {
-		return false, nil
-	}
-	if _, err := guard.ensure(ctx); err != nil {
-		return false, fmt.Errorf("ensure meta %s default: %w", key, err)
-	}
-	// [LAW:one-source-of-truth] Schema-version writes preserve the recorded version as the canonical migration state once it exists.
 	if err := s.setMeta(ctx, nil, key, value); err != nil {
 		return false, err
 	}

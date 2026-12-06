@@ -1846,8 +1846,8 @@ func TestOpenPreservesExistingSchemaVersionMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getMeta(schema_version) error = %v", err)
 	}
-	if got != "2" {
-		t.Fatalf("schema_version = %q, want 2", got)
+	if got != (heldMeta{value: "2", found: true}) {
+		t.Fatalf("schema_version = %+v, want 2", got)
 	}
 }
 

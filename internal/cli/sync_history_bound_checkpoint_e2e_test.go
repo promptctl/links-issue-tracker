@@ -77,6 +77,13 @@ func newBoundCheckout(t *testing.T, name, dir, sink string) *boundCheckout {
 
 func driveTheBound(t *testing.T, rounds int) {
 	r, base := newSharedCheckouts(t)
+	// Both checkouts write on the history before the schedule: a checkout's
+	// first write also lands its writer record entry, and the schedule counts
+	// one commit per push.
+	runCLIInDir(t, r.bravo, "sync", "pull")
+	runCLIInDir(t, r.bravo, "update", r.epic, "--description", "bravo-joins")
+	runCLIInDir(t, r.bravo, "sync", "push")
+	runCLIInDir(t, r.alpha, "sync", "pull")
 	finishSharedCheckouts(t, r, base, func(sink string) string {
 		return receivingNotifyConfig(sink) + historyWindowConfig(checkpointReRootAt, checkpointKeep)
 	})

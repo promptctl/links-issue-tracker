@@ -1126,8 +1126,8 @@ func TestStagedWorkingSetSurvivesReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getMeta() error = %v", err)
 	}
-	if got != "survived" {
-		t.Fatalf("reconnect_probe = %q, want \"survived\" (staged working set lost across reconnect)", got)
+	if got != (heldMeta{value: "survived", found: true}) {
+		t.Fatalf("reconnect_probe = %+v, want \"survived\" (staged working set lost across reconnect)", got)
 	}
 }
 

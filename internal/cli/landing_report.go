@@ -90,6 +90,15 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 	metadata["rekeyed_moves"] = strings.Join(describeRekeys(landing.Rekeyed), ", ")
 }
 
+// settleMetadata records what a reconcile's marker commit wrote on a trace
+// record: what the settled backlog changed on the way in, and whether the
+// marker did with this checkout's writer record entry. [LAW:single-enforcer]
+// every reconcile trace records its settle through here.
+func settleMetadata(metadata map[string]string, landing storage.Landing, writerRecord storage.WriterRecordOutcome) {
+	landingMetadata(metadata, landing)
+	metadata["writer_record"] = writerRecord.String()
+}
+
 // rekeyedIDs renders the id of each ticket a landing gave a key of its own.
 func rekeyedIDs(rekeyed []storage.Rekeyed, render func(model.ID) string) []string {
 	ids := make([]string, len(rekeyed))
