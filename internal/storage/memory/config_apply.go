@@ -1,19 +1,17 @@
 package memory
 
 import (
-	"cmp"
 	"context"
-	"slices"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// ApplyConfig records the apply storage.ConfigApplyOf decides against the
-// config in force this engine holds, stamped with its id and time, and in the
-// same hold carries every ticket onto the statuses it puts in force
-// (storage.SettleOnto), each move a settle event in that ticket's history, so
+// ApplyConfig records the apply storage.PlanApply decides against the config
+// in force this engine holds, stamped with its id and time, and in the same
+// hold carries every ticket the plan settles, each move a settle event in that
+// ticket's history, so
 // no reader sees the apply beside a ticket in a status it renamed or removed.
 func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (model.ConfigApplied, []model.StatusSettle, error) {
 	e.mu.Lock()
@@ -24,15 +22,7 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}
-	apply, err := storage.ConfigApplyOf(held, model.ConfigHeads(applies), in)
-	if err != nil {
-		return model.ConfigApplied{}, nil, err
-	}
 	prior, err := held.Statuses()
-	if err != nil {
-		return model.ConfigApplied{}, nil, err
-	}
-	next, err := model.StatusesOf(in.Content.Content())
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}
@@ -45,12 +35,11 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 		}
 		leaves = append(leaves, issue)
 	}
-	// Settled in id order, so two engines given one store write one history.
-	slices.SortFunc(leaves, func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
-	settles, err := storage.SettleOnto(leaves, prior, next)
+	plan, err := storage.PlanApply(held, model.ConfigHeads(applies), in, leaves)
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}
+	apply, settles := plan.Apply, plan.Settles
 	apply.ID = storage.NewConfigApplyID()
 	apply.CreatedAt = e.clock.Now()
 	filed, err := model.ConfigApplies().File(apply)

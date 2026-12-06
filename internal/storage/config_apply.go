@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -55,6 +57,38 @@ type ApplyConfigInput struct {
 // applies. Pure, so every engine records the same apply for the same request
 // and stamps it with its own id and time. [LAW:single-enforcer]
 // [LAW:effects-at-boundaries]
+// ApplyPlan is what an apply writes: the apply ConfigApplyOf decides, and
+// every ticket it carries onto the statuses it puts in force, in id order.
+type ApplyPlan struct {
+	Apply   model.ConfigApply
+	Settles []model.Settle
+}
+
+// PlanApply plans in against held, the config in force, whose heads are
+// heads, over leaves, every issue as held's statuses read it.
+// [LAW:single-enforcer] both engines plan an apply here, so two engines given
+// one store write one history.
+func PlanApply(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput, leaves []model.Issue) (ApplyPlan, error) {
+	apply, err := ConfigApplyOf(held, heads, in)
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	prior, err := held.Statuses()
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	next, err := model.StatusesOf(in.Content.Content())
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	ordered := slices.SortedFunc(slices.Values(leaves), func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
+	settles, err := SettleOnto(ordered, prior, next)
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	return ApplyPlan{Apply: apply, Settles: settles}, nil
+}
+
 func ConfigApplyOf(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput) (model.ConfigApply, error) {
 	if !model.SameInForce(held, in.Against) {
 		return model.ConfigApply{}, ConfigChangedError{Decided: in.Against, Held: held}

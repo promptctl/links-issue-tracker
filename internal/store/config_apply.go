@@ -1,13 +1,11 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
@@ -38,10 +36,9 @@ const (
 	appliesHeld
 )
 
-// ApplyConfig records the apply storage.ConfigApplyOf decides against the
-// config in force this write reads, and in the same write carries every ticket
-// onto the statuses it puts in force (storage.SettleOnto), each move a settle
-// event in that ticket's history, so no reader sees the apply beside a ticket
+// ApplyConfig records the apply storage.PlanApply decides against the config
+// in force this write reads, and in the same write carries every ticket the
+// plan settles, each move a settle event in that ticket's history, so no reader sees the apply beside a ticket
 // in a status it renamed or removed, and two applies decided against one
 // config cannot both land.
 // [LAW:no-ambient-temporal-coupling] every read the write plans against — the
@@ -61,28 +58,15 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 		if err != nil {
 			return err
 		}
-		apply, err := storage.ConfigApplyOf(held, heads, in)
-		if err != nil {
-			return err
-		}
-		prior, err := held.Statuses()
-		if err != nil {
-			return err
-		}
-		next, err := model.StatusesOf(in.Content.Content())
-		if err != nil {
-			return err
-		}
 		leaves, err := s.ListIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})
 		if err != nil {
 			return err
 		}
-		// Settled in id order, so two engines given one store write one history.
-		slices.SortFunc(leaves, func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
-		settles, err := storage.SettleOnto(leaves, prior, next)
+		plan, err := storage.PlanApply(held, heads, in, leaves)
 		if err != nil {
 			return err
 		}
+		apply, settles := plan.Apply, plan.Settles
 		newest := make([]time.Time, len(settles))
 		for i, settle := range settles {
 			if newest[i], err = s.newestInLaneFamily(ctx, settle.After.ID); err != nil {
