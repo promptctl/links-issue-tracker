@@ -40,9 +40,7 @@ func ParseCategory(value string) (Category, error) {
 // Display is the category as prose: "not started", "active", "finished".
 func (c Category) Display() string { return strings.ReplaceAll(string(c), "_", " ") }
 
-// StatusName names one status a workspace defines. The zero value is a leaf
-// with no status, which lit reads as not started; ParseStatusName never
-// returns it.
+// StatusName names one status a workspace defines.
 type StatusName string
 
 // maxStatusNameLen is the width of the column a status is stored in.
@@ -176,9 +174,10 @@ func (s StatusSet) In(c Category) []StatusName {
 // First is the status a verb moving a ticket into category c enters.
 func (s StatusSet) First(c Category) StatusName { return s.In(c)[0] }
 
-// CategoryOf is the category name holds in this set. No status, and a name
-// this set does not define, read as not started: that is where carrying the
-// ticket onto this set (Carry) would put it.
+// CategoryOf is the category name holds in this set. A name this set does
+// not define has no category here; it reads as not started, and lit doctor
+// reports every ticket holding one (a carry never writes one, so only a
+// source written outside lit can).
 func (s StatusSet) CategoryOf(name StatusName) Category {
 	if c, ok := s.category[name]; ok {
 		return c
@@ -193,40 +192,62 @@ func (s StatusSet) Defines(name StatusName) bool {
 }
 
 // Order is name's position for sorting: categories in the order work moves
-// through them, then the set's declared order; no status and an undefined
-// name sort first, with not started.
+// through them, then the set's declared order; a name the set does not define
+// sorts first.
 func (s StatusSet) Order(name StatusName) int { return slices.Index(s.names, name) + 1 }
 
-// Carry is where a ticket in status name stands once this set replaces the
-// set it was written under, the one step every change of statuses takes: a
-// name this set defines is kept, a name it declares renamed moves to its new
-// name, and any other name leaves the ticket with no status.
-// [LAW:single-enforcer] apply, sync and import all move tickets by this step.
-func (s StatusSet) Carry(name StatusName) StatusName {
-	if s.Defines(name) {
+// Carry is where a ticket standing in status name, in category c, stands once
+// this set replaces the set it was written under, the one step every change of
+// statuses takes. The ticket keeps its category, since only a verb moves a
+// ticket across one: it keeps its name if this set holds that name in c, takes
+// the status this set declares renamed from it in c, and otherwise enters this
+// set's first status of c.
+// [LAW:types-are-the-program] the result is always a status of this set in c,
+// so no carry crosses a category or leaves a ticket without a status.
+// [LAW:single-enforcer] apply and sync move tickets by this step.
+func (s StatusSet) Carry(name StatusName, c Category) StatusName {
+	if s.category[name] == c {
 		return name
 	}
-	for _, target := range s.names {
+	for _, target := range s.In(c) {
 		if slices.Contains(s.renamedFrom[target], name) {
 			return target
 		}
 	}
-	return ""
+	return s.First(c)
 }
 
-// CarryBack is where a ticket in status name, written under this set, stands
-// under older, the set this one replaced: a name older defines is kept, a name
-// this set renamed from one of older's moves back to it, and any other name
-// leaves the ticket with no status. It is Carry's inverse, the step a path
-// toward a common ancestor of two configs takes.
-func (s StatusSet) CarryBack(name StatusName, older StatusSet) StatusName {
-	if older.Defines(name) {
+// CarryBack is where a ticket standing in status name, in category c, written
+// under this set, stands under older, the set this one replaced. It is Carry's
+// inverse, the step a path toward a common ancestor of two configs takes: the
+// ticket keeps its category, keeps its name if older holds it in c, takes the
+// name this set renamed it from if older holds that in c, and otherwise enters
+// older's first status of c.
+func (s StatusSet) CarryBack(name StatusName, c Category, older StatusSet) StatusName {
+	if older.category[name] == c {
 		return name
 	}
 	for _, old := range s.renamedFrom[name] {
-		if older.Defines(old) {
+		if older.category[old] == c {
 			return old
 		}
 	}
-	return ""
+	return older.First(c)
+}
+
+// CheckRenamesOver names every rename this set declares that prior, the set
+// it replaces, puts in another category than the status it is renamed to.
+// A carry keeps a ticket's category, so such a rename could never move a
+// ticket, and an apply refuses it rather than ignore it.
+// [LAW:no-silent-failure]
+func (s StatusSet) CheckRenamesOver(prior StatusSet) error {
+	var faults []error
+	for _, target := range s.names {
+		for _, old := range s.renamedFrom[target] {
+			if from, ok := prior.category[old]; ok && from != s.category[target] {
+				faults = append(faults, fmt.Errorf("statuses.renamed_from.%s: %q is %s and %q is %s; a rename keeps a ticket's category, and only a verb (start, done, close, open) moves a ticket across one", target, old, from.Display(), target, s.category[target].Display()))
+			}
+		}
+	}
+	return errors.Join(faults...)
 }

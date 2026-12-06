@@ -85,7 +85,7 @@ CREATE TABLE `issues` (
   CONSTRAINT `issues_type_check` CHECK ((`issue_type` IN ('task', 'feature', 'bug', 'chore', 'epic'))),
   CONSTRAINT `issues_resolution_check` CHECK ((`resolution` IS NULL OR (`resolution` IN ('duplicate', 'superseded', 'obsolete', 'wontfix')))),
   CONSTRAINT `issues_redirect_target_check` CHECK ((`redirect_target` IS NULL OR (`resolution` IN ('duplicate', 'superseded')))),
-  CONSTRAINT `issues_status_name_check` CHECK (((NOT((`issue_type` IN ('epic')))) OR `status_name` IS NULL))
+  CONSTRAINT `issues_status_name_check` CHECK ((((`issue_type` IN ('epic')) AND `status_name` IS NULL) OR ((NOT((`issue_type` IN ('epic')))) AND (NOT(`status_name` IS NULL)))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE `labels` (

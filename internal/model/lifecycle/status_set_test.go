@@ -92,37 +92,82 @@ func TestNewStatusSetNamesEveryFault(t *testing.T) {
 	}
 }
 
-// TestCarryMovesATicketOntoANewSet is the step every change of statuses takes:
-// kept, renamed, or reset to no status.
-func TestCarryMovesATicketOntoANewSet(t *testing.T) {
+// TestCarryKeepsTheCategory is the step every change of statuses takes: a
+// ticket keeps its category, and its name when the new set holds it there.
+func TestCarryKeepsTheCategory(t *testing.T) {
 	t.Parallel()
-	newer := mustSet(t, []string{"open"}, []string{"plan", "review"}, []string{"closed"}, map[string][]string{"review": {"qa", "check"}})
-	for from, want := range map[StatusName]StatusName{
-		"plan":  "plan",   // kept
-		"qa":    "review", // renamed
-		"check": "review", // renamed, second old name
-		"merge": "",       // removed
-		"":      "",       // no status stays none
+	newer := mustSet(t, []string{"todo", "icebox"}, []string{"plan", "review", "qa"}, []string{"shipped", "dropped"},
+		map[string][]string{"review": {"check"}, "dropped": {"wontfix"}, "qa": {"stuck"}})
+	for _, tc := range []struct {
+		name string
+		from StatusName
+		in   Category
+		want StatusName
+	}{
+		{"kept", "plan", Active, "plan"},
+		{"kept, not first of its category", "dropped", Finished, "dropped"},
+		{"renamed", "check", Active, "review"},
+		{"renamed finished", "wontfix", Finished, "dropped"},
+		{"removed not started", "open", NotStarted, "todo"},
+		{"removed active", "merge", Active, "plan"},
+		{"removed finished", "closed", Finished, "shipped"},
+		{"held in another category", "review", Finished, "shipped"},
+		{"renamed into another category", "stuck", NotStarted, "todo"},
 	} {
-		if got := newer.Carry(from); got != want {
-			t.Errorf("Carry(%q) = %q, want %q", from, got, want)
+		if got := newer.Carry(tc.from, tc.in); got != tc.want {
+			t.Errorf("%s: Carry(%q, %s) = %q, want %q", tc.name, tc.from, tc.in, got, tc.want)
 		}
 	}
 }
 
 // TestCarryBackUndoesARename is Carry's inverse, toward the set a newer one
-// replaced.
+// replaced, and it keeps the category too.
 func TestCarryBackUndoesARename(t *testing.T) {
 	t.Parallel()
-	older := mustSet(t, []string{"open"}, []string{"plan", "qa"}, []string{"closed"}, nil)
-	newer := mustSet(t, []string{"open"}, []string{"plan", "review", "blocked"}, []string{"closed"}, map[string][]string{"review": {"qa"}})
-	for from, want := range map[StatusName]StatusName{
-		"plan":    "plan", // both define it
-		"review":  "qa",   // the newer set renamed qa to review
-		"blocked": "",     // the older set never had it
+	older := mustSet(t, []string{"open"}, []string{"plan", "qa"}, []string{"closed", "wontfix"}, nil)
+	newer := mustSet(t, []string{"open"}, []string{"plan", "review", "blocked"}, []string{"closed", "dropped"},
+		map[string][]string{"review": {"qa"}, "dropped": {"wontfix"}})
+	for _, tc := range []struct {
+		name string
+		from StatusName
+		in   Category
+		want StatusName
+	}{
+		{"both define it", "plan", Active, "plan"},
+		{"renamed from one of older's", "review", Active, "qa"},
+		{"renamed finished", "dropped", Finished, "wontfix"},
+		{"older never had it", "blocked", Active, "plan"},
+		{"older holds it in another category", "plan", Finished, "closed"},
 	} {
-		if got := newer.CarryBack(from, older); got != want {
-			t.Errorf("CarryBack(%q) = %q, want %q", from, got, want)
+		if got := newer.CarryBack(tc.from, tc.in, older); got != tc.want {
+			t.Errorf("%s: CarryBack(%q, %s) = %q, want %q", tc.name, tc.from, tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestCheckRenamesOverRefusesARenameAcrossCategories: a carry keeps the
+// category, so a rename whose old name the prior set holds in another category
+// could never move a ticket, and is refused naming both.
+func TestCheckRenamesOverRefusesARenameAcrossCategories(t *testing.T) {
+	t.Parallel()
+	prior := DefaultStatuses()
+	for _, tc := range []struct {
+		name    string
+		renamed map[string][]string
+		refused string
+	}{
+		{"within a category", map[string][]string{"qa": {"review"}}, ""},
+		{"from a name the prior set never had", map[string][]string{"shipped": {"done"}}, ""},
+		{"active into finished", map[string][]string{"shipped": {"review"}}, `"review" is active and "shipped" is finished`},
+		{"not started into active", map[string][]string{"qa": {"open"}}, `"open" is not started and "qa" is active`},
+	} {
+		next := mustSet(t, []string{"todo"}, []string{"plan", "impl", "qa", "merge"}, []string{"shipped"}, tc.renamed)
+		err := next.CheckRenamesOver(prior)
+		switch {
+		case tc.refused == "" && err != nil:
+			t.Errorf("%s: CheckRenamesOver() error = %v, want nil", tc.name, err)
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s: CheckRenamesOver() error = %v, want it to name %s", tc.name, err, tc.refused)
 		}
 	}
 }

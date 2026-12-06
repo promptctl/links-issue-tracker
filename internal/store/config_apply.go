@@ -45,22 +45,27 @@ const (
 // in a status it renamed or removed, and two applies decided against one
 // config cannot both land.
 // [LAW:no-ambient-temporal-coupling] every read the write plans against — the
-// config in force, the tickets, each moved ticket's lane family — runs under
-// the one commit-lock hold the write lands in, on s.db before the tx opens,
-// since the pool's one connection is the tx's once it does.
+// store's schema standing, the config in force, the tickets, each moved
+// ticket's lane family — runs under the one commit-lock hold the write lands
+// in, on s.db before the tx opens, since the pool's one connection is the tx's
+// once it does.
 func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (model.ConfigApplied, []model.StatusSettle, error) {
-	standing, err := s.appliesStanding(ctx)
-	if err != nil {
-		return model.ConfigApplied{}, nil, err
-	}
 	var applied model.ConfigApplied
 	var records []model.StatusSettle
-	err = s.withCommitLock(ctx, func(ctx context.Context) error {
+	err := s.withCommitLock(ctx, func(ctx context.Context) error {
+		standing, err := s.appliesStanding(ctx)
+		if err != nil {
+			return err
+		}
 		held, heads, err := appliesInForce(ctx, s.db, standing)
 		if err != nil {
 			return err
 		}
 		apply, err := storage.ConfigApplyOf(held, heads, in)
+		if err != nil {
+			return err
+		}
+		prior, err := held.Statuses()
 		if err != nil {
 			return err
 		}
@@ -74,7 +79,7 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 		}
 		// Settled in id order, so two engines given one store write one history.
 		slices.SortFunc(leaves, func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
-		settles, err := storage.SettleOnto(leaves, next)
+		settles, err := storage.SettleOnto(leaves, prior, next)
 		if err != nil {
 			return err
 		}

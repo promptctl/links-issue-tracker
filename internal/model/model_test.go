@@ -349,31 +349,14 @@ func TestIssueJSONLeafIsPendingUntilItsExportResolvesIt(t *testing.T) {
 	}
 }
 
-// A leaf whose JSON carries no status holds none: it is not started, and
-// encodes again with no status key.
-func TestIssueJSONLeafWithoutStatusHoldsNone(t *testing.T) {
+// Every leaf holds a status, so a leaf whose JSON carries none is a damaged
+// record and decoding refuses it.
+func TestIssueJSONRejectsLeafWithoutStatus(t *testing.T) {
 	payload := `{"version":7,"issues":[{"id":"task-1","title":"Leaf","issue_type":"task","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`
 	var export Export
-	if err := json.Unmarshal([]byte(payload), &export); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	leaf := export.Issues[0]
-	if leaf.StatusName() != "" || leaf.Category() != CategoryNotStarted {
-		t.Fatalf("leaf without status = %q (%s), want no status (not_started)", leaf.StatusName(), leaf.Category())
-	}
-	data, err := json.Marshal(leaf)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	var wire map[string]json.RawMessage
-	if err := json.Unmarshal(data, &wire); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if _, ok := wire["status"]; ok {
-		t.Fatalf("a leaf with no status encodes a status key: %s", data)
-	}
-	if got := string(wire["category"]); got != `"not_started"` {
-		t.Fatalf("category = %s, want \"not_started\"", got)
+	err := json.Unmarshal([]byte(payload), &export)
+	if err == nil || !strings.Contains(err.Error(), "missing status field on non-epic") {
+		t.Fatalf("Unmarshal() error = %v, want missing status field error", err)
 	}
 }
 

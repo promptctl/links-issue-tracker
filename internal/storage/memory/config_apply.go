@@ -47,7 +47,7 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 	}
 	// Settled in id order, so two engines given one store write one history.
 	slices.SortFunc(leaves, func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
-	settles, err := storage.SettleOnto(leaves, next)
+	settles, err := storage.SettleOnto(leaves, prior, next)
 	if err != nil {
 		return model.ConfigApplied{}, nil, err
 	}

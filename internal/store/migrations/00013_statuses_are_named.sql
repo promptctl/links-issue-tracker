@@ -6,8 +6,8 @@
 -- a status of the default set, so each ticket in progress takes the status its
 -- phase history puts it in, and history is rewritten to hold one status and no
 -- phase: a phase event becomes a `move` between statuses. The column is
--- renamed status_name, and a ticket other than an epic may hold no status,
--- which reads as not started. model.Export.UpgradeNamedStatuses states the same
+-- renamed status_name; every ticket but an epic holds a status, and an epic
+-- holds none. model.Export.UpgradeNamedStatuses states the same
 -- carry for an export decoded in Go; the two must give one answer.
 --
 -- This Up sets no min_writer_schema and needs none: a released lit checks that
@@ -191,9 +191,9 @@ UPDATE issue_events SET action = 'move' WHERE action = 'phase';
 -- +goose StatementEnd
 -- Which names a ticket may hold is the workspace's status set, a config the
 -- store does not parse, so the CHECK holds only what is true of every set: an
--- epic holds no status.
+-- epic holds no status, and every other ticket holds one.
 -- +goose StatementBegin
-ALTER TABLE issues ADD CONSTRAINT issues_status_name_check CHECK (issue_type NOT IN ('epic') OR status_name IS NULL);
+ALTER TABLE issues ADD CONSTRAINT issues_status_name_check CHECK ((issue_type IN ('epic') AND status_name IS NULL) OR (issue_type NOT IN ('epic') AND status_name IS NOT NULL));
 -- +goose StatementEnd
 -- +goose StatementBegin
 CREATE INDEX idx_issues_status_name_priority ON issues(status_name, priority, updated_at);
@@ -220,7 +220,7 @@ DELETE FROM schema_stash WHERE table_name = 'issues' AND column_name = 'status_n
 DELETE FROM schema_stash WHERE table_name = 'issues' AND column_name = 'status_name#image';
 -- +goose StatementEnd
 -- +goose StatementBegin
-REPLACE INTO schema_stash (table_name, row_key, column_name, value) SELECT 'issues', CAST(t.id AS CHAR), 'status_name', JSON_ARRAY(SUBSTRING(t.status_name, 1)) FROM issues t WHERE t.issue_type <> 'epic' AND (t.status_name IS NULL OR t.status_name NOT IN ('open','closed'));
+REPLACE INTO schema_stash (table_name, row_key, column_name, value) SELECT 'issues', CAST(t.id AS CHAR), 'status_name', JSON_ARRAY(SUBSTRING(t.status_name, 1)) FROM issues t WHERE t.issue_type <> 'epic' AND t.status_name NOT IN ('open','closed');
 -- +goose StatementEnd
 -- +goose StatementBegin
 CREATE TABLE IF NOT EXISTS schema_stash (
@@ -261,15 +261,12 @@ UPDATE issue_event_changes SET from_value = 'in_progress' WHERE field = 'status'
 UPDATE issue_event_changes SET to_value = 'in_progress' WHERE field = 'status' AND to_value IN ('plan','impl','review','merge');
 -- +goose StatementEnd
 -- A ticket's status, onto the three the version below holds. Open and
--- closed stay. A ticket with no status has not started. Otherwise a close
+-- closed stay. Otherwise a close
 -- time means finished, and in_progress or a phase of the default set means in
 -- progress. A name only a custom set defines is read from the ticket's newest
 -- start, done, close or reopen, by the Up's order: a start left it in
 -- progress, a done or close finished it, and a reopen, or no such event, left
 -- it open.
--- +goose StatementBegin
-UPDATE issues SET status_name = 'open' WHERE issue_type <> 'epic' AND status_name IS NULL;
--- +goose StatementEnd
 -- +goose StatementBegin
 UPDATE issues SET status_name = 'closed' WHERE issue_type <> 'epic' AND status_name NOT IN ('open','closed') AND closed_at IS NOT NULL;
 -- +goose StatementEnd

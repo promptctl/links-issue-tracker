@@ -3,6 +3,7 @@ package conformance
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -99,15 +100,17 @@ func verbsFollowCategoriesUnderACustomSet(t *testing.T, ctx context.Context, st 
 	}
 }
 
-// anApplyCarriesTicketsOntoItsStatuses: an apply that renames a status moves
-// every ticket in it to the new name, one that removes a status leaves its
-// tickets with no status (not started, close fields dropped), each move is a
-// settle event in the ticket's history, and a ticket in a kept status is not
-// touched.
+// anApplyCarriesTicketsOntoItsStatuses: an apply carries every ticket onto
+// the statuses it puts in force, and each ticket keeps its category. A renamed
+// status moves its tickets to the new name; a removed one moves them to the
+// first status of their category, a finished ticket with its close time and
+// resolution intact; each move is a settle event in the ticket's history; and
+// a ticket in a kept status is not touched.
 func anApplyCarriesTicketsOntoItsStatuses(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
 	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
 	renamed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("renamed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
 	removed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("removed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	closed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("closed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
 	kept := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("kept"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
 	for id, to := range map[model.ID]model.StatusName{renamed.ID: "review", removed.ID: "merge"} {
 		if _, err := st.Apply(ctx, id, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
@@ -116,6 +119,10 @@ func anApplyCarriesTicketsOntoItsStatuses(t *testing.T, ctx context.Context, st 
 		if _, err := st.Apply(ctx, id, storage.Change{Action: model.Move{To: to}, Actor: "ada"}); err != nil {
 			t.Fatalf("Apply move error = %v", err)
 		}
+	}
+	shut, err := st.Apply(ctx, closed.ID, storage.Change{Action: model.Close{Outcome: model.Wontfix{}}, Actor: "ada"})
+	if err != nil {
+		t.Fatalf("Apply close error = %v", err)
 	}
 
 	over, err := st.ConfigInForce(ctx)
@@ -126,7 +133,7 @@ func anApplyCarriesTicketsOntoItsStatuses(t *testing.T, ctx context.Context, st 
 [statuses]
 not_started = ["open"]
 active = ["plan", "impl", "qa"]
-finished = ["closed"]
+finished = ["shipped"]
 
 [statuses.renamed_from]
 qa = ["review"]
@@ -134,27 +141,41 @@ qa = ["review"]
 	if err != nil {
 		t.Fatalf("ApplyConfig error = %v", err)
 	}
-	wantMoved := []model.StatusSettle{{IssueID: renamed.ID, From: "review", To: "qa"}, {IssueID: removed.ID, From: "merge", To: ""}}
+	wantMoved := []model.StatusSettle{
+		{IssueID: renamed.ID, From: "review", To: "qa"},
+		{IssueID: removed.ID, From: "merge", To: "plan"},
+		{IssueID: closed.ID, From: "closed", To: "shipped"},
+	}
 	slices.SortFunc(wantMoved, func(a, b model.StatusSettle) int { return strings.Compare(a.IssueID.Raw(), b.IssueID.Raw()) })
 	if !slices.Equal(moved, wantMoved) {
 		t.Errorf("ApplyConfig moved %+v, want %+v", moved, wantMoved)
 	}
 
-	for id, want := range map[model.ID]model.StatusName{renamed.ID: "qa", removed.ID: "", kept.ID: "open"} {
-		read, err := st.GetIssue(ctx, id)
+	for _, want := range []struct {
+		id       model.ID
+		status   model.StatusName
+		category model.Category
+	}{
+		{renamed.ID, "qa", model.CategoryActive},
+		{removed.ID, "plan", model.CategoryActive},
+		{closed.ID, "shipped", model.CategoryFinished},
+		{kept.ID, "open", model.CategoryNotStarted},
+	} {
+		read, err := st.GetIssue(ctx, want.id)
 		if err != nil {
 			t.Fatalf("GetIssue error = %v", err)
 		}
-		if read.StatusName() != want {
-			t.Errorf("%s after the apply is in %q, want %q", id, read.StatusName(), want)
+		if read.StatusName() != want.status || read.Category() != want.category {
+			t.Errorf("%s after the apply is in %q (%s), want %q (%s)", want.id, read.StatusName(), read.Category(), want.status, want.category)
 		}
 	}
-	read, err := st.GetIssue(ctx, removed.ID)
+	read, err := st.GetIssue(ctx, closed.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read.Category() != model.CategoryNotStarted {
-		t.Errorf("a ticket whose status was removed stands %s, want not_started", read.Category())
+	if !reflect.DeepEqual(read.ClosedAtValue(), shut.Issue.ClosedAtValue()) || !reflect.DeepEqual(read.ResolutionValue(), shut.Issue.ResolutionValue()) {
+		t.Errorf("a finished ticket carried off a removed status has closed_at=%v resolution=%v, want the close it had: %v %v",
+			read.ClosedAtValue(), read.ResolutionValue(), shut.Issue.ClosedAtValue(), shut.Issue.ResolutionValue())
 	}
 	settles := func(id model.ID) [][]model.FieldChange {
 		var out [][]model.FieldChange
@@ -167,11 +188,56 @@ qa = ["review"]
 	}
 	for id, want := range map[model.ID][][]model.FieldChange{
 		renamed.ID: {{{Field: "status", From: "review", To: "qa"}}},
-		removed.ID: {{{Field: "status", From: "merge", To: ""}}},
+		removed.ID: {{{Field: "status", From: "merge", To: "plan"}}},
+		closed.ID:  {{{Field: "status", From: "closed", To: "shipped"}}},
 		kept.ID:    nil,
 	} {
 		if got := settles(id); !slices.EqualFunc(got, want, slices.Equal[[]model.FieldChange]) {
 			t.Errorf("%s settle events = %+v, want %+v", id, got, want)
 		}
+	}
+}
+
+// anApplyRefusesARenameAcrossCategories: a carry keeps a ticket's category,
+// so an apply whose rename names an old status the config in force puts in
+// another category is refused naming both, and writes nothing.
+func anApplyRefusesARenameAcrossCategories(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("in review"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply start error = %v", err)
+	}
+	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Move{To: "review"}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply move error = %v", err)
+	}
+	over, err := st.ConfigInForce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = st.ApplyConfig(ctx, storage.ApplyConfigInput{By: "ada", Against: over, Content: configtest.Project(t, `
+[statuses]
+not_started = ["open"]
+active = ["plan", "impl", "merge"]
+finished = ["shipped"]
+
+[statuses.renamed_from]
+shipped = ["review"]
+`)})
+	if err == nil || !strings.Contains(err.Error(), `"review" is active and "shipped" is finished`) {
+		t.Fatalf("ApplyConfig error = %v, want the rename across categories refused", err)
+	}
+	after, err := st.ConfigInForce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Fact() != over.Fact() {
+		t.Errorf("the refused apply put %s in force, want %s still", after.Fact(), over.Fact())
+	}
+	read, err := st.GetIssue(ctx, ticket.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.StatusName() != "review" {
+		t.Errorf("the refused apply left the ticket in %q, want review", read.StatusName())
 	}
 }

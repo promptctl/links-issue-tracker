@@ -361,13 +361,13 @@ var issueFieldNames = map[string]func(model.IssueDetail) string{
 }
 
 // statusWord is the one word every surface shows for where an issue stands: a
-// ticket's status, "-" for a ticket with no status, and an epic's derived
-// category token, the word a status filter takes for it.
+// ticket's status, and an epic's derived category token, the word a status
+// filter takes for it.
 func statusWord(issue model.Issue) string {
 	if issue.IsContainer() {
 		return string(issue.Category())
 	}
-	return emptyDash(string(issue.StatusName()))
+	return string(issue.StatusName())
 }
 
 // sortedIssueFieldNames lists the valid --field names for the unknown-field

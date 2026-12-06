@@ -25,50 +25,63 @@ func mustCarry(t *testing.T, applies []model.ConfigApply, from, to model.ConfigI
 	return carry
 }
 
-func checkCarries(t *testing.T, label string, carry model.StatusCarrier, want map[model.StatusName]model.StatusName) {
+// carries is one ticket carried: its status and category before, and the
+// status it must land in.
+type carries struct {
+	from model.StatusName
+	in   model.Category
+	to   model.StatusName
+}
+
+func checkCarries(t *testing.T, label string, carry model.StatusCarrier, want []carries) {
 	t.Helper()
-	for from, to := range want {
-		if got := carry(from); got != to {
-			t.Errorf("%s: carry(%q) = %q, want %q", label, from, got, to)
+	for _, c := range want {
+		if got := carry(c.from, c.in); got != c.to {
+			t.Errorf("%s: carry(%q, %s) = %q, want %q", label, c.from, c.in, got, c.to)
 		}
 	}
 }
 
+const (
+	notStarted = model.CategoryNotStarted
+	active     = model.CategoryActive
+	finished   = model.CategoryFinished
+)
+
 // A step forward takes the renames of the apply it enters: `qa`, renamed to
 // `review`, lands as review; a name both define is kept; and a name the target
-// set does not define and renames from nothing leaves the ticket with no
-// status.
+// set does not define and renames from nothing enters the target's first
+// status of the ticket's category.
 func TestCarryBetweenForwardTakesTheRename(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c0 := apply("c0", at, qaConfig)
 	c1 := applyOver("c1", at.Add(time.Hour), reviewConfig, c0)
 	applies := []model.ConfigApply{c0, c1}
 
-	checkCarries(t, "c0 -> c1", mustCarry(t, applies, model.ConfigApplied{Apply: c0}, model.ConfigApplied{Apply: c1}), map[model.StatusName]model.StatusName{
-		"qa":     "review",
-		"plan":   "plan",
-		"closed": "closed",
-		"":       "",
+	checkCarries(t, "c0 -> c1", mustCarry(t, applies, model.ConfigApplied{Apply: c0}, model.ConfigApplied{Apply: c1}), []carries{
+		{"qa", active, "review"},
+		{"plan", active, "plan"},
+		{"closed", finished, "closed"},
 	})
 	// From the defaults to c0 is a step forward too: the defaults are the root
 	// an apply decided over nothing hangs from. `impl` is a default status c0
 	// does not define.
-	checkCarries(t, "defaults -> c0", mustCarry(t, applies, model.ConfigDefaults{}, model.ConfigApplied{Apply: c0}), map[model.StatusName]model.StatusName{
-		"plan": "plan",
-		"impl": "",
+	checkCarries(t, "defaults -> c0", mustCarry(t, applies, model.ConfigDefaults{}, model.ConfigApplied{Apply: c0}), []carries{
+		{"plan", active, "plan"},
+		{"impl", active, "plan"},
 	})
 	// Two steps forward compose.
-	checkCarries(t, "defaults -> c1", mustCarry(t, applies, model.ConfigDefaults{}, model.ConfigApplied{Apply: c1}), map[model.StatusName]model.StatusName{
-		"open":   "open",
-		"review": "",
-		"impl":   "",
+	checkCarries(t, "defaults -> c1", mustCarry(t, applies, model.ConfigDefaults{}, model.ConfigApplied{Apply: c1}), []carries{
+		{"open", notStarted, "open"},
+		{"review", active, "plan"},
+		{"impl", active, "plan"},
 	})
 }
 
 // A step back toward an ancestor undoes the renames of the apply it leaves: a
 // ticket written as `review` under the renaming config stands as `qa` under
 // the config it renamed from, and a name the older set lacks that the step
-// renamed from nothing has no status there.
+// renamed from nothing enters the older set's first status of its category.
 func TestCarryBetweenBackwardUndoesTheRename(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c0 := apply("c0", at, qaConfig)
@@ -76,25 +89,25 @@ func TestCarryBetweenBackwardUndoesTheRename(t *testing.T) {
 	c2 := applyOver("c2", at.Add(2*time.Hour), blockedConfig, c1)
 	applies := []model.ConfigApply{c0, c1, c2}
 
-	checkCarries(t, "c1 -> c0", mustCarry(t, applies, model.ConfigApplied{Apply: c1}, model.ConfigApplied{Apply: c0}), map[model.StatusName]model.StatusName{
-		"review": "qa",
-		"plan":   "plan",
-		"open":   "open",
+	checkCarries(t, "c1 -> c0", mustCarry(t, applies, model.ConfigApplied{Apply: c1}, model.ConfigApplied{Apply: c0}), []carries{
+		{"review", active, "qa"},
+		{"plan", active, "plan"},
+		{"open", notStarted, "open"},
 	})
 	// c2 decided over c1 and defines `qa` again without renaming from it, so
-	// stepping back c2 -> c1 leaves `blocked` with no status and keeps nothing
-	// c1 lacks; c1 -> c0 then undoes c1's rename.
-	checkCarries(t, "c2 -> c0", mustCarry(t, applies, model.ConfigApplied{Apply: c2}, model.ConfigApplied{Apply: c0}), map[model.StatusName]model.StatusName{
-		"blocked": "",
-		"plan":    "plan",
-		"qa":      "",
+	// stepping back c2 -> c1 puts both `blocked` and c2's new `qa`, which c1
+	// lacks, in c1's first active status, plan, which c0 keeps.
+	checkCarries(t, "c2 -> c0", mustCarry(t, applies, model.ConfigApplied{Apply: c2}, model.ConfigApplied{Apply: c0}), []carries{
+		{"blocked", active, "plan"},
+		{"plan", active, "plan"},
+		{"qa", active, "plan"},
 	})
 }
 
 // Two applies decided concurrently over one config are joined through it: a
 // ticket left in `qa` under the apply that kept qa lands as review on the side
 // that renamed it, and the reverse carries review back to qa. A status only one
-// head defines has no status on the other.
+// head defines enters the other's first status of its category.
 func TestCarryBetweenConcurrentHeadsJoinThroughTheirCommonAncestor(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c0 := apply("c0", at, qaConfig)
@@ -102,14 +115,14 @@ func TestCarryBetweenConcurrentHeadsJoinThroughTheirCommonAncestor(t *testing.T)
 	added := applyOver("c2", at.Add(2*time.Hour), blockedConfig, c0)
 	applies := []model.ConfigApply{c0, renamed, added}
 
-	checkCarries(t, "added -> renamed", mustCarry(t, applies, model.ConfigApplied{Apply: added}, model.ConfigApplied{Apply: renamed}), map[model.StatusName]model.StatusName{
-		"qa":      "review",
-		"blocked": "",
-		"plan":    "plan",
+	checkCarries(t, "added -> renamed", mustCarry(t, applies, model.ConfigApplied{Apply: added}, model.ConfigApplied{Apply: renamed}), []carries{
+		{"qa", active, "review"},
+		{"blocked", active, "plan"},
+		{"plan", active, "plan"},
 	})
-	checkCarries(t, "renamed -> added", mustCarry(t, applies, model.ConfigApplied{Apply: renamed}, model.ConfigApplied{Apply: added}), map[model.StatusName]model.StatusName{
-		"review": "qa",
-		"plan":   "plan",
+	checkCarries(t, "renamed -> added", mustCarry(t, applies, model.ConfigApplied{Apply: renamed}, model.ConfigApplied{Apply: added}), []carries{
+		{"review", active, "qa"},
+		{"plan", active, "plan"},
 	})
 }
 

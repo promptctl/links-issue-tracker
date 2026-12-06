@@ -174,6 +174,7 @@ var cases = []engineCase{
 	{"a_move_records_its_event", aMoveRecordsItsEvent},
 	{"verbs_follow_categories_under_a_custom_set", verbsFollowCategoriesUnderACustomSet},
 	{"an_apply_carries_tickets_onto_its_statuses", anApplyCarriesTicketsOntoItsStatuses},
+	{"an_apply_refuses_a_rename_across_categories", anApplyRefusesARenameAcrossCategories},
 	{"every_editable_field_records_history", everyEditableFieldRecordsHistory},
 	{"a_new_checkout_taking_a_ticket_records", takeoverByANewCheckoutRecords},
 	{"a_reported_handover_is_the_one_recorded", aReportedHandoverIsTheOneRecorded},

@@ -26,7 +26,7 @@ import (
 // of enumerating concrete variants.
 type StatusPrimitive interface {
 	Actionable
-	// Name is the status the ticket is in, empty for a ticket with no status.
+	// Name is the status the ticket is in.
 	Name() StatusName
 	// ClosedAt is the close timestamp, present only on a finished ticket and
 	// nil on every other. The projection seam reads it without knowing the
@@ -97,9 +97,9 @@ func (f finishedState) Apply(action StatusAction, set StatusSet) (Lifecycle, err
 
 // NewStatus builds the leaf variant for status name under set: the category
 // set gives the name decides the variant, and closedAt, resolution and
-// redirectTarget attach only to a finished one. No status, and a name set does
-// not define, are not started (StatusSet.CategoryOf) and keep the name they
-// hold, so a reader still shows it. The redirect target attaches only beside a
+// redirectTarget attach only to a finished one. A name set does not define is
+// not started (StatusSet.CategoryOf) and keeps the name it holds, so a reader
+// still shows it. The redirect target attaches only beside a
 // redirecting resolution — the target is that resolution's payload.
 // [LAW:single-enforcer] The one place flat (name, closedAt, resolution,
 // redirectTarget) row data becomes a typed leaf lifecycle, so no caller can
@@ -201,11 +201,7 @@ type CategoryMoveError struct {
 func (CategoryMoveError) RefusesCommand() {}
 
 func (e CategoryMoveError) Error() string {
-	from := string(e.From)
-	if from == "" {
-		from = "no status"
-	}
-	return fmt.Sprintf("%s is %s and %s is %s; `move` stays inside a category, and %s moves a ticket to %s", from, e.FromCategory.Display(), e.To, e.ToCategory.Display(), crossingVerb(e.ToCategory), e.ToCategory.Display())
+	return fmt.Sprintf("%s is %s and %s is %s; `move` stays inside a category, and %s moves a ticket to %s", e.From, e.FromCategory.Display(), e.To, e.ToCategory.Display(), crossingVerb(e.ToCategory), e.ToCategory.Display())
 }
 
 // crossingVerb is the command that moves a ticket into category c.

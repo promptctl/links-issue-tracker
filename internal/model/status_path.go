@@ -13,9 +13,11 @@ type StatusSettle struct {
 	From, To StatusName
 }
 
-// StatusCarrier is where a ticket's status, written under one config, stands
-// under another: the composition of the steps along the path between them.
-type StatusCarrier func(StatusName) StatusName
+// StatusCarrier is where a ticket in a status of category c, written under one
+// config, stands under another: the composition of the steps along the path
+// between them. Every step keeps the category (StatusSet.Carry), so the
+// composition does too.
+type StatusCarrier func(name StatusName, c Category) StatusName
 
 // CarryBetween is the carrier from the status set config from put in force to
 // the one config to puts in force, over the applies a store holds. The path
@@ -48,14 +50,14 @@ func CarryBetween(applies []ConfigApply, from, to ConfigInForce) (StatusCarrier,
 	for i := 1; i < len(path); i++ {
 		here, next := nodes[path[i-1]], nodes[path[i]]
 		if slices.Contains(here.parents, next.key) {
-			steps = append(steps, func(name StatusName) StatusName { return here.set.CarryBack(name, next.set) })
+			steps = append(steps, func(name StatusName, c Category) StatusName { return here.set.CarryBack(name, c, next.set) })
 		} else {
-			steps = append(steps, func(name StatusName) StatusName { return next.set.Carry(name) })
+			steps = append(steps, func(name StatusName, c Category) StatusName { return next.set.Carry(name, c) })
 		}
 	}
-	return func(name StatusName) StatusName {
+	return func(name StatusName, c Category) StatusName {
 		for _, step := range steps {
-			name = step(name)
+			name = step(name, c)
 		}
 		return name
 	}, nil

@@ -2886,11 +2886,11 @@ func scanNullableTime(value sql.NullString) (*time.Time, error) {
 // container-vs-leaf question — leaves expose Status, containers do not — so
 // this projection never asks IsContainer; it asks the lifecycle.
 // [LAW:one-source-of-truth] Container state lives in the AllOf lifecycle, not
-// the DB column, and a leaf with no status holds none: both store NULL, which
-// keeps the column from lying about what it owns.
+// the DB column, so a container stores NULL, which keeps the column from
+// lying about what it owns, and a leaf always stores its status.
 func statusForStorage(issue model.Issue) sql.NullString {
 	if status := issue.Capabilities().Status; status != nil {
-		return sql.NullString{String: string(status.Value), Valid: status.Value != ""}
+		return sql.NullString{String: string(status.Value), Valid: true}
 	}
 	return sql.NullString{}
 }

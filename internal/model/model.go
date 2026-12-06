@@ -165,8 +165,8 @@ func (i Issue) Category() Category {
 	return i.mustLifecycle().Category()
 }
 
-// StatusName is the status a ticket is in, empty for an epic and for a ticket
-// with no status.
+// StatusName is the status a ticket is in, empty for an epic, which holds
+// none.
 func (i Issue) StatusName() StatusName {
 	status := i.Capabilities().Status
 	if status == nil {
@@ -727,9 +727,8 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	var resolution *lifecycle.Resolution
 	var redirectTarget *string
 	if caps.Status != nil {
-		if value := caps.Status.Value; value != "" {
-			statusValue = &value
-		}
+		value := caps.Status.Value
+		statusValue = &value
 		closedAt = cloneTime(caps.Status.ClosedAt)
 		resolution = cloneResolution(caps.Status.Resolution)
 		redirectTarget = cloneString(caps.Status.RedirectTarget)
@@ -789,33 +788,33 @@ func (i *Issue) UnmarshalJSON(data []byte) error {
 		// [LAW:single-enforcer] JSON cannot synthesize derived container lifecycle; store hydration is the only boundary that may attach child state.
 		i.pendingHydration = true
 		i.lifecycle = nil
+	case payload.Status == nil:
+		// [LAW:no-silent-failure] every leaf holds a status, so a leaf without
+		// one is a damaged record, not a ticket that has not started.
+		return fmt.Errorf("issue %s: cannot hydrate lifecycle from JSON (missing status field on non-epic)", payload.ID)
 	default:
 		// A leaf's category is the status set's to say, and the set is the
 		// export's (its config applies), so the leaf waits for it.
-		view := StatusView{
+		*i = PendingStatus(*i, StatusView{
+			Value:          *payload.Status,
 			ClosedAt:       cloneTime(payload.ClosedAt),
 			Resolution:     cloneResolution(payload.Resolution),
 			RedirectTarget: cloneString(payload.RedirectTarget),
-		}
-		if payload.Status != nil {
-			view.Value = *payload.Status
-		}
-		*i = PendingStatus(*i, view)
+		})
 	}
 	return nil
 }
 
-// Carried is the issue with its status carried by carry onto set: a ticket's
-// name moves where carry puts it, and its close fields stay only if the status
-// it lands in is finished. A settle stamps no close time: nobody closed the
-// ticket at a known instant. An epic is returned as it is.
+// Carried is the issue with its status carried by carry onto set: the ticket
+// keeps its category, so its close fields stay as they are, and only its name
+// moves where carry puts it. An epic is returned as it is.
 func (i Issue) Carried(carry StatusCarrier, set StatusSet) (Issue, error) {
 	status := i.Capabilities().Status
 	if status == nil {
 		return i, nil
 	}
 	view := *status
-	view.Value = carry(view.Value)
+	view.Value = carry(view.Value, i.Category())
 	return HydrateStatus(i, view, set)
 }
 

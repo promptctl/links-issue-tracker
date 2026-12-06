@@ -36,7 +36,7 @@ qa = ["review"]
 	if got := set.Names(); !slices.Equal(got, []StatusName{"todo", "doing", "qa", "shipped"}) {
 		t.Errorf("Names() = %v, want [todo doing qa shipped]", got)
 	}
-	if got := set.Carry("review"); got != "qa" {
+	if got := set.Carry("review", CategoryActive); got != "qa" {
 		t.Errorf("Carry(review) = %q, want qa", got)
 	}
 	if set.Defines("open") {

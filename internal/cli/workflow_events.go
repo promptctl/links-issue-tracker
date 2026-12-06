@@ -95,13 +95,10 @@ type ticketState struct {
 	events []model.IssueEvent
 }
 
-// states is the state the ticket is in: its status, or none for a ticket with
-// no status.
+// states is the state the ticket is in: its status. Only a leaf transitions,
+// and every leaf holds one.
 func (t ticketState) states() []string {
-	if status := t.issue.StatusName(); status != "" {
-		return []string{string(status)}
-	}
-	return nil
+	return []string{string(t.issue.StatusName())}
 }
 
 // transitionOccasion is the single builder every lifecycle transition routes

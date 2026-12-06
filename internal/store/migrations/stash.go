@@ -351,7 +351,7 @@ const legacyStatusValues = "('in_progress','plan','impl','review','merge')"
 // namedStatuses is v13's stash. Its Down folds a ticket's status name onto
 // open, in_progress or closed, and history's status values onto in_progress;
 // the Up rederives both from phase history, which cannot return a custom
-// name, a ticket with no status, or a status the history does not explain.
+// name or a status the history does not explain.
 // A ticket in open or closed keeps its name both ways, and an epic holds none,
 // so neither is stashed. A move's status values the Down only renames, so
 // they are not stashed either.
@@ -360,7 +360,7 @@ func namedStatuses() []Stash {
 	changeKey := []string{"event_id", "field"}
 	return []Stash{
 		Column{Table: "issues", Column: "status_name", Key: []string{"id"},
-			Where: "t.issue_type <> 'epic' AND (t.status_name IS NULL OR t.status_name NOT IN ('open','closed'))",
+			Where: "t.issue_type <> 'epic' AND t.status_name NOT IN ('open','closed')",
 			Unit:  statusAndPhases("s.row_key")},
 		Rows{Table: "issue_event_changes", Columns: changes, Key: changeKey,
 			Where: fmt.Sprintf("t.field = 'status' AND (t.from_value IN %[1]s OR t.to_value IN %[1]s) AND t.event_id NOT IN (SELECT v.id FROM issue_events v WHERE v.action = 'move')", legacyStatusValues),

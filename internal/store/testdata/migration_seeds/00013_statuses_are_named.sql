@@ -7,8 +7,9 @@ INSERT INTO issues (id, title, description, agent_prompt, status_name, priority,
 INSERT INTO issues (id, title, description, agent_prompt, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at, item_rank, lane, resolution, redirect_target, follows_up, work_plan) VALUES ('seed-t2', 'Seed duplicate', '', NULL, 'closed', 0, 'bug', 'core', 'bob', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', '2026-01-04T00:00:00Z', NULL, NULL, 'a2', 'lane-X', 'duplicate', 'seed-t1', NULL, '');
 -- An archived follow-up in a custom active status.
 INSERT INTO issues (id, title, description, agent_prompt, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at, item_rank, lane, resolution, redirect_target, follows_up, work_plan) VALUES ('seed-t3', 'Seed follow-up', '', NULL, 'doing', 0, 'chore', 'core', '', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', NULL, '2026-01-06T00:00:00Z', NULL, 'a3', 'lane-X', NULL, NULL, 'seed-t2', '');
--- A ticket whose status a config apply removed: it holds none.
-INSERT INTO issues (id, title, description, agent_prompt, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at, item_rank, lane, resolution, redirect_target, follows_up, work_plan) VALUES ('seed-t4', 'Seed carried off', '', NULL, NULL, 0, 'task', 'core', '', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', NULL, NULL, NULL, 'a4', 'lane-X', NULL, NULL, NULL, '');
+-- A ticket a config apply carried off the status it removed, into the first
+-- status of its category.
+INSERT INTO issues (id, title, description, agent_prompt, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at, item_rank, lane, resolution, redirect_target, follows_up, work_plan) VALUES ('seed-t4', 'Seed carried off', '', NULL, 'doing', 0, 'task', 'core', '', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', NULL, NULL, NULL, 'a4', 'lane-X', NULL, NULL, NULL, '');
 -- A custom finished status, closed at a known instant.
 INSERT INTO issues (id, title, description, agent_prompt, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at, item_rank, lane, resolution, redirect_target, follows_up, work_plan) VALUES ('seed-t5', 'Seed shipped', '', NULL, 'shipped', 0, 'task', 'core', '', '2026-01-01T00:00:00Z', '2026-01-03T00:00:00Z', '2026-01-05T00:00:00Z', NULL, NULL, 'a5', 'lane-X', NULL, NULL, NULL, '');
 -- A default active name and a custom status spelled as the legacy one.
@@ -35,9 +36,9 @@ INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES (
 INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES ('seed-e3b', 'seed-t3', 'move', '', 'alice', '2026-01-05T10:00:00.5Z', NULL, NULL);
 INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e3b', 'status', 'testing', 'doing');
 INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES ('seed-e4a', 'seed-t4', 'start', '', 'alice', '2026-01-05T11:00:00Z', NULL, NULL);
-INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e4a', 'status', 'open', 'doing');
+INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e4a', 'status', 'open', 'review');
 INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES ('seed-e4b', 'seed-t4', 'settle', '', 'alice', '2026-01-05T12:00:00Z', NULL, NULL);
-INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e4b', 'status', 'doing', NULL);
+INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e4b', 'status', 'review', 'doing');
 INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES ('seed-e5a', 'seed-t5', 'start', '', 'alice', '2026-01-04T10:00:00Z', NULL, NULL);
 INSERT INTO issue_event_changes (event_id, field, from_value, to_value) VALUES ('seed-e5a', 'status', 'backlog', 'doing');
 INSERT INTO issue_events (id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES ('seed-e5b', 'seed-t5', 'move', '', 'alice', '2026-01-04T11:00:00Z', NULL, NULL);
