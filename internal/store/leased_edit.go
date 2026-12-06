@@ -139,12 +139,14 @@ func (u upstream) setOn(ctx context.Context, s *Store, home string) error {
 	if u == (upstream{}) {
 		return nil
 	}
+	var err error
 	if hook := s.upstreamHookForTest; hook != nil {
-		if err := hook(); err != nil {
-			return fmt.Errorf("set %s's upstream to %s/%s: %w", home, u.remote, u.branch, err)
-		}
+		err = hook()
 	}
-	if _, err := callIntProcedure(ctx, s.db, "DOLT_BRANCH", "--set-upstream-to", u.remote.String()+"/"+u.branch, home); err != nil {
+	if err == nil {
+		err = execProcedureDiscard(ctx, s.db, "DOLT_BRANCH", "--set-upstream-to", u.remote.String()+"/"+u.branch, home)
+	}
+	if err != nil {
 		return fmt.Errorf("set %s's upstream to %s/%s: %w", home, u.remote, u.branch, err)
 	}
 	return nil
