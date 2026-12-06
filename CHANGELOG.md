@@ -5,6 +5,19 @@ All notable changes to `links-issue-tracker` (the `lit` CLI) are documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-06
+
+### Added
+
+- Every checkout that writes a shared history records itself on the remote in a writer record: one `meta` row per checkout, `writer:<workspace id>`, naming the lit version it last wrote with, the highest schema that lit carries, and the day. A write open, a reconcile and `lit upgrade --remote` write it; each checkout keeps one entry, its latest version, rewritten at most weekly. The open's event, the lift's event and every reconcile trace record what was done with it as `writer_record`.
+- `lit undo` reads a writer record row as no write, and a revert leaves it as it is.
+
+### Changed
+
+- `lit workflows` prints built-in definitions, then global, then project.
+- A write open lands writes standing in the working set in a commit of their own before it records the checkout.
+- The Dolt fork is pinned at Patch 21: a git remote's object sizes come from one listing.
+
 ## [0.28.0] - 2026-11-23
 
 ### Added
