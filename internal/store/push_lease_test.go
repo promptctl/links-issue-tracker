@@ -53,7 +53,7 @@ func TestLeasedPushLandsOnlyOverTheHeadItNames(t *testing.T) {
 		var pushed storage.LeaseOutcome
 		err := st.runSyncMutation(ctx, func(ctx context.Context) error {
 			var err error
-			pushed, _, err = st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", expected, false)
+			pushed, _, err = st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", expected, false, contractAdmission{})
 			return err
 		})
 		if err != nil {
@@ -106,7 +106,7 @@ func TestLeasedPushLandsOnlyOverTheHeadItNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = st.runSyncMutation(ctx, func(ctx context.Context) error {
-		unreached, _, err := st.pushLeasedWithinLock(ctx, remoteName(t, "gone"), "master", "master", bravoHead, false)
+		unreached, _, err := st.pushLeasedWithinLock(ctx, remoteName(t, "gone"), "master", "master", bravoHead, false, contractAdmission{})
 		if err == nil || errors.As(err, new(pushRefusedError)) || errors.As(err, new(RemoteUnreachableError)) || !strings.Contains(err.Error(), actions.ErrFailedToGetRemoteDb.Error()) {
 			t.Errorf("leased push to a remote that cannot be opened = %q, %v; want Dolt's %q, neither a refusal nor unreachable", unreached, err, actions.ErrFailedToGetRemoteDb)
 		}
@@ -174,7 +174,7 @@ func TestLeasedPushBelowASchemaAheadHeadIsALowering(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = st.runSyncMutation(ctx, func(ctx context.Context) error {
-		_, _, err := st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", ahead, false)
+		_, _, err := st.pushLeasedWithinLock(ctx, remoteName(t, "origin"), "master", "master", ahead, false, contractAdmission{})
 		return err
 	})
 	var lowering *SchemaLoweringRequiresHoldError

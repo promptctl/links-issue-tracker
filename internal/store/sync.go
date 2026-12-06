@@ -1177,6 +1177,24 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
+	// A contract this store's lit carries pending is gated on every push
+	// that is not forced (schema_contract.go). The release history alone can
+	// hold it, at no cost; only a gate that history passes fetches, so the
+	// gate judges the remote's current head and writer record.
+	contract, due, held, err := s.contractDue(ctx)
+	if err != nil {
+		return storage.SyncPushResult{}, err
+	}
+	gate := due && !force && len(held) == 0
+	step := storage.ContractStep{}
+	if due && !force {
+		step = storage.ContractStep{Outcome: storage.ContractHeld, Schema: contract.Version, Expand: contract.Expand, Holds: held}
+	}
+	if gate {
+		if err := s.SyncFetch(ctx, remote); err != nil {
+			return storage.SyncPushResult{}, err
+		}
+	}
 	var attempt storage.CompactionPass
 	var depthErr error
 	var sweep refSweepOutcome
@@ -1192,6 +1210,19 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		if compactErr != nil {
 			return compactErr
 		}
+		// The contract's outcome is kept across a retried attempt: an attempt
+		// that raised the remote is not undone by one that finds it raised.
+		if gate && step.Outcome != storage.ContractRaised {
+			var contracted storage.SyncPushResult
+			var stepErr error
+			if step, contracted, stepErr = s.contractWithinLock(ctx, remote, branch, setUpstream, contract); stepErr != nil {
+				return stepErr
+			}
+			if step.Outcome == storage.ContractRaised {
+				result = contracted
+				return nil
+			}
+		}
 		var pushErr error
 		result, pushErr = s.pushWithinLock(ctx, remote, branch, setUpstream, force)
 		return pushErr
@@ -1200,6 +1231,7 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 	// compacting.
 	result, err, followErr := s.retryPushAfterFollow(ctx, remote, branch, setUpstream, result, err)
 	err = joinFollowFailure(err, followErr)
+	result.Contract = step
 	// DOLT_GC above compacts `noms`; the prune collects the other half of the
 	// store's local footprint, the abandoned git remote mirrors. All three jobs
 	// report whether or not the push landed. A pass that ran is reported even
@@ -1275,7 +1307,7 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head, contractAdmission{}); err != nil {
 		return storage.SyncPushResult{}, err
 	}
 	args := []string{}
@@ -1320,7 +1352,7 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 	if !synced {
 		return storage.SyncPushResult{}, storage.ForcedPushLeaseError{Remote: remote, Branch: branch}
 	}
-	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream)
+	outcome, result, err := s.pushLeasedWithinLock(ctx, remote, "HEAD", branch, expected, setUpstream, contractAdmission{})
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
@@ -1341,7 +1373,12 @@ func (s *Store) pushForcedWithinLock(ctx context.Context, remote storage.RemoteN
 // the hold H carries serves all three. Every DOLT_PUSH runs it: the plain
 // push here and the leased push in push_lease.go. [LAW:single-enforcer]
 // [LAW:one-source-of-truth]
-func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string) error {
+//
+// A head that crosses a contract the remote has not taken is refused unless
+// admit names that contract at that remote head: only the contract step's
+// gate admits one (schema_contract.go), so no other push, the mirror's
+// included, sends a contract. [LAW:single-enforcer]
+func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName, branch string, remoteHead remoteSchema, commitHash string, admit contractAdmission) error {
 	commitSchema, err := s.remoteHeadSchema(ctx, commitHash)
 	if err != nil {
 		return err
@@ -1350,7 +1387,7 @@ func (s *Store) refuseSchemaSend(ctx context.Context, remote storage.RemoteName,
 	if err != nil {
 		return err
 	}
-	ceiling := s.env.ReleasedSchema().Lower(remoteHead.hold)
+	ceiling := s.env.ReleasedSchema().Lower(remoteHead.hold).Lower(s.contractSendBound(remoteHead, admit))
 	if err := refuseSchemaAboveCeiling(remote, branch, remoteHead, commitSchema, ceiling); err != nil {
 		return err
 	}

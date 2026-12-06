@@ -102,6 +102,10 @@ const (
 	// BoundCarried is this lit's own schema: the ceiling a store created
 	// empty is made at, which no raise exceeds.
 	BoundCarried SchemaBound = "carried"
+	// BoundContract is the version below a contract the remote has not taken:
+	// a contract reaches a remote only through its gate (internal/store,
+	// schema_contract.go), so no other push sends a commit at or above it.
+	BoundContract SchemaBound = "contract"
 	// BoundNone is the unbounded ceiling, Lower's identity.
 	BoundNone SchemaBound = "none"
 )

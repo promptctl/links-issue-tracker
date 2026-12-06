@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // contractSchemaKey is the meta row naming the contract a store's write floor
@@ -51,4 +55,149 @@ func (s *Store) contractSchemaAt(ctx context.Context, commitHash string) (int64,
 		return 0, err
 	}
 	return read.version, nil
+}
+
+// contractScratchPrefix names the branch a contract is applied on before its
+// push: the data branch moves to it only once the push lands, so a crash or a
+// lost race leaves a scratch branch to sweep and never a store contracted
+// while its remote is not.
+const contractScratchPrefix = "lit-contract/"
+
+// contractAdmission is the contract a push may send across, at the remote
+// head the contract's gate judged. The zero value admits none.
+type contractAdmission struct {
+	contract int64
+	head     string
+}
+
+// contractSendBound is the ceiling a pending contract puts on a push to
+// remoteHead: the version below the lowest contract above the remote's
+// schema, unless admit names that contract at that head. A remote this store
+// holds no head of, or one past every contract, is unbounded by it.
+func (s *Store) contractSendBound(remoteHead remoteSchema, admit contractAdmission) version.SchemaCeiling {
+	if !remoteHead.known {
+		return version.UnboundedSchemaCeiling()
+	}
+	pending, ok := s.env.SchemaRegistry().Pending(remoteHead.version)
+	if !ok || (admit.contract == pending.Version && admit.head == remoteHead.head) {
+		return version.UnboundedSchemaCeiling()
+	}
+	return version.SchemaCeiling{
+		Max:    pending.Version - 1,
+		Source: fmt.Sprintf("contract v%d reaches a remote only through its gate, on `lit sync push`", pending.Version),
+		Bound:  version.BoundContract,
+	}
+}
+
+// contractDue is the contract this store's next push gates, when the store
+// stands at the version just below it, with the holds the release history
+// alone puts on it: those cost no fetch, so a push during the minimum wait
+// reads nothing from the remote for the contract.
+func (s *Store) contractDue(ctx context.Context) (migrations.Contract, bool, []storage.ContractHold, error) {
+	applied, err := s.recordedMigrationVersion(ctx)
+	if err != nil {
+		return migrations.Contract{}, false, nil, err
+	}
+	contract, pending := s.env.SchemaRegistry().Pending(applied)
+	if !pending || applied != contract.Version-1 {
+		return migrations.Contract{}, false, nil, nil
+	}
+	return contract, true, judgeContract(contract, s.env.Facts().Releases(), writerRecord{}, s.clock.Now()), nil
+}
+
+// contractWithinLock is the contract step of a push, under the commit lock
+// the push holds, after a fetch moved the tracking ref: it judges contract c
+// at the remote's fresh head and, when the gate passes, applies c on a
+// scratch branch at this store's head, records this checkout in the same
+// commit, and pushes that branch with a lease on the head it judged. Only a
+// held lease moves the data branch onto it. It holds c when the remote is not
+// at the version below c, holds its schema lower, or is not a head this store
+// has taken; when this lit is no release carrying c; or when the gate holds.
+func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, c migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
+	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: c.Version, Expand: c.Expand}
+	none := storage.SyncPushResult{}
+	notReady := func(format string, args ...any) (storage.ContractStep, storage.SyncPushResult, error) {
+		step.Holds = append(step.Holds, storage.ContractHold{Kind: storage.ContractRemoteNotReady, Reason: fmt.Sprintf(format, args...)})
+		return step, none, nil
+	}
+	remoteHash, synced, err := s.trackingHeadHash(ctx, remote, branch)
+	if err != nil {
+		return step, none, err
+	}
+	if !synced {
+		return notReady("%s has no %s branch to raise", remote, branch)
+	}
+	remoteHead, err := s.remoteHeadAt(ctx, remoteHash, remote, branch)
+	if err != nil {
+		return step, none, err
+	}
+	if remoteHead.version != c.Version-1 {
+		return notReady("%s/%s is at schema %d, and contract v%d raises a remote from %d", remote, branch, remoteHead.version, c.Version, c.Version-1)
+	}
+	if remoteHead.hold.Max < c.Version {
+		return notReady("%s/%s holds its schema at %d (%s)", remote, branch, remoteHead.hold.Max, remoteHead.hold.Source)
+	}
+	if released := s.env.ReleasedSchema(); released.Max < c.Version || !s.env.RaisePolicy().Release {
+		return notReady("this lit is no release carrying schema %d (%s)", c.Version, released.Source)
+	}
+	home, err := activeBranch(ctx, s.db)
+	if err != nil {
+		return step, none, err
+	}
+	localHead, err := s.headCommitWithinLock(ctx)
+	if err != nil {
+		return step, none, err
+	}
+	base, err := mergeBase(ctx, s.db, localHead, remoteHash)
+	if err != nil {
+		return step, none, err
+	}
+	if shared, ok := base.shared(); !ok || shared != remoteHash {
+		return notReady("this backlog has not taken %s/%s's head; `lit sync pull` takes it", remote, branch)
+	}
+	stamp, err := s.writerStamp()
+	if err != nil {
+		return step, none, err
+	}
+	record, err := s.writerRecordAt(ctx, localHead, stamp.now)
+	if err != nil {
+		return step, none, err
+	}
+	releases := s.env.Facts().Releases()
+	if holds := judgeContract(c, releases, record.withStamp(stamp), stamp.now); len(holds) > 0 {
+		step.Holds = holds
+		return step, none, nil
+	}
+	scratch := contractScratchPrefix + branch
+	var lease storage.LeaseOutcome
+	var pushed storage.SyncPushResult
+	err = s.runOnScratch(ctx, home, []string{scratch}, localHead, attemptOnce, func() error {
+		provider, err := s.newGooseProvider()
+		if err != nil {
+			return err
+		}
+		if _, _, err := s.upByOne(ctx, provider, RaiseContract, s.env.ReleasedSchema(), nil); err != nil {
+			return fmt.Errorf("apply contract v%d: %w", c.Version, err)
+		}
+		if _, err := s.recordOver(ctx, nil, stamp); err != nil {
+			return err
+		}
+		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: fmt.Sprintf("contract: schema %d (gate at %s)", c.Version, remoteHash)}); err != nil {
+			return fmt.Errorf("commit contract v%d: %w", c.Version, err)
+		}
+		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, remoteHash, setUpstream, contractAdmission{contract: c.Version, head: remoteHash})
+		if err != nil || lease != storage.LeaseHeld {
+			return err
+		}
+		return s.landScratch(ctx, home, pushed.Head, attemptOnce)
+	})
+	if err != nil {
+		return step, none, err
+	}
+	if lease != storage.LeaseHeld {
+		step.Outcome = storage.ContractRaceLost
+		return step, none, nil
+	}
+	step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, releases)
+	return step, pushed, nil
 }

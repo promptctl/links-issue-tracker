@@ -616,7 +616,10 @@ type MaintenanceOutcome struct {
 
 // SyncPushResult reports what the peer said about the delivery.
 type SyncPushResult struct {
-	Status  int64  `json:"status"`
+	// Contract is what the push did about the contract its lit carries
+	// pending: ContractNone when it carries none.
+	Contract ContractStep `json:"contract"`
+	Status   int64        `json:"status"`
 	Message string `json:"message"`
 
 	// Head is the commit the push sent as HEAD — the pushing store's HEAD,

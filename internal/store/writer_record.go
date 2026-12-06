@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -182,6 +183,18 @@ func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time
 		return writerRecord{}, fmt.Errorf("read the writer record at %s: %w", commit, err)
 	}
 	return record, nil
+}
+
+// withStamp is the record as it stands once w is written: this checkout's
+// entry, or its row that is not an entry, replaced by the one w records. A
+// gate judges a push's own checkout by the lit pushing, whose entry the push
+// writes, never by the lit it last wrote with.
+func (r writerRecord) withStamp(w writerStamp) writerRecord {
+	own := func(writer string) bool { return writer == w.writer }
+	entries := slices.DeleteFunc(slices.Clone(r.entries), func(e writerEntry) bool { return own(e.writer) })
+	malformed := slices.DeleteFunc(slices.Clone(r.malformed), func(m malformedWriterRow) bool { return own(m.writer) })
+	entries = append(entries, writerEntry{writer: w.writer, litVersion: w.lit, schemaMax: w.schemaMax, seen: dayOf(w.now)})
+	return writerRecord{entries: entries, malformed: malformed}
 }
 
 // writerStamp is what a write by this run records as this checkout's entry:

@@ -37,7 +37,10 @@ import (
 // (Patch 9 in FORKS.md). The verdict is the last attempt's, so a peer that
 // built on a landed attempt before the retry reached the remote makes it
 // stale (see storage.LeaseStale).
-func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteName, source string, branch string, expected string, setUpstream bool) (storage.LeaseOutcome, storage.SyncPushResult, error) {
+//
+// admit is the contract the push may send across, which only the contract
+// step names; every other leased push admits none.
+func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteName, source string, branch string, expected string, setUpstream bool, admit contractAdmission) (storage.LeaseOutcome, storage.SyncPushResult, error) {
 	none := storage.SyncPushResult{}
 	trimmedSource, err := requireSyncArg("source", source)
 	if err != nil {
@@ -64,7 +67,7 @@ func (s *Store) pushLeasedWithinLock(ctx context.Context, remote storage.RemoteN
 	if err != nil {
 		return "", none, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead); err != nil {
+	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, sourceHead, admit); err != nil {
 		return "", none, err
 	}
 	args := []string{"--force-with-lease=" + trimmedBranch + ":" + trimmedExpected}

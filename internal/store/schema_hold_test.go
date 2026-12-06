@@ -240,7 +240,7 @@ func TestALeasedPushAboveTheRemotesHoldSendsNothing(t *testing.T) {
 	var outcome storage.LeaseOutcome
 	err := st.runSyncMutation(ctx, func(ctx context.Context) error {
 		var err error
-		outcome, _, err = st.pushLeasedWithinLock(ctx, origin, "master", "master", heldHead, false)
+		outcome, _, err = st.pushLeasedWithinLock(ctx, origin, "master", "master", heldHead, false, contractAdmission{})
 		return err
 	})
 	var refused *SchemaCeilingPushError
