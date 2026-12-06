@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
 // appliedFact reads the config a `lit config apply` put in force off its
@@ -57,6 +58,16 @@ func TestTwoClonesRunOnTheOneAppliedConfig(t *testing.T) {
 	}
 	if ev := lastEvent(t); ev.Facts["config.project"] != fact {
 		t.Fatalf("bravo's backlog ran on %v; want %s", ev.Facts["config.project"], fact)
+	}
+	// Read from outside its repo, the store still runs on its own config.
+	runCLIInDir(t, t.TempDir(), "ls", "--at", workspacetest.Resolved(t, runEnv(t), r.bravo).StorageDir)
+	if ev := lastEvent(t); ev.Facts["config.project"] != fact {
+		t.Fatalf("ls --at ran on %v; want bravo's store's %s", ev.Facts["config.project"], fact)
+	}
+	runCLIInDir(t, t.TempDir(), "stores", "--counts", r.bravo)
+	configs := lastEvent(t).Occurrences["stores.configs"]
+	if len(configs) != 1 || configs[0].(map[string]any)["stores.config"] != fact {
+		t.Fatalf("stores --counts recorded %v; want bravo's store counted on %s", configs, fact)
 	}
 
 	// An edit bravo has not applied changes nothing.

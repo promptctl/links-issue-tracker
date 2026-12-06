@@ -400,6 +400,10 @@ key, naming the key and where it is set.
 | `config.digest` | On a `lit config apply` that put a config in force: the digest of what it put there. |
 | `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
 
+`lit stores --counts` records `stores.configs`: one entry per store it counted,
+with `stores.storage_dir` and `stores.config`, the config in force the store's
+counts ran on in `config.project`'s spelling (`""` when it could not be read).
+
 An automatic receive records the config it ran on on its `receive.outcomes`
 entry: `receive.config_before`, as its live session opened (the launcher's,
 `launcher:` dropped, when it stopped before that), and

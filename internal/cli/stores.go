@@ -132,7 +132,11 @@ func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Wr
 	}
 	rows := make([]projectRollup, 0, len(locations))
 	for _, loc := range locations {
-		rows = append(rows, rollupLocation(ctx, env, stderr, loc))
+		row := rollupLocation(ctx, env, stderr, loc)
+		// Each store's counts ran on that store's own config in force, one
+		// entry per store: one command reads many. [LAW:nothing-unseen]
+		telemetry.Append(ctx, "stores.configs", map[string]any{"stores.storage_dir": row.StorageDir, "stores.config": row.Config})
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
