@@ -12,9 +12,12 @@ import (
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/config"
+	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/pathspec"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
+	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
 // dirInvocation is the invocation t runs lit with in dir. stdin is empty, as
@@ -143,6 +146,21 @@ func writeCheckoutProject(t *testing.T, dir, toml string) string {
 	runGit(t, dir, "-c", "user.name=lit-test", "-c", "user.email=lit-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "project config", "--", projectFileRel)
 	runCLIInDir(t, dir, "config", "apply")
 	return path
+}
+
+// applyFromNewerLitIn puts content in force in the store of the checkout at
+// dir as a newer lit's apply, the one way a config `lit config apply` refuses
+// is ever in force: through the checkout's store, as a sync or import lands
+// it, never through this lit's apply.
+func applyFromNewerLitIn(t *testing.T, dir, content string) {
+	t.Helper()
+	ws := workspacetest.Resolved(t, runEnv(t), dir)
+	st, err := engine.Open(context.Background(), runEnv(t), testStderr(t), engine.ReadWrite, ws.DatabasePath, ws.WorkspaceID)
+	if err != nil {
+		t.Fatalf("open the store of %s: %v", dir, err)
+	}
+	defer st.Close()
+	configtest.ApplyFromNewerLit(t, st, content)
 }
 
 // A run's stderr is written from more than one goroutine — a routine store
