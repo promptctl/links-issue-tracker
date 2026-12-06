@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -163,7 +164,7 @@ func TestConfigApplyRefusesWhatItCannotPutInForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("is not committed")
-	runGit(t, dir, "add", "--", projectFileRel)
+	runGit(t, dir, "add", "--", config.ProjectPath)
 	runGit(t, dir, "commit", "--quiet", "-m", "a faulty config")
 	refused("snapshot.retention_budget", "sync.cadence", `"sync.future"`)
 	if err := os.WriteFile(path, []byte("[sync]\ncadence = \"on-push\"\n"), 0o644); err != nil {
@@ -206,7 +207,7 @@ func TestInitPutsTheCommittedFileInForce(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, ".lit", "config.toml"), []byte(tc.content), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				runGit(t, dir, "add", "--", projectFileRel)
+				runGit(t, dir, "add", "--", config.ProjectPath)
 				runGit(t, dir, "-c", "user.name=lit-test", "-c", "user.email=lit-test@example.invalid", "commit", "--quiet", "-m", "project config")
 			}
 			out := runCLIInDir(t, dir, "init", "--skip-hooks")

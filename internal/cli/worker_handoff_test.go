@@ -35,7 +35,7 @@ func workerHandoffStdinUnder(t testing.TB, dir string, deadlines deadline.Deadli
 
 // workerHandoffStdinFrom is workerHandoffStdinUnder from a launcher whose
 // store held launcher in force as it closed.
-func workerHandoffStdinFrom(t testing.TB, dir string, deadlines deadline.Deadlines, launcher launcherConfig) string {
+func workerHandoffStdinFrom(t testing.TB, dir string, deadlines deadline.Deadlines, launcher configRead) string {
 	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
 	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }), launcher)
@@ -124,7 +124,7 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || handed.Config != launch.wire {
+	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || handed.Config != launch.handed() {
 		t.Fatalf("handoffOf = %+v; want origin, root %s, and the launcher's config in force", handed, ws.RootDir)
 	}
 	payload, err := json.Marshal(handed)
@@ -135,8 +135,8 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if !ok {
 		t.Fatalf("buildWorkerWorkspace did not build the handed workspace")
 	}
-	if built.ws.WorkspaceID != ws.WorkspaceID || built.handed != launch.wire {
-		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.handed, ws.WorkspaceID, launch.wire)
+	if built.ws.WorkspaceID != ws.WorkspaceID || built.handed != launch.handed() {
+		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.handed, ws.WorkspaceID, launch.handed())
 	}
 	if built.env.Facts() != launcher.Facts() {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
@@ -146,7 +146,7 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
-	if want := "launcher:" + launch.wire.Fact; ev.Facts["config.project"] != want {
+	if want := "launcher:" + launch.handed().Fact; ev.Facts["config.project"] != want {
 		t.Fatalf("the worker's event names config %v; want %q", ev.Facts["config.project"], want)
 	}
 	reHanded, err := handoffOf(ctx, built.ws, built.env, built.launcher())

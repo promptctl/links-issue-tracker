@@ -696,3 +696,13 @@ func TestCheckKeepsContentAndUnknownKeys(t *testing.T) {
 		t.Fatalf("Check(nil) = %v, %v; want an empty layer this lit can run on", empty.UnknownKeys(), err)
 	}
 }
+
+// The built-in defaults are a config this lit runs on: a default the settings
+// table holds that settle refuses fails here, not at a person's first command
+// that falls back to the defaults.
+func TestTheDefaultsAreAConfigThisLitRunsOn(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Sync.Cadence == "" || cfg.Snapshot.RetentionBudget <= 0 {
+		t.Fatalf("Defaults() = %+v, want every setting at its built-in value", cfg)
+	}
+}

@@ -139,7 +139,7 @@ const (
 // separate process. The automation-trace env is set here so a push that runs
 // and fails records a trace through the one shared writer the pre-push hook
 // already uses. [LAW:one-source-of-truth]
-func spawnBackgroundMirror(ctx context.Context, inv Invocation, ws workspace.Info, launch launcherConfig, from spawner) error {
+func spawnBackgroundMirror(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead, from spawner) error {
 	return spawnDetachedWorker(ctx, inv.withEnv(mirrorEnv(inv.Env)), ws, launch, backgroundMirrorSubcommand, mirrorLogName, from)
 }
 
@@ -201,7 +201,7 @@ func detachedWorkerLeaf(subcommand, parentPIDUsage string, work func(ctx context
 // holds the worker inherits, the log it writes, and the start, which
 // inv.Workers performs, so which program it runs as is the run's composition
 // root's to say. [LAW:effects-at-boundaries]
-func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info, launch launcherConfig, subcommand, logName string, from spawner) error {
+func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead, subcommand, logName string, from spawner) error {
 	stderr := inv.Stderr
 	handoff, err := handoffOf(ctx, ws, inv.Env, launch)
 	if err != nil {
@@ -302,7 +302,7 @@ func backgroundMirrorLeaf() bareLeaf {
 	return detachedWorkerLeaf(backgroundMirrorSubcommand, "PID of the spawning command; the mirror waits for it to exit", func(ctx context.Context, inv Invocation, built workerWorkspace, from spawner) error {
 		ws := built.info()
 		handed := built.launcher()
-		owner := handed.owner(inv.Stderr, inv.Env)
+		owner := ownerOn(handed)
 		// A live mirror IS the coverage the claim protocol counts on, and its
 		// liveness is proven by the kernel: hold the beacon shared from entry —
 		// before the parent-exit wait, so mutations claiming during that wait read
@@ -318,7 +318,8 @@ func backgroundMirrorLeaf() bareLeaf {
 			if ctx.Err() != nil {
 				return teardownMirror(inv.Stderr, inv.Env, ws, ctx.Err(), stopAnswering)
 			}
-			return completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf("hold mirror liveness beacon: %w", beaconErr), stopAnswering)
+			completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf("hold mirror liveness beacon: %w", beaconErr), stopAnswering)
+			return nil
 		}
 		var stopOnce sync.Once
 		stopAnswering = func() {
@@ -346,16 +347,18 @@ func backgroundMirrorLeaf() bareLeaf {
 			if ctx.Err() != nil {
 				return teardownMirror(inv.Stderr, inv.Env, ws, ctx.Err(), stopAnswering)
 			}
-			return completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf(
+			completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf(
 				"spawning command (%s) still running after %s; skipping mirror to avoid racing its engine",
 				from, parentWait), stopAnswering)
+			return nil
 		}
 		// A workspace that could not be built ends like the mirror's other
 		// pre-attempt deaths, once the parent has exited, so no push outcome is
 		// written while the spawning command may still be writing its own.
 		// [LAW:no-ambient-temporal-coupling]
 		if failed, ok := built.(failedWorker); ok {
-			return completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, failed.ownStore(ctx, inv.Stderr, inv.Env).owner(inv.Stderr, inv.Env), failed.err, stopAnswering)
+			completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, ownerOn(failed.ownStore(ctx, inv.Stderr, inv.Env)), failed.err, stopAnswering)
+			return nil
 		}
 
 		// The loop ends on exactly six paths, each a return below: teardown
@@ -373,7 +376,8 @@ func backgroundMirrorLeaf() bareLeaf {
 			}
 			release, acquired, err := store.TryAcquireSyncPushLock(ws.DatabasePath)
 			if err != nil {
-				return completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf("acquire sync-push lock: %w", err), stopAnswering)
+				completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, owner, fmt.Errorf("acquire sync-push lock: %w", err), stopAnswering)
+				return nil
 			}
 			if !acquired {
 				// Lost the single-flight race: the holder's post-release re-check
@@ -751,14 +755,14 @@ func (p pushedHead) liveStoreStep() liveStoreStep {
 // push= too, under its own deadline; its share is history_bound.elapsed_ms.
 // Only a cycle that holds the single-flight lock writes: a mirror that loses
 // the race stays silent, as the quiescence property requires.
-func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, handed launcherConfig, stopAnswering func()) (attempted bool) {
-	owner := handed.owner(stderr, env)
+func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, handed configRead, stopAnswering func()) (attempted bool) {
+	owner := ownerOn(handed)
 	deadlines := env.Deadlines()
 	start := time.Now()
 	fmt.Fprintf(log, "%s mirror cycle start (hold budget %s, push deadline %s)\n", start.UTC().Format(time.RFC3339), deadlines.MirrorHold(), deadlines.MirrorPush())
 	clone, held, err := takeMirrorClone(ctx, stderr, env, ws)
 	if err != nil {
-		_ = completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, err, stopAnswering)
+		completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, err, stopAnswering)
 		fmt.Fprintf(log, "%s mirror cycle end attempted=false push_deadline_cut=false hold=%s elapsed=%s\n",
 			time.Now().UTC().Format(time.RFC3339), held.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
 		return false
@@ -782,7 +786,7 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 		openElapsed = time.Since(pushStart)
 		if err != nil {
 			ending = cutByPushDeadline(pushCtx, ctx, deadlines, fmt.Errorf("open sync store on the clone: %w", err))
-			_ = completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, ending, stopAnswering)
+			completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, ending, stopAnswering)
 			return false
 		}
 		defer closeStore()
@@ -809,7 +813,7 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 // so it lands the clone's fetch and follows the same re-root, which arrives
 // at the hashes the clone pushed. [LAW:one-source-of-truth] the tracking ref
 // still says where the remote is, through the receive's own landing.
-func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, clone liveClone, landed pushedHead, handed launcherConfig) (record store.PushedHeadRecord, recordHeld time.Duration) {
+func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) (record store.PushedHeadRecord, recordHeld time.Duration) {
 	step := landed.liveStoreStep()
 	var stepErr error
 	switch step {
@@ -861,7 +865,7 @@ func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, log
 // of post-fetch stops and leaves writing it to the automatic receive, which
 // fetches past the head this push moved and counts its own stop
 // (leaveUnsettledRun). The landing holds under the receive's own deadline.
-func receivePushedReRoot(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, landed pushedHead, handed launcherConfig) error {
+func receivePushedReRoot(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) error {
 	target := syncTarget{remote: landed.remote, branch: landed.branch, skip: syncTargetReady}
 	outcome, closeLive := performSyncReceive(ctx, stderr, env, ws, clone, receiveFetch{target: target, pruned: landed.pruned}, leaveUnsettledRun(ws.DatabasePath), handed)
 	if err := closeLive(); err != nil {
@@ -1045,12 +1049,11 @@ func mirrorOnce(ctx, completionCtx context.Context, stderr io.Writer, env enviro
 // stop-before-effects ordering lives here and in teardownMirror, not at the
 // call sites, so every current and future pre-attempt death gets it by
 // construction.
-func completeMirrorWithoutAttempt(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, cause error, stopAnswering func()) error {
+func completeMirrorWithoutAttempt(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, cause error, stopAnswering func()) {
 	stopAnswering()
 	clearMirrorPending(stderr, ws)
 	completePushAttempt(ctx, stderr, env, ws, owner, syncPushOutcome{}, cause)
 	recordMirrorTraceError(stderr, env, ws, cause)
-	return nil
 }
 
 // recordMirrorTraceError writes a mirror failure to the shared automation

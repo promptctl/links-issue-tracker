@@ -14,18 +14,32 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
 
-// projectFileRel is the project config file's path from a checkout's root.
-const projectFileRel = ".lit/config.toml"
-
 // configFile is the project config file of one checkout as git answers for
-// it: whether a working file exists, the content HEAD holds (committed false
-// when HEAD holds none), and whether the working file differs from HEAD's —
-// a deleted working file included — by git's own diff.
-type configFile struct {
-	working   bool
-	committed bool
-	content   []byte
-	differs   bool
+// it: no file at all (fileAbsent), a working file HEAD does not hold
+// (fileUncommitted), or the content HEAD holds (fileCommitted).
+// [LAW:types-are-the-program] each arm holds only what it has, so content and
+// a diff exist only where HEAD holds the file.
+type configFile interface {
+	// standing is how the file stands against the config in force held.
+	standing(held model.ConfigInForce) standing
+	// againstHead says how the working file stands against HEAD.
+	againstHead() string
+	// refusal is the fault of the file's state that keeps it out of force,
+	// "" for none.
+	refusal() string
+}
+
+// fileAbsent is a checkout with no working file and none at HEAD.
+type fileAbsent struct{}
+
+// fileUncommitted is a working file HEAD does not hold.
+type fileUncommitted struct{}
+
+// fileCommitted is the content HEAD holds, and whether the working file
+// differs from it by git's own diff, a deleted working file included.
+type fileCommitted struct {
+	content []byte
+	differs bool
 }
 
 // readConfigFile asks git how the checkout's project config file stands.
@@ -33,23 +47,26 @@ func readConfigFile(ctx context.Context, env environ.Env, ws workspace.Info) (co
 	path := config.ProjectFile(pathspec.New(ws.RootDir)).String()
 	_, statErr := os.Stat(path)
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return configFile{}, fmt.Errorf("read %s: %w", path, statErr)
+		return nil, fmt.Errorf("read %s: %w", path, statErr)
 	}
 	tree, err := ws.WorkTree()
 	if err != nil {
-		return configFile{}, err
+		return nil, err
 	}
-	content, committed, err := tree.Committed(ctx, env, projectFileRel)
-	if err != nil {
-		return configFile{}, err
-	}
-	file := configFile{working: statErr == nil, committed: committed, content: content}
-	if committed {
-		if file.differs, err = tree.DiffersFromHead(ctx, env, projectFileRel); err != nil {
-			return configFile{}, err
+	content, committed, err := tree.Committed(ctx, env, config.ProjectPath)
+	switch {
+	case err != nil:
+		return nil, err
+	case committed:
+		differs, err := tree.DiffersFromHead(ctx, env, config.ProjectPath)
+		if err != nil {
+			return nil, err
 		}
+		return fileCommitted{content: content, differs: differs}, nil
+	case statErr == nil:
+		return fileUncommitted{}, nil
 	}
-	return file, nil
+	return fileAbsent{}, nil
 }
 
 // standing is how the project config file stands against the config in
@@ -70,41 +87,80 @@ const (
 	standingNoFile
 )
 
-// standingOf is how file stands against held. Comparing the committed
-// content with the apply's is a byte compare: an apply records the committed
-// content, git's clean form, so both sides are that form.
-func standingOf(file configFile, held model.ConfigInForce) standing {
+// standingOf is how file stands against held.
+func standingOf(file configFile, held model.ConfigInForce) standing { return file.standing(held) }
+
+func (fileAbsent) standing(held model.ConfigInForce) standing {
+	if _, applied := held.(model.ConfigApplied); applied {
+		return standingNoFile
+	}
+	return standingAgrees
+}
+
+func (fileUncommitted) standing(model.ConfigInForce) standing { return standingUncommitted }
+
+// standing compares the committed content with the apply's byte for byte: an
+// apply records the committed content, git's clean form, so both sides are
+// that form.
+func (f fileCommitted) standing(held model.ConfigInForce) standing {
 	applied, isApplied := held.(model.ConfigApplied)
 	switch {
-	case file.differs || (file.working && !file.committed):
+	case f.differs:
 		return standingUncommitted
-	case !file.committed && isApplied:
-		return standingNoFile
-	case !file.committed:
-		return standingAgrees
-	case isApplied && bytes.Equal(file.content, []byte(applied.Apply.Content)):
+	case isApplied && bytes.Equal(f.content, []byte(applied.Apply.Content)):
 		return standingAgrees
 	}
 	return standingNotApplied
 }
 
-// sentence says how the file stands, naming what to run; "" when it agrees,
-// so `lit backlog` owes its line exactly when this has one.
-func (s standing) sentence() string {
-	switch s {
-	case standingNotApplied:
-		return projectFileRel + " as committed is not the config in force; `lit config apply` puts it in force"
-	case standingUncommitted:
-		return projectFileRel + " has changes that are not committed, and is not in force until it is committed and applied with `lit config apply`"
-	case standingNoFile:
-		return "a project config is in force and this checkout has no " + projectFileRel + "; `lit config status` shows the one in force"
+func (fileAbsent) againstHead() string      { return "does not exist" }
+func (fileUncommitted) againstHead() string { return "is not committed" }
+func (f fileCommitted) againstHead() string {
+	if f.differs {
+		return "differs from HEAD"
+	}
+	return "matches HEAD"
+}
+
+func (fileAbsent) refusal() string { return config.ProjectPath + " does not exist" }
+func (fileUncommitted) refusal() string {
+	return config.ProjectPath + " is not committed; commit it, then apply it"
+}
+func (f fileCommitted) refusal() string {
+	if f.differs {
+		return config.ProjectPath + " has changes since HEAD; commit them, then apply it"
 	}
 	return ""
 }
 
-// name is the standing on a command's event.
+// describe is the standing's name on a command's event and the sentence that
+// says how the file stands, naming what to run: "" when it agrees, so `lit
+// backlog` owes its line exactly when there is one. [LAW:one-source-of-truth]
+// one row per standing holds both.
+func (s standing) describe() (name, sentence string) {
+	switch s {
+	case standingAgrees:
+		return "agrees", ""
+	case standingNotApplied:
+		return "not_applied", config.ProjectPath + " as committed is not the config in force; `lit config apply` puts it in force"
+	case standingUncommitted:
+		return "uncommitted", config.ProjectPath + " has changes that are not committed, and is not in force until it is committed and applied with `lit config apply`"
+	case standingNoFile:
+		return "no_file", "a project config is in force and this checkout has no " + config.ProjectPath + "; `lit config status` shows the one in force"
+	}
+	// [LAW:types-are-the-program] exception: Go has no closed enum; a standing
+	// without its row stops here at its first use.
+	panic(fmt.Sprintf("standing %d has no row", int(s)))
+}
+
 func (s standing) name() string {
-	return map[standing]string{standingAgrees: "agrees", standingNotApplied: "not_applied", standingUncommitted: "uncommitted", standingNoFile: "no_file"}[s]
+	name, _ := s.describe()
+	return name
+}
+
+func (s standing) sentence() string {
+	_, sentence := s.describe()
+	return sentence
 }
 
 // applyDecision is what `lit config apply` decides on values before it
@@ -124,10 +180,15 @@ type applyContent struct{ content config.Checked }
 // already holds an apply, which init keeps whatever the file says.
 type applyKept struct{ held model.ConfigApplied }
 
+// applyNoFile is init's decision for a checkout with no file at all: it puts
+// nothing in force.
+type applyNoFile struct{}
+
 func (applyRefused) applyDecision()        {}
 func (applyAlreadyInForce) applyDecision() {}
 func (applyContent) applyDecision()        {}
 func (applyKept) applyDecision()           {}
+func (applyNoFile) applyDecision()         {}
 
 // decideApply decides an apply of file against the config in force held. A
 // refusal names every fault: the file missing, not committed or changed since
@@ -136,15 +197,14 @@ func (applyKept) applyDecision()           {}
 // [LAW:effects-at-boundaries] pure; the command reads and writes around it.
 func decideApply(file configFile, held model.ConfigInForce) applyDecision {
 	var faults []string
-	switch {
-	case !file.working && !file.committed:
-		return applyRefused{faults: []string{projectFileRel + " does not exist"}}
-	case !file.committed:
-		return applyRefused{faults: []string{projectFileRel + " is not committed; commit it, then apply it"}}
-	case file.differs:
-		faults = append(faults, projectFileRel+" has changes since HEAD; commit them, then apply it")
+	if refusal := file.refusal(); refusal != "" {
+		faults = append(faults, refusal)
 	}
-	checked, err := config.Check(file.content)
+	committed, ok := file.(fileCommitted)
+	if !ok {
+		return applyRefused{faults: faults}
+	}
+	checked, err := config.Check(committed.content)
 	unknown := checked.UnknownKeys()
 	var refused config.Faults
 	if errors.As(err, &refused) {
@@ -154,7 +214,7 @@ func decideApply(file configFile, held model.ConfigInForce) applyDecision {
 		unknown = refused.Unknown
 	}
 	for _, key := range unknown {
-		faults = append(faults, fmt.Sprintf("%s sets %q, which this version of lit does not read", projectFileRel, key))
+		faults = append(faults, fmt.Sprintf("%s sets %q, which this version of lit does not read", config.ProjectPath, key))
 	}
 	if len(faults) > 0 {
 		return applyRefused{faults: faults}
@@ -169,8 +229,8 @@ func decideApply(file configFile, held model.ConfigInForce) applyDecision {
 // applied: nothing when the checkout has no file at all, else what apply
 // would decide over the defaults.
 func decideInit(file configFile) applyDecision {
-	if !file.working && !file.committed {
-		return applyAlreadyInForce{}
+	if _, absent := file.(fileAbsent); absent {
+		return applyNoFile{}
 	}
 	return decideApply(file, model.ConfigDefaults{})
 }

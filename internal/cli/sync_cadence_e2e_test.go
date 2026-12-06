@@ -132,7 +132,7 @@ func TestUnreadableConfigStillReachesTheCompactionBackstop(t *testing.T) {
 	ws := workspacetest.Handed(t, runEnv(t), t.TempDir())
 	unreadable := errors.New("the config in force could not be read")
 
-	maybeAutoSyncAfterCommand(underInvocation(t.Context()), workerRun(t, testStderr(t)), app.AccessWrite, ws, launcherConfig{wire: handedOf(nil, unreadable), err: unreadable})
+	maybeAutoSyncAfterCommand(underInvocation(t.Context()), workerRun(t, testStderr(t)), app.AccessWrite, ws, configUnreadable{err: unreadable})
 
 	if _, err := os.Stat(compactMarkerPath(ws)); err != nil {
 		t.Fatalf("the compaction backstop was never reached after a config failure (%v); a config nobody can read must cost the mirror, not the collection", err)

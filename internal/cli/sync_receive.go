@@ -80,7 +80,7 @@ func receiveBlockPendingPath(ws workspace.Info) string {
 // twice. [LAW:single-enforcer] The debounce marker has one writer — this owner.
 // A workspace with no git remote has nothing to receive from, so it spawns
 // nothing, the same precondition the mirror's spawn checks.
-func scheduleReceive(ctx context.Context, inv Invocation, ws workspace.Info, launch launcherConfig) {
+func scheduleReceive(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead) {
 	stderr, env := inv.Stderr, inv.Env
 	if !shouldReceiveNow(ws, time.Now(), receiveDebounceInterval) {
 		return
@@ -278,7 +278,7 @@ func awaitNoLiveMirror(ctx context.Context, ws workspace.Info, bound time.Durati
 // failure is
 // recorded as a trace and never reaches a command's exit code.
 // [LAW:no-silent-failure]
-func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed launcherConfig) {
+func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed configRead) {
 	stderr, env := inv.Stderr, inv.Env
 	// Every receive says whether it owes a push; one that settles nothing
 	// owes none. [LAW:nothing-unseen]
@@ -376,7 +376,7 @@ func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 // and the settle — none of them on the network. The error
 // is a could-not-attempt failure; a receive that ran and failed is in the
 // outcome, its trace already written.
-func receiveAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, observed remoteAdvertisement, handed launcherConfig) (syncReceiveOutcome, error) {
+func receiveAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, observed remoteAdvertisement, handed configRead) (syncReceiveOutcome, error) {
 	clone, err := takeReceiveClone(ctx, stderr, env, ws)
 	if err != nil {
 		return syncReceiveOutcome{}, err
@@ -392,7 +392,7 @@ func receiveAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws
 // landAndRecord is the receive after its fetch: land the fetch on the live
 // store, settle there, and record what that established. Every step from
 // here touches the live store; nothing before it did.
-func landAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observed remoteAdvertisement, handed launcherConfig) syncReceiveOutcome {
+func landAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observed remoteAdvertisement, handed configRead) syncReceiveOutcome {
 	outcome, closeLive := performSyncReceive(ctx, stderr, env, ws, clone, fetch, ownUnsettledRun(ws.DatabasePath), handed)
 	// The live store stays open through the record below, so its workspace
 	// hold keeps a rotation of the Dolt directory from landing between the
@@ -442,7 +442,7 @@ func surfaceReceiveOutcome(ctx context.Context, stderr io.Writer, env environ.En
 		if err := writeMarkerAtomic(receiveBlockPendingPath(ws), []byte(block+"\n")); err != nil {
 			fmt.Fprintf(stderr, "lit: sync-failure block not left for the next command: %v\n", err)
 		}
-		notifyOwnerForFailure(ctx, stderr, env, ws, outcome.config.owner(stderr, env), failure)
+		notifyOwnerForFailure(ctx, stderr, env, ws, ownerOn(outcome.config), failure)
 		return
 	}
 	if outcome.settledCleanly() {
@@ -660,7 +660,7 @@ type syncReceiveOutcome struct {
 	// force of the live store it landed on, or the launcher's when it stopped
 	// before it held that store. The steps after it — the owner's page, the
 	// push it owes — run on it.
-	config launcherConfig
+	config configRead
 	// unsettledSince is when the current run of post-fetch stops began, zero
 	// when no run is current; unsettledPreviousStop is the latest stop in that
 	// run before this receive's, zero when none.
@@ -698,13 +698,8 @@ type reconcileOutcome struct {
 //
 // closeLive closes the live store when the settle opened it and is a no-op
 // otherwise; it is the caller's to run once it has recorded the outcome.
-func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observeRun observeUnsettledRun, handed launcherConfig) (outcome syncReceiveOutcome, closeLive func() error) {
+func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observeRun observeUnsettledRun, handed configRead) (outcome syncReceiveOutcome, closeLive func() error) {
 	closeLive = func() error { return nil }
-	// The config the receive runs on: the launcher's it was handed, until it
-	// holds the live store, and from then the config in force of the store it
-	// landed on, read again after the settle, which can land an apply.
-	// [design constraint 1]
-	configNow := func() launcherConfig { return handed }
 	target := fetch.target
 	if target.skip != syncTargetReady {
 		// A receive that skips its target settles nothing and says which skip.
@@ -728,7 +723,12 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 		landed, err = landFetch(ctx, stderr, env, ws, clone, fetch)
 		stopAt(receiveStepLand, err)
 	}
+	// The config the receive runs on is the launcher's it was handed until it
+	// holds the live store, and from then the config in force of the store it
+	// landed on: read as it opens, and again after the settle and any
+	// reconcile, either of which can land another clone's apply.
 	var session syncSession
+	holdsLive := false
 	if stopped == receiveStepNone {
 		var close func() error
 		var err error
@@ -738,11 +738,13 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 		}
 		stopAt(receiveStepOpen, err)
 		if err == nil {
-			closeLive = close
-			configNow = func() launcherConfig { return closedConfig(ctx, env, session.engine) }
+			closeLive, holdsLive = close, true
 		}
 	}
-	before := configNow()
+	before := handed
+	if holdsLive {
+		before = readConfig(ctx, env, session.engine)
+	}
 	if stopped == receiveStepNone {
 		// The clone's copy of the remotes was reconciled from git when the
 		// target was resolved there; the live store's is reconciled here, so
@@ -819,7 +821,10 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 			outcome.stopped, outcome.err = receiveStepReconcile, err
 		}
 	}
-	outcome.config = configNow()
+	outcome.config = handed
+	if holdsLive {
+		outcome.config = readConfig(ctx, env, session.engine)
+	}
 	// The settle's decision lands on the invocation's event too, one value per
 	// receive, with where the receive stopped — the reconcile included — and the
 	// run's two times. [LAW:nothing-unseen]
@@ -831,8 +836,8 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 		"receive.remote_schema_ahead":     result.RemoteSchemaAhead.RemoteSchema,
 		"receive.landed":                  landed.Record.String(),
 		"receive.stopped":                 outcome.stopped.String(),
-		"receive.config_before":           before.wire.Fact,
-		"receive.config_after":            outcome.config.wire.Fact,
+		"receive.config_before":           before.fact(),
+		"receive.config_after":            outcome.config.fact(),
 		"receive.unsettled_since":         unixOrZero(run.since),
 		"receive.unsettled_previous_stop": unixOrZero(run.previousStop),
 		"receive.settled_last":            unixOrZero(run.settledLast),

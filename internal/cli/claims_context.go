@@ -62,7 +62,7 @@ type checkoutFacts struct {
 // gatherCheckouts reads those facts, the half of a claim's reading that a read
 // of one lane and a read of the backlog share.
 func gatherCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App) (checkoutFacts, error) {
-	cfg, _, err := configInForce(ctx, env, ap.Store)
+	cfg, err := readConfig(ctx, env, ap.Store).run()
 	if err != nil {
 		return checkoutFacts{}, err
 	}

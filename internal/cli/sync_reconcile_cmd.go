@@ -87,9 +87,9 @@ func syncReconcileShowLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcile(ctx, remote, branch)
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, reconcileShowCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), reconcileShowCommand, remote, branch, result, false)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), reconcileShowCommand, remote, branch, result, false)
 	}}
 }
 
@@ -135,9 +135,9 @@ func syncReconcileResolveLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcileResolved(ctx, remote, branch, resolutions, resolveActor(inv.Env))
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, proseResolveCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), proseResolveCommand, remote, branch, result, true)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), proseResolveCommand, remote, branch, result, true)
 	}}
 }
 
@@ -220,7 +220,7 @@ func syncReconcileTakeLeaf() syncLeaf {
 					Metadata:  map[string]string{"remote": remote.String(), "sync_branch": branch},
 				})
 
-				notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), SyncFailure{
+				notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), SyncFailure{
 					Class:  syncFailureUnrelatedHistories,
 					Remote: remote.String(),
 					Branch: branch,
@@ -228,7 +228,7 @@ func syncReconcileTakeLeaf() syncLeaf {
 				return ownerApprovalRefusalError{Approval: approval, Remote: remote.String(), Branch: branch}
 			}
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, command, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
 		return reportTakeOutcome(inv.Stderr, inv.Env, inv.Stdout, ws, command, remote, branch, result)
 	}}
@@ -260,9 +260,9 @@ func syncReconcileCombineLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcileCombine(ctx, remote, branch)
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, reconcileCombineCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), reconcileCombineCommand, remote, branch, result, false)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), reconcileCombineCommand, remote, branch, result, false)
 	}}
 }
 

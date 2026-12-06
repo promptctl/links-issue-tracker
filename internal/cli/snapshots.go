@@ -91,9 +91,12 @@ func snapshotsNewLeaf() wsLeaf {
 		}
 		// The snapshot is taken before the config is read: the take needs no
 		// config, and only the retention prune decides on one, read from the
-		// store without migrating it or waiting on its hold.
-		cfg, held, err := peekConfigInForce(ctx, inv, ws)
-		recordConfigInForce(ctx, inv.Stderr, inv.Env, held, err)
+		// store without migrating it or waiting on its hold, so a prune never
+		// waits behind a holder rebuilding the store.
+		// [LAW:no-ambient-temporal-coupling]
+		read := peekConfig(ctx, inv, ws)
+		recordConfig(ctx, inv.Stderr, inv.Env, read)
+		cfg, err := read.run()
 		if err != nil {
 			return fmt.Errorf("%s was taken; snapshots were not pruned: %w", snap.Name, err)
 		}

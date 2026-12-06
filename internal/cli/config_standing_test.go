@@ -18,22 +18,22 @@ func appliedContent(content string) model.ConfigInForce {
 // config in force alone, for every combination that can occur.
 func TestStandingOfEveryCombination(t *testing.T) {
 	const content = "[sync]\ncadence = \"on-push\"\n"
-	committed := configFile{working: true, committed: true, content: []byte(content)}
+	committed := fileCommitted{content: []byte(content)}
 	for _, tc := range []struct {
 		name string
 		file configFile
 		held model.ConfigInForce
 		want standing
 	}{
-		{"no file, the defaults", configFile{}, model.ConfigDefaults{}, standingAgrees},
-		{"no file, an apply in force", configFile{}, appliedContent(content), standingNoFile},
-		{"a new file HEAD does not hold", configFile{working: true}, model.ConfigDefaults{}, standingUncommitted},
-		{"a new file beside an apply", configFile{working: true}, appliedContent(content), standingUncommitted},
+		{"no file, the defaults", fileAbsent{}, model.ConfigDefaults{}, standingAgrees},
+		{"no file, an apply in force", fileAbsent{}, appliedContent(content), standingNoFile},
+		{"a new file HEAD does not hold", fileUncommitted{}, model.ConfigDefaults{}, standingUncommitted},
+		{"a new file beside an apply", fileUncommitted{}, appliedContent(content), standingUncommitted},
 		{"committed, the defaults in force", committed, model.ConfigDefaults{}, standingNotApplied},
 		{"committed and in force", committed, appliedContent(content), standingAgrees},
 		{"committed, another config in force", committed, appliedContent("[sync]\nreceive = false\n"), standingNotApplied},
-		{"committed and edited", configFile{working: true, committed: true, content: []byte(content), differs: true}, appliedContent(content), standingUncommitted},
-		{"committed and deleted, an apply in force", configFile{committed: true, content: []byte(content), differs: true}, appliedContent(content), standingUncommitted},
+		{"committed and edited or deleted, the defaults in force", fileCommitted{content: []byte(content), differs: true}, model.ConfigDefaults{}, standingUncommitted},
+		{"committed and edited or deleted, an apply in force", fileCommitted{content: []byte(content), differs: true}, appliedContent(content), standingUncommitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := standingOf(tc.file, tc.held)
@@ -53,8 +53,8 @@ func TestStandingOfEveryCombination(t *testing.T) {
 func TestDecideApply(t *testing.T) {
 	const good = "[sync]\ncadence = \"on-push\"\n"
 	const bad = "[sync]\ncadence = \"hourly\"\nfuture = 1\n[snapshot]\nretention_budget = 0\n"
-	committed := func(content string) configFile {
-		return configFile{working: true, committed: true, content: []byte(content)}
+	committed := func(content string) fileCommitted {
+		return fileCommitted{content: []byte(content)}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -63,11 +63,11 @@ func TestDecideApply(t *testing.T) {
 		want   string
 		faults []string
 	}{
-		{"missing", configFile{}, model.ConfigDefaults{}, "refused", []string{"does not exist"}},
-		{"not committed", configFile{working: true}, model.ConfigDefaults{}, "refused", []string{"is not committed"}},
-		{"changed since HEAD", configFile{working: true, committed: true, content: []byte(good), differs: true}, model.ConfigDefaults{}, "refused", []string{"has changes since HEAD"}},
+		{"missing", fileAbsent{}, model.ConfigDefaults{}, "refused", []string{"does not exist"}},
+		{"not committed", fileUncommitted{}, model.ConfigDefaults{}, "refused", []string{"is not committed"}},
+		{"changed since HEAD", fileCommitted{content: []byte(good), differs: true}, model.ConfigDefaults{}, "refused", []string{"has changes since HEAD"}},
 		{"every fault in the content", committed(bad), model.ConfigDefaults{}, "refused", []string{"snapshot.retention_budget", "sync.cadence", `"sync.future"`}},
-		{"changed and faulty", configFile{working: true, committed: true, content: []byte(bad), differs: true}, model.ConfigDefaults{}, "refused", []string{"has changes since HEAD", "snapshot.retention_budget", "sync.cadence", `"sync.future"`}},
+		{"changed and faulty", fileCommitted{content: []byte(bad), differs: true}, model.ConfigDefaults{}, "refused", []string{"has changes since HEAD", "snapshot.retention_budget", "sync.cadence", `"sync.future"`}},
 		{"the file in force", committed(good), appliedContent(good), "already", nil},
 		{"over the defaults", committed(good), model.ConfigDefaults{}, "apply", nil},
 		{"over another apply", committed(good), appliedContent("[sync]\nreceive = false\n"), "apply", nil},
@@ -88,7 +88,7 @@ func TestDecideApply(t *testing.T) {
 					t.Fatalf("decideApply() changes nothing, want %s", tc.want)
 				}
 			case applyContent:
-				if tc.want != "apply" || string(got.content.Content()) != string(tc.file.content) {
+				if tc.want != "apply" || string(got.content.Content()) != string(tc.file.(fileCommitted).content) {
 					t.Fatalf("decideApply() applies %q, want %s", got.content.Content(), tc.want)
 				}
 			}
@@ -100,13 +100,13 @@ func TestDecideApply(t *testing.T) {
 // when apply would accept it, and refuses, naming every fault, what apply
 // would refuse.
 func TestDecideInit(t *testing.T) {
-	if got := decideInit(configFile{}); !reflect.DeepEqual(got, applyAlreadyInForce{}) {
+	if got := decideInit(fileAbsent{}); !reflect.DeepEqual(got, applyNoFile{}) {
 		t.Fatalf("decideInit(no file) = %#v, want nothing to apply", got)
 	}
-	if got, ok := decideInit(configFile{working: true, committed: true, content: []byte("[sync]\nreceive = false\n")}).(applyContent); !ok {
+	if got, ok := decideInit(fileCommitted{content: []byte("[sync]\nreceive = false\n")}).(applyContent); !ok {
 		t.Fatalf("decideInit(a committed file) = %#v, want it applied", got)
 	}
-	if got, ok := decideInit(configFile{working: true}).(applyRefused); !ok || len(got.faults) != 1 {
+	if got, ok := decideInit(fileUncommitted{}).(applyRefused); !ok || len(got.faults) != 1 {
 		t.Fatalf("decideInit(an uncommitted file) = %#v, want it refused", got)
 	}
 }
@@ -127,7 +127,7 @@ func TestDecideInitOver(t *testing.T) {
 		{"content over the defaults is applied", content, model.ConfigDefaults{}, content},
 		{"content over a schema predating applies is applied", content, model.ConfigPredatesApplies{}, content},
 		{"a refusal over an apply stands", refused, held, refused},
-		{"no file over an apply stands", applyAlreadyInForce{}, held, applyAlreadyInForce{}},
+		{"no file over an apply stands", applyNoFile{}, held, applyNoFile{}},
 	} {
 		if got := decideInitOver(tc.decision, tc.held); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: decideInitOver = %#v, want %#v", tc.name, got, tc.want)

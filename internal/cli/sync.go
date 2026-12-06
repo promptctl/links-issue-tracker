@@ -221,9 +221,9 @@ func runWithSyncSession(ctx context.Context, inv Invocation, ws workspace.Info, 
 	}
 	return runThenMeasure(ctx, ws.DatabasePath, closeStore, func() error {
 		reportOpenMigration(ctx, inv.Stderr, storage.OpenMigration(session.engine))
-		before := closedConfig(ctx, inv.Env, session.engine)
+		before := readConfig(ctx, inv.Env, session.engine)
 		err := work(ctx, session)
-		recordSyncConfig(ctx, inv.Stderr, inv.Env, before, closedConfig(ctx, inv.Env, session.engine))
+		recordSyncConfig(ctx, inv.Stderr, inv.Env, before, readConfig(ctx, inv.Env, session.engine))
 		return err
 	})
 }
@@ -404,7 +404,7 @@ func syncPullLeaf() syncLeaf {
 			// schema ahead of this binary surfaces as the one sync-failure contract
 			// (exit ExitValidation as the schema-ahead refusal it wraps, naming
 			// `lit upgrade`), not the raw store refusal, and pages the owner.
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
 		// SyncPull succeeding means its internal SyncReceive fetched the remote
 		// successfully (the fetch is the first step of every outcome branch below),
@@ -430,7 +430,7 @@ func syncPullLeaf() syncLeaf {
 			recordSyncHeldTrace(inv.Stderr, inv.Env, ws, "lit sync pull", failure, pullTraceMetadata)
 			// A held pull is a detection moment: the owner hears out-of-band, the day
 			// it happens, not through later archaeology (links-sync-pgct.4).
-			notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Stderr, inv.Env, session.engine), failure.Failure)
+			notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), failure.Failure)
 			return failure
 		}
 		settleMetadata(pullTraceMetadata, result.Landing, result.WriterRecord)
@@ -788,12 +788,21 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 	// been consumed above) leave the evaporated attempt covered by nothing.
 	// Record the panic as the attempt's ending, then let it continue.
 	// [LAW:no-silent-failure]
+	//
+	// One read of the config in force of the store this push holds, before
+	// the attempt, serves the bound's window, the receive question a refusal
+	// is classified by, and the page the completion sends: a push lands no
+	// apply, so the read stays the config in force for the whole attempt, and
+	// a completion after a panic never asks the engine that panicked.
+	// [LAW:one-source-of-truth] [LAW:no-ambient-temporal-coupling]
+	read := readConfig(ctx, env, session.engine)
+	owner := ownerOn(read)
 	defer func() {
 		if r := recover(); r != nil {
-			completePushAttempt(completionCtx, stderr, env, ws, heldOwnerConfig(completionCtx, stderr, env, session.engine), outcome, fmt.Errorf("sync push panicked: %v", r))
+			completePushAttempt(completionCtx, stderr, env, ws, owner, outcome, fmt.Errorf("sync push panicked: %v", r))
 			panic(r)
 		}
-		completePushAttempt(completionCtx, stderr, env, ws, heldOwnerConfig(completionCtx, stderr, env, session.engine), outcome, retErr)
+		completePushAttempt(completionCtx, stderr, env, ws, owner, outcome, retErr)
 	}()
 	// Each step the push deadline bounds takes its verdict where it returns,
 	// so the attempt's record — this function's own, through the defer — is
@@ -810,14 +819,11 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 		return syncPushOutcome{skip: target.skip, remote: target.remote}, nil
 	}
 	remoteName, syncBranch := target.remote, target.branch
-	// One read of the config in force of the store this push holds serves the
-	// bound's window and the receive question a refusal is classified by.
-	// [LAW:one-source-of-truth] A config that cannot be read fails only the
-	// bound: the push still lands, its
-	// maintenance says the bound was not kept and why, and the event's
+	// A config that cannot be read fails only the bound: the push still lands,
+	// its maintenance says the bound was not kept and why, and the event's
 	// history_bound.window_error carries the refusal, null when the window
 	// was read. [LAW:no-silent-failure]
-	cfg, _, cfgErr := configInForce(ctx, env, session.engine)
+	cfg, cfgErr := read.run()
 	telemetry.Set(completionCtx, "history_bound.window_error", telemetry.ErrorText(cfgErr))
 	window := storage.BoundWindowRead(cfg.Sync.HistoryWindow, cfgErr)
 	// [LAW:dataflow-not-control-flow] Sync push runs one deterministic embedded mutation path from resolved remote+branch state.

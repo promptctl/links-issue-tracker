@@ -455,11 +455,15 @@ func readGlobal(env environ.Env) (*viper.Viper, error) {
 	return file, nil
 }
 
-// ProjectFile is the project config file of the checkout at root: the one
-// file `lit config apply` puts in force, read only to apply it and to say how
-// it stands against the config in force.
+// ProjectPath is the project config file's path from a checkout's root, as
+// git names it: the one file `lit config apply` puts in force, read only to
+// apply it and to say how it stands against the config in force.
+const ProjectPath = ".lit/config.toml"
+
+// ProjectFile is the project config file of the checkout at root.
+// [LAW:one-source-of-truth] ProjectPath is its one spelling.
 func ProjectFile(root pathspec.PathSpec) pathspec.PathSpec {
-	return root.Join(".lit", "config.toml")
+	return root.Join(filepath.FromSlash(ProjectPath))
 }
 
 // layerRequiredFields is the required fields one layer contributes: its

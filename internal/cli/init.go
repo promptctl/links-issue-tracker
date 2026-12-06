@@ -281,8 +281,9 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file co
 	}
 	var lines []string
 	switch d := decideInitOver(decision, held).(type) {
+	case applyNoFile:
 	case applyRefused:
-		lines = append(lines, projectFileRel+" was not put in force: "+strings.Join(d.faults, "; "))
+		lines = append(lines, config.ProjectPath+" was not put in force: "+strings.Join(d.faults, "; "))
 	case applyKept:
 		lines = append(lines, keptByInit(d.held))
 	case applyContent:
@@ -291,8 +292,20 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file co
 			return nil, err
 		}
 		lines = append(lines, line)
+	default:
+		// [LAW:types-are-the-program] exception: Go has no closed sum;
+		// decideInit and decideInitOver return only the arms above, and
+		// another stops here.
+		panic(fmt.Sprintf("lit init: no arm for %T", d))
 	}
-	recordConfigInForce(ctx, inv.Stderr, inv.Env, held, nil)
+	// What init leaves in force is recorded and, when this lit cannot run on
+	// it, reported: an adopted store can hold a newer lit's apply.
+	// [LAW:no-silent-failure]
+	read := configOf(inv.Env, held)
+	recordConfig(ctx, inv.Stderr, inv.Env, read)
+	if _, err := read.run(); err != nil {
+		lines = append(lines, err.Error())
+	}
 	if sentence := standingOf(file, held).sentence(); sentence != "" {
 		lines = append(lines, sentence)
 	}
@@ -336,7 +349,7 @@ func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, co
 		case err != nil:
 			return err
 		default:
-			held, line = applied, projectFileRel+" is in force ("+applied.Fact()+")"
+			held, line = applied, config.ProjectPath+" is in force ("+applied.Fact()+")"
 		}
 		return nil
 	})

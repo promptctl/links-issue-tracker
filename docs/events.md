@@ -391,7 +391,7 @@ key, naming the key and where it is set.
 
 | Key | Meaning |
 | --- | --- |
-| `config.project` | The config in force the command ran on: `applied:<digest>`, the hex SHA-256 of the applied content; `defaults`; or `predates-applies`, a store whose schema is below the one that holds applies, read without migrating it. A detached sync worker records `launcher:<fact>`, the config its launcher handed it, or `unreadable` when its handoff could not be read. |
+| `config.project` | The config in force the command ran on: `applied:<digest>`, the hex SHA-256 of the applied content; `defaults`; `predates-applies`, a store whose schema is below the one that holds applies, read without migrating it; or `unreadable`, a store that did not open or whose config in force could not be read. A detached sync worker records `launcher:<fact>`, the config its launcher handed it, or `unreadable` when its handoff could not be read. |
 | `config.project_error` | Why the config in force could not be read or run on, or `null`. An apply this lit cannot run on, such as one a newer lit made, names the apply and `lit upgrade`. |
 | `config.unknown_keys` | Each key that is not a setting, as `{"key": …, "file": …}`, the global file's first, then the config in force's (`file` is `the project config in force`), alphabetically within each; `[]` when there are none. Keys are lowercased. |
 | `config.unknown_keys_error` | Why the global file's keys could not be checked, or `null`. The command prints `warning: config keys were not checked:` with the reason. |
@@ -399,10 +399,11 @@ key, naming the key and where it is set.
 | `config.applied` | On `lit config apply`: whether it put a config in force. |
 | `config.digest` | On a `lit config apply` that put a config in force: the digest of what it put there. |
 | `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
+| `config.standing_error` | On `lit backlog`: why git could not say how `.lit/config.toml` stands, or `null`. The backlog still prints, with a `config: could not tell how` line naming the reason. |
 
 `lit stores --counts` records `stores.configs`: one entry per store it counted,
 with `stores.storage_dir` and `stores.config`, the config in force the store's
-counts ran on in `config.project`'s spelling (`""` when it could not be read).
+counts ran on in `config.project`'s spelling (`unreadable` when it could not be read).
 
 An automatic receive records the config it ran on on its `receive.outcomes`
 entry: `receive.config_before`, as its live session opened (the launcher's,

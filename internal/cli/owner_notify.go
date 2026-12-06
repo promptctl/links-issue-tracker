@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -269,23 +268,19 @@ func ownerNotifyDue(markerPath, fingerprint string, now time.Time) bool {
 
 // ownerConfig is the config a page of the owner reads its hook from, asked
 // only once a page is due: the config in force of the store the caller holds,
-// or, for a caller that holds none, the config it was handed. A page goes out
-// whatever the config in force is, so one that cannot be read pages on the
-// global config alone, saying so.
-type ownerConfig func() config.Config
+// read then, or, for a caller past its store's close, the read it carries. A
+// page goes out whatever the config in force is (fallbackConfig).
+type ownerConfig func() configRead
 
 // heldOwnerConfig is the config in force of st, the store the paging caller
 // holds.
-func heldOwnerConfig(ctx context.Context, stderr io.Writer, env environ.Env, st storage.ConfigStore) ownerConfig {
-	return func() config.Config {
-		cfg, _, err := configInForce(ctx, env, st)
-		return orGlobal(stderr, env, cfg, err, "the owner's page")
-	}
+func heldOwnerConfig(ctx context.Context, env environ.Env, st storage.ConfigStore) ownerConfig {
+	return func() configRead { return readConfig(ctx, env, st) }
 }
 
-// handedOwnerConfig is cfg, the config a caller holding no store was handed.
-func handedOwnerConfig(cfg config.Config) ownerConfig {
-	return func() config.Config { return cfg }
+// ownerOn is read, the config a caller past its store's close carries.
+func ownerOn(read configRead) ownerConfig {
+	return func() configRead { return read }
 }
 
 // maybeNotifyOwner runs the owner's configured hook for one detected event,
@@ -306,11 +301,14 @@ func maybeNotifyOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws
 	if !ownerNotifyDue(markerPath, ev.fingerprint(), time.Now()) {
 		return
 	}
-	hook := strings.TrimSpace(owner().Sync.OwnerNotifyCmd)
+	cfg, ranOn := fallbackConfig(stderr, env, owner(), "the owner's page")
+	hook := strings.TrimSpace(cfg.Sync.OwnerNotifyCmd)
 	if hook == "" {
 		return
 	}
-	metadata := map[string]string{"remote": ev.Remote, "sync_branch": ev.Branch}
+	// The trace names the config the page read its hook from, the config in
+	// force's fact or the one it fell back to. [LAW:nothing-unseen]
+	metadata := map[string]string{"remote": ev.Remote, "sync_branch": ev.Branch, "config": ranOn}
 	if err := runOwnerNotifyHook(ctx, env, hook, ws.RootDir, ev); err != nil {
 		fmt.Fprintf(stderr, "lit: owner notification hook failed (retries on the next detection): %v\n", err)
 		recordSyncTraceLogged(stderr, env, ws, syncTraceRecord{

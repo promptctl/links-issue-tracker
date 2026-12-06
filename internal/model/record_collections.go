@@ -252,29 +252,30 @@ func splitLaws(column string) []Law {
 // zeros lets the earlier of two instants render as the shorter string and sort
 // after the later one, so no engine orders by the text it stores.
 // [LAW:one-source-of-truth] [LAW:single-enforcer]
-var EventOrdering = recency(func(e IssueEvent) (time.Time, ID) { return e.CreatedAt, e.ID })
+func EventOrdering(a, b IssueEvent) int { return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID) }
 
 // PlanReviewOrdering and CommentOrdering are EventOrdering's rule, for the
 // same reason. An issue's detail and an export carry its reviews and comments
 // in them.
-var (
-	PlanReviewOrdering = recency(func(r PlanReview) (time.Time, ID) { return r.CreatedAt, r.ID })
-	CommentOrdering    = recency(func(c Comment) (time.Time, ID) { return c.CreatedAt, c.ID })
-)
+func PlanReviewOrdering(a, b PlanReview) int {
+	return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID)
+}
+
+func CommentOrdering(a, b Comment) int { return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID) }
 
 // ConfigApplyOrdering is the same rule over config applies: the order an
 // export carries them in, and the one InForce breaks a tie between applies of
 // one generation by.
-var ConfigApplyOrdering = recency(func(a ConfigApply) (time.Time, ID) { return a.CreatedAt, a.ID })
+func ConfigApplyOrdering(a, b ConfigApply) int {
+	return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID)
+}
 
-// recency is the order lit means by "newer" over records stamped with an
+// byRecency is the order lit means by "newer" over records stamped with an
 // instant and an id: oldest first by the instant, ties by id ascending.
-func recency[R any](stamp func(R) (time.Time, ID)) func(a, b R) int {
-	return func(a, b R) int {
-		aAt, aID := stamp(a)
-		bAt, bID := stamp(b)
-		return cmp.Or(aAt.Compare(bAt), cmp.Compare(aID, bID))
-	}
+// [LAW:no-shared-mutable-globals] the orderings are declarations, which no
+// package can reassign.
+func byRecency(aAt time.Time, aID ID, bAt time.Time, bID ID) int {
+	return cmp.Or(aAt.Compare(bAt), cmp.Compare(aID, bID))
 }
 
 // purgeKeyOrder is the order an export carries purge records in: by issue id,

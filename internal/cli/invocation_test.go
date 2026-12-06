@@ -142,8 +142,8 @@ func writeCheckoutProject(t *testing.T, dir, toml string) string {
 	if err := os.WriteFile(path, []byte(toml), 0o644); err != nil {
 		t.Fatalf("write the project config %s: %v", path, err)
 	}
-	runGit(t, dir, "add", "--", projectFileRel)
-	runGit(t, dir, "-c", "user.name=lit-test", "-c", "user.email=lit-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "project config", "--", projectFileRel)
+	runGit(t, dir, "add", "--", config.ProjectPath)
+	runGit(t, dir, "-c", "user.name=lit-test", "-c", "user.email=lit-test@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "project config", "--", config.ProjectPath)
 	runCLIInDir(t, dir, "config", "apply")
 	return path
 }

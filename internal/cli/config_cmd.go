@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -47,7 +48,7 @@ func configApplyLeaf() appLeaf {
 		case applyRefused:
 			return model.ValidationError{Message: "lit config apply put nothing in force:\n  - " + strings.Join(d.faults, "\n  - ")}
 		case applyAlreadyInForce:
-			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", projectFileRel, held.Fact())
+			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", config.ProjectPath, held.Fact())
 			return err
 		case applyContent:
 			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Over: held})
@@ -56,9 +57,11 @@ func configApplyLeaf() appLeaf {
 			}
 			telemetry.Set(ctx, "config.applied", true)
 			telemetry.Set(ctx, "config.digest", string(applied.Apply.Digest()))
-			_, err = fmt.Fprintf(inv.Stdout, "%s is in force (%s), over %s\n", projectFileRel, applied.Fact(), held.Fact())
+			_, err = fmt.Fprintf(inv.Stdout, "%s is in force (%s), over %s\n", config.ProjectPath, applied.Fact(), held.Fact())
 			return err
 		}
+		// [LAW:types-are-the-program] exception: Go has no closed sum;
+		// decideApply returns only the arms above, and another stops here.
 		panic(fmt.Sprintf("lit config apply: no arm for %T", decision))
 	}}
 }
@@ -80,35 +83,26 @@ func configStatusLeaf() appLeaf {
 		}
 		standing := standingOf(file, held)
 		telemetry.Set(ctx, "config.standing", standing.name())
-		return writeConfigStatus(inv.Stdout, file, held, standing)
+		return writeConfigStatus(inv.Stdout, file, held, configOf(inv.Env, held), standing)
 	}}
 }
 
 // writeConfigStatus renders the status: one line for the config in force,
 // one for the file against HEAD, one for the file against the config in
 // force.
-func writeConfigStatus(w io.Writer, file configFile, held model.ConfigInForce, standing standing) error {
+func writeConfigStatus(w io.Writer, file configFile, held model.ConfigInForce, read configRead, standing standing) error {
 	inForce := "the built-in defaults, under your global config"
 	if applied, ok := held.(model.ConfigApplied); ok {
 		inForce = fmt.Sprintf("%s, applied by %s at %s", held.Fact(), applied.Apply.CreatedBy.Raw(), applied.Apply.CreatedAt.Format(time.RFC3339))
-		if _, err := projectOf(held); err != nil {
-			inForce += "; " + err.Error()
-		}
 	}
-	againstHead := "does not exist"
-	switch {
-	case file.committed && file.differs:
-		againstHead = "differs from HEAD"
-	case file.committed:
-		againstHead = "matches HEAD"
-	case file.working:
-		againstHead = "is not committed"
+	if _, err := read.run(); err != nil {
+		inForce += "; " + err.Error()
 	}
 	againstForce := standing.sentence()
 	if againstForce == "" {
-		againstForce = projectFileRel + " and the config in force agree"
+		againstForce = config.ProjectPath + " and the config in force agree"
 	}
-	_, err := fmt.Fprintf(w, "in force: %s\n%s %s\n%s\n", inForce, projectFileRel, againstHead, againstForce)
+	_, err := fmt.Fprintf(w, "in force: %s\n%s %s\n%s\n", inForce, config.ProjectPath, file.againstHead(), againstForce)
 	return err
 }
 
@@ -126,7 +120,7 @@ func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) ([]st
 	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
 	telemetry.Set(ctx, "config.standing_error", telemetry.ErrorText(err))
 	if err != nil {
-		return []string{"config: could not tell how " + projectFileRel + " stands against the config in force: " + err.Error()}, nil
+		return []string{"config: could not tell how " + config.ProjectPath + " stands against the config in force: " + err.Error()}, nil
 	}
 	standing := standingOf(file, held)
 	telemetry.Set(ctx, "config.standing", standing.name())

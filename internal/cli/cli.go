@@ -195,6 +195,9 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 	// [LAW:single-enforcer] Cobra command registration owns app access selection so startup mode is declared once per entrypoint.
 	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, accessMode)
 	if err != nil {
+		// A store that did not open has no config in force to read, and the
+		// event says so. [LAW:nothing-unseen]
+		recordConfig(ctx, inv.Stderr, inv.Env, configUnreadable{err: fmt.Errorf("open the store: %w", err)})
 		// The open boundary stamps holder contention so Run's trace can tell a
 		// starved OPEN from a handler-traced mid-command contention, filed under
 		// the workspace it opened in. Open's other failures are not a store
@@ -208,18 +211,19 @@ func runWithApp(ctx context.Context, inv Invocation, accessMode app.AccessMode, 
 	// The engine closes inside runThenMeasure (including on panic), so the close
 	// always precedes the automatic sync below, which needs only the workspace
 	// and the config in force the store held as it closed: read after the
-	// command's own writes, which can apply one, and before the close, so
-	// every step after the close runs on that one value. [design constraint 1]
-	var launch launcherConfig
+	// command's own writes, since one can apply a config, and before the close,
+	// since nothing holds the store after it, so every step after the close
+	// runs on that one value.
+	var launch configRead
 	runErr := runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
 		reportOpenMigration(ctx, inv.Stderr, storage.OpenMigration(ap.Store))
 		err := run(ctx, ap)
-		launch = closedConfig(ctx, inv.Env, ap.Store)
+		launch = readConfig(ctx, inv.Env, ap.Store)
 		return err
 	})
 	// The command's event names the config it ran on, once.
 	// [LAW:nothing-unseen] [LAW:single-enforcer]
-	recordLauncherConfig(ctx, inv.Stderr, inv.Env, launch)
+	recordConfig(ctx, inv.Stderr, inv.Env, launch)
 	// After the close, so the write happens outside the workspace lock, and
 	// before the error check, because a fact recorded before a failure is still
 	// true: `lit next` reports finding nothing as an error, and that is the fact.
@@ -629,12 +633,9 @@ func runList(ctx context.Context, inv Invocation, surface listSurface, args []st
 			// The foreign store runs on its own config in force, required_fields
 			// included, which the event names. [LAW:one-source-of-truth] the store
 			// owns it, wherever it is read from.
-			held, err := st.ConfigInForce(ctx)
-			recordConfigInForce(ctx, inv.Stderr, inv.Env, held, err)
-			if err != nil {
-				return fmt.Errorf("read the config in force at %q: %w", atDir.path(), err)
-			}
-			return l.work(ctx, inv, listScope{store: st, policy: heldReadyPolicy(inv.Env, held)}, positional)
+			read := readConfig(ctx, inv.Env, st)
+			recordConfig(ctx, inv.Stderr, inv.Env, read)
+			return l.work(ctx, inv, listScope{store: st, policy: readReadyPolicy(read)}, positional)
 		})
 	}
 	return runWithApp(ctx, inv, app.AccessRead, func(ctx context.Context, ap *app.App) error {
@@ -1073,7 +1074,7 @@ func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (foc
 // a ticket must fill before it counts as startable.
 // [LAW:one-source-of-truth] One read of the policy, one place it is named.
 func readyRequiredFields(ctx context.Context, env environ.Env, ap *app.App) ([]string, error) {
-	cfg, _, err := configInForce(ctx, env, ap.Store)
+	cfg, err := readConfig(ctx, env, ap.Store).run()
 	if err != nil {
 		return nil, err
 	}
@@ -1101,10 +1102,10 @@ func workspaceReadyPolicy(ctx context.Context, env environ.Env, ap *app.App) rea
 	return func() ([]string, error) { return readyRequiredFields(ctx, env, ap) }
 }
 
-// heldReadyPolicy is the policy of the config in force held, read when asked.
-func heldReadyPolicy(env environ.Env, held model.ConfigInForce) readyPolicy {
+// readReadyPolicy is the policy of the config in force read, read when asked.
+func readReadyPolicy(read configRead) readyPolicy {
 	return func() ([]string, error) {
-		cfg, err := loadInForce(env, held)
+		cfg, err := read.run()
 		return cfg.Ready.RequiredFields, err
 	}
 }

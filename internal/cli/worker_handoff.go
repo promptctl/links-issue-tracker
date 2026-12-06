@@ -74,7 +74,7 @@ func decodeHandoff(r io.Reader) (workerHandoff, error) {
 // from disk. The sync remote is chosen here, by the one precedence
 // (chooseSyncRemote), which asks the upstream only when its answer can decide.
 // [LAW:single-enforcer]
-func handoffOf(ctx context.Context, ws workspace.Info, env environ.Env, launch launcherConfig) (workerHandoff, error) {
+func handoffOf(ctx context.Context, ws workspace.Info, env environ.Env, launch configRead) (workerHandoff, error) {
 	remotes, err := ws.Remotes.List(ctx)
 	if err != nil {
 		return workerHandoff{}, fmt.Errorf("list git remotes for the worker: %w", err)
@@ -85,7 +85,7 @@ func handoffOf(ctx context.Context, ws workspace.Info, env environ.Env, launch l
 	}
 	handoff := workerHandoff{
 		CheckoutRoot: ws.Remotes.Root().String(),
-		Config:       launch.wire,
+		Config:       launch.handed(),
 		Facts:        env.Facts(),
 	}
 	if found {
@@ -109,7 +109,7 @@ type workerWorkspace interface {
 	// run on: the launcher's config in force it was handed, or, for a failed
 	// build, which was handed none, an unreadable one, which pages on the
 	// global config alone.
-	launcher() launcherConfig
+	launcher() configRead
 	// configFact names the config the worker was handed on its event: the
 	// launcher's, or unreadable for a build that was handed none.
 	configFact() string
@@ -142,7 +142,7 @@ type builtWorker struct {
 
 func (b builtWorker) info() workspace.Info { return b.ws }
 
-func (b builtWorker) launcher() launcherConfig { return handedLauncher(b.env, b.handed) }
+func (b builtWorker) launcher() configRead { return b.handed.read(b.env) }
 
 func (b builtWorker) configFact() string { return "launcher:" + b.handed.Fact }
 
@@ -162,22 +162,18 @@ func (f failedWorker) info() workspace.Info { return f.ws }
 
 func (f failedWorker) configFact() string { return unreadableConfig }
 
-func (f failedWorker) launcher() launcherConfig {
-	return launcherConfig{wire: handedConfig{Fact: unreadableConfig, Error: f.err.Error()}, err: f.err}
-}
+func (f failedWorker) launcher() configRead { return configUnreadable{err: f.err} }
 
 // ownStore is the config in force of the failed worker's own store, read the
 // way the guidance reads it, without migrating or waiting: what its
 // completion pages on once the spawning command has exited, since nothing was
 // handed. Before that exit its store is the spawner's to hold.
-func (f failedWorker) ownStore(ctx context.Context, stderr io.Writer, env environ.Env) launcherConfig {
+func (f failedWorker) ownStore(ctx context.Context, stderr io.Writer, env environ.Env) configRead {
 	held, err := engine.PeekConfigInForce(ctx, env, stderr, f.ws.DatabasePath, f.ws.WorkspaceID)
 	if err != nil {
-		err = fmt.Errorf("the worker's handoff and its own store's config in force could not be read: %w", err)
-		return launcherConfig{wire: handedOf(nil, err), err: err}
+		return configUnreadable{err: fmt.Errorf("the worker's handoff and its own store's config in force could not be read: %w", err)}
 	}
-	cfg, err := loadInForce(env, held)
-	return launcherConfig{held: held, wire: handedOf(held, err), cfg: cfg, err: err}
+	return configOf(env, held)
 }
 
 func (f failedWorker) runOf(inv Invocation) Invocation { return inv }

@@ -173,10 +173,9 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 	// The store's counts run on its own config in force, required_fields
 	// included: the config is the store's, so a store read from anywhere
 	// counts as its own clones count it. [LAW:one-source-of-truth]
-	cfg, held, err := configInForce(ctx, env, st)
-	if held != nil {
-		row.Config = held.Fact()
-	}
+	read := readConfig(ctx, env, st)
+	row.Config = read.fact()
+	cfg, err := read.run()
 	if err != nil {
 		row.Err = err
 		return row
