@@ -1208,6 +1208,42 @@ func peerOf(t *testing.T, ctx context.Context, env environ.Env, remoteURL, works
 	return syncAs(t, ctx, env, root, workspace)
 }
 
+// A downgrade plans against the remote head as it stands under its commit
+// lock, the lock a fetch moves the tracking ref under. Here a peer's raise
+// reaches this checkout's tracking ref after the undo was asked for and
+// before it reads the remote, so the undo holds the contract off rather than
+// holding the forward schema at the remote's old level. The fetch runs where
+// the downgrade first commits under the lock.
+func TestADowngradePlansAgainstTheRemoteHeadAsItStandsUnderItsLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, remoteURL)
+	peer := peerOf(t, ctx, env, remoteURL, "ws-p")
+	raiseOn(t, ctx, env, root)
+	fired := false
+	peer.commitWorkingSetHookForTest = func() error {
+		if fired {
+			return nil
+		}
+		fired = true
+		_, err := peer.db.ExecContext(ctx, `CALL DOLT_FETCH('origin')`)
+		return err
+	}
+	_, err := peer.DowngradeAndHold(ctx, remoteName(t, "origin"), "master", p.contract-1)
+	peer.commitWorkingSetHookForTest = nil
+	if !fired || err != nil {
+		t.Fatalf("the undo = %v (fetch under its lock ran: %t)", err, fired)
+	}
+	hold, err := peer.contractHoldAt(ctx, headCommit(t, ctx, peer))
+	if err != nil || !hold.present || hold.version != p.contract-1 {
+		t.Fatalf("the undo's head holds contract hold %+v (%v), want the remote's contract held off at v%d", hold, err, p.contract-1)
+	}
+}
+
 // A checkout whose last fetch predates another's raise plans the contract,
 // and its fresh fetch finds the remote already took it: it reports the
 // contract taken, its push is refused only as behind, never as a step-back,

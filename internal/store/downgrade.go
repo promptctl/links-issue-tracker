@@ -225,8 +225,18 @@ func (e *DowngradeIncompleteError) Error() string {
 // authority for both directions; this loop reads it via recordedMigrationVersion
 // and lets goose mutate it the same way Up does.
 func (s *Store) Downgrade(ctx context.Context, targetSchemaVersion int64) (*storage.Downgraded, error) {
-	return s.downgrade(ctx, targetSchemaVersion, holdNone, 0)
+	return s.downgrade(ctx, targetSchemaVersion, holdNone, noRemoteContracts)
 }
+
+// remoteContractsRead is the contract level of the remote head a downgrade
+// is pushed to, read under the downgrade's commit lock: a fetch moves the
+// tracking ref under that lock, so the plan judges the head the push that
+// follows reads. [LAW:no-ambient-temporal-coupling]
+type remoteContractsRead func(ctx context.Context) (int64, error)
+
+// noRemoteContracts is a downgrade pushed nowhere, whose remote holds no
+// contract.
+func noRemoteContracts(context.Context) (int64, error) { return 0, nil }
 
 // DowngradeAndHold is Downgrade with the store held at the target, for the
 // remote/branch it is pushed to. While that remote's fetched head holds
@@ -240,15 +250,14 @@ func (s *Store) Downgrade(ctx context.Context, targetSchemaVersion int64) (*stor
 // making it stay lowered"). [LAW:one-type-per-behavior] one reverse; the hold
 // policy is the value that differs.
 func (s *Store) DowngradeAndHold(ctx context.Context, remote storage.RemoteName, branch string, targetSchemaVersion int64) (*storage.Downgraded, error) {
-	remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
-	if err != nil {
-		return nil, err
-	}
-	return s.downgrade(ctx, targetSchemaVersion, holdAtTarget, remoteHead.contract)
+	return s.downgrade(ctx, targetSchemaVersion, holdAtTarget, func(ctx context.Context) (int64, error) {
+		remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
+		return remoteHead.contract, err
+	})
 }
 
 // downgrade is the one reverse, under the commit lock, for either hold policy.
-func (s *Store) downgrade(ctx context.Context, targetSchemaVersion int64, hold holdPolicy, remoteContracts int64) (*storage.Downgraded, error) {
+func (s *Store) downgrade(ctx context.Context, targetSchemaVersion int64, hold holdPolicy, remoteContracts remoteContractsRead) (*storage.Downgraded, error) {
 	var done *storage.Downgraded
 	err := s.withCommitLock(ctx, func(ctx context.Context) error {
 		var err error
@@ -261,7 +270,7 @@ func (s *Store) downgrade(ctx context.Context, targetSchemaVersion int64, hold h
 // downgradeLocked is the body of Downgrade executed under the commit lock.
 // Split out so the lock acquisition stays a thin wrapper and the pipeline
 // itself reads as the residue of its constraints.
-func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, hold holdPolicy, remoteContracts int64) (*storage.Downgraded, error) {
+func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, hold holdPolicy, readRemoteContracts remoteContractsRead) (*storage.Downgraded, error) {
 	state, err := s.classifyMigrationState(ctx)
 	if err != nil {
 		return nil, err
@@ -284,6 +293,10 @@ func (s *Store) downgradeLocked(ctx context.Context, targetSchemaVersion int64, 
 	// advances; every return from here carries it, at whatever step it stopped.
 	done := &storage.Downgraded{From: state.appliedVersion}
 	level, err := s.contractLevel(ctx)
+	if err != nil {
+		return done, err
+	}
+	remoteContracts, err := readRemoteContracts(ctx)
 	if err != nil {
 		return done, err
 	}
