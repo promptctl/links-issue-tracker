@@ -145,10 +145,11 @@ These need no patch at this baseline; the named test fails if a refresh loses
 one.
 
 - **First-row query errors reach `Next()`.** `doltStmt.QueryContext` returns
-  the row iterator untouched, so a non-idempotent iterator's first-row error
-  (`DOLT_MERGE_BASE` on refs with no common ancestor) is what the caller's
-  first `Next()` returns, never an empty result. `peek_error_test.go`:
-  `TestDoltRowsNextSurfacesFirstRowError`, `TestQueryFirstRowErrorIsNotAnEmptyResult`.
+  the row iterator untouched, so a query whose first row fails reports that
+  failure on the caller's first `Next()`, never an empty result or a later
+  row. `peek_error_test.go`: `TestDoltRowsNextSurfacesFirstRowError`, and
+  `TestQueryFirstRowErrorIsNotAnEmptyResult` through `database/sql`, whose
+  second row succeeds.
 - **Engine construction is serialized.** Constructing an engine writes
   process-global state in the dolt stack (go-mysql-server's status-variable
   table, the binlog-consumer singleton). `openSqlEngine` holds `openSem` across

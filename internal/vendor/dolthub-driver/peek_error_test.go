@@ -14,10 +14,9 @@ import (
 )
 
 // firstRowErrIter is a non-idempotent iterator: its first Next() raises a real
-// (non-EOF) error, and every later Next() returns io.EOF, as DOLT_MERGE_BASE
-// does for refs with no common ancestor. A driver that consumes the first
-// row's error anywhere but the caller's Next() and then re-drives the iterator
-// sees io.EOF and reports an empty result set.
+// (non-EOF) error, and every later Next() returns io.EOF. A driver that
+// consumes the first row's error anywhere but the caller's Next() and then
+// re-drives the iterator sees io.EOF and reports an empty result set.
 type firstRowErrIter struct {
 	err   error
 	calls int
@@ -46,13 +45,19 @@ func TestDoltRowsNextSurfacesFirstRowError(t *testing.T) {
 }
 
 // TestQueryFirstRowErrorIsNotAnEmptyResult pins the same contract through
-// database/sql: a query whose first row fails reports that failure, never
-// sql.ErrNoRows.
+// database/sql and the driver's query path: a query whose first row fails
+// reports that failure. Its second row succeeds, so a driver that read the
+// first row before the caller and drove on would hand the caller that row.
 func TestQueryFirstRowErrorIsNotAnEmptyResult(t *testing.T) {
 	_, conn := initializeTestDatabaseConnection(t, false)
+	ctx := t.Context()
+	_, err := conn.ExecContext(ctx, "CREATE TABLE docs (pk INT PRIMARY KEY, body TEXT)")
+	require.NoError(t, err)
+	_, err = conn.ExecContext(ctx, `INSERT INTO docs VALUES (1, 'not json'), (2, '{"a": 1}')`)
+	require.NoError(t, err)
 
 	var v any
-	err := conn.QueryRowContext(t.Context(), "SELECT JSON_EXTRACT('not json', '$')").Scan(&v)
-	require.Error(t, err)
+	err = conn.QueryRowContext(ctx, "SELECT JSON_EXTRACT(body, '$') FROM docs ORDER BY pk").Scan(&v)
+	require.Error(t, err, "the first row's failure, not the second row (%v)", v)
 	require.NotErrorIs(t, err, sql.ErrNoRows)
 }
