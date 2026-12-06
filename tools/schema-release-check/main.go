@@ -29,25 +29,21 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
-	"maps"
 	"os"
-	"os/exec"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"github.com/promptctl/links-issue-tracker/tools/internal/releasetag"
 )
 
 const (
-	exitInstall    = 0
-	exitUnknown    = 1
-	exitTreeAhead  = 3
-	registryInTree = "internal/store/migrations/"
-	latestRelease  = "scripts/install.sh --latest-release"
+	exitInstall   = 0
+	exitUnknown   = 1
+	exitTreeAhead = 3
+	latestRelease = "scripts/install.sh --latest-release"
 )
 
 func main() {
@@ -158,15 +154,7 @@ func schemaMax(tag string, stderr io.Writer) (int64, error) {
 		}
 		return embedded.MaxVersion(), nil
 	}
-	release, err := releaseUps(tag, stderr)
-	if err != nil {
-		return 0, err
-	}
-	registry, err := parseReleaseRegistry(tag, release)
-	if err != nil {
-		return 0, err
-	}
-	return registry.MaxVersion(), nil
+	return releasetag.SchemaMax(tag, stderr)
 }
 
 // releasedCeiling is printReleasedSchema's number.
@@ -199,11 +187,11 @@ func or(s, empty string) string {
 // releaseSchema is the highest migration version in tag's registry, and the
 // migrations this tree embeds that tag's registry does not hold with the same Up.
 func releaseSchema(tag string, embedded migrations.Registry, stderr io.Writer) (int64, []string, error) {
-	release, err := releaseUps(tag, stderr)
+	release, err := releasetag.Ups(tag, stderr)
 	if err != nil {
 		return 0, nil, err
 	}
-	registry, err := parseReleaseRegistry(tag, release)
+	registry, err := releasetag.Registry(tag, release)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -214,65 +202,9 @@ func releaseSchema(tag string, embedded migrations.Registry, stderr io.Writer) (
 	return registry.MaxVersion(), unreleasedMigrations(tree, release), nil
 }
 
-// releaseUps is the UpIdentity of every migration file in tag's registry.
-func releaseUps(tag string, stderr io.Writer) (upIDs, error) {
-	var out bytes.Buffer
-	cmd := exec.Command("git", "ls-tree", "-z", "refs/tags/"+tag, "--", registryInTree)
-	cmd.Stdout, cmd.Stderr = &out, stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("list %s at %s: %w", registryInTree, tag, err)
-	}
-	blobs, err := parseLsTree(out.String())
-	if err != nil {
-		return nil, fmt.Errorf("%s at %s: %w", registryInTree, tag, err)
-	}
-	ups := upIDs{}
-	for name, blob := range blobs {
-		var content bytes.Buffer
-		cmd := exec.Command("git", "cat-file", "blob", blob)
-		cmd.Stdout, cmd.Stderr = &content, stderr
-		if err := cmd.Run(); err != nil {
-			return nil, fmt.Errorf("read %s at %s: %w", name, tag, err)
-		}
-		ups[name] = migrations.UpIdentity(content.Bytes())
-	}
-	return ups, nil
-}
-
-// parseReleaseRegistry reads release's file names by the rule the runner reads
-// its own: migrations.ParseRegistry. [LAW:one-source-of-truth]
-func parseReleaseRegistry(tag string, release upIDs) (migrations.Registry, error) {
-	registry, err := migrations.ParseRegistry(slices.Collect(maps.Keys(release)))
-	if err != nil {
-		return migrations.Registry{}, fmt.Errorf("%s at %s: %w", registryInTree, tag, err)
-	}
-	return registry, nil
-}
-
-// upIDs maps a migration file's name to its migrations.UpIdentity.
-type upIDs map[string]string
-
-// parseLsTree reads `git ls-tree -z` output, NUL-terminated
-// "<mode> <type> <id>\t<path>" entries, into each file's blob id.
-func parseLsTree(out string) (map[string]string, error) {
-	ids := map[string]string{}
-	for _, entry := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
-		if entry == "" {
-			continue
-		}
-		meta, file, ok := strings.Cut(entry, "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 {
-			return nil, fmt.Errorf("unreadable git ls-tree entry %q", entry)
-		}
-		ids[path.Base(file)] = fields[2]
-	}
-	return ids, nil
-}
-
 // treeUps is the UpIdentity of every migration this binary embeds.
-func treeUps(embedded migrations.Registry) (upIDs, error) {
-	ups := upIDs{}
+func treeUps(embedded migrations.Registry) (releasetag.UpIDs, error) {
+	ups := releasetag.UpIDs{}
 	for _, m := range embedded.Migrations() {
 		content, err := migrations.FS.ReadFile(m.Name)
 		if err != nil {
@@ -286,7 +218,7 @@ func treeUps(embedded migrations.Registry) (upIDs, error) {
 // unreleasedMigrations is every tree migration the release lacks or holds a
 // different Up for, in name order. Empty exactly when the release carries
 // the whole tree's registry, which bounds the tree's schema by the release's.
-func unreleasedMigrations(tree, release upIDs) []string {
+func unreleasedMigrations(tree, release releasetag.UpIDs) []string {
 	var unreleased []string
 	for name, id := range tree {
 		if release[name] != id {

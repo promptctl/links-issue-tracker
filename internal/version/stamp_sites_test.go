@@ -362,3 +362,27 @@ func TestSchemaCeilingReadsTheStamp(t *testing.T) {
 		}
 	}
 }
+
+// TestEveryProducerStampsReleaseHistory holds every producer to stamping
+// ReleaseHistory. A binary built without it reads no release, so every
+// contract it carries waits on "0 releases" forever with nothing saying a
+// stamp was missing: the failure is invisible from inside Go, so it is
+// checked here, against the producers. A release must refuse to build
+// without the history its workflow hands it, so goreleaser reads the
+// variable through `.Env`, which fails on an unset key.
+func TestEveryProducerStampsReleaseHistory(t *testing.T) {
+	t.Parallel()
+	if !exportedNames(repoFile(t, "scripts/version-ldflags.sh"))["LIT_BUILD_RELEASE_HISTORY"] {
+		t.Error("scripts/version-ldflags.sh never exports LIT_BUILD_RELEASE_HISTORY, so neither from-source caller would receive it")
+	}
+	for _, site := range []struct{ file, want string }{
+		{"Justfile", "${pkg}.ReleaseHistory=${LIT_BUILD_RELEASE_HISTORY}"},
+		{"scripts/install.sh", "${pkg}.ReleaseHistory=${LIT_BUILD_RELEASE_HISTORY}"},
+		{".goreleaser.yml", "{{ else }}{{ .Env.LIT_RELEASE_HISTORY }}{{ end }}"},
+		{".github/workflows/release-validate.yml", `-e LIT_RELEASE_HISTORY="$LIT_RELEASE_HISTORY"`},
+	} {
+		if !strings.Contains(repoFile(t, site.file), site.want) {
+			t.Errorf("%s does not carry %s; a binary it builds would hold every contract on a release history it was never given", site.file, site.want)
+		}
+	}
+}

@@ -328,11 +328,17 @@ jobs:
             git tag "v${{ steps.kind.outputs.version }}"
             ARGS="release --clean"
           fi
+          # The release history every lit build stamps (scripts/version-ldflags.sh
+          # computes it the same way for a from-source build), read after the
+          # ephemeral tag so a release lists itself. goreleaser refuses a release
+          # built without it.
+          LIT_RELEASE_HISTORY="$(git tag --list | (. scripts/release-tags.sh && release_tags) | go run ./tools/release-history)"
           docker run --rm \
             -v "$PWD":/go/src/app -w /go/src/app \
             -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
             -v "$SMOKE_GOCACHE":/gocache \
             -e GOCACHE=/gocache \
+            -e LIT_RELEASE_HISTORY="$LIT_RELEASE_HISTORY" \
             lit-release-builder:local \
             $ARGS
           # The container ran as root, so /gocache is root-owned on the host

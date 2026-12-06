@@ -12,14 +12,20 @@ __pycache__/
 # said "three" while eight existed, so five of them were one careless build away
 # from the commit this rule exists to prevent; keep it complete when a main
 # package is added.
+/actionnames-check
+/candybar-check
 /docclaims-sync
+/fsnames-check
 /lawtokens-check
 /lawtokens-sync
 /licenses
 /lit
 /mkmanifest
 /perfbench
+/release-history
+/schema-release-check
 /testbudget
+/testshape
 
 # tools/licenses output — regenerated at release build time
 # (links-supply-chain-w6m9.1, .2); never hand-edited or committed.

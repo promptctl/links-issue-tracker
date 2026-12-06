@@ -64,12 +64,31 @@ type Migration struct {
 // The zero Registry holds no migrations and is not a registry.
 type Registry struct {
 	migrations []Migration
+	contracts  []Migration
+}
+
+// contractMark follows the version in a contract migration's file name,
+// `<version>_contract_<name>.sql`.
+const contractMark = "contract_"
+
+// IsContractName reports whether name is a contract migration's file name:
+// a version, then `_contract_`. A contract is applied apart from the forward
+// chain (Set), so its name alone sorts it out of the registry's migrations.
+func IsContractName(name string) bool {
+	base := filepath.Base(name)
+	idx := strings.IndexByte(base, '_')
+	return idx > 0 && strings.HasPrefix(base[idx+1:], contractMark)
 }
 
 // ParseRegistry applies the registry rule to the file names in a migration
 // directory: the *.sql files are the migrations, every one begins with a
-// version, no two share a version, and there is at least one. Other files
-// (README.md, Go sources) are not migrations.
+// version, no two share a version, and at least one is a forward migration.
+// A file named as a contract (IsContractName) is one of the registry's
+// contracts, not one of its migrations: the migrations are the forward chain
+// every open applies, and every version, schema maximum and ceiling read off
+// a Registry is the forward chain's. A contract shares the forward chain's
+// version space, so no contract and forward migration share a version either.
+// Other files (README.md, Go sources) are not migrations.
 //
 // [LAW:one-source-of-truth] The one statement of the rule. The embedded
 // registry and a release tag's registry (tools/schema-release-check) are both
@@ -77,7 +96,7 @@ type Registry struct {
 // (version below 1, a version claimed twice), so no registry it accepts fails
 // to open.
 func ParseRegistry(names []string) (Registry, error) {
-	var ms []Migration
+	var all []Migration
 	for _, name := range names {
 		if !strings.HasSuffix(name, ".sql") {
 			continue
@@ -86,20 +105,28 @@ func ParseRegistry(names []string) (Registry, error) {
 		if !ok {
 			return Registry{}, fmt.Errorf("migration file %q does not begin with a version (a number of at least 1, then '_')", name)
 		}
-		ms = append(ms, Migration{Version: v, Name: name})
+		all = append(all, Migration{Version: v, Name: name})
 	}
-	if len(ms) == 0 {
-		return Registry{}, errors.New("migration registry is empty")
-	}
-	slices.SortFunc(ms, func(a, b Migration) int {
+	slices.SortFunc(all, func(a, b Migration) int {
 		return cmp.Or(cmp.Compare(a.Version, b.Version), strings.Compare(a.Name, b.Name))
 	})
-	for i := 1; i < len(ms); i++ {
-		if ms[i].Version == ms[i-1].Version {
-			return Registry{}, fmt.Errorf("migration version %d is claimed by both %q and %q", ms[i].Version, ms[i-1].Name, ms[i].Name)
+	for i := 1; i < len(all); i++ {
+		if all[i].Version == all[i-1].Version {
+			return Registry{}, fmt.Errorf("migration version %d is claimed by both %q and %q", all[i].Version, all[i-1].Name, all[i].Name)
 		}
 	}
-	return Registry{migrations: ms}, nil
+	var registry Registry
+	for _, m := range all {
+		if IsContractName(m.Name) {
+			registry.contracts = append(registry.contracts, m)
+		} else {
+			registry.migrations = append(registry.migrations, m)
+		}
+	}
+	if len(registry.migrations) == 0 {
+		return Registry{}, errors.New("migration registry is empty: it holds no forward migration")
+	}
+	return registry, nil
 }
 
 // Embedded is the registry FS embeds: the one the runner applies.
@@ -115,9 +142,16 @@ func Embedded() (Registry, error) {
 	return ParseRegistry(names)
 }
 
-// Migrations is every migration in the registry, in ascending version order.
+// Migrations is every forward migration in the registry, in ascending
+// version order.
 func (r Registry) Migrations() []Migration {
 	return slices.Clone(r.migrations)
+}
+
+// Contracts is every contract migration in the registry, in ascending version
+// order.
+func (r Registry) Contracts() []Migration {
+	return slices.Clone(r.contracts)
 }
 
 // MaxVersion is the highest version in the registry.
