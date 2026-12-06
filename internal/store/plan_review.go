@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -27,7 +25,7 @@ func (s *Store) AddPlanReview(ctx context.Context, in storage.AddPlanReviewInput
 	}
 	// Read outside the mutation: the review depends only on the history
 	// holding the named text, and a history only gains texts.
-	review.ID = model.ID("rvw-" + uuid.NewString())
+	review.ID = storage.NewPlanReviewID()
 	review.CreatedAt = s.clock.Now()
 	if err := s.withMutation(ctx, "add plan review", func(ctx context.Context, tx *sql.Tx) error {
 		return insertRecord(ctx, tx, model.PlanReviews(), review)

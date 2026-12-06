@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -51,7 +52,16 @@ func (r Repository) git(ctx context.Context, env environ.Env, dir string, args .
 
 // stdout is git's answer byte for byte, for an answer whose edges are data.
 func (r Repository) stdout(ctx context.Context, env environ.Env, dir string, args ...string) (string, error) {
-	return gitStdout(ctx, env.Without(localRepoEnv...), dir, append([]string{"--git-dir", r.gitDir, "--work-tree", r.gitDir}, args...)...)
+	return gitAt(ctx, env, r.gitDir, r.gitDir, dir, nil, args...)
+}
+
+// gitAt runs one git question of the repository at gitDir, with workTree as
+// its work tree, in dir, with stdin (nil is none) as its input, and without
+// the inherited repository variables (localRepoEnv), which would override the
+// explicit git dir. [LAW:single-enforcer] Repository's and WorkTree's
+// questions both run through it.
+func gitAt(ctx context.Context, env environ.Env, gitDir, workTree, dir string, stdin io.Reader, args ...string) (string, error) {
+	return gitStdoutIn(ctx, env.Without(localRepoEnv...), dir, stdin, append([]string{"--git-dir", gitDir, "--work-tree", workTree}, args...)...)
 }
 
 // lsRemote is `git ls-remote` of url, by URL rather than by remote name, so

@@ -1,0 +1,152 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+
+	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+)
+
+// configAppliesMigration names the migration that creates the
+// config_applies table.
+const configAppliesMigration = "config_applies"
+
+// appliesStanding is where a store's schema stands toward applies, which is
+// what its config in force is read from. An open that does not migrate (a
+// sync session, a maintenance open, a peek) can meet any of the three.
+type appliesStanding int
+
+const (
+	// appliesUnmigrated is a database no migration has run on: built by
+	// EnsureDatabase and never opened to write. Nothing was ever applied to
+	// it, so the defaults are in force.
+	appliesUnmigrated appliesStanding = iota
+	// appliesPredated is a schema below the applies migration: a pre-goose
+	// store, or one goose recorded below it.
+	appliesPredated
+	// appliesHeld is a schema that holds config_applies, whose applies
+	// decide.
+	appliesHeld
+)
+
+// ApplyConfig records the apply storage.ConfigApplyOf decides against the
+// config in force this write reads, inside the write, so two applies decided
+// against one config cannot both land.
+func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (model.ConfigApplied, error) {
+	standing, err := s.appliesStanding(ctx)
+	if err != nil {
+		return model.ConfigApplied{}, err
+	}
+	var applied model.ConfigApplied
+	err = s.withMutation(ctx, "apply project config", func(ctx context.Context, tx *sql.Tx) error {
+		held, heads, err := appliesInForce(ctx, tx, standing)
+		if err != nil {
+			return err
+		}
+		apply, err := storage.ConfigApplyOf(held, heads, in)
+		if err != nil {
+			return err
+		}
+		apply.ID = storage.NewConfigApplyID()
+		apply.CreatedAt = s.clock.Now()
+		applied = model.ConfigApplied{Apply: apply}
+		return insertRecord(ctx, tx, model.ConfigApplies(), apply)
+	})
+	if err != nil {
+		return model.ConfigApplied{}, err
+	}
+	return applied, nil
+}
+
+// ConfigInForce is the config this store's decisions run on now.
+func (s *Store) ConfigInForce(ctx context.Context) (model.ConfigInForce, error) {
+	standing, err := s.appliesStanding(ctx)
+	if err != nil {
+		return nil, err
+	}
+	held, _, err := appliesInForce(ctx, s.db, standing)
+	return held, err
+}
+
+// appliesStanding is where this store's schema stands toward applies: its
+// migration phase's and recorded version's to say, never a missing table's
+// error. It reads through the store's one connection, so it runs before a
+// write's transaction takes it; the schema cannot move under this open's
+// hold, since a migration takes the hold exclusively.
+// [LAW:types-are-the-program]
+func (s *Store) appliesStanding(ctx context.Context) (appliesStanding, error) {
+	phase, err := s.migrationPhase(ctx)
+	if err != nil {
+		return 0, err
+	}
+	switch phase {
+	case phaseFresh:
+		return appliesUnmigrated, nil
+	case phaseAdopt:
+		return appliesPredated, nil
+	}
+	version, err := s.recordedMigrationVersion(ctx)
+	if err != nil {
+		return 0, err
+	}
+	registry, err := migrations.Embedded()
+	if err != nil {
+		return 0, err
+	}
+	holding, err := registry.VersionOf(configAppliesMigration)
+	if err != nil {
+		return 0, err
+	}
+	if version < holding {
+		return appliesPredated, nil
+	}
+	return appliesHeld, nil
+}
+
+// appliesInForce is the config in force q reads in a store whose schema
+// stands toward applies as standing says, and the store's heads
+// (model.ConfigHeads), none for a store that holds no applies.
+func appliesInForce(ctx context.Context, q rowQueryer, standing appliesStanding) (model.ConfigInForce, []model.ConfigApply, error) {
+	switch standing {
+	case appliesUnmigrated:
+		return model.ConfigDefaults{}, nil, nil
+	case appliesPredated:
+		return model.ConfigPredatesApplies{}, nil, nil
+	}
+	applies, err := recordsWhere(ctx, q, model.ConfigApplies(), "")
+	if err != nil {
+		return nil, nil, err
+	}
+	held, err := model.InForce(applies)
+	return held, model.ConfigHeads(applies), err
+}
+
+// PeekConfigInForce reads the config in force of the workspace at doltRootDir
+// without migrating it and without waiting: a holder rebuilding the directory
+// refuses it at once (ErrWorkspaceBusy). It is for the readers that must
+// answer whatever state the store is in — the quickstart guidance, the
+// snapshot prune. A store behind the applies migration reads as predating
+// them; a store `lit init` has not created yet, or one nothing has migrated,
+// holds no apply, so the defaults are in force.
+func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (_ model.ConfigInForce, err error) {
+	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
+		return nil, err
+	}
+	switch err := requireInitializedWorkspace(doltRootDir); {
+	case errors.Is(err, ErrWorkspaceNotInitialized):
+		return model.ConfigDefaults{}, nil
+	case err != nil:
+		return nil, err
+	}
+	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineRead, refuseHeld)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, s.Close()) }()
+	return s.ConfigInForce(ctx)
+}

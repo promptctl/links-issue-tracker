@@ -26,7 +26,7 @@ type reRootedCheckouts struct {
 
 func newReRootedCheckouts(t *testing.T, concurrent bool) reRootedCheckouts {
 	t.Helper()
-	r, base := newSharedCheckouts(t)
+	r, _ := newSharedCheckouts(t)
 	r.cut, _ = syncHeadAndBranch(t, r.bravo)
 	runCLIInDir(t, r.bravo, "update", r.ticket, "--title", "bravo-title")
 	if concurrent {
@@ -34,7 +34,7 @@ func newReRootedCheckouts(t *testing.T, concurrent bool) reRootedCheckouts {
 		runCLIInDir(t, r.alpha, "sync", "push")
 	}
 	r.root = reRootAlphaAndForcePush(t, r, r.cut)
-	finishSharedCheckouts(t, r, base, receivingNotifyConfig)
+	finishSharedCheckouts(t, r, receivingNotifyConfig)
 	return r
 }
 
@@ -48,7 +48,8 @@ func newSharedCheckouts(t *testing.T) (reRootedCheckouts, string) {
 	base := t.TempDir()
 	runGit(t, base, "init", "--bare", "remote.git")
 	remote := filepath.Join(base, "remote.git")
-	r := reRootedCheckouts{alpha: filepath.Join(base, "alpha"), bravo: filepath.Join(base, "bravo"), sink: filepath.Join(base, "notifications")}
+	r := reRootedCheckouts{alpha: filepath.Join(base, "alpha"), bravo: filepath.Join(base, "bravo")}
+	r.sink = notifySink(r.bravo)
 
 	runGit(t, base, "clone", remote, "alpha")
 	runGit(t, r.alpha, "config", "user.email", "a@a.co")
@@ -86,22 +87,32 @@ func reRootAlphaAndForcePush(t *testing.T, r reRootedCheckouts, cut string) stri
 	return reRooted.Root
 }
 
-// receivingNotifyConfig is the shared checkouts' usual project config: on-push
+// receivingNotifyConfig is the shared checkouts' usual config: on-push
 // cadence, the receive on, and the owner hook appending to sink.
 func receivingNotifyConfig(sink string) string { return ownerNotifyConfig(sink, true) }
 
-// finishSharedCheckouts runs each checkout under config of its own sink, the
-// whole project config that sends its owner notifications there, turns the
-// automatic sync back on, and isolates the events the test reads.
-func finishSharedCheckouts(t *testing.T, r reRootedCheckouts, base string, config func(sink string) string) {
+// finishSharedCheckouts runs both checkouts under config, holds each one's
+// receive off, turns the automatic sync back on, and isolates the events the
+// test reads. config is the person's global config, not an apply: an apply is
+// a write to the store, and the tests these checkouts serve need bravo's store
+// as it adopted it. Its owner hook sends each checkout's notifications to
+// that checkout's own sink (notifySink). config is handed the sink as a shell
+// expression of LIT_NOTIFY_REPO, the checkout the hook runs for.
+func finishSharedCheckouts(t *testing.T, r reRootedCheckouts, config func(sink string) string) {
 	t.Helper()
-	writeOwnerNotifyProjectConfig(t, r.bravo, config(r.sink))
-	// alpha gets the same config so its own commands spawn no background
-	// receive; its notifications go elsewhere.
-	writeOwnerNotifyProjectConfig(t, r.alpha, config(filepath.Join(base, "alpha-notifications")))
+	writeGlobalConfig(t, config("$LIT_NOTIFY_REPO"+notifySinkSuffix))
+	holdReceiveOff(t, r.bravo)
+	holdReceiveOff(t, r.alpha)
 	setRunEnv(t, DisableAutoSyncEnvVar, "0")
 	isolateEvents(t)
 }
+
+// notifySinkSuffix names a checkout's notification sink beside it.
+const notifySinkSuffix = ".notifications"
+
+// notifySink is the file the owner hook finishSharedCheckouts configures
+// appends the checkout at dir's notifications to.
+func notifySink(dir string) string { return dir + notifySinkSuffix }
 
 // syncHeadAndBranch reads the workspace's head commit and active branch.
 func syncHeadAndBranch(t *testing.T, dir string) (head, branch string) {

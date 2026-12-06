@@ -163,26 +163,6 @@ func TestDecodeRefusesANewerFormat(t *testing.T) {
 	}
 }
 
-// A store-wide declaration states its tie and its restore rule, and one
-// missing either fails where it is declared, not in the first merge or
-// restore that reaches the rule.
-func TestStoreWideRefusesAMissingRule(t *testing.T) {
-	for name, declare := range map[string]func(){
-		"no tie":          func() { model.Purges().Restated(model.Tie[model.Purge]{}, model.UnionWithHeld) },
-		"no restore rule": func() { model.Purges().Restated(model.Conflicting[model.Purge](), 0) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Fatal("declared without panicking")
-				}
-			}()
-			declare()
-		})
-	}
-	model.Purges().Restated(model.Conflicting[model.Purge](), model.ReplaceWhenCarried)
-}
-
 // Decoding reads every field an export carries, so a field added to Export is
 // decoded with no list to extend.
 func TestDecodeKeepsEveryField(t *testing.T) {
@@ -226,65 +206,68 @@ func TestApplyPurgesCutsEveryOwnedCollection(t *testing.T) {
 	}
 }
 
-// The rules the project config's applies declare, proved on the purge
-// collection restated under them.
-func TestStrictRulesConflictKeepAndLeave(t *testing.T) {
-	strict := recordstest.Strict()
-	purges := model.Purges()
-	example := recordstest.For(t, purges)
+// The config applies' rules: one key held with different content is a
+// conflict, a take keeps the discarded side's applies, and a restore lands the
+// export's applies only when it carries them.
+func TestConfigAppliesConflictKeepAndLeave(t *testing.T) {
+	declared := model.Declared()
+	applies := model.ConfigApplies()
+	example := recordstest.For(t, applies)
 	held := example.Rows(model.Export{}, "p", "", 2)
 	variant := example.Variant(model.Export{}, "p", "")
 	others := example.Rows(model.Export{}, "q", "", 1)
 
 	t.Run("a merge reports one key held with different content", func(t *testing.T) {
 		var merged model.Export
-		conflicts := strict.MergeStoreWide(&merged, model.Export{}, held, variant)
-		want := []model.Conflict{{Collection: "purges", Key: mustRows(t, purges, variant)[0].Key.Parts()}}
+		conflicts := declared.MergeStoreWide(&merged, model.Export{}, held, variant)
+		want := []model.Conflict{{Collection: "config_applies", Key: mustRows(t, applies, variant)[0].Key.Parts()}}
 		if !reflect.DeepEqual(conflicts, want) {
 			t.Fatalf("conflicts = %v, want %v", conflicts, want)
 		}
-		if declared := model.Declared().MergeStoreWide(&model.Export{}, model.Export{}, held, variant); len(declared) != 0 {
-			t.Fatalf("the declared purges conflict: %v", declared)
+		purges := recordstest.For(t, model.Purges())
+		heldPurges, variantPurge := purges.Rows(model.Export{}, "p", "", 2), purges.Variant(model.Export{}, "p", "")
+		if earliest := declared.MergeStoreWide(&model.Export{}, model.Export{}, heldPurges, variantPurge); len(earliest) != 0 {
+			t.Fatalf("the purges, whose tie keeps the earliest, conflict: %v", earliest)
 		}
 	})
 	t.Run("a take keeps the discarded side's rows", func(t *testing.T) {
-		got, err := strict.Take(others, held)
+		got, err := declared.Take(others, held)
 		if err != nil {
 			t.Fatalf("Take() error = %v", err)
 		}
-		if len(got.Purges) != len(held.Purges)+len(others.Purges) {
-			t.Fatalf("take holds %d purge records, want %d", len(got.Purges), len(held.Purges)+len(others.Purges))
+		if len(got.ConfigApplies) != len(held.ConfigApplies)+len(others.ConfigApplies) {
+			t.Fatalf("take holds %d config applies, want %d", len(got.ConfigApplies), len(held.ConfigApplies)+len(others.ConfigApplies))
 		}
 	})
 	t.Run("a restore from an export that does not carry them leaves them", func(t *testing.T) {
 		var old model.Export
-		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"version":%d}`, purges.Since()-1)), &old); err != nil {
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"version":%d}`, applies.Since()-1)), &old); err != nil {
 			t.Fatal(err)
 		}
-		landed, kept, err := strict.Restore(old, held)
+		landed, kept, err := declared.Restore(old, held)
 		if err != nil {
 			t.Fatalf("Restore() error = %v", err)
 		}
-		if !reflect.DeepEqual(landed.Purges, held.Purges) || len(kept) != 1 || kept[0].Name() != "purges" {
-			t.Fatalf("landed %v, kept %v; want the held records, kept [purges]", landed.Purges, kept)
+		if !reflect.DeepEqual(landed.ConfigApplies, held.ConfigApplies) || len(kept) != 1 || kept[0].Name() != "config_applies" {
+			t.Fatalf("landed %v, kept %v; want the held applies, kept [config_applies]", landed.ConfigApplies, kept)
 		}
-		if landed, kept, err = strict.Restore(others, held); err != nil {
+		if landed, kept, err = declared.Restore(others, held); err != nil {
 			t.Fatalf("Restore() error = %v", err)
 		}
-		if !reflect.DeepEqual(landed.Purges, others.Purges) || len(kept) != 0 {
-			t.Fatalf("landed %v, kept %v; want the export's records, kept none", landed.Purges, kept)
+		if !reflect.DeepEqual(landed.ConfigApplies, others.ConfigApplies) || len(kept) != 0 {
+			t.Fatalf("landed %v, kept %v; want the export's applies, kept none", landed.ConfigApplies, kept)
 		}
 	})
 	t.Run("a take and a count of what it carries refuse one key held with different content, and yield nothing else", func(t *testing.T) {
 		var refusal model.RecordConflictError
-		taken, err := strict.Take(variant, held)
+		taken, err := declared.Take(variant, held)
 		if !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
 			t.Fatalf("Take() error = %v, want one record conflict", err)
 		}
 		if !reflect.DeepEqual(taken, model.Export{}) {
 			t.Fatalf("a refused Take() returned %+v beside its error, want nothing", taken)
 		}
-		counts, err := strict.Missing(held, variant)
+		counts, err := declared.Missing(held, variant)
 		if !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
 			t.Fatalf("Missing() error = %v, want one record conflict", err)
 		}

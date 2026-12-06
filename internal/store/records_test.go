@@ -146,14 +146,13 @@ func TestRestoreCarriesEveryRecordCollection(t *testing.T) {
 }
 
 // A restore from an export older than a collection's first version lands
-// none of an owned collection's rows, as the tickets they belong to are
-// replaced, and leaves a store-wide one's rows as the store held them when
-// its rule says so, reporting each it left. Strict restates the rule.
+// what the declared rules decide for it: none of an owned collection's rows,
+// as the tickets they belong to are replaced, and a store-wide one's rows as
+// its restore rule says, reporting each it left as the store held it.
 func TestRestoreLeavesWhatAnOlderExportDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	st.records = recordstest.Strict()
 	owner := fileEpic(t, ctx, st)
 	held := recordstest.Filled(t, exportOrFatal(t, ctx, st), "held", owner, 2)
 	if _, err := st.ReplaceFromExport(ctx, held); err != nil {
@@ -170,17 +169,19 @@ func TestRestoreLeavesWhatAnOlderExportDoesNotCarry(t *testing.T) {
 		t.Fatalf("ReplaceFromExport(version %d): %v", version, err)
 	}
 	got := exportOrFatal(t, ctx, st)
-	var wantKept []string
+	landed, keptByRule, err := model.Declared().Restore(incoming, held)
+	if err != nil {
+		t.Fatalf("Restore(): %v", err)
+	}
 	for _, c := range st.records.All() {
-		switch {
-		case incoming.Carries(c):
-			assertHolds(t, "a store restored from an export that carries it", c, got, storedByKey(t, c, incoming))
-		case slices.ContainsFunc(st.records.StoreWide(), func(w model.Collection) bool { return w.Name() == c.Name() }):
-			wantKept = append(wantKept, c.Name())
-			assertHolds(t, "a store restored from an export that predates it", c, got, storedByKey(t, c, held))
-		default:
-			assertHolds(t, "a store restored from an export that predates it", c, got, nil)
-		}
+		assertHolds(t, "a store restored from an older export", c, got, storedByKey(t, c, landed))
+	}
+	var wantKept []string
+	for _, c := range keptByRule {
+		wantKept = append(wantKept, c.Name())
+	}
+	if !slices.Contains(wantKept, model.ConfigApplies().Name()) {
+		t.Fatalf("the declared rules kept %v from a version %d export, want the config applies among them", wantKept, version)
 	}
 	var kept []string
 	for _, c := range replacement.Kept {
@@ -288,24 +289,29 @@ func TestReconcileRefusesAConflictingStoreWideRecord(t *testing.T) {
 
 	syncB := openSyncOrFatal(t, ctx, rootB)
 	defer func() { _ = syncB.Close() }()
-	syncB.records = recordstest.Strict()
 	if err := syncB.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(B): %v", err)
 	}
 	_, err := syncB.SyncReconcile(ctx, remoteName(t, "origin"), "master")
-	assertConflictsOnEveryStoreWideCollection(t, err)
+	assertConflictsOnConfigApplies(t, err)
 }
 
-func assertConflictsOnEveryStoreWideCollection(t *testing.T, err error) {
+// assertConflictsOnConfigApplies holds err to the refusal the declared rules
+// give two sides that each hold every store-wide collection's first key with
+// different content: the config applies conflict, and the purges, whose tie
+// keeps the earliest record, do not.
+func assertConflictsOnConfigApplies(t *testing.T, err error) {
 	t.Helper()
 	var conflict model.RecordConflictError
 	if !errors.As(err, &conflict) {
 		t.Fatalf("error = %v, want a model.RecordConflictError", err)
 	}
-	for _, c := range model.Declared().StoreWide() {
-		if !strings.Contains(conflict.Error(), c.Name()) {
-			t.Errorf("conflict %q names no %s record", conflict.Error(), c.Name())
-		}
+	var names []string
+	for _, c := range conflict.Conflicts {
+		names = append(names, c.Collection)
+	}
+	if !slices.Equal(names, []string{model.ConfigApplies().Name()}) {
+		t.Fatalf("conflicts in %v, want only %s", names, model.ConfigApplies().Name())
 	}
 }
 
@@ -372,9 +378,8 @@ func TestUnrelatedTakeRefusesAConflictingStoreWideRecord(t *testing.T) {
 		t.Fatalf("SyncFetch(B): %v", err)
 	}
 	token := ownerApprovedTakeToken(t, ctx, syncB, "origin", "master", storage.TakeRemote)
-	syncB.records = recordstest.Strict()
 	_, err := syncB.SyncResolveUnrelated(ctx, remoteName(t, "origin"), "master", storage.TakeRemote, token)
-	assertConflictsOnEveryStoreWideCollection(t, err)
+	assertConflictsOnConfigApplies(t, err)
 }
 
 func pushOrFatal(t *testing.T, ctx context.Context, root string) {

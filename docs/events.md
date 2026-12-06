@@ -379,17 +379,36 @@ A `lit rank set`, or a `lit import` running one, refused because two tickets sha
 
 ## What checking the config records
 
-A command that runs in a workspace checks the global and project
-`config.toml` for keys that this version of lit does not read, once, before
-it runs. Such a key has no effect: a misspelling, a setting lit no longer
-has, or one a newer lit added. The command runs all the same, and prints a `warning:` line
-on stderr for each key, naming the key and the file that sets it.
+A command runs on the project config in force in its store: an apply of the
+committed `.lit/config.toml` that `lit config apply` (or `lit init`) recorded
+there, or the built-in defaults when nothing is applied, with the person's
+global `config.toml` under either. It records which config it ran on once.
+It checks the global file and the config in force for keys that this
+version of lit does not read: such a key has no effect, being a
+misspelling, a setting lit no longer has, or one a newer lit added. The
+command runs all the same, and prints a `warning:` line on stderr for each
+key, naming the key and where it is set.
 
 | Key | Meaning |
 | --- | --- |
-| `config.project` | Where the command's project config layer came from: `checkout:<path>`, the file a command run in a checkout reads (the path is `LIT_CONFIG_PROJECT_PATH`'s when it is set), `handed`, the layer a detached sync worker was handed by the command that spawned it, or `none`, a detached worker whose handoff could not be read. |
-| `config.unknown_keys` | Each key that is not a setting, as `{"key": …, "file": …}`, in layer order (global, then project) and alphabetically within a file; `[]` when there are none. Keys are lowercased. A file that could not be read adds none. |
-| `config.unknown_keys_error` | Why a config file's keys could not be checked, one reason for each file that does not parse, or `null`. The command prints `warning: config keys were not checked:` with the reason. |
+| `config.project` | The config in force the command ran on: `applied:<digest>`, the hex SHA-256 of the applied content; `defaults`; `predates-applies`, a store whose schema is below the one that holds applies, read without migrating it; or `unreadable`, a store that did not open or whose config in force could not be read. A detached sync worker records `launcher:<fact>`, the config its launcher handed it, or `unreadable` when its handoff could not be read. |
+| `config.project_error` | Why the config in force could not be read or run on, or `null`. An apply this lit cannot run on, such as one a newer lit made, names the apply and `lit upgrade`. |
+| `config.unknown_keys` | Each key that is not a setting, as `{"key": …, "file": …}`, the global file's first, then the config in force's (`file` is `the project config in force`), alphabetically within each; `[]` when there are none. Keys are lowercased. |
+| `config.unknown_keys_error` | Why the global file's keys could not be checked, or `null`. The command prints `warning: config keys were not checked:` with the reason. |
+| `config.before`, `config.after` | On a `lit sync` command: the config in force as its session opened and as it closed, in `config.project`'s spelling. They differ when a pull, reconcile or take landed another clone's apply. |
+| `config.applied` | On `lit config apply`: whether it put a config in force. |
+| `config.digest` | On a `lit config apply` that put a config in force: the digest of what it put there. |
+| `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
+| `config.standing_error` | On `lit backlog`: why git could not say how `.lit/config.toml` stands, or `null`. The backlog still prints, with a `config: could not tell how` line naming the reason. |
+
+`lit stores --counts` records `stores.configs`: one entry per store it counted,
+with `stores.storage_dir` and `stores.config`, the config in force the store's
+counts ran on in `config.project`'s spelling (`unreadable` when it could not be read).
+
+An automatic receive records the config it ran on on its `receive.outcomes`
+entry: `receive.config_before`, as its live session opened (the launcher's,
+`launcher:` dropped, when it stopped before that), and
+`receive.config_after`, after its settle and any reconcile.
 
 ## What a detached sync worker records
 

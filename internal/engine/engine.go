@@ -23,6 +23,7 @@ import (
 	"io"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 )
@@ -114,4 +115,11 @@ func Open(ctx context.Context, env environ.Env, stderr io.Writer, mode Mode, dol
 // [LAW:one-way-deps]
 func ChunkStoreBytes(doltRootDir string) (int64, error) {
 	return store.ChunkStoreBytes(doltRootDir)
+}
+
+// PeekConfigInForce is the config in force of the workspace at doltRootDir,
+// read without migrating it or waiting on its hold; store.PeekConfigInForce
+// carries the contract.
+func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (model.ConfigInForce, error) {
+	return store.PeekConfigInForce(ctx, env, stderr, doltRootDir, workspaceID)
 }

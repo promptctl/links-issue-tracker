@@ -70,7 +70,7 @@ func TestEveryReconcileTraceRecordsTheWriterRecord(t *testing.T) {
 		},
 		"lit sync reconcile": func(t *testing.T, ws workspace.Info, recorded storage.WriterRecordOutcome) {
 			result := storage.SyncReconcileResult{State: storage.SyncReconcileLinearized, WriterRecord: recorded}
-			if err := reportReconcileResult(ctx, testStderr(t), runEnv(t), io.Discard, ws, "lit sync reconcile", remoteName(t, "origin"), "master", result, false); err != nil {
+			if err := reportReconcileResult(ctx, testStderr(t), runEnv(t), io.Discard, ws, ownerOf(t, ""), "lit sync reconcile", remoteName(t, "origin"), "master", result, false); err != nil {
 				t.Fatalf("reportReconcileResult = %v", err)
 			}
 		},

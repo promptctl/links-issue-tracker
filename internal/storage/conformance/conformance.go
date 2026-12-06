@@ -215,6 +215,7 @@ var cases = []engineCase{
 	{"a_purged_id_is_never_minted_again", aPurgedIDIsNeverMintedAgain},
 	{"comments_roundtrip", commentsRoundtrip},
 	{"a_plan_review_judges_one_version", aPlanReviewJudgesOneVersion},
+	{"a_config_apply_is_decided_against_the_config_in_force", aConfigApplyIsDecidedAgainstTheConfigInForce},
 	{"labels_roundtrip", labelsRoundtrip},
 	{"relations_roundtrip", relationsRoundtrip},
 	{"relations_batch_buckets_edges", relationsBatchBucketsEdges},

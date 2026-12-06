@@ -87,7 +87,12 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 	remoteHead := []string{"--git-dir", gitDir, "--work-tree", gitDir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}
 	// The remote list is the repository's too, asked the same way.
 	remoteList := []string{"--git-dir", gitDir, "--work-tree", gitDir, "remote", "-v"}
-	freshness := [][]string{geometry, remoteList, remoteHead, {"worktree", "list", "--porcelain", "-z"}}
+	worktreeList := []string{"worktree", "list", "--porcelain", "-z"}
+	freshness := [][]string{geometry, remoteList, remoteHead, worktreeList}
+	// `lit backlog` also asks what HEAD holds at .lit/config.toml, in one
+	// batch read, to say how the file stands against the config in force; with
+	// no file committed it asks no diff.
+	committedConfig := []string{"--git-dir", gitDir, "--work-tree", resolvedRoot, "cat-file", "--batch"}
 	// Order matters only for the receive: the first command that wants one
 	// asks whether there is a remote to receive from, and the debounce keeps
 	// the commands after it from scheduling another.
@@ -98,7 +103,7 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 		{[]string{"quickstart"}, [][]string{geometry}},
 		{[]string{"workspace"}, [][]string{geometry}},
 		{[]string{"ls"}, [][]string{geometry, remoteList}},
-		{[]string{"backlog"}, freshness},
+		{[]string{"backlog"}, [][]string{geometry, remoteList, remoteHead, committedConfig, worktreeList}},
 		{[]string{"next"}, freshness},
 		{[]string{"new", "--type", "epic", "--title", "spawns-write", "--topic", "demo"}, [][]string{geometry, remoteList}},
 	} {

@@ -220,7 +220,7 @@ func (f Freshness) Covers(t time.Time) bool { return !t.Before(f.Now.Add(-f.Wind
 
 **Where `Now` comes from at runtime**: `claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}` in `gatherCheckouts` (`internal/cli/claims_context.go`).
 
-E2E manipulation of the window: a test writes `.lit/config.toml` containing `[claims]\nfreshness_window = "1ms"\n` and sleeps 50 ms (`internal/cli/claims_takeover_e2e_test.go`).
+E2E manipulation of the window: a test commits and applies a `.lit/config.toml` containing `[claims]\nfreshness_window = "1ms"\n` (`writeCheckoutProject`) and sleeps 50 ms (`internal/cli/claims_takeover_e2e_test.go`).
 
 ---
 

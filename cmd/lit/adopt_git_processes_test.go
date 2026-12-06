@@ -140,14 +140,17 @@ func (r *adoptRig) adoptGitProcesses(t *testing.T, pushed string) gitProcesses {
 // `--git-dir D`, as lit's mirrors (internal/store/remotecache.go) and the
 // fork's git remote factory name the repository they work in, then
 // `--work-tree D` when lit's workspace asks a repository-wide question
-// (internal/workspace/repository.go). Any other leading option names a
+// (internal/workspace/repository.go), or `--work-tree R` with D the git
+// directory R/.git when it asks about the checkout at R's own files
+// (internal/workspace/work_tree.go). Any other leading option names a
 // starter this count does not know, and fails it.
 func gitSubcommand(t *testing.T, spawn gitSpawn) (string, []string) {
 	t.Helper()
 	args := spawn.args
 	if len(args) >= 2 && args[0] == "--git-dir" {
+		gitDir := args[1]
 		args = args[2:]
-		if len(args) >= 2 && args[0] == "--work-tree" && args[1] == spawn.args[1] {
+		if len(args) >= 2 && args[0] == "--work-tree" && (args[1] == gitDir || filepath.Join(args[1], ".git") == gitDir) {
 			args = args[2:]
 		}
 	}

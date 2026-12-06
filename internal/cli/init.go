@@ -2,13 +2,18 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/config"
+	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -22,6 +27,9 @@ type initReport struct {
 	DBCreated    bool            `json:"db_created"`
 	Hooks        string          `json:"hooks"`
 	Sync         initSyncOutcome `json:"sync"`
+	// Config is what init put in force, or why it put nothing, then how the
+	// checkout's file stands against the config in force.
+	Config []string `json:"config"`
 }
 
 // initLeaf declares `lit init` together with the acquisition it needs, because
@@ -72,6 +80,14 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		if err != nil {
 			return err
 		}
+		// What init would put in force is decided on values before any store
+		// is created or adopted; a refused file is reported and never stops
+		// the workspace from being made. [LAW:effects-at-boundaries]
+		file, err := readConfigFile(ctx, inv.Env, ws)
+		if err != nil {
+			return err
+		}
+		decision := decideInit(file)
 		// Adopt runs BEFORE creating an empty store: when the remote carries a
 		// backlog, adopt clones it directly into the target path, so the path's
 		// first on-disk state is the cloned data (a pre-created empty store would
@@ -127,7 +143,12 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		}
 		telemetry.Set(ctx, "init.db_created", dbCreated)
 
+		configLines, err := applyOnInit(ctx, inv, ws, file, decision)
+		if err != nil {
+			return err
+		}
 		report := initReport{
+			Config:       configLines,
 			Status:       "initialized",
 			WorkspaceID:  ws.WorkspaceID,
 			IssuePrefix:  prefix.Value(),
@@ -219,6 +240,11 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 	if err := writeInitSyncLine(w, report.Sync, buildNote); err != nil {
 		return err
 	}
+	for _, line := range report.Config {
+		if _, err := fmt.Fprintf(w, "  config: %s\n", line); err != nil {
+			return err
+		}
+	}
 	if len(updated) > 0 {
 		if _, err := fmt.Fprintf(w, "  Updated: %s\n", strings.Join(updated, ", ")); err != nil {
 			return err
@@ -238,4 +264,84 @@ func writeInitHumanOutput(w io.Writer, report initReport, buildNote string) erro
 		return err
 	}
 	return nil
+}
+
+// applyOnInit carries out what init decided about the project config, on the
+// store init just created or adopted. It reads the config in force without
+// migrating the store (engine.PeekConfigInForce), and opens it to write only
+// to apply: a store init created is migrated by its first write open, a
+// write open records this checkout as a writer, and a commit a clone that applies
+// nothing would push for no change. An apply goes in over the defaults, so
+// only into a store with nothing applied: one that already holds an apply
+// keeps it, and the write's transaction refuses an apply another init made
+// since. It returns the report's lines: what was put in force or why nothing
+// was, then how the file stands against the config in force.
+func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file configFile, decision initDecision) ([]string, error) {
+	held, err := engine.PeekConfigInForce(ctx, inv.Env, inv.Stderr, ws.DatabasePath, ws.WorkspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("read the config in force: %w", err)
+	}
+	var lines []string
+	switch d := decideInitOver(decision, held).(type) {
+	case initNoFile:
+	case initRefused:
+		lines = append(lines, config.ProjectPath+" was not put in force: "+strings.Join(d.faults, "; "))
+	case initKept:
+		lines = append(lines, keptByInit(d.held))
+	case initContent:
+		var line string
+		if held, line, err = applyInitContent(ctx, inv, ws, d.content); err != nil {
+			return nil, err
+		}
+		lines = append(lines, line)
+	default:
+		// [LAW:types-are-the-program] exception: Go has no closed sum;
+		// decideInit and decideInitOver return only the arms above, and
+		// another stops here.
+		panic(fmt.Sprintf("lit init: no arm for %T", d))
+	}
+	// What init leaves in force is recorded and, when this lit cannot run on
+	// it, reported: an adopted store can hold a newer lit's apply.
+	// [LAW:no-silent-failure]
+	read := configOf(inv.Env, held)
+	recordConfig(ctx, inv.Stderr, inv.Env, read)
+	if _, err := read.run(); err != nil {
+		lines = append(lines, err.Error())
+	}
+	if sentence := file.standing(held).sentence(); sentence != "" {
+		lines = append(lines, sentence)
+	}
+	return lines, nil
+}
+
+// applyInitContent puts content in force over the defaults, and says what is
+// in force after and the report's line for it: the apply, or the apply the
+// write found the store already holding, which it keeps.
+func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, content config.Checked) (model.ConfigInForce, string, error) {
+	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessWriteRoutine)
+	if err != nil {
+		return nil, "", err
+	}
+	var held model.ConfigInForce
+	var line string
+	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
+		applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Against: model.ConfigDefaults{}})
+		var changed storage.ConfigChangedError
+		switch {
+		case errors.As(err, &changed):
+			held, line = changed.Held, keptByInit(changed.Held)
+		case err != nil:
+			return err
+		default:
+			held, line = applied, config.ProjectPath+" is in force ("+applied.Fact()+")"
+		}
+		return nil
+	})
+	return held, line, err
+}
+
+// keptByInit is the report's line for a store whose config in force init
+// kept rather than apply the checkout's file over it.
+func keptByInit(held model.ConfigInForce) string {
+	return "this store already holds a config in force (" + held.Fact() + "); init left it as it was"
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -110,8 +111,9 @@ func TestAWritingOpenReportsAnEmptyReplay(t *testing.T) {
 
 // interruptedAtV11 leaves at dir the store a process left when it died between
 // v11's Up and its stash replay: stepped down to v10 and committed there, then
-// settled and raised by goose with nothing replayed or committed. v11 is the
-// top of the registry, so nothing pending runs it, and its Up creates
+// settled and raised by goose with nothing replayed or committed. v11 is
+// recorded as applied, and a pending step replays only its own stash, so only
+// the check for an interrupted step can replay v11's; its Up creates
 // plan_reviews, which a hard reset alone keeps. It returns the open store, an
 // issue the step stashed, and that issue's plan.
 func interruptedAtV11(t *testing.T, dir string) (*Store, string, string) {
@@ -195,17 +197,18 @@ func TestAStepWhoseCommitFailedAfterStagingRunsAgain(t *testing.T) {
 func TestANewerLitsInterruptedStepIsUndoneByAWriterItAllows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := storeAtVersion(t, migrations.FS, 11)
-	if err := st.commitWorkingSet(ctx, "at v11"); err != nil {
-		t.Fatalf("commit v11: %v", err)
+	top := registryMax(t)
+	st, _ := storeAtVersion(t, migrations.FS, top)
+	if err := st.commitWorkingSet(ctx, fmt.Sprintf("at v%d", top)); err != nil {
+		t.Fatalf("commit v%d: %v", top, err)
 	}
-	if _, err := st.db.Exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (12, 1)`); err != nil {
-		t.Fatalf("record v12: %v", err)
+	if _, err := st.db.Exec(`INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, top+1); err != nil {
+		t.Fatalf("record v%d: %v", top+1, err)
 	}
 
 	migrateLocked(t, ctx, st)
-	if got, err := st.recordedMigrationVersion(ctx); err != nil || got != 11 {
-		t.Fatalf("working schema = v%d (%v), want v11", got, err)
+	if got, err := st.recordedMigrationVersion(ctx); err != nil || got != top {
+		t.Fatalf("working schema = v%d (%v), want v%d", got, err, top)
 	}
 }
 

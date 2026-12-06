@@ -206,7 +206,6 @@ finds a child's program on, and Dolt's own (`internal/environ/environ.go`).
 | `XDG_STATE_HOME` | `internal/config/config.go` | When non-empty, `StateDir(env)` = `$XDG_STATE_HOME/links-issue-tracker`; otherwise `$HOME/.local/state/links-issue-tracker` (`internal/config/config.go`). |
 | `HOME` | `internal/environ/environ.go` | `Env.HomeDir`, the home of `ConfigDir` and `StateDir`; `USERPROFILE` on Windows, `home` on Plan 9; unset → `$HOME is not defined` (`internal/environ/environ.go`). |
 | `LIT_CONFIG_GLOBAL_PATH` | `internal/config/config.go`, read at | Overrides the global config file path entirely; otherwise `ConfigDir()/config.toml` (`internal/config/config.go`). |
-| `LIT_CONFIG_PROJECT_PATH` | `internal/config/config.go`, read at | Overrides the project config file path; otherwise `<workspaceRoot>/.lit/config.toml` (`internal/config/config.go`). |
 | `LIT_DISABLE_AUTO_SYNC` | const at `internal/cli/sync_cadence.go`; read at `internal/cli/sync_cadence.go` and `internal/cli/owner_notify.go` | When truthy, no command schedules a push mirror or a receive, prints a pending receive block, **or** compacts (`internal/cli/sync_cadence.go`), and the owner-notify hook never runs (`internal/cli/owner_notify.go`). Truthiness = `strconv.ParseBool` of the trimmed value; a parse error is false (`internal/cli/sync_cadence.go`). |
 | `CLAUDE_CODE_SESSION_ID` | `internal/cli/cli.go` | When non-empty (after trim), the acting identity is always `claude_<sessionID>`, overriding `--by`; otherwise the trimmed explicit value passes through (`internal/cli/cli.go`). |
 | `LNKS_AUTOMATION_TRIGGER` | const `internal/cli/automation_trace.go`; read | Non-empty enables automation-trace recording for the command; the value becomes the trace's `Trigger` field (`internal/cli/automation_trace.go`). Empty ⇒ no trace is written. |
@@ -252,21 +251,22 @@ finds a child's program on, and Dolt's own (`internal/environ/environ.go`).
 
 ### 4.1 Location, format, precedence
 
-- Format: TOML for every layer, whatever the file is named; a project layer handed to a
-  detached sync worker is parsed by the same function (`readLayer`,
-  `internal/config/config.go`). The shipped/default filename is `config.toml`
+- Format: TOML for both layers, parsed by one function (`parseLayer`,
+  `internal/config/config.go`). The global file's default name is `config.toml`
   (`internal/config/config.go`).
-- Layers, merged in slice order so **later overrides earlier**
-  (`internal/config/config.go`):
-  1. Global: `$LIT_CONFIG_GLOBAL_PATH`, else `ConfigDir()/config.toml`
-     (`internal/config/config.go`). `ConfigDir()` = `$XDG_CONFIG_HOME/links-issue-tracker`
-     if `XDG_CONFIG_HOME` is set, else `$HOME/.config/links-issue-tracker`; empty string if the
-     home directory cannot be determined (`internal/config/config.go`).
-  2. Project: `$LIT_CONFIG_PROJECT_PATH`, else `<workspaceRoot>/.lit/config.toml`
-     (`internal/config/config.go`).
-- A missing file is not an error; a parse error is (`parse config %s: %w`) and a merge error is
-  (`merge config %s: %w`) (`internal/config/config.go`).
-- An empty path (`PathSpec.IsEmpty()`) contributes nothing (`internal/config/config.go`).
+- `Load(env, project)` merges, **later overriding earlier** (`internal/config/config.go`):
+  the built-in defaults; the global file, `$LIT_CONFIG_GLOBAL_PATH`, else
+  `ConfigDir()/config.toml` (`internal/config/config.go`), where `ConfigDir()` =
+  `$XDG_CONFIG_HOME/links-issue-tracker` if `XDG_CONFIG_HOME` is set, else
+  `$HOME/.config/links-issue-tracker`, empty if the home directory cannot be determined
+  (`internal/config/config.go`); and the project config in force, `config.Checked` content
+  read from a store (`internal/cli/config_in_force.go`).
+- A missing global file sets nothing; a parse error is `parse config %s: %w`, a merge error
+  `merge config: %w`, and a merged config `settle` refuses
+  `the global config %s under the project config in force: %w` (`internal/config/config.go`).
+- `Check(content)` judges one layer over the defaults and names every fault (`Faults`), a TOML
+  decode fault and each illegal setting, with the keys it sets that are no setting
+  (`internal/config/config.go`).
 - Each layer additionally contributes `ready.required_fields` **and** the legacy top-level
   `required_fields`, concatenated across layers in precedence order
   (`internal/config/config.go`); if that concatenation is non-empty it *replaces*
@@ -293,7 +293,8 @@ Defaults are set in `Load` (`internal/config/config.go`).
   `config: claims.freshness_window must be a duration with a unit, like "72h" or "90m" (got %q): %w`
   (`internal/config/config.go`); a non-positive duration fails with
   `config: claims.freshness_window must be positive, got %s` (`internal/config/config.go`).
-- Decode failure of the whole config yields `decode config: %w` (`internal/config/config.go`).
+- `settle` decodes each setting on its own; one that does not decode is `config: %s: %w`, naming
+  the key, beside every other fault (`internal/config/config.go`).
 
 ### 4.3 Sync cadence semantics
 

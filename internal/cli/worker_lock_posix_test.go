@@ -102,7 +102,7 @@ func TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	mirror := workerRun(t, testStderr(t))
 	mirror = mirror.withEnv(mirror.Env.With(DisableAutoSyncEnvVar + "=0"))
 	mirror.Workers = LaunchWorkersAs(rig.lit)
-	if err := spawnBackgroundMirror(underInvocation(t.Context()), mirror, ws, exitedSpawner(t)); err != nil {
+	if err := spawnBackgroundMirror(underInvocation(t.Context()), mirror, ws, launcherOf(t, ""), exitedSpawner(t)); err != nil {
 		t.Fatalf("spawnBackgroundMirror: %v", err)
 	}
 	if err := JoinDetachedWorkers(ws.StorageDir, suiteenv.StallBound); err != nil {

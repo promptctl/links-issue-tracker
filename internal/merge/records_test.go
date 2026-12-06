@@ -106,11 +106,21 @@ func withRowsOf(t *testing.T, c model.Collection, into, from model.Export) model
 	return out
 }
 
+// conflictingCollections is every declared collection whose tie is
+// Conflicting: one key held with different content is a conflict there, and
+// every other collection settles it.
+func conflictingCollections() []model.Collection {
+	return []model.Collection{model.ConfigApplies()}
+}
+
 // One key the two sides hold with different content: an owned collection keeps
-// the remote's row; a store-wide one keeps the row its tie picks, and reports
-// no conflict.
+// the remote's row; a store-wide one whose tie settles keeps the row its tie
+// picks, and reports no conflict.
 func TestThreeWaySettlesASharedKeyByTheDeclaredRule(t *testing.T) {
 	for _, c := range model.Declared().All() {
+		if slices.ContainsFunc(conflictingCollections(), func(x model.Collection) bool { return x.Name() == c.Name() }) {
+			continue
+		}
 		t.Run(c.Name(), func(t *testing.T) {
 			example := recordstest.For(t, c)
 			base, local, remote := recordsSides(t, func(e model.Export, side string) model.Export {
@@ -142,11 +152,11 @@ func TestThreeWaySettlesASharedKeyByTheDeclaredRule(t *testing.T) {
 	}
 }
 
-// Under a Conflicting tie, one key held with different content withholds the
-// export and names the key; nothing silently keeps one side's row.
+// Under a Conflicting tie, as the config applies declare, one key held with
+// different content withholds the export and names the key; nothing silently
+// keeps one side's row.
 func TestConflictsWithholdTheExport(t *testing.T) {
-	strict := recordstest.Strict()
-	for _, c := range strict.StoreWide() {
+	for _, c := range conflictingCollections() {
 		t.Run(c.Name(), func(t *testing.T) {
 			example := recordstest.For(t, c)
 			base, local, remote := recordsSides(t, func(e model.Export, side string) model.Export {
@@ -158,7 +168,7 @@ func TestConflictsWithholdTheExport(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWay(strict, base, local, remote)
+			result := ThreeWay(model.Declared(), base, local, remote)
 			want := []model.Conflict{{Collection: c.Name(), Key: storedKeys(t, c, local)[0].Parts()}}
 			if !reflect.DeepEqual(result.Conflicts, want) {
 				t.Fatalf("conflicts = %v, want %v", result.Conflicts, want)

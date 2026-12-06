@@ -77,7 +77,7 @@ func TestAReceiveTheLiveStoreSupersededLandsNothingAndTheNextLands(t *testing.T)
 		t.Fatalf("seed received-refs.last: %v", err)
 	}
 
-	outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, observed)
+	outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, observed, launcherOf(t, ""))
 	if outcome.err != nil || outcome.landed != store.FetchedHeadSuperseded {
 		t.Fatalf("landAndRecord() landed %s, err %v; want superseded by bravo's pull", outcome.landed, outcome.err)
 	}

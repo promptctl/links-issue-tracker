@@ -87,26 +87,25 @@ func parseFreshnessWindow(raw string) (time.Duration, error) {
 // parseHistoryWindow is sync.history_bound as the window it names, refused
 // when either count is not a whole number of commits or the pair keeps none
 // or drops none. A TOML integer, and the default, are int64; anything else is
-// a value the user did not mean as a count. [LAW:parse-dont-validate]
-func parseHistoryWindow(v *viper.Viper) (historywindow.Window, error) {
-	count := func(key string) (uint64, error) {
+// a value the user did not mean as a count. Both counts are judged, so a file
+// with two bad counts names both. [LAW:parse-dont-validate]
+func parseHistoryWindow(v *viper.Viper) (historywindow.Window, []error) {
+	var faults []error
+	count := func(key string) uint64 {
 		n, ok := v.Get(key).(int64)
 		if !ok || n < 0 {
-			return 0, fmt.Errorf("config: %s must be a whole number of commits, got %#v (%T)", key, v.Get(key), v.Get(key))
+			faults = append(faults, fmt.Errorf("config: %s must be a whole number of commits, got %#v (%T)", key, v.Get(key), v.Get(key)))
+			return 0
 		}
-		return uint64(n), nil
+		return uint64(n)
 	}
-	reRootAt, err := count("sync.history_bound.re_root_at")
-	if err != nil {
-		return historywindow.Window{}, err
-	}
-	keep, err := count("sync.history_bound.keep")
-	if err != nil {
-		return historywindow.Window{}, err
+	reRootAt, keep := count("sync.history_bound.re_root_at"), count("sync.history_bound.keep")
+	if len(faults) > 0 {
+		return historywindow.Window{}, faults
 	}
 	window, err := historywindow.New(reRootAt, keep)
 	if err != nil {
-		return historywindow.Window{}, fmt.Errorf("config: sync.history_bound: %w", err)
+		return historywindow.Window{}, []error{fmt.Errorf("config: sync.history_bound: %w", err)}
 	}
 	return window, nil
 }
@@ -188,14 +187,11 @@ func syncCadenceValues() string {
 	return strings.Join(parts, ", ")
 }
 
-const (
-	globalConfigPathEnv  = "LIT_CONFIG_GLOBAL_PATH"
-	projectConfigPathEnv = "LIT_CONFIG_PROJECT_PATH"
-)
+const globalConfigPathEnv = "LIT_CONFIG_GLOBAL_PATH"
 
 // PathEnvVars is every environment variable that names a config file in
 // place of the one lit would otherwise read.
-func PathEnvVars() []string { return []string{globalConfigPathEnv, projectConfigPathEnv} }
+func PathEnvVars() []string { return []string{globalConfigPathEnv} }
 
 // appDirName is lit's directory under each XDG base directory.
 // [LAW:one-source-of-truth]
@@ -263,194 +259,182 @@ type UnknownKey struct {
 	File string `json:"file"`
 }
 
-// UnknownKeys lists the keys each config layer sets that are no setting, in
-// precedence order and alphabetically within a file. Load does not refuse
-// them: the project layer is committed and read by clones on older lits, so
-// refusing a key a newer lit added would break every command on those clones.
-// Keys are as viper reads them, lowercased, which is also how Load matches
-// them to settings. Each layer is its own file, so a layer that does not parse
-// adds its error and hides nothing another layer sets.
-func UnknownKeys(env environ.Env, project ProjectLayer) ([]UnknownKey, error) {
+// UnknownKeys lists the keys the global file sets that are no setting, and
+// project, the ones the project config in force sets (Checked.UnknownKeys, or
+// Faults.Unknown for an apply this lit cannot run on), in precedence order and alphabetically within
+// each. Load does not refuse them: an applied project config may come from a
+// newer lit, and refusing a key it added would break every command on an
+// older one. A global file that does not parse is the error, and hides none
+// of the project config's keys. Keys are as viper reads them, lowercased, which is also how Load
+// matches them to settings.
+func UnknownKeys(env environ.Env, project []string) ([]UnknownKey, error) {
 	unknown := []UnknownKey{}
-	var errs []error
-	for _, layer := range configLayers(env, project) {
-		file, err := readLayer(layer)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		keys := file.AllKeys()
-		slices.Sort(keys)
-		for _, key := range keys {
-			if !isSetting(key) {
-				unknown = append(unknown, UnknownKey{Key: key, File: layer.String()})
-			}
+	global, err := readGlobal(env)
+	if err == nil {
+		path := globalConfigPath(env).String()
+		for _, key := range unknownIn(global) {
+			unknown = append(unknown, UnknownKey{Key: key, File: path})
 		}
 	}
-	return unknown, errors.Join(errs...)
-}
-
-// layer is one config file of the precedence chain: its content, which
-// readLayer parses, and its name for messages.
-type layer interface {
-	// Content is the layer's bytes: a layer with no file has none.
-	Content() ([]byte, error)
-	String() string
-}
-
-// layers is the config precedence chain: merged in slice order, so later
-// layers override earlier ones. [LAW:one-source-of-truth] This ordering is
-// the only encoding of global-vs-project precedence.
-type layers []layer
-
-func configLayers(env environ.Env, project ProjectLayer) layers {
-	return layers{fileLayer{globalConfigPath(env)}, project}
-}
-
-// ProjectLayer is the project config layer, read above the global one. It is
-// either a checkout's, the file at LIT_CONFIG_PROJECT_PATH or else the
-// checkout's .lit/config.toml, read when Load runs; or the content a detached
-// worker was handed by the command that launched it, whose checkout may be
-// gone by the time the worker reads config. [LAW:types-are-the-program] a
-// worker's layer is a value it holds, so no config read on its path can reach
-// for a checkout that no longer exists.
-type ProjectLayer interface {
-	// Content is what a launcher hands its worker.
-	layer
-	// Source names where the layer came from — checkout:<path> or handed —
-	// for the command's event: which file won is a fact of every command.
-	// [LAW:nothing-unseen]
-	Source() string
-}
-
-// CheckoutProject is the project layer of the checkout at workspaceRoot, the
-// file LIT_CONFIG_PROJECT_PATH names taking its place. An empty root has no
-// file of its own, but the variable still names one.
-func CheckoutProject(env environ.Env, workspaceRoot pathspec.PathSpec) ProjectLayer {
-	return fileLayer{CheckoutProjectPath(env, workspaceRoot)}
-}
-
-// HandedProject is a project layer handed over as content, read from no file.
-func HandedProject(content []byte) ProjectLayer {
-	return handedLayer{content: content}
-}
-
-// fileLayer is a layer read from the file at path when Load runs.
-type fileLayer struct{ path pathspec.PathSpec }
-
-func (l fileLayer) String() string { return l.path.String() }
-
-func (l fileLayer) Source() string { return "checkout:" + l.path.String() }
-
-// Content is the file's bytes: no path, or no file at it, is a layer that
-// sets nothing.
-func (l fileLayer) Content() ([]byte, error) {
-	if l.path.IsEmpty() {
-		return nil, nil
+	for _, key := range project {
+		unknown = append(unknown, UnknownKey{Key: key, File: ProjectInForce})
 	}
-	content, err := os.ReadFile(l.path.String())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	return unknown, err
+}
+
+// ProjectInForce is how a message names the project config in force.
+const ProjectInForce = "the project config in force"
+
+// Load is the config a decision runs on: the built-in defaults, under the
+// person's global file (~/.config/links-issue-tracker/config.toml), under the
+// project config in force. A missing global file sets nothing. One rule spans
+// two keys a layer can each set legally (sync.history_bound's keep below its
+// re_root_at), so the merge is settled again, and a fault there names every
+// fault in the merged config. [LAW:single-enforcer]
+func Load(env environ.Env, project Checked) (Config, error) {
+	global, err := readGlobal(env)
 	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", l.path, err)
+		return Config{}, err
 	}
-	return content, nil
-}
-
-// NoProject is the project layer of a worker that was handed none: it sets
-// nothing, and says so on the event, where "handed" would claim a handoff
-// that never arrived. [FRAMING:representation]
-func NoProject() ProjectLayer { return noProjectLayer{} }
-
-type noProjectLayer struct{}
-
-func (noProjectLayer) Content() ([]byte, error) { return nil, nil }
-
-func (noProjectLayer) String() string { return "no project config" }
-
-func (noProjectLayer) Source() string { return "none" }
-
-// handedLayer is a project layer that arrived as content.
-type handedLayer struct{ content []byte }
-
-func (l handedLayer) String() string { return "handed project config" }
-
-func (l handedLayer) Source() string { return "handed" }
-
-func (l handedLayer) Content() ([]byte, error) { return l.content, nil }
-
-// merge folds every layer into v in precedence order and returns the
-// concatenated required-field contributions in that same order.
-// [LAW:dataflow-not-control-flow] Absent layers contribute nothing as data;
-// no layer is conditionally skipped.
-func (l layers) merge(v *viper.Viper) ([]string, error) {
+	projectFile, err := parseLayer(project.content)
+	if err != nil {
+		return Config{}, fmt.Errorf("parse the project config in force: %w", err)
+	}
+	v := withDefaults()
 	var required []string
-	for _, layer := range l {
-		fields, err := mergeConfigFile(v, layer)
-		if err != nil {
-			return nil, err
+	for _, layer := range []*viper.Viper{global, projectFile} {
+		if err := v.MergeConfigMap(layer.AllSettings()); err != nil {
+			return Config{}, fmt.Errorf("merge config: %w", err)
 		}
-		required = append(required, fields...)
+		required = append(required, layerRequiredFields(layer)...)
 	}
-	return required, nil
+	cfg, faults := settle(v, required)
+	if len(faults) > 0 {
+		return Config{}, fmt.Errorf("the global config %s under the project config in force: %w", globalConfigPath(env), errors.Join(faults...))
+	}
+	return cfg, nil
 }
 
-// Load reads config from ~/.config/links-issue-tracker/config.toml and from
-// the project layer above it. A missing file is not an error; defaults are
-// returned.
-func Load(env environ.Env, project ProjectLayer) (Config, error) {
+// Checked is one config layer's content that this lit can run on: content
+// only Check makes, so holding one is the proof it parsed and every setting
+// it sets is legal. It keeps the keys it sets that this lit does not read,
+// which a caller judges for itself: a file being applied refuses them, and a
+// config read back from a store, likely written by a newer lit, warns.
+// [LAW:parse-dont-validate]
+type Checked struct {
+	content []byte
+	unknown []string
+}
+
+// Content is the layer's bytes.
+func (c Checked) Content() []byte { return slices.Clone(c.content) }
+
+// UnknownKeys is every key the layer sets that is no setting of this lit's,
+// alphabetically.
+func (c Checked) UnknownKeys() []string { return slices.Clone(c.unknown) }
+
+// Faults is a config layer this lit cannot run on: every fault in it, a TOML
+// decode fault included, and beside them the keys it sets that this lit does
+// not read, which a refused layer would otherwise hide from a caller that
+// judges them. [LAW:no-silent-failure] It is Check's verdict, not an error:
+// the error a refusal raises carries it (CannotRunError), so no *Faults can
+// stand in an error interface, where a nil one would read as a failure.
+type Faults struct {
+	Faults  []error
+	Unknown []string
+}
+
+func (f Faults) String() string {
+	return errors.Join(f.Faults...).Error()
+}
+
+// Check parses content as one config layer over the built-in defaults and
+// names every fault in it: a file that does not decode as TOML is one fault,
+// and every setting it sets with an illegal value is one more. It is the one
+// judge of whether content is a config this lit can run on, for a file being
+// applied and for an apply read back from a store alike. [LAW:single-enforcer]
+// [LAW:types-are-the-program] its one failure is Faults, nil for a layer this
+// lit runs on, so no caller judges an error of another kind.
+func Check(content []byte) (Checked, *Faults) {
+	file, err := parseLayer(content)
+	if err != nil {
+		return Checked{}, &Faults{Faults: []error{err}}
+	}
+	v := withDefaults()
+	if err := v.MergeConfigMap(file.AllSettings()); err != nil {
+		return Checked{}, &Faults{Faults: []error{err}}
+	}
+	unknown := unknownIn(file)
+	if _, faults := settle(v, layerRequiredFields(file)); len(faults) > 0 {
+		return Checked{}, &Faults{Faults: faults, Unknown: unknown}
+	}
+	return Checked{content: slices.Clone(content), unknown: unknown}, nil
+}
+
+// Defaults is the config with every setting at its built-in value, which is
+// a config this lit runs on by construction: a default that settle refuses is
+// a defect in the settings table.
+func Defaults() Config {
+	cfg, faults := settle(withDefaults(), nil)
+	if len(faults) > 0 {
+		panic(fmt.Sprintf("the built-in config defaults are refused: %v", errors.Join(faults...)))
+	}
+	return cfg
+}
+
+// withDefaults is a config with every setting at its built-in value.
+func withDefaults() *viper.Viper {
 	v := viper.New()
 	for key, value := range settings {
 		v.SetDefault(key, value)
 	}
+	return v
+}
 
-	required, err := configLayers(env, project).merge(v)
-	if err != nil {
-		return Config{}, err
-	}
-
+// settle is the config v holds, or every fault in it: each setting is read
+// and judged on its own, so one bad value hides no other. required is the
+// layers' required-field contributions in precedence order; none leaves the
+// default. [LAW:single-enforcer] every legality rule a config's settings obey
+// is judged here, once, so the trusted values downstream are never
+// re-checked: snapshot.retention_budget is > 0 for every caller of
+// dbsnapshot.Prune; sync.cadence is a legal cadence the one owner of sync
+// scheduling switches on; claims.freshness_window is a positive duration
+// (GetString, not GetDuration, since viper's cast would repeat the weak decode
+// parseFreshnessWindow exists to refuse); sync.history_bound is a window that
+// keeps and drops. [LAW:no-silent-failure] an illegal value fails loudly here
+// rather than silently falling back.
+func settle(v *viper.Viper, required []string) (Config, []error) {
 	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
-		return Config{}, fmt.Errorf("decode config: %w", err)
+	var faults []error
+	decode := func(key string, into any) bool {
+		if err := v.UnmarshalKey(key, into); err != nil {
+			faults = append(faults, fmt.Errorf("config: %s: %w", key, err))
+			return false
+		}
+		return true
 	}
+	decode("quickstart.soil_mode", &cfg.Quickstart.SoilMode)
+	decode("sync.receive", &cfg.Sync.Receive)
+	decode("sync.owner_notify_cmd", &cfg.Sync.OwnerNotifyCmd)
+	decode("ready.required_fields", &cfg.Ready.RequiredFields)
 	if len(required) > 0 {
 		cfg.Ready.RequiredFields = required
 	}
-	// [LAW:single-enforcer] snapshot.retention_budget is validated once at the
-	// trust boundary; downstream callers (lit snapshots new, future migration
-	// callers of dbsnapshot.Prune) trust the value is > 0.
-	if cfg.Snapshot.RetentionBudget <= 0 {
-		return Config{}, fmt.Errorf("config: snapshot.retention_budget must be > 0, got %d", cfg.Snapshot.RetentionBudget)
+	if decode("snapshot.retention_budget", &cfg.Snapshot.RetentionBudget) && cfg.Snapshot.RetentionBudget <= 0 {
+		faults = append(faults, fmt.Errorf("config: snapshot.retention_budget must be > 0, got %d", cfg.Snapshot.RetentionBudget))
 	}
-	// [LAW:single-enforcer] sync.cadence is validated once at the trust
-	// boundary; the one owner of sync scheduling trusts the value is a legal
-	// cadence and switches on it without re-checking. [LAW:no-silent-failure]
-	// An unknown value fails loudly here rather than silently falling back.
-	if !cfg.Sync.Cadence.valid() {
-		return Config{}, fmt.Errorf("config: sync.cadence must be one of %s, got %q", syncCadenceValues(), cfg.Sync.Cadence)
+	if decode("sync.cadence", &cfg.Sync.Cadence) && !cfg.Sync.Cadence.valid() {
+		faults = append(faults, fmt.Errorf("config: sync.cadence must be one of %s, got %q", syncCadenceValues(), cfg.Sync.Cadence))
 	}
-	// [LAW:single-enforcer] claims.freshness_window becomes a duration once, here,
-	// so claim derivation reads the window as a trusted positive duration and
-	// never re-checks it. A window that survived as zero, negative, or
-	// nanosecond-scale would not fail — it would quietly age out every claim the
-	// instant it was made, leaving a tool that behaves as though the feature were
-	// off. GetString rather than GetDuration: viper's cast would repeat the weak
-	// decode this exists to refuse. [LAW:no-silent-failure]
 	window, err := parseFreshnessWindow(v.GetString("claims.freshness_window"))
 	if err != nil {
-		return Config{}, err
+		faults = append(faults, err)
 	}
 	cfg.Claims.FreshnessWindow = window
-	// [LAW:single-enforcer] sync.history_bound becomes a historywindow.Window
-	// once, here, so the push path is handed a window that keeps and drops and
-	// never re-checks it.
-	historyWindow, err := parseHistoryWindow(v)
-	if err != nil {
-		return Config{}, err
-	}
+	historyWindow, historyFaults := parseHistoryWindow(v)
+	faults = append(faults, historyFaults...)
 	cfg.Sync.HistoryWindow = historyWindow
-	return cfg, nil
+	return cfg, faults
 }
 
 func globalConfigPath(env environ.Env) pathspec.PathSpec {
@@ -458,40 +442,60 @@ func globalConfigPath(env environ.Env) pathspec.PathSpec {
 		Or(pathspec.New(ConfigDir(env)).Join("config.toml"))
 }
 
-// CheckoutProjectPath is the file CheckoutProject reads the project config of
-// the checkout at workspaceRoot from: the one LIT_CONFIG_PROJECT_PATH names,
-// or else the checkout's .lit/config.toml.
-func CheckoutProjectPath(env environ.Env, workspaceRoot pathspec.PathSpec) pathspec.PathSpec {
-	return pathspec.New(env.Get(projectConfigPathEnv)).
-		Or(workspaceRoot.Join(".lit", "config.toml"))
+// readGlobal is the person's global config file, parsed: no file sets
+// nothing.
+func readGlobal(env environ.Env) (*viper.Viper, error) {
+	path := globalConfigPath(env)
+	content, err := os.ReadFile(path.String())
+	if errors.Is(err, os.ErrNotExist) {
+		content, err = nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	file, err := parseLayer(content)
+	if err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return file, nil
 }
 
-func mergeConfigFile(v *viper.Viper, layer layer) ([]string, error) {
-	fileConfig, err := readLayer(layer)
-	if err != nil {
-		return nil, err
-	}
-	if err := v.MergeConfigMap(fileConfig.AllSettings()); err != nil {
-		return nil, fmt.Errorf("merge config %s: %w", layer, err)
-	}
-	required := fileConfig.GetStringSlice("ready.required_fields")
-	required = append(required, fileConfig.GetStringSlice(legacyRequiredFieldsKey)...)
-	return required, nil
+// ProjectPath is the project config file's path from a checkout's root, as
+// git names it: the one file `lit config apply` puts in force, read only to
+// apply it and to say how it stands against the config in force.
+const ProjectPath = ".lit/config.toml"
+
+// ProjectFile is the project config file of the checkout at root.
+// [LAW:one-source-of-truth] ProjectPath is its one spelling.
+func ProjectFile(root pathspec.PathSpec) pathspec.PathSpec {
+	return root.Join(filepath.FromSlash(ProjectPath))
 }
 
-// readLayer parses one config layer's content as TOML, the format every
-// layer is documented in. A file and the same bytes handed to a worker are
-// one parse, so a launcher and its worker cannot read one layer two ways; a
-// layer with no content sets nothing. [LAW:one-source-of-truth]
-func readLayer(l layer) (*viper.Viper, error) {
-	content, err := l.Content()
-	if err != nil {
-		return nil, err
+// layerRequiredFields is the required fields one layer contributes: its
+// ready.required_fields, then the top-level spelling's.
+func layerRequiredFields(file *viper.Viper) []string {
+	return append(file.GetStringSlice("ready.required_fields"), file.GetStringSlice(legacyRequiredFieldsKey)...)
+}
+
+// unknownIn is every key file sets that is no setting, alphabetically. Keys
+// are as viper reads them, lowercased, which is also how settings are matched.
+func unknownIn(file *viper.Viper) []string {
+	unknown := []string{}
+	for _, key := range file.AllKeys() {
+		if !isSetting(key) {
+			unknown = append(unknown, key)
+		}
 	}
+	slices.Sort(unknown)
+	return unknown
+}
+
+// parseLayer is content decoded as TOML.
+func parseLayer(content []byte) (*viper.Viper, error) {
 	file := viper.New()
 	file.SetConfigType("toml")
 	if err := file.ReadConfig(bytes.NewReader(content)); err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", l, err)
+		return nil, err
 	}
 	return file, nil
 }

@@ -34,7 +34,7 @@ func TestADetachedWorkersEventJoinsTheTraceOfTheCommandThatSpawnedIt(t *testing.
 	// handed one that has exited, and waits out nothing.
 	inv := workerRun(t, stderr).withEnv(envInTrace(runEnv(t), spawner))
 	inv.Workers = workers
-	if err := spawnBackgroundMirror(ctx, inv, ws, exitedSpawner(t)); err != nil {
+	if err := spawnBackgroundMirror(ctx, inv, ws, launcherOf(t, ""), exitedSpawner(t)); err != nil {
 		t.Fatalf("spawnBackgroundMirror: %v", err)
 	}
 	spawnerEvent := spawner.Finish(telemetry.End{})

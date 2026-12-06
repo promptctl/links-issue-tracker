@@ -239,6 +239,22 @@ func TestBacklogTextShowsPreamble(t *testing.T) {
 	}
 }
 
+// How the project config file stands is a line beside the backlog: when git
+// cannot answer for the file, the line says why and the backlog still prints.
+// The harness's workspace is a worker's, with no checkout git directory.
+func TestBacklogPrintsWhenTheConfigFileCannotBeAnsweredFor(t *testing.T) {
+	t.Parallel()
+	h := newBacklogTestHarness(t)
+	text := h.runBacklogText()
+	if !strings.Contains(text, "config: could not tell how .lit/config.toml stands against the config in force: ") ||
+		!strings.Contains(text, "no checkout git directory") {
+		t.Fatalf("missing the line naming why the file's standing is unknown; got:\n%s", text)
+	}
+	if !strings.Contains(text, "(backlog empty)") {
+		t.Fatalf("the backlog did not print beside the line; got:\n%s", text)
+	}
+}
+
 func TestBacklogEmptyDataShowsMarker(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)

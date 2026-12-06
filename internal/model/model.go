@@ -984,12 +984,13 @@ type IssueDetail struct {
 	PlanReviews []PlanReview `json:"plan_reviews"`
 }
 
-// ExportVersion is the export format every store writes. Version 5 carries
-// the plan reviews and version 4 the purge records; an export from an earlier
+// ExportVersion is the export format every store writes. Version 6 carries
+// the config applies, version 5 the plan reviews and version 4 the purge
+// records; an export from an earlier
 // version does not carry them (Export.Carries). Version 3
 // spells the blocked-by edge "blocked-by"; versions 1 and 2 spelled it
 // "blocks", and UnmarshalJSON reads them through RelationTypeFromStored.
-const ExportVersion = 5
+const ExportVersion = 6
 
 type Export struct {
 	Version     int          `json:"version"`
@@ -1002,6 +1003,8 @@ type Export struct {
 	Events      []IssueEvent `json:"events"`
 	Purges      []Purge      `json:"purges"`
 	PlanReviews []PlanReview `json:"plan_reviews"`
+	// ConfigApplies is every apply of a project config into the store.
+	ConfigApplies []ConfigApply `json:"config_applies"`
 	// versionsBehind is how many export versions older than ExportVersion
 	// the file this export was decoded from is; zero for every export a
 	// store builds. It is what Carries reads, and only decode sets it, so
@@ -1040,7 +1043,7 @@ func v1EventID(issueID ID, action, fromStatus, toStatus, createdBy string, creat
 }
 
 // UnmarshalJSON handles v1 (history array), v2 (events array, blocked-by edges
-// spelled "blocks"), v3, v4 (purge records), and v5 (plan reviews) export formats so old sync files and backup
+// spelled "blocks"), v3, v4 (purge records), v5 (plan reviews) and v6 (config applies) export formats so old sync files and backup
 // restores remain readable after each format change. The decoded value is in
 // the current format whatever version it was read from, so it carries
 // ExportVersion; how far behind the file was is kept for Carries, since an

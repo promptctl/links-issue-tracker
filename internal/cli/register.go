@@ -757,6 +757,8 @@ func commandSpecs(ctx context.Context, inv Invocation) []CommandSpec {
 			Run: r.appCmd(app.AccessWriteRoutine, purgeLeaf)},
 		{Name: "verdict", Summary: "Record a law review of one version of an issue's plan: pass or fail, citing laws", GroupID: "operations",
 			Run: r.appCmd(app.AccessWriteRoutine, verdictLeaf)},
+		{Name: "config", Summary: "Put the committed project config in force (`config apply`), and see how the checkout's file stands against it (`config status`)", GroupID: "bootstrap",
+			Run: r.familyCmd(configFamily), Subcommands: configFamily.subcommandSpecs()},
 		{Name: "comment", Summary: "Add issue comments", GroupID: "operations",
 			Run: r.familyCmd(commentFamily), Subcommands: commentFamily.subcommandSpecs()},
 		{Name: "label", Summary: "Manage labels", GroupID: "operations",
