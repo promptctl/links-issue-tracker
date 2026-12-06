@@ -320,8 +320,9 @@ func (s *Store) planContract(ctx context.Context, remote storage.RemoteName, bra
 
 // contractWithinLock is the gate's second stage on contract c, under the
 // commit lock, after the fetch: it re-reads its premise at the fresh tracking
-// head (the remote one contract below c and not held below it, this store
-// fast-forward of it and at its contract level) and judges the writer record,
+// head (c the remote's next contract, this store fast-forward of it with c
+// its next contract too) and judges the contract hold and the writer record
+// at the head it sends,
 // then applies c on a scratch branch off this store's head, records this
 // checkout's entry, commits, and pushes it with a lease on the head it
 // judged. The step is raised the moment the lease holds, where the remote
@@ -349,18 +350,9 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if remoteLevel >= c.Version {
 		return storage.ContractStep{}, none, nil
 	}
-	if remoteLevel != c.Version-1 {
-		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, and contract v%d lands on %d", remote, branch, remoteLevel, c.Version, c.Version-1)
-	}
-	undone, err := s.contractHoldAt(ctx, hash)
-	if err != nil {
-		return step, none, err
-	}
-	if undone.malformed != nil {
-		return step, none, undone.malformed
-	}
-	if undone.present && undone.version < c.Version {
-		return held(storage.ContractUndone, "%s/%s was stepped back below contract v%d (meta.%s = %d); `lit upgrade --remote %s` lifts it", remote, branch, c.Version, contractHoldKey, undone.version, remote)
+	set := s.env.Migrations()
+	if next, _ := set.PendingAbove(remoteLevel); next.Version != c.Version {
+		return held(storage.ContractRemoteNotReady, "%s/%s holds contract level %d, whose next contract is v%d, not v%d", remote, branch, remoteLevel, next.Version, c.Version)
 	}
 	localHead, err := s.headCommitWithinLock(ctx)
 	if err != nil {
@@ -377,7 +369,20 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
-	if localLevel != remoteLevel {
+	// The contract hold is read at the head this push sends, as the writer
+	// record is: it fast-forwards the remote's, so it holds the remote's hold
+	// and an owner's lift (`lit upgrade --remote`) this push carries.
+	undone, err := s.contractHoldAt(ctx, localHead)
+	if err != nil {
+		return step, none, err
+	}
+	if undone.malformed != nil {
+		return step, none, undone.malformed
+	}
+	if undone.present && undone.version < c.Version {
+		return held(storage.ContractUndone, "%s/%s was stepped back below contract v%d (meta.%s = %d); `lit upgrade --remote %s` lifts it", remote, branch, c.Version, contractHoldKey, undone.version, remote)
+	}
+	if next, _ := set.PendingAbove(localLevel); localLevel >= c.Version || next.Version != c.Version {
 		return held(storage.ContractRemoteNotReady, "this backlog holds contract level %d, and %s/%s holds %d", localLevel, remote, branch, remoteLevel)
 	}
 	stamp, err := s.writerStamp()
@@ -396,7 +401,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
-	floor, _ := s.env.Migrations().FloorAt(c.Version)
+	floor, _ := set.FloorAt(c.Version)
 	scratch := contractScratchPrefix + branch
 	var lease storage.LeaseOutcome
 	var pushed storage.SyncPushResult

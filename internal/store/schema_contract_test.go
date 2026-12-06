@@ -1,0 +1,628 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
+	"github.com/promptctl/links-issue-tracker/internal/version"
+)
+
+// probe is a synthetic migration set built on the shipped one: an expand at
+// the shipped maximum + 1 that makes a table with a nullable column, a
+// contract on it at + 2, and, when later, a forward migration at + 3 that
+// makes a second table.
+type probe struct {
+	expand, contract, later int64
+}
+
+func probeVersions() probe {
+	top := migrations.Shipped().Registry().MaxVersion()
+	return probe{expand: top + 1, contract: top + 2, later: top + 3}
+}
+
+// probeContractUp backfills the expand's column and checks it is set: a
+// contract that changes no column.
+const probeContractUp = `-- +goose StatementBegin
+UPDATE contract_probe SET v = '' WHERE v IS NULL;
+-- +goose StatementEnd
+-- +goose StatementBegin
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT NULL);
+-- +goose StatementEnd`
+
+// probeSet is the shipped files plus the probe expand (whose Up runs
+// expandExtra after making its table), the contract whose Up is contractUp
+// when it is not "", and the later forward migration when later.
+func probeSet(t *testing.T, expandExtra, contractUp string, later bool) migrations.Set {
+	t.Helper()
+	p := probeVersions()
+	fsys := fstest.MapFS{}
+	for _, m := range migrations.Shipped().Registry().Files() {
+		data, err := migrations.FS.ReadFile(m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys[m.Name] = &fstest.MapFile{Data: data}
+	}
+	fsys[fmt.Sprintf("%05d_expand_probe.sql", p.expand)] = &fstest.MapFile{Data: []byte(`-- +goose Up
+-- +goose StatementBegin
+CREATE TABLE contract_probe (id INT PRIMARY KEY, v VARCHAR(8) NULL);
+-- +goose StatementEnd
+` + expandExtra + `
+-- +goose Down
+-- +goose StatementBegin
+DROP TABLE contract_probe;
+-- +goose StatementEnd
+`)}
+	if contractUp != "" {
+		fsys[fmt.Sprintf("%05d_contract_probe.sql", p.contract)] = &fstest.MapFile{Data: []byte(fmt.Sprintf(`-- lit:contract expand=%d
+-- +goose Up
+%s
+-- +goose Down
+-- +goose StatementBegin
+ALTER TABLE contract_probe DROP CHECK contract_probe_v_set;
+-- +goose StatementEnd
+`, p.expand, contractUp))}
+	}
+	if later {
+		fsys[fmt.Sprintf("%05d_later_probe.sql", p.later)] = &fstest.MapFile{Data: []byte(`-- +goose Up
+-- +goose StatementBegin
+CREATE TABLE later_probe (id INT PRIMARY KEY);
+-- +goose StatementEnd
+-- +goose Down
+-- +goose StatementBegin
+DROP TABLE later_probe;
+-- +goose StatementEnd
+`)}
+	}
+	set, err := migrations.NewSet(fsys)
+	if err != nil {
+		t.Fatalf("NewSet(probe) = %v", err)
+	}
+	return set
+}
+
+// history is releases as a History, built through the stamp's parser as a
+// build's is.
+func history(t *testing.T, releases ...version.Release) version.History {
+	t.Helper()
+	h, err := version.ParseReleaseHistory(version.FormatReleaseHistory(releases))
+	if err != nil {
+		t.Fatalf("history %v = %v", releases, err)
+	}
+	return h
+}
+
+// daysAgo is the UTC day n days before today.
+func daysAgo(n int) time.Time { return dayOf(time.Now()).AddDate(0, 0, -n) }
+
+// waited is a history whose expand five releases carry, the first two weeks
+// old, after a release that predates it.
+func waited(t *testing.T) version.History {
+	p := probeVersions()
+	return history(t,
+		version.Release{Version: "0.29.0", Date: daysAgo(30), Schema: p.expand - 1},
+		version.Release{Version: "0.30.0", Date: daysAgo(14), Schema: p.expand},
+		version.Release{Version: "0.31.0", Date: daysAgo(13), Schema: p.expand},
+		version.Release{Version: "0.32.0", Date: daysAgo(12), Schema: p.expand},
+		version.Release{Version: "0.33.0", Date: daysAgo(11), Schema: p.expand},
+		version.Release{Version: "0.34.0", Date: daysAgo(10), Schema: p.expand},
+	)
+}
+
+// probeEnv is a release lit's Env migrating and contracting by set, its
+// ceiling at set's forward top, knowing releases.
+func probeEnv(set migrations.Set, releases version.History) environ.Env {
+	return envWith(func(p *suiteenv.FactParts) {
+		p.ReleasedSchema = ceilingAt(set.Registry().MaxVersion())
+		p.RaisePolicy = version.RaisePolicy{Release: true}
+		p.Releases = releases
+	}).WithMigrations(set)
+}
+
+// contractRemote is a store whose origin holds the template's history: the
+// store seeded it, and holds its tracking ref.
+func contractRemote(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	return root
+}
+
+// openAs opens root as workspace under env, which migrates it and records
+// the writer, and closes it.
+func openAs(t *testing.T, ctx context.Context, env environ.Env, root, workspace string) {
+	t.Helper()
+	st, err := Open(ctx, env, testStderr(), root, workspace)
+	if err != nil {
+		t.Fatalf("Open(%s) = %v", workspace, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// syncAs opens root's sync store as workspace under env, closed with the test.
+func syncAs(t *testing.T, ctx context.Context, env environ.Env, root, workspace string) *Store {
+	t.Helper()
+	st, err := OpenSync(ctx, env, testStderr(), root, workspace)
+	if err != nil {
+		t.Fatalf("OpenSync(%s) = %v", workspace, err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// syncPush is `lit sync push` from st to origin/master.
+func syncPush(t *testing.T, ctx context.Context, st *Store) storage.SyncPushResult {
+	t.Helper()
+	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	if err != nil {
+		t.Fatalf("SyncCompactAndPush = %v", err)
+	}
+	return result
+}
+
+// remoteAt is origin/master's schema and contract level, freshly fetched.
+func remoteAt(t *testing.T, ctx context.Context, st *Store) (int64, int64) {
+	t.Helper()
+	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := st.trackingHeadHash(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := st.remoteHeadSchema(ctx, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	level, err := st.contractLevelAt(ctx, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema, level
+}
+
+// holds reports whether step holds a hold of kind.
+func holds(step storage.ContractStep, kind storage.ContractHoldKind) bool {
+	for _, hold := range step.Holds {
+		if hold.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// raisedRemote is a store whose push raised origin to the probe contract: the
+// template's writer, whose lit predates the expand, held it until forgotten.
+func raisedRemote(t *testing.T, ctx context.Context, env environ.Env) (string, *Store) {
+	t.Helper()
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	if first := syncPush(t, ctx, st); first.Contract.Outcome != storage.ContractHeld || len(first.Contract.Holds) != 1 ||
+		first.Contract.Holds[0].Kind != storage.ContractWriterBehind || first.Contract.Holds[0].Writer != templateWorkspace {
+		t.Fatalf("the first push's contract = %+v, want held on the template's writer, whose lit predates the expand", first.Contract)
+	}
+	if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
+		t.Fatalf("SyncForgetWriter(%s) = %v", templateWorkspace, err)
+	}
+	if raised := syncPush(t, ctx, st); raised.Contract.Outcome != storage.ContractRaised || raised.Contract.LockedOutThrough != "0.29.0" {
+		t.Fatalf("the push after the forget = %+v, want raised, locking out lit 0.29.0", raised.Contract)
+	}
+	return root, st
+}
+
+// Once the minimum wait has passed and every writer carries the expand, a
+// release lit's push raises the remote to the contract by itself; until a
+// writer whose lit predates the expand is gone, it holds, naming the writer.
+func TestAContractReachesTheRemoteByItselfOnceItsGatePasses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	set := probeSet(t, "", probeContractUp, false)
+	_, st := raisedRemote(t, ctx, probeEnv(set, waited(t)))
+	if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != p.contract {
+		t.Fatalf("origin is at schema %d, contract level %d; want %d, %d", schema, level, p.expand, p.contract)
+	}
+	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
+		t.Fatalf("this store holds contract level %d (%v), want %d", level, err, p.contract)
+	}
+	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
+		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	}
+}
+
+// The gate's verdicts, one reason at a time.
+func TestTheContractGateHoldsForEachReason(t *testing.T) {
+	t.Parallel()
+	p := probeVersions()
+	c := migrations.Contract{Version: p.contract, Expand: p.expand}
+	now := time.Now()
+	following := writerRecord{entries: []writerEntry{{writer: "a", litVersion: "0.34.0", schemaMax: p.expand}}}
+	for _, tc := range []struct {
+		name     string
+		releases version.History
+		record   writerRecord
+		want     []storage.ContractHoldKind
+	}{
+		{"every condition holds", waited(t), following, nil},
+		{"four releases carry the expand", history(t, waited(t).Releases()[2:]...), following, []storage.ContractHoldKind{storage.ContractReleasesShort}},
+		{"no release", version.History{}, following, []storage.ContractHoldKind{storage.ContractReleasesShort}},
+		{"the first carrying release is six days old", history(t,
+			version.Release{Version: "0.30.0", Date: daysAgo(6), Schema: p.expand},
+			version.Release{Version: "0.31.0", Date: daysAgo(5), Schema: p.expand},
+			version.Release{Version: "0.32.0", Date: daysAgo(4), Schema: p.expand},
+			version.Release{Version: "0.33.0", Date: daysAgo(3), Schema: p.expand},
+			version.Release{Version: "0.34.0", Date: daysAgo(2), Schema: p.expand}), following, []storage.ContractHoldKind{storage.ContractTooSoon}},
+		{"a writer below the expand", waited(t), writerRecord{entries: []writerEntry{{writer: "b", litVersion: "0.29.0", schemaMax: p.expand - 1}}}, []storage.ContractHoldKind{storage.ContractWriterBehind}},
+		{"a row the record cannot judge", waited(t), writerRecord{malformed: []malformedWriterRow{{writer: "c", err: errors.New("not json")}}}, []storage.ContractHoldKind{storage.ContractMalformed}},
+	} {
+		got := append(judgeReleases(c, tc.releases, now), judgeWriters(c, tc.record)...)
+		var kinds []storage.ContractHoldKind
+		for _, hold := range got {
+			kinds = append(kinds, hold.Kind)
+		}
+		if fmt.Sprint(kinds) != fmt.Sprint(tc.want) {
+			t.Errorf("%s: holds %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A contract pending on a remote makes no later migration wait: an open
+// applies the forward migration above it, and the push carries it to the
+// remote while the contract holds.
+func TestAForwardMigrationAboveAPendingContractAppliesAndSyncs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, true), version.History{})
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	if applied, err := st.recordedMigrationVersion(ctx); err != nil || applied != p.later {
+		t.Fatalf("the open stands at %d (%v), want the forward migration above the contract, %d", applied, err, p.later)
+	}
+	result := syncPush(t, ctx, st)
+	if result.Contract.Outcome != storage.ContractHeld || !holds(result.Contract, storage.ContractReleasesShort) {
+		t.Fatalf("the push's contract = %+v, want held on the release history", result.Contract)
+	}
+	if schema, level := remoteAt(t, ctx, st); schema != p.later || level != 0 {
+		t.Fatalf("origin is at schema %d, contract level %d; want %d, 0", schema, level, p.later)
+	}
+}
+
+// A lit below a contracted store's write floor reads it and refuses to
+// write, naming `lit upgrade` and the command that steps the remote back.
+func TestALitBelowTheFloorIsRefusedWithBothRemedies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	root, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Open(ctx, testEnv(), testStderr(), root, "ws-b")
+	var refused *UnsupportedSchemaVersionError
+	if !errors.As(err, &refused) {
+		t.Fatalf("a shipped lit's write open of a contracted store = %v, want refused", err)
+	}
+	for _, want := range []string{"lit upgrade", fmt.Sprintf("lit downgrade --schema %d", p.contract-1)} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not name %q:\n%s", want, err)
+		}
+	}
+}
+
+// The undo steps the contract back alone: the remote's forward schema stays,
+// the contract hold keeps the gate from raising it again until `lit upgrade
+// --remote` lifts it, and a lit below the floor writes again.
+func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	_, st := raisedRemote(t, ctx, env)
+	done, err := st.DowngradeAndHold(ctx, p.contract-1)
+	if err != nil {
+		t.Fatalf("DowngradeAndHold(%d) = %v", p.contract-1, err)
+	}
+	if done.ContractsReverted != 1 || done.ContractHold != p.contract-1 || done.Reversed != 0 {
+		t.Fatalf("the undo = %+v, want one contract stepped back and held, no forward migration reversed", done)
+	}
+	if applied, err := st.recordedMigrationVersion(ctx); err != nil || applied != p.expand {
+		t.Fatalf("after the undo the store stands at %d (%v), want %d", applied, err, p.expand)
+	}
+	if floor, err := st.readWriteFloor(ctx); err != nil || floor != "" {
+		t.Fatalf("after the undo the write floor = %q (%v), want none", floor, err)
+	}
+	pushed := syncPush(t, ctx, st)
+	if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != 0 {
+		t.Fatalf("after the undo's push origin is at schema %d, contract level %d; want %d, 0", schema, level, p.expand)
+	}
+	if again := syncPush(t, ctx, st); again.Contract.Outcome != storage.ContractHeld || !holds(again.Contract, storage.ContractUndone) {
+		t.Fatalf("the push after the undo = %+v (undo's push %+v), want held as undone", again.Contract, pushed.Contract)
+	}
+	lifted, err := st.LiftSchemaHold(ctx)
+	if err != nil || lifted.ContractHoldLifted != p.contract-1 {
+		t.Fatalf("LiftSchemaHold = %+v, %v; want the contract hold lifted", lifted, err)
+	}
+	if raised := syncPush(t, ctx, st); raised.Contract.Outcome != storage.ContractRaised {
+		t.Fatalf("the push after the lift = %+v, want raised", raised.Contract)
+	}
+}
+
+// A downgrade to a schema below the expand reverts the contract first, so no
+// contract's constraints outlive the schema they sit on.
+func TestADowngradeBelowTheExpandRevertsTheContractFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	done, err := st.Downgrade(ctx, p.expand-1)
+	if err != nil || done.ContractsReverted != 1 || done.Reversed != 1 {
+		t.Fatalf("Downgrade(%d) = %+v, %v; want the contract and the expand reverted", p.expand-1, done, err)
+	}
+	if level, err := st.contractLevel(ctx); err != nil || level != 0 {
+		t.Fatalf("after the downgrade the store holds contract level %d (%v), want 0", level, err)
+	}
+}
+
+// A raise whose landing fails after the remote took it is reported as a raise:
+// once retried, with the store landed on it; and for a landing that fails
+// for good, beside the error.
+func TestARaiseWhoseLandingFailsIsStillReported(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	for _, tc := range []struct {
+		name string
+		land func() error
+	}{
+		{"once, retried", failOnFire(1, gcContention())},
+		{"for good", func() error { return errors.New("injected: the landing cannot run") }},
+	} {
+		root := contractRemote(t, ctx)
+		openAs(t, ctx, env, root, "ws-a")
+		st := syncAs(t, ctx, env, root, "ws-a")
+		syncPush(t, ctx, st)
+		if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
+			t.Fatal(err)
+		}
+		st.landHookForTest = tc.land
+		result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+		st.landHookForTest = nil
+		if result.Contract.Outcome != storage.ContractRaised {
+			t.Errorf("%s: the push = %+v, %v; want the raise reported", tc.name, result.Contract, err)
+		}
+		if _, level := remoteAt(t, ctx, st); level != p.contract {
+			t.Errorf("%s: origin holds contract level %d, want %d", tc.name, level, p.contract)
+		}
+	}
+}
+
+// A contract that does not apply is held on every push, naming why, and
+// neither the remote nor this store takes it; the push sends as usual. It is
+// judged by what it did, so a column added after a comment holding an
+// apostrophe, which a reader of its text would take for an open quote, is
+// caught, and so is a constraint the store's data refuses.
+func TestAContractThatDoesNotApplyIsHeldAndNeverSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	for _, tc := range []struct {
+		name, expandExtra, contractUp, want string
+	}{
+		{"adds a column", "", `-- +goose StatementBegin
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (
+  v IS NOT NULL -- a probe row can't lack v
+);
+-- +goose StatementEnd
+-- +goose StatementBegin
+ALTER TABLE contract_probe ADD COLUMN w INT;
+-- +goose StatementEnd`, "adds contract_probe.w"},
+		{"refuses the data", `-- +goose StatementBegin
+INSERT INTO contract_probe VALUES (1, NULL);
+-- +goose StatementEnd`, `-- +goose StatementBegin
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT NULL);
+-- +goose StatementEnd`, "does not apply"},
+	} {
+		env := probeEnv(probeSet(t, tc.expandExtra, tc.contractUp, false), waited(t))
+		root := contractRemote(t, ctx)
+		openAs(t, ctx, env, root, "ws-a")
+		st := syncAs(t, ctx, env, root, "ws-a")
+		syncPush(t, ctx, st)
+		if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", templateWorkspace); err != nil {
+			t.Fatal(err)
+		}
+		result := syncPush(t, ctx, st)
+		if result.Contract.Outcome != storage.ContractHeld || !holds(result.Contract, storage.ContractApplyFailed) || !strings.Contains(result.Contract.Holds[0].Reason, tc.want) {
+			t.Errorf("%s: the push = %+v, want held as not applying, naming %q", tc.name, result.Contract, tc.want)
+		}
+		if level, err := st.contractLevel(ctx); err != nil || level != 0 {
+			t.Errorf("%s: this store holds contract level %d (%v), want 0", tc.name, level, err)
+		}
+		if schema, level := remoteAt(t, ctx, st); schema != p.expand || level != 0 {
+			t.Errorf("%s: origin is at schema %d, contract level %d; want %d, 0", tc.name, schema, level, p.expand)
+		}
+	}
+}
+
+// A forced push runs no gate and says so; a lit that is no release holds the
+// contract before it reads the remote.
+func TestAForcedPushSkipsTheGateAndANonReleaseHoldsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set := probeSet(t, "", probeContractUp, false)
+	env := probeEnv(set, waited(t))
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	plan, err := st.planContract(ctx, remoteName(t, "origin"), "master", true)
+	if err != nil || plan.reported().Outcome != storage.ContractSkipped {
+		t.Fatalf("a forced push's plan = %+v, %v; want skipped", plan, err)
+	}
+	devEnv := envWith(func(p *suiteenv.FactParts) {
+		p.ReleasedSchema = ceilingAt(set.Registry().MaxVersion())
+		p.RaisePolicy = version.RaisePolicy{Release: false}
+		p.Releases = waited(t)
+	}).WithMigrations(set)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dev := syncAs(t, ctx, devEnv, root, "ws-a")
+	plan, err = dev.planContract(ctx, remoteName(t, "origin"), "master", false)
+	if err != nil || plan.kind != planHeld || !holds(plan.reported(), storage.ContractNotRelease) {
+		t.Fatalf("a non-release lit's plan = %+v, %v; want held as no release, before any fetch", plan, err)
+	}
+}
+
+// forget-writer refuses this checkout's own row and a row the remote holds
+// none of.
+func TestForgetWriterRefusesItsOwnRowAndAnAbsentOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	root := contractRemote(t, ctx)
+	openAs(t, ctx, env, root, "ws-a")
+	st := syncAs(t, ctx, env, root, "ws-a")
+	syncPush(t, ctx, st)
+	for _, writer := range []string{"ws-a", "never-wrote"} {
+		if _, err := st.SyncForgetWriter(ctx, remoteName(t, "origin"), "master", writer); err == nil {
+			t.Errorf("SyncForgetWriter(%s) succeeded, want refused", writer)
+		}
+	}
+}
+
+// Only the store writes the write floor: a forward migration whose SQL writes
+// it fails its step, naming it, rather than have the next contract step
+// overwrite the floor it meant unseen.
+func TestAMigrationThatWritesTheWriteFloorFailsItsStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, `-- +goose StatementBegin
+INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '3');
+-- +goose StatementEnd`, "", false), version.History{})
+	st, err := Open(ctx, env, testStderr(), migratedDoltDir(t), "ws-a")
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("an open through a migration that writes min_writer_schema succeeded")
+	}
+	if !strings.Contains(err.Error(), "only the store writes it") {
+		t.Fatalf("the open's error = %v, want it to name the write floor", err)
+	}
+}
+
+// contractsCommute applies every contract set carries to a store at the top
+// of its forward chain, and again to one that stops at each contract's own
+// number before the forward chain above it is applied over it: what CI runs
+// on the shipped set, so a contract that changes a column, or one a later
+// forward migration conflicts with, fails before it ships.
+func contractsCommute(t *testing.T, set migrations.Set) error {
+	t.Helper()
+	ctx := context.Background()
+	top := set.Registry().MaxVersion()
+	full := envWith(func(p *suiteenv.FactParts) { p.ReleasedSchema = ceilingAt(top) }).WithMigrations(set)
+	for _, c := range set.Contracts() {
+		atTop := migratedDoltDir(t)
+		st, err := Open(ctx, full, testStderr(), atTop, "ws-a")
+		if err != nil {
+			return err
+		}
+		err = applyContracts(ctx, st, c.Version)
+		_ = st.Close()
+		if err != nil {
+			return fmt.Errorf("contract v%d over the forward chain's top: %w", c.Version, err)
+		}
+		// The store a release cut at c would leave: the forward chain below c
+		// and the contracts through it, before any later forward migration.
+		own := setThrough(t, set, c.Version)
+		atItsOwn := migratedDoltDir(t)
+		ownEnv := envWith(func(p *suiteenv.FactParts) { p.ReleasedSchema = ceilingAt(own.Registry().MaxVersion()) }).WithMigrations(own)
+		st, err = Open(ctx, ownEnv, testStderr(), atItsOwn, "ws-a")
+		if err != nil {
+			return err
+		}
+		err = applyContracts(ctx, st, c.Version)
+		_ = st.Close()
+		if err != nil {
+			return fmt.Errorf("contract v%d at its own number: %w", c.Version, err)
+		}
+		st, err = Open(ctx, full, testStderr(), atItsOwn, "ws-a")
+		if err != nil {
+			return fmt.Errorf("the forward chain above contract v%d over it: %w", c.Version, err)
+		}
+		_ = st.Close()
+	}
+	return nil
+}
+
+// setThrough is set's files below through, and through itself.
+func setThrough(t *testing.T, set migrations.Set, through int64) migrations.Set {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	for _, m := range set.Registry().Files() {
+		if m.Version > through {
+			continue
+		}
+		data, err := set.ReadFile(m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys[m.Name] = &fstest.MapFile{Data: data}
+	}
+	sub, err := migrations.NewSet(fsys)
+	if err != nil {
+		t.Fatalf("NewSet(through %d) = %v", through, err)
+	}
+	return sub
+}
+
+// applyContracts applies every contract of st's set through through, and
+// commits them.
+func applyContracts(ctx context.Context, st *Store, through int64) error {
+	return st.withCommitLock(ctx, func(ctx context.Context) error {
+		for {
+			level, err := st.contractLevel(ctx)
+			if err != nil {
+				return err
+			}
+			c, pending := st.env.Migrations().PendingAbove(level)
+			if !pending || c.Version > through {
+				return st.commitWorkingSet(ctx, fmt.Sprintf("contract: through %d", through))
+			}
+			if err := st.applyContract(ctx, c); err != nil {
+				return err
+			}
+		}
+	})
+}
+
+// Every shipped contract changes no column and commutes with the forward
+// chain; the check catches a contract that does not.
+func TestEveryShippedContractChangesNoColumnAndCommutes(t *testing.T) {
+	t.Parallel()
+	if err := contractsCommute(t, migrations.Shipped()); err != nil {
+		t.Fatal(err)
+	}
+	if err := contractsCommute(t, probeSet(t, "", probeContractUp, true)); err != nil {
+		t.Fatalf("a contract that changes no column fails the check: %v", err)
+	}
+	bad := probeSet(t, "", `-- +goose StatementBegin
+ALTER TABLE contract_probe ADD `+"`w`"+` INT;
+-- +goose StatementEnd`, true)
+	if err := contractsCommute(t, bad); err == nil || !strings.Contains(err.Error(), "adds contract_probe.w") {
+		t.Fatalf("the check on a contract that adds a column = %v, want it caught", err)
+	}
+}

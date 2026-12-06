@@ -1987,7 +1987,6 @@ func (s *Store) tableExists(ctx context.Context, table string) (bool, error) {
 	return false, fmt.Errorf("probe table %q: %w", table, err)
 }
 
-
 // migrationCommitMessage is the one-line Dolt commit message for an applied
 // migration: `migrate: v<N> <file>`.
 func migrationCommitMessage(result *goose.MigrationResult) string {
