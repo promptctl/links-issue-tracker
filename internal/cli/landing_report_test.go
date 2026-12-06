@@ -254,7 +254,7 @@ func TestWriteLandingNamesEachSettleAndRecordsIt(t *testing.T) {
 	}
 	metadata := map[string]string{}
 	landingMetadata(metadata, landing)
-	if metadata["settled"] != "2" || metadata["settled_moves"] != "acme-core-bb22 review -> qa, acme-core-cc33 closed -> shipped" {
+	if metadata["settled"] != "2" || metadata["settled_moves"] != "acme-core-bb22 moved review -> qa, acme-core-cc33 moved closed -> shipped" {
 		t.Errorf("metadata settled = %q, settled_moves = %q", metadata["settled"], metadata["settled_moves"])
 	}
 }

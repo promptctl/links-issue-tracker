@@ -150,3 +150,40 @@ func TestCarryBetweenRefusesAConfigTheStoreDoesNotHold(t *testing.T) {
 		t.Fatal("CarryBetween from an apply the store does not hold succeeded, want an error")
 	}
 }
+
+// Two configs join through the nearest config both descend from, never through
+// one that descends from both: siblings over c0, with a merge apply over both
+// that drops `qa` and, its clock behind, orders before c0. A ticket in `qa`
+// carried from one sibling to the other keeps qa, which c0 and both siblings
+// define, rather than entering the first active status the merge apply's set
+// would give it; and a ticket in `blocked`, which c0 lacks, steps back into
+// c0's first active status, where the merge apply, which defines blocked,
+// would have kept it.
+func TestCarryBetweenSiblingsJoinThroughTheirAncestorNotADescendant(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c0 := apply("c0", at, qaConfig)
+	left := applyOver("c1", at.Add(time.Hour), blockedConfig, c0)
+	right := applyOver("c2", at.Add(2*time.Hour), blockedConfig, c0)
+	dropped := "[statuses]\nnot_started = [\"open\"]\nactive = [\"plan\", \"blocked\"]\nfinished = [\"closed\"]\n"
+	merged := applyOver("c3", at.Add(-time.Hour), dropped, left, right)
+	applies := []model.ConfigApply{c0, left, right, merged}
+
+	checkCarries(t, "left -> right", mustCarry(t, applies, model.ConfigApplied{Apply: left}, model.ConfigApplied{Apply: right}), []carries{
+		{"qa", active, "qa"},
+		{"blocked", active, "plan"},
+	})
+}
+
+// An apply whose rename crosses categories reaches a carry only from outside
+// this lit's own apply, which refuses it; the carrier refuses it too, naming
+// the apply, rather than send its tickets to the first status of their
+// category as though the rename were not there.
+func TestCarryBetweenRefusesARenameAcrossCategories(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	c0 := apply("c0", at, qaConfig)
+	across := applyOver("c1", at.Add(time.Hour), "[statuses]\nnot_started = [\"open\"]\nactive = [\"plan\"]\nfinished = [\"closed\", \"shipped\"]\n\n[statuses.renamed_from]\nshipped = [\"qa\"]\n", c0)
+	_, err := model.CarryBetween([]model.ConfigApply{c0, across}, model.ConfigApplied{Apply: c0}, model.ConfigApplied{Apply: across})
+	if err == nil || !strings.Contains(err.Error(), "config apply c1") || !strings.Contains(err.Error(), `"qa" is active and "shipped" is finished`) {
+		t.Fatalf("CarryBetween over a rename across categories error = %v, want it refused naming the apply", err)
+	}
+}

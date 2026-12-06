@@ -589,7 +589,7 @@ func TestApplyRefusesALeafWithNoStatus(t *testing.T) {
 	if !ok {
 		t.Fatal("DeterministicMap declined a known shape")
 	}
-	if _, err := Apply(dump, mapping); err == nil || !strings.Contains(err.Error(), "issue i1 holds no status") {
+	if _, err := Apply(dump, mapping); err == nil || !strings.Contains(err.Error(), `issue i1: status: status name ""`) {
 		t.Fatalf("Apply error = %v, want the leaf with no status named", err)
 	}
 }

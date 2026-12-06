@@ -62,8 +62,8 @@ func TestDoctorNamesATicketInAStatusTheSetDoesNotDefine(t *testing.T) {
 	if len(found) != 1 {
 		t.Fatalf("Doctor() warnings naming undefined statuses = %q, want one", found)
 	}
-	if !strings.Contains(found[0], ghost.ID.Raw()+" (ghost)") || strings.Contains(found[0], kept.ID.Raw()) || !strings.Contains(found[0], "'lit move <id> --to open'") {
-		t.Errorf("warning = %q, want it to name %s (ghost), not %s, and the move to open", found[0], ghost.ID, kept.ID)
+	if !strings.Contains(found[0], ghost.ID.Raw()+" (ghost)") || strings.Contains(found[0], kept.ID.Raw()) || !strings.Contains(found[0], "run 'lit config apply' to restore it whole") {
+		t.Errorf("warning = %q, want it to name %s (ghost), not %s, and the apply that restores it", found[0], ghost.ID, kept.ID)
 	}
 	if len(report.Errors) != 0 {
 		t.Errorf("Doctor().Errors = %q, want none: an undefined status is a warning", report.Errors)
@@ -102,5 +102,95 @@ func TestEveryLeafStoresAStatus(t *testing.T) {
 	}
 	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET status_name = 'open' WHERE id = ?`, epic.ID); err == nil {
 		t.Error("the store let an epic hold a status")
+	}
+}
+
+// A ticket in a status the set in force does not define has no category, so
+// neither an apply nor an edit loses what its row holds: an apply leaves it
+// where it stands with its close, an edit writes its close back, and the
+// config that defines its status restores it whole, a finished ticket with
+// the close it was closed with.
+func TestAnUndefinedStatusKeepsItsCloseUntilAConfigDefinesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	if err != nil {
+		t.Fatalf("CreateIssue epic error = %v", err)
+	}
+	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("shipped elsewhere"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue ticket error = %v", err)
+	}
+	shut, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Close{Outcome: model.Wontfix{}}, Actor: "ada"})
+	if err != nil {
+		t.Fatalf("Apply close error = %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET status_name = 'shipped' WHERE id = ?`, ticket.ID); err != nil {
+		t.Fatalf("seed an undefined status: %v", err)
+	}
+	if err := st.commitWorkingSet(ctx, "seed an undefined status"); err != nil {
+		t.Fatalf("commit the undefined status: %v", err)
+	}
+	keepsItsClose := func(when string, wantCategory model.Category) {
+		t.Helper()
+		read, err := st.GetIssue(ctx, ticket.ID)
+		if err != nil {
+			t.Fatalf("%s: GetIssue error = %v", when, err)
+		}
+		if read.StatusName() != "shipped" || read.Category() != wantCategory {
+			t.Errorf("%s: ticket is in %q (%s), want shipped (%s)", when, read.StatusName(), read.Category(), wantCategory)
+		}
+		if got, want := read.ClosedAtValue(), shut.Issue.ClosedAtValue(); got == nil || !got.Equal(*want) {
+			t.Errorf("%s: closed_at = %v, want %v, the close it was closed with", when, got, want)
+		}
+		if got := read.ResolutionValue(); got == nil || *got != model.ResolutionWontfix {
+			t.Errorf("%s: resolution = %v, want wontfix", when, got)
+		}
+	}
+
+	configtest.Apply(t, st, "[statuses]\nnot_started = [\"open\"]\nactive = [\"impl\"]\nfinished = [\"closed\"]\n")
+	keepsItsClose("after an apply that does not define it", model.CategoryNotStarted)
+	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Fields: storage.UpdateIssueInput{Title: strptr("shipped elsewhere, retitled")}}); err != nil {
+		t.Fatalf("Apply retitle error = %v", err)
+	}
+	keepsItsClose("after an edit", model.CategoryNotStarted)
+	events, err := st.ListEvents(ctx, ticket.ID)
+	if err != nil {
+		t.Fatalf("ListEvents error = %v", err)
+	}
+	for _, event := range events {
+		if event.Action == model.ActionSettle {
+			t.Errorf("a ticket in an undefined status recorded a settle %+v; a carry leaves it where it stands", event.Changes)
+		}
+	}
+
+	configtest.Apply(t, st, "[statuses]\nnot_started = [\"open\"]\nactive = [\"impl\"]\nfinished = [\"closed\", \"shipped\"]\n")
+	keepsItsClose("after the apply that defines it", model.CategoryFinished)
+}
+
+// A status name crosses into lit at the store row as it does at every read,
+// since a sync lands rows another clone wrote: a name no status could have is
+// refused at the read, naming the ticket, never shown or carried.
+func TestAStoredStatusNameNoStatusCouldHaveIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	if err != nil {
+		t.Fatalf("CreateIssue epic error = %v", err)
+	}
+	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue ticket error = %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, "UPDATE issues SET status_name = 'Shipped\x1b[31m' WHERE id = ?", ticket.ID); err != nil {
+		t.Fatalf("seed a malformed status: %v", err)
+	}
+	if err := st.commitWorkingSet(ctx, "seed a malformed status"); err != nil {
+		t.Fatalf("commit the malformed status: %v", err)
+	}
+	if _, err := st.GetIssue(ctx, ticket.ID); err == nil || !strings.Contains(err.Error(), ticket.ID.Raw()) || !strings.Contains(err.Error(), "must be lowercase") {
+		t.Fatalf("GetIssue of a malformed status error = %v, want a refusal naming %s", err, ticket.ID)
 	}
 }

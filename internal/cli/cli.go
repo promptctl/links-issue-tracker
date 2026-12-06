@@ -832,6 +832,12 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 			filter.Statuses = storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)
 		}
 		issues, err := st.ListIssues(ctx, filter)
+		// The listing judges every status a --status flag or a status: term
+		// named (storage.CheckStatusCriteria); its refusal names both inputs
+		// that spell one.
+		if unknown := (model.UnknownStatusError{}); errors.As(err, &unknown) {
+			return model.ValidationError{Message: "parse --status or status: term: " + unknown.Error()}
+		}
 		if err != nil {
 			return err
 		}
