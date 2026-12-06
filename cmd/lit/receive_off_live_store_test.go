@@ -20,15 +20,17 @@ import (
 // the holder wait (deadline.Deadlines.HolderWait) and failing with the
 // receive worker named.
 //
-// The network round trip is made long and observable with a git shim on the
-// PATH of the command whose receive is due, which the receive worker it
-// spawns inherits: Dolt's blobstore fetch is the one git call that passes
-// `--refmap=`, and the shim marks its start and sleeps before running the
-// real git. The shim is a /bin/sh script, which Windows cannot run, so the test
-// is POSIX-only. The write runs with the ordinary PATH while that sleep is in
-// progress. The consumer then has a local commit the remote lacks while the
-// remote has one it lacks, so the receive also exercises the settle's
-// divergence arm: after it, the consumer holds both tickets.
+// The network round trip is held open and observable with a git shim on the
+// PATH of the command whose receive is due, which the receive worker it spawns
+// inherits: Dolt's blobstore fetch is the one git call that passes `--refmap=`,
+// and the shim marks its start and waits for the test to release it before
+// running the real git, so the fetch is in flight for exactly as long as the
+// overlap needs. [LAW:no-ambient-temporal-coupling] The shim is a /bin/sh
+// script, which Windows cannot run, so the test is POSIX-only. The write runs
+// with the ordinary PATH while the fetch waits at the gate. The consumer then
+// has a local commit the remote lacks while the remote has one it lacks, so the
+// receive also exercises the settle's divergence arm: after it, the consumer
+// holds both tickets.
 func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -68,17 +70,26 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	mustLit(producer, quiet, "new", "--title", "peer-ticket", "--topic", "demo", "--type", "task", "--parent", epic)
 	mustLit(producer, quiet, "sync", "push")
 
-	const fetchStall = 5 * time.Second
 	shimDir := filepath.Join(base, "shim")
 	if err := os.Mkdir(shimDir, 0o755); err != nil {
 		t.Fatalf("mkdir shim dir: %v", err)
 	}
 	started := filepath.Join(base, "fetch-started")
-	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then touch %q; sleep %d; fi\ndone\nexec %q \"$@\"\n",
-		started, int(fetchStall/time.Second), realGit)
+	release := filepath.Join(base, "fetch-release")
+	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    touch %s\n    while [ ! -e %s ]; do sleep 0.05; done\n  fi\ndone\nexec %s \"$@\"\n",
+		shellQuoted(started), shellQuoted(release), shellQuoted(realGit))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
+	releaseFetch := func() {
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Errorf("release the gated fetch: %v", err)
+		}
+	}
+	// Deferred, so a test that fails before the release still frees the
+	// worker: defers run before the worker-join cleanups, which would
+	// otherwise wait out their patience on a gated fetch.
+	defer releaseFetch()
 
 	receiving := isolatedEnv(xdgConfigHome, "0")
 	receiving["PATH"] = shimDir + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -111,10 +122,11 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 		t.Fatalf("stat fetch marker: %v", err)
 	}
 	if strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
-		t.Fatalf("the receive worker finished before the write did, so the write did not overlap the fetch; the stall is too short to prove anything:\n%s", receiveLog(t, ws.StorageDir))
+		t.Fatalf("the receive worker finished before the write did, so the write did not overlap the gated fetch:\n%s", receiveLog(t, ws.StorageDir))
 	}
+	releaseFetch()
 
-	for deadline := time.Now().Add(fetchStall + 60*time.Second); !strings.Contains(receiveLog(t, ws.StorageDir), endLine); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(60 * time.Second); !strings.Contains(receiveLog(t, ws.StorageDir), endLine); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the receive worker did not finish:\n%s", receiveLog(t, ws.StorageDir))
 		}
