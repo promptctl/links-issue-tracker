@@ -399,19 +399,20 @@ const gooseVersionTable = "goose_db_version"
 const baselineVersion = migrations.Baseline
 
 // migrationPhase is the workspace's position relative to the goose registry,
-// derived once from side-effect-free probes. The runner acts on the phase; it
-// never re-derives state from scattered checks.
+// derived from side-effect-free probes in one place (Store.migrationPhase).
+// The runner and the config read act on the phase; neither re-derives state
+// from scattered checks.
 // [LAW:types-are-the-program] The phase is the discriminator that decides
-// stamping vs applying; illegal mixed states (a partial pre-goose schema) are
-// not a phase — they are a classification error that fails loudly.
+// stamping vs applying.
 type migrationPhase int
 
 const (
 	// phaseFresh: no goose table and no canonical tables. goose applies the
 	// baseline (and any later migrations) from scratch.
 	phaseFresh migrationPhase = iota
-	// phaseAdopt: no goose table but the full canonical schema is present.
-	// Stamp the baseline version, then apply any later migrations.
+	// phaseAdopt: no goose table but a pre-goose canonical schema, at any
+	// historical shape. Reconcile it to the baseline, stamp the baseline
+	// version, then apply any later migrations.
 	phaseAdopt
 	// phaseManaged: goose table present. Apply whatever versions exceed the
 	// recorded one (possibly none).
@@ -1466,10 +1467,60 @@ func (s *Store) recordQuarantine(ctx context.Context, q *QuarantineBlockError) e
 	return nil
 }
 
-// classifyMigrationState derives the workspace phase using only reads,
-// so a no-op Open performs no writes (it must take no snapshot).
+// classifyMigrationState derives the workspace's migration state using only
+// reads, so a no-op Open performs no writes (it must take no snapshot): its
+// phase (migrationPhase), and for a goose-managed workspace the facts the
+// runner decides on.
 //
-// Three phases:
+// [LAW:dataflow-not-control-flow] The classify function reads facts about
+// the workspace; the runner reacts to them. No flags, no modes, no
+// "what kind of corruption is this" guessing.
+func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, error) {
+	support, err := version.CarriedSchemaSupport()
+	if err != nil {
+		return migrationState{}, err
+	}
+	// The store's schema hold is read once, here, and rides the state to
+	// every raise the open decides on (migrationState.ceiling).
+	hold, err := s.schemaHold(ctx)
+	if err != nil {
+		return migrationState{}, err
+	}
+	phase, err := s.migrationPhase(ctx)
+	if err != nil {
+		return migrationState{}, err
+	}
+	if phase != phaseManaged {
+		return migrationState{phase: phase, support: support, hold: hold}, nil
+	}
+	applied, err := s.recordedMigrationVersion(ctx)
+	if err != nil {
+		return migrationState{}, err
+	}
+	// Read by goose's own rule, MAX(version_id), so the two sides of
+	// interrupted() compare like with like.
+	committed, err := s.schemaVersionAtCommit(ctx, "HEAD")
+	if err != nil {
+		return migrationState{}, err
+	}
+	unsettled := false
+	if applied == committed {
+		// dolt_status diffs every table; a store with no carrier has
+		// nothing a settle wrote.
+		carried, err := migrations.CarrierPresent(ctx, s.db)
+		if err != nil {
+			return migrationState{}, err
+		}
+		if carried {
+			if unsettled, err = s.tableModified(ctx, "schema_stash"); err != nil {
+				return migrationState{}, err
+			}
+		}
+	}
+	return migrationState{phase: phaseManaged, appliedVersion: applied, committedVersion: committed, stashUnsettled: unsettled, support: support, hold: hold}, nil
+}
+
+// migrationPhase is the workspace's phase, read from its live schema:
 //   - phaseManaged: goose_db_version table present; goose owns the workspace.
 //   - phaseFresh:   no goose table AND no canonical tables; brand new.
 //   - phaseAdopt:   no goose table BUT at least one canonical table present.
@@ -1486,20 +1537,10 @@ func (s *Store) recordQuarantine(ctx context.Context, q *QuarantineBlockError) e
 // which would destroy real user data with old canonical shapes — does not
 // exist by construction here.
 //
-// [LAW:dataflow-not-control-flow] The classify function reads facts about
-// the workspace; the runner reacts to them. No flags, no modes, no
-// "what kind of corruption is this" guessing.
-func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, error) {
-	support, err := version.CarriedSchemaSupport()
-	if err != nil {
-		return migrationState{}, err
-	}
-	// The store's schema hold is read once, here, and rides the state to
-	// every raise the open decides on (migrationState.ceiling).
-	hold, err := s.schemaHold(ctx)
-	if err != nil {
-		return migrationState{}, err
-	}
+// [LAW:single-enforcer] The migration runner and the config read
+// (appliesStanding) both take the phase from here, so a store the runner
+// treats as fresh is the store the read answers for as never migrated.
+func (s *Store) migrationPhase(ctx context.Context) (migrationPhase, error) {
 	// [LAW:types-are-the-program] Disk shape outranks goose bookkeeping
 	// when the two disagree. issue_history is a pre-goose-only table —
 	// the canonical baseline does not create it; reconcileToBaseline
@@ -1517,50 +1558,26 @@ func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, err
 	// disagree, the schema wins and the log is reconciled to match.
 	legacyMarker, err := s.tableExists(ctx, "issue_history")
 	if err != nil {
-		return migrationState{}, err
+		return 0, err
 	}
 	if legacyMarker {
-		return migrationState{phase: phaseAdopt, support: support, hold: hold}, nil
+		return phaseAdopt, nil
 	}
 	gooseManaged, err := s.tableExists(ctx, gooseVersionTable)
 	if err != nil {
-		return migrationState{}, err
+		return 0, err
 	}
 	if gooseManaged {
-		applied, err := s.recordedMigrationVersion(ctx)
-		if err != nil {
-			return migrationState{}, err
-		}
-		// Read by goose's own rule, MAX(version_id), so the two sides of
-		// interrupted() compare like with like.
-		committed, err := s.schemaVersionAtCommit(ctx, "HEAD")
-		if err != nil {
-			return migrationState{}, err
-		}
-		unsettled := false
-		if applied == committed {
-			// dolt_status diffs every table; a store with no carrier has
-			// nothing a settle wrote.
-			carried, err := migrations.CarrierPresent(ctx, s.db)
-			if err != nil {
-				return migrationState{}, err
-			}
-			if carried {
-				if unsettled, err = s.tableModified(ctx, "schema_stash"); err != nil {
-					return migrationState{}, err
-				}
-			}
-		}
-		return migrationState{phase: phaseManaged, appliedVersion: applied, committedVersion: committed, stashUnsettled: unsettled, support: support, hold: hold}, nil
+		return phaseManaged, nil
 	}
 	present, _, err := s.verifyBaselineShape(ctx)
 	if err != nil {
-		return migrationState{}, err
+		return 0, err
 	}
 	if present == 0 {
-		return migrationState{phase: phaseFresh, support: support, hold: hold}, nil
+		return phaseFresh, nil
 	}
-	return migrationState{phase: phaseAdopt, support: support, hold: hold}, nil
+	return phaseAdopt, nil
 }
 
 // migrationColumnAdds is one registry migration's version/name plus the

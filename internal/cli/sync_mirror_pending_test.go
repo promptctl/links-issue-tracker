@@ -292,14 +292,12 @@ func TestCompleteMirrorWithoutAttempt(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	sink := filepath.Join(t.TempDir(), "notifications")
-	ws = enableOwnerNotify(t, ws, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
+	owner := enableOwnerNotify(t, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
 
 	claimHeld(t, ws, time.Now())
 
 	cause := errors.New("spawning command (pid 4242) still running after 30s")
-	if err := completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, cause, func() {}); err != nil {
-		t.Fatalf("completeMirrorWithoutAttempt must be best-effort nil, got %v", err)
-	}
+	completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, owner, cause, func() {})
 
 	if mirrorPendingSet(t, ws) {
 		t.Fatal("a dying mirror left its claim behind for the next claim's probe to recover; code-running endings must release it themselves")
@@ -330,12 +328,10 @@ func TestCompleteMirrorWithoutAttemptCancelledSkipsOwner(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	sink := filepath.Join(t.TempDir(), "notifications")
-	ws = enableOwnerNotify(t, ws, `printf sent >> `+shPath(sink))
+	owner := enableOwnerNotify(t, `printf sent >> `+shPath(sink))
 
 	cause := fmt.Errorf("open sync store: %w", context.Canceled)
-	if err := completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, cause, func() {}); err != nil {
-		t.Fatalf("completeMirrorWithoutAttempt must be best-effort nil, got %v", err)
-	}
+	completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, owner, cause, func() {})
 	rec, _, ok := lastPushOutcome(testStderr(t), ws, time.Now())
 	if !ok || rec.Decision != pushDecisionCanceled || rec.failed() {
 		t.Fatalf("a cancelled mirror must record the non-failed canceled decision (ok=%v rec=%+v)", ok, rec)
@@ -354,13 +350,11 @@ func TestCompleteMirrorWithoutAttemptBusySkipsOwner(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	sink := filepath.Join(t.TempDir(), "notifications")
-	ws = enableOwnerNotify(t, ws, `printf sent >> `+shPath(sink))
+	owner := enableOwnerNotify(t, `printf sent >> `+shPath(sink))
 	claimHeld(t, ws, time.Now())
 
 	cause := fmt.Errorf("open sync store: %w", store.ErrWorkspaceBusy)
-	if err := completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, cause, func() {}); err != nil {
-		t.Fatalf("completeMirrorWithoutAttempt must be best-effort nil, got %v", err)
-	}
+	completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, owner, cause, func() {})
 	rec, _, ok := lastPushOutcome(testStderr(t), ws, time.Now())
 	if !ok || rec.Decision != pushDecisionWorkspaceBusy || rec.failed() {
 		t.Fatalf("a busy-workspace ending must record the non-failed workspace_busy decision (ok=%v rec=%+v)", ok, rec)
@@ -386,7 +380,7 @@ func TestCompleteMirrorWithoutAttemptStopsAnsweringFirst(t *testing.T) {
 	dir := t.TempDir()
 	stamp := filepath.Join(dir, "stopped")
 	sink := filepath.Join(dir, "sink")
-	ws = enableOwnerNotify(t, ws, `test -f `+shPath(stamp)+` && printf yes >> `+shPath(sink)+` || printf no >> `+shPath(sink))
+	owner := enableOwnerNotify(t, `test -f `+shPath(stamp)+` && printf yes >> `+shPath(sink)+` || printf no >> `+shPath(sink))
 
 	stopAnswering := func() {
 		f, err := os.Create(stamp)
@@ -397,9 +391,7 @@ func TestCompleteMirrorWithoutAttemptStopsAnsweringFirst(t *testing.T) {
 		_ = f.Close()
 	}
 	cause := errors.New("spawning command (pid 4242) still running after 30s")
-	if err := completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, cause, stopAnswering); err != nil {
-		t.Fatalf("completeMirrorWithoutAttempt must be best-effort nil, got %v", err)
-	}
+	completeMirrorWithoutAttempt(underInvocation(context.Background()), testStderr(t), runEnv(t), ws, owner, cause, stopAnswering)
 	payload, err := os.ReadFile(sink)
 	if err != nil {
 		t.Fatalf("owner hook did not run: %v", err)

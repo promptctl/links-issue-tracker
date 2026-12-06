@@ -30,6 +30,13 @@ import (
 func writeOwnerNotifyProjectConfig(t *testing.T, repo, config string) {
 	t.Helper()
 	writeCheckoutProject(t, repo, config)
+	holdReceiveOff(t, repo)
+}
+
+// holdReceiveOff dates the receive debounce marker of the checkout at repo a
+// day ahead, so no command there spawns a receive.
+func holdReceiveOff(t *testing.T, repo string) {
+	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), repo)
 	if err := markReceiveAttempt(ws); err != nil {
 		t.Fatalf("mark the receive attempted in %s: %v", repo, err)

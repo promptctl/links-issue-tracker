@@ -59,7 +59,7 @@ func TestAReceiveThatFetchedAndKeepsStoppingReachesTheFailureSurface(t *testing.
 
 	ws := workspacetest.Resolved(t, runEnv(t), consumer)
 	sink := filepath.Join(t.TempDir(), "notifications")
-	addOwnerNotifyHook(t, ws, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
+	addOwnerNotifyHook(t, `printf "%s\n" "$LIT_NOTIFY_KIND" >> `+shPath(sink))
 	if err := os.Remove(fetchRecordPath(ws, remoteName(t, "origin"))); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("clear the fetch-success marker: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestAReceiveThatFetchedAndKeepsStoppingReachesTheFailureSurface(t *testing.
 			t.Fatalf("fetchIntoClone() = %+v, %v; want a fetch that worked", fetch, err)
 		}
 		unblock := blockTheLanding(t, ws)
-		outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, remoteAdvertisement{})
+		outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, remoteAdvertisement{}, launcherOf(t, ""))
 		unblock()
 		surfaceReceiveOutcome(ctx, testStderr(t), runEnv(t), ws, outcome, time.Now())
 		return oneOutcome(writtenEvent(t, recorder.Finish(invocationEnd(time.Now(), nil, nil))).Occurrences["receive.outcomes"])
@@ -213,14 +213,14 @@ func blockTheLanding(t *testing.T, ws workspace.Info) (unblock func()) {
 	return unblock
 }
 
-// addOwnerNotifyHook turns the owner channel on for an initialized workspace:
-// its checkout's whole project config becomes one whose only setting is the
-// owner hook hook.
-func addOwnerNotifyHook(t *testing.T, ws workspace.Info, hook string) {
+// addOwnerNotifyHook turns the owner channel on: the person's whole global
+// config becomes one whose only setting is the owner hook hook, and the
+// automatic sync is back on. The hook is the owner's own channel, and an
+// apply would be a write the checkout then owes the remote.
+func addOwnerNotifyHook(t *testing.T, hook string) {
 	t.Helper()
+	writeGlobalConfig(t, ownerHookConfig(hook))
 	setRunEnv(t, DisableAutoSyncEnvVar, "0")
-	setRunEnv(t, "LIT_CONFIG_GLOBAL_PATH", filepath.Join(t.TempDir(), "global-config.toml"))
-	writeCheckoutProject(t, ws.RootDir, ownerHookConfig(hook))
 }
 
 // receiveTraceStops is the stopped metadata of every receive trace the
@@ -292,7 +292,7 @@ func TestTheMirrorsReceiveStartsNoRun(t *testing.T) {
 	t.Parallel()
 	ctx, ws, clone, fetch := unsettlingCheckout(t)
 	blockTheLanding(t, ws)
-	err := receivePushedReRoot(ctx, testStderr(t), runEnv(t), ws, clone, pushedHead{remote: fetch.target.remote, branch: fetch.target.branch})
+	err := receivePushedReRoot(ctx, testStderr(t), runEnv(t), ws, clone, pushedHead{remote: fetch.target.remote, branch: fetch.target.branch}, launcherOf(t, ""))
 	if err == nil || !strings.Contains(err.Error(), "stopped at land") {
 		t.Fatalf("receivePushedReRoot() error = %v; want the landing's stop", err)
 	}
@@ -313,7 +313,7 @@ func TestAMirrorWhoseLiveStoreReceiveFailsSaysWhere(t *testing.T) {
 	recorder := telemetry.Begin(telemetry.Event{})
 	ctx := telemetry.With(context.Background(), recorder)
 	landed := pushedHead{remote: fetch.target.remote, branch: fetch.target.branch, head: "pushed", followedReRoot: true}
-	liveStoreLearns(ctx, testStderr(t), runEnv(t), io.Discard, ws, clone, landed)
+	liveStoreLearns(ctx, testStderr(t), runEnv(t), io.Discard, ws, clone, landed, launcherOf(t, ""))
 	ev := writtenEvent(t, recorder.Finish(invocationEnd(time.Now(), nil, nil)))
 	outcomes := ev.Occurrences["receive.outcomes"]
 	if len(outcomes) != 1 {
@@ -339,7 +339,7 @@ func TestAReceiveWhoseOpenFailsHasNothingToClose(t *testing.T) {
 	t.Parallel()
 	ctx, ws, clone, fetch := unsettlingCheckout(t)
 	ws.WorkspaceID = "" // the open refuses a store with no workspace identity; the land never reads it
-	outcome, closeLive := performSyncReceive(ctx, testStderr(t), runEnv(t), ws, clone, fetch, leaveUnsettledRun(ws.DatabasePath))
+	outcome, closeLive := performSyncReceive(ctx, testStderr(t), runEnv(t), ws, clone, fetch, leaveUnsettledRun(ws.DatabasePath), launcherOf(t, ""))
 	if outcome.stopped != receiveStepOpen {
 		t.Fatalf("receive stopped at %q (err %v); want the open", outcome.stopped, outcome.err)
 	}

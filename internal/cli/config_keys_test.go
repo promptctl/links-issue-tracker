@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/promptctl/links-issue-tracker/internal/config"
 )
 
 // A key a config layer sets that is no setting is named, with its file, once
@@ -16,16 +18,15 @@ func TestUnknownConfigKeysWarnOncePerCommand(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
-	globalFile, projectFile := writeConfigLayers(t, repo,
-		"[init]\ninstall_hooks = false\n",
-		"[snapshot]\nretention_budgt = 2\n")
+	globalFile := writeGlobalConfig(t, "[init]\ninstall_hooks = false\n")
+	applyFromNewerLitIn(t, repo, "[snapshot]\nretention_budgt = 2\n")
 	wantLines := []string{
 		"warning: " + globalFile + ` sets "init.install_hooks", which this version of lit does not read, so it has no effect`,
-		"warning: " + projectFile + ` sets "snapshot.retention_budgt", which this version of lit does not read, so it has no effect`,
+		"warning: " + config.ProjectInForce + ` sets "snapshot.retention_budgt", which this version of lit does not read, so it has no effect`,
 	}
 	wantFact := []any{
 		map[string]any{"key": "init.install_hooks", "file": globalFile},
-		map[string]any{"key": "snapshot.retention_budgt", "file": projectFile},
+		map[string]any{"key": "snapshot.retention_budgt", "file": config.ProjectInForce},
 	}
 
 	for _, args := range [][]string{{}, {"backlog"}, {"quickstart"}} {
@@ -58,7 +59,8 @@ func TestKnownConfigKeysWarnNothing(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
-	writeConfigLayers(t, repo, "required_fields = [\"title\"]\n", "[snapshot]\nretention_budget = 2\n")
+	writeGlobalConfig(t, "required_fields = [\"title\"]\n")
+	writeCheckoutProject(t, repo, "[snapshot]\nretention_budget = 2\n")
 
 	_, stderr, err := runCLIInDirSplit(t, repo, "backlog")
 	if err != nil {
@@ -72,48 +74,44 @@ func TestKnownConfigKeysWarnNothing(t *testing.T) {
 	}
 }
 
-// A layer that does not parse is named in a warning and on the event, and
-// the keys of the layer that does parse are still reported.
+// A global file that does not parse is named in a warning and on the event,
+// and the keys of the project config in force are still reported.
 func TestUnparseableConfigLayerWarnsAndHidesNoOtherKey(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
-	globalFile, projectFile := writeConfigLayers(t, repo, "[init]\ninstall_hooks = false\n", "[sync\n")
+	globalFile := writeGlobalConfig(t, "[sync\n")
+	applyFromNewerLitIn(t, repo, "[snapshot]\nretention_budgt = 2\n")
 
 	_, stderr, _ := runCLIInDirSplit(t, repo, "backlog")
 	got := warningLines(stderr)
 	if len(got) != 2 ||
-		!strings.HasPrefix(got[0], "warning: config keys were not checked: parse config "+projectFile+":") ||
-		got[1] != "warning: "+globalFile+` sets "init.install_hooks", which this version of lit does not read, so it has no effect` {
-		t.Errorf("stderr warnings = %q, want the project file's parse failure, then the global file's unknown key", got)
+		!strings.HasPrefix(got[0], "warning: config keys were not checked: parse config "+globalFile+":") ||
+		got[1] != "warning: "+config.ProjectInForce+` sets "snapshot.retention_budgt", which this version of lit does not read, so it has no effect` {
+		t.Errorf("stderr warnings = %q, want the global file's parse failure, then the project config's unknown key", got)
 	}
 	ev := lastEvent(t)
-	wantFact := []any{map[string]any{"key": "init.install_hooks", "file": globalFile}}
+	wantFact := []any{map[string]any{"key": "snapshot.retention_budgt", "file": config.ProjectInForce}}
 	if got := ev.Facts["config.unknown_keys"]; !reflect.DeepEqual(got, wantFact) {
 		t.Errorf("config.unknown_keys = %#v, want %#v", got, wantFact)
 	}
-	if got, _ := ev.Facts["config.unknown_keys_error"].(string); !strings.Contains(got, projectFile) {
-		t.Errorf("config.unknown_keys_error = %#v, want the parse failure naming %s", ev.Facts["config.unknown_keys_error"], projectFile)
+	if got, _ := ev.Facts["config.unknown_keys_error"].(string); !strings.Contains(got, globalFile) {
+		t.Errorf("config.unknown_keys_error = %#v, want the parse failure naming %s", ev.Facts["config.unknown_keys_error"], globalFile)
 	}
 }
 
-// writeConfigLayers writes the global layer under a fresh XDG_CONFIG_HOME and
-// the project layer into repo, returning each file's path as lit names it.
-func writeConfigLayers(t *testing.T, repo, global, project string) (globalFile, projectFile string) {
+// writeGlobalConfig writes the global layer to a fresh file and points
+// LIT_CONFIG_GLOBAL_PATH, the path lit reads before any other, at it, so it
+// replaces a global config a harness masked earlier. It returns the path as
+// lit names it.
+func writeGlobalConfig(t *testing.T, global string) string {
 	t.Helper()
-	globalFile = filepath.Join(t.TempDir(), "links-issue-tracker", "config.toml")
-	setRunEnv(t, "XDG_CONFIG_HOME", filepath.Dir(filepath.Dir(globalFile)))
-	root, err := filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(globalFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	globalFile := filepath.Join(t.TempDir(), "global-config.toml")
 	if err := os.WriteFile(globalFile, []byte(global), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return globalFile, writeCheckoutProject(t, root, project)
+	setRunEnv(t, "LIT_CONFIG_GLOBAL_PATH", globalFile)
+	return globalFile
 }
 
 // warningLines is every line of stderr that is a warning, in order.

@@ -199,14 +199,17 @@ func TestTheLiveStoreLearnsWhereTheCycleLeftTheRemote(t *testing.T) {
 // The bound fails nothing, so an illegal sync.history_bound fails only the
 // bound: the push lands, its output says the bound was not kept and why, and
 // the event's history_bound.window_error carries the refusal, with no bound
-// record beside it.
+// record beside it. The window is illegal only as the two layers merge: the
+// global file's re_root_at and the applied project config's keep are each
+// legal alone, so no apply can refuse it.
 func TestAnIllegalHistoryWindowFailsTheBoundAndNotThePush(t *testing.T) {
 	t.Parallel()
 	r, _ := newSharedCheckouts(t)
 	pushed := extractTicketID(t, runCLIInDir(t, r.alpha, "new", "--title", "pushed", "--topic", "demo", "--type", "task", "--parent", r.epic))
-	writeCheckoutProject(t, r.alpha, historyWindowConfig(5, 5))
+	globalFile := writeGlobalConfig(t, "[sync.history_bound]\nre_root_at = 5\n")
+	writeCheckoutProject(t, r.alpha, "[sync.history_bound]\nkeep = 5\n")
 	isolateEvents(t)
-	const refusal = "config: sync.history_bound: a history window keeps at least one commit and fewer than it re-roots at; re_root_at 5, keep 5 is not one"
+	refusal := "the global config " + globalFile + " under the project config in force: config: sync.history_bound: a history window keeps at least one commit and fewer than it re-roots at; re_root_at 5, keep 5 is not one"
 	if out := runCLIInDir(t, r.alpha, "sync", "push"); !strings.Contains(out, "history bound not kept: "+refusal) {
 		t.Fatalf("lit sync push under re_root_at 5, keep 5:\n%s\nwant the push landed and the bound not kept, naming the refusal", out)
 	}
@@ -217,6 +220,8 @@ func TestAnIllegalHistoryWindowFailsTheBoundAndNotThePush(t *testing.T) {
 	if records, ok := ev.Occurrences["history_bound.records"]; !ok || len(records) != 0 {
 		t.Fatalf("event %q history_bound.records = %v; want an empty list: no bound ran", ev.Event, ev.Occurrences["history_bound.records"])
 	}
+	// bravo is another person, whose global config does not set re_root_at.
+	writeGlobalConfig(t, "")
 	runCLIInDir(t, r.bravo, "sync", "pull")
 	runCLIInDir(t, r.bravo, "show", pushed)
 }

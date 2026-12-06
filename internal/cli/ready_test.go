@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -56,7 +58,13 @@ func newReadyTestHarness(t *testing.T) readyTestHarness {
 // useProjectConfig runs every later command of h under the project config
 // content.
 func (h readyTestHarness) useProjectConfig(content string) {
-	h.ap.Workspace = workspacetest.WithProject(h.ap.Workspace, content)
+	configtest.Apply(h.t, h.ap.Store, content)
+}
+
+// useConfigFromNewerLit puts content in force as a newer lit's apply: a
+// config this lit cannot run on, the one way such a config is ever in force.
+func (h readyTestHarness) useConfigFromNewerLit(content string) {
+	configtest.ApplyFromNewerLit(h.t, h.ap.Store, content)
 }
 
 func (h readyTestHarness) writeReadyConfig(requiredFields ...string) {
@@ -909,17 +917,18 @@ func TestRunReadyOrdersLeavesInTreeOrder(t *testing.T) {
 	}
 }
 
-func TestRunReadyReturnsConfigErrorForInvalidProjectConfig(t *testing.T) {
+func TestRunReadyRefusesAConfigInForceItCannotRunOn(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	h.useProjectConfig("[ready\nrequired_fields = [\"description\"]")
+	h.useConfigFromNewerLit("[ready\nrequired_fields = [\"description\"]")
 
 	err := h.runWorkableErr()
-	if err == nil {
-		t.Fatal("runReady expected config parse error")
+	var cannotRun CannotRunError
+	if !errors.As(err, &cannotRun) {
+		t.Fatalf("runReady error = %v, want the refusal naming the apply this lit cannot run on", err)
 	}
-	if !strings.Contains(err.Error(), "parse config") {
-		t.Fatalf("runReady error = %q, want parse config context", err.Error())
+	if !strings.Contains(err.Error(), "parsing config") {
+		t.Fatalf("runReady error = %q, want the fault in the apply named", err.Error())
 	}
 }
 

@@ -346,12 +346,6 @@ func StoreWide[R Record[R]](spec RecordSpec[R], tie Tie[R], restore RestoreRule)
 	return StoreWideRecords[R]{records: newRecords(spec, nil), tie: tie, restore: restore}
 }
 
-// Restated is this declaration under other rules: the same collection, rows
-// and tables, merged, taken and restored as tie and restore say.
-func (s StoreWideRecords[R]) Restated(tie Tie[R], restore RestoreRule) StoreWideRecords[R] {
-	return StoreWide(s.spec, tie, restore)
-}
-
 func (s StoreWideRecords[R]) collection() {}
 
 // Tie settles one key two sets hold with different content: pick returns the

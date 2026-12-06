@@ -87,9 +87,9 @@ func syncReconcileShowLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcile(ctx, remote, branch)
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, reconcileShowCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, reconcileShowCommand, remote, branch, result, false)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), reconcileShowCommand, remote, branch, result, false)
 	}}
 }
 
@@ -135,9 +135,9 @@ func syncReconcileResolveLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcileResolved(ctx, remote, branch, resolutions, resolveActor(inv.Env))
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, proseResolveCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, proseResolveCommand, remote, branch, result, true)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), proseResolveCommand, remote, branch, result, true)
 	}}
 }
 
@@ -220,7 +220,7 @@ func syncReconcileTakeLeaf() syncLeaf {
 					Metadata:  map[string]string{"remote": remote.String(), "sync_branch": branch},
 				})
 
-				notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, SyncFailure{
+				notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), SyncFailure{
 					Class:  syncFailureUnrelatedHistories,
 					Remote: remote.String(),
 					Branch: branch,
@@ -228,7 +228,7 @@ func syncReconcileTakeLeaf() syncLeaf {
 				return ownerApprovalRefusalError{Approval: approval, Remote: remote.String(), Branch: branch}
 			}
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, command, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
 		return reportTakeOutcome(inv.Stderr, inv.Env, inv.Stdout, ws, command, remote, branch, result)
 	}}
@@ -260,9 +260,9 @@ func syncReconcileCombineLeaf() syncLeaf {
 		result, err := reconciler.SyncReconcileCombine(ctx, remote, branch)
 		if err != nil {
 			recordSyncCommandTrace(inv.Stderr, inv.Env, ws, reconcileCombineCommand, "error", err, map[string]string{"remote": remote.String(), "sync_branch": branch})
-			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, err)
+			return surfaceSyncFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), err)
 		}
-		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, reconcileCombineCommand, remote, branch, result, false)
+		return reportReconcileResult(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, heldOwnerConfig(ctx, inv.Env, session.engine), reconcileCombineCommand, remote, branch, result, false)
 	}}
 }
 
@@ -461,7 +461,7 @@ func purgedIDs(inv *storage.UnrelatedInventory) []model.ID {
 // passes through — and it feeds the owner channel the same way every surface does:
 // a held state notifies out-of-band, a converged one ends the divergence episode.
 // [LAW:single-enforcer]
-func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult, resolved bool) error {
+func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, owner ownerConfig, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult, resolved bool) error {
 	// "replayed" mirrors reportTakeOutcome: the provenance-replay count is part
 	// of the durable trace for every outcome, zero included.
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
@@ -488,7 +488,7 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 			BuildNote:  resolveBuildStatusNote(time.Now()),
 		}}
 		recordSyncHeldTrace(stderr, env, ws, command, failure, metadata)
-		notifyOwnerForFailure(ctx, stderr, env, ws, failure.Failure)
+		notifyOwnerForFailure(ctx, stderr, env, ws, owner, failure.Failure)
 		return failure
 	case storage.SyncReconcileUnrelated:
 		// [LAW:single-enforcer] one contract, every surface — the block is the error's
@@ -505,7 +505,7 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 			BuildNote: resolveBuildStatusNote(time.Now()),
 		}}
 		recordSyncHeldTrace(stderr, env, ws, command, failure, metadata)
-		notifyOwnerForFailure(ctx, stderr, env, ws, failure.Failure)
+		notifyOwnerForFailure(ctx, stderr, env, ws, owner, failure.Failure)
 		return failure
 	case storage.SyncReconcileProsePending:
 		metadata["pending"] = strconv.Itoa(len(result.Pending))
@@ -532,7 +532,7 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 		// A held prose state on the explicit reconcile can be the FIRST detection
 		// (auto-sync disabled), so it notifies like every other surface, de-duplicated
 		// against the automatic receive's earlier detection when there was one.
-		notifyOwnerForFailure(ctx, stderr, env, ws, SyncFailure{
+		notifyOwnerForFailure(ctx, stderr, env, ws, owner, SyncFailure{
 			Class:  syncFailureProseHeld,
 			Remote: remote.String(),
 			Branch: branch,

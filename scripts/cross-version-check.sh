@@ -132,6 +132,11 @@ digest="$("$candidate" show "$planned" | sed -n 's/.*digest \([0-9a-f]*\)).*/\1/
     "$candidate" done "$planned" --by ci
     "$candidate" close "$duplicate" --resolution duplicate --of "$open" --by ci
     "$candidate" purge "$purged" --yes --by ci
+    mkdir -p .lit
+    printf '[sync]\ncadence = "on-push"\n' > .lit/config.toml
+    git add .lit/config.toml
+    git commit -qm "project config"
+    "$candidate" config apply --by ci
 } >/dev/null
 fenced "$candidate" sync push --set-upstream
 "$candidate" export > "$work/before.json"

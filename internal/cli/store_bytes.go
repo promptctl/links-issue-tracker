@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -21,11 +22,13 @@ func recordStoreBytes(ctx context.Context, databasePath string) {
 // runThenMeasure runs a command's work over the store closeStore releases,
 // then records that store's size: after the close, so the reading is outside
 // the store's lock, and before work's error is returned, because a fact
-// recorded before a failure is still true. The one owner of that order for
-// every seam that opens the store a command runs against. [LAW:single-enforcer]
+// recorded before a failure is still true. A close that fails is the
+// command's error too, beside work's: a write can commit and its store still
+// fail to release. The one owner of that order for every seam that opens the
+// store a command runs against. [LAW:single-enforcer] [LAW:no-silent-failure]
 func runThenMeasure(ctx context.Context, databasePath string, closeStore func() error, work func() error) error {
-	err := func() error {
-		defer func() { _ = closeStore() }()
+	err := func() (err error) {
+		defer func() { err = errors.Join(err, closeStore()) }()
 		return work()
 	}()
 	recordStoreBytes(ctx, databasePath)

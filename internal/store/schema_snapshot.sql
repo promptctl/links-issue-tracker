@@ -24,6 +24,15 @@ CREATE TABLE `comments` (
   CONSTRAINT `comments_ibfk_1` FOREIGN KEY (`issue_id`) REFERENCES `issues` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE `config_applies` (
+  `id` varchar(191) NOT NULL,
+  `content` longtext NOT NULL,
+  `over_ids` text NOT NULL,
+  `created_at` varchar(64) NOT NULL,
+  `created_by` text NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE `issue_event_changes` (
   `event_id` varchar(191) NOT NULL,
   `field` varchar(64) NOT NULL,

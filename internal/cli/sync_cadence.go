@@ -75,12 +75,12 @@ func shouldSyncAfterMutation(accessMode app.AccessMode, cadence config.SyncCaden
 // It first prints the sync-failure block an earlier receive left for this
 // checkout, if one is waiting: the receive has no terminal, and this is the
 // seam every command passes through. [LAW:single-enforcer]
-func maybeAutoSyncAfterCommand(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info) {
+func maybeAutoSyncAfterCommand(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info, launch configRead) {
 	if autoSyncDisabled(inv.Env) {
 		return
 	}
 	deliverPendingReceiveBlock(inv.Stderr, ws)
-	syncOnPolicy(ctx, inv, accessMode, ws)
+	syncOnPolicy(ctx, inv, accessMode, ws, launch)
 	// Compaction is gated on having WRITTEN, not on sync policy: only a
 	// mutation grows the store, and a workspace with no remote and no cadence
 	// is exactly the one with nothing else to collect it.
@@ -105,41 +105,42 @@ func maybeAutoSyncAfterCommand(ctx context.Context, inv Invocation, accessMode a
 // after a command that already succeeded, so a broken config costs the mirror,
 // never the command. Saying so on stderr is what keeps it from being silent.
 // [LAW:no-silent-failure]
-func syncOnPolicy(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info) {
-	cfg, err := config.Load(inv.Env, ws.Project)
+func syncOnPolicy(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info, launch configRead) {
+	cfg, err := launch.run()
 	if err != nil {
 		fmt.Fprintf(inv.Stderr, "lit: automatic sync skipped, config unreadable: %v\n", err)
 		return
 	}
-	mirrorOnPolicy(ctx, inv, accessMode, ws, cfg)
+	mirrorOnPolicy(ctx, inv, accessMode, ws, cfg.Sync.Cadence, launch)
 	if cfg.Sync.Receive {
-		scheduleReceive(ctx, inv, ws)
+		scheduleReceive(ctx, inv, ws, launch)
 	}
 }
 
 // mirrorAfterReceive is the push half of the policy for an automatic receive:
 // a settle that left the branch holding commits the remote lacks
 // (AccessWrite) is owed the mirror a write command's commit is owed, under the
-// same cadence. A mirror schedules no receive, so the chain ends at that
-// mirror. [LAW:single-enforcer] one cadence decision, whichever unit wrote.
-func mirrorAfterReceive(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info) {
+// same cadence, read from the store the receive landed on. A mirror
+// schedules no receive, so the chain ends at that mirror.
+// [LAW:single-enforcer] one cadence decision, whichever unit wrote.
+func mirrorAfterReceive(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info, landed configRead) {
 	if autoSyncDisabled(inv.Env) {
 		return
 	}
-	cfg, err := config.Load(inv.Env, ws.Project)
+	cfg, err := landed.run()
 	if err != nil {
 		fmt.Fprintf(inv.Stderr, "lit: the receive's push not scheduled, config unreadable: %v\n", err)
 		return
 	}
-	mirrorOnPolicy(ctx, inv, accessMode, ws, cfg)
+	mirrorOnPolicy(ctx, inv, accessMode, ws, cfg.Sync.Cadence, landed)
 }
 
 // mirrorOnPolicy owes the on-change mirror to a unit of work that wrote.
 // [LAW:dataflow-not-control-flow] the access mode and the cadence are the
 // values that decide; every caller runs it.
-func mirrorOnPolicy(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info, cfg config.Config) {
-	if shouldSyncAfterMutation(accessMode, cfg.Sync.Cadence) {
-		ensureMirrorCoverage(ctx, inv, ws)
+func mirrorOnPolicy(ctx context.Context, inv Invocation, accessMode app.AccessMode, ws workspace.Info, cadence config.SyncCadence, launch configRead) {
+	if shouldSyncAfterMutation(accessMode, cadence) {
+		ensureMirrorCoverage(ctx, inv, ws, launch)
 	}
 }
 
@@ -169,7 +170,7 @@ func autoSyncDisabled(env environ.Env) bool {
 // the next mutation retries the spawn instead of trusting a mirror that never
 // launched — and only an owned claim is released, so a degraded claim read can
 // never remove another mutation's live claim.
-func ensureMirrorCoverage(ctx context.Context, inv Invocation, ws workspace.Info) {
+func ensureMirrorCoverage(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead) {
 	stderr, env := inv.Stderr, inv.Env
 	// A recently confirmed remote-less workspace short-circuits before the
 	// claim: no remote means no coverage to owe, so no marker churn and no git
@@ -223,7 +224,7 @@ func ensureMirrorCoverage(ctx context.Context, inv Invocation, ws workspace.Info
 	if err != nil {
 		releaseClaim()
 		fmt.Fprintf(stderr, "lit: on-change background push not started, could not check git remotes: %v\n", err)
-		completePushAttempt(ctx, stderr, env, ws, syncPushOutcome{}, fmt.Errorf("check git remotes before on-change mirror spawn: %w", err))
+		completePushAttempt(ctx, stderr, env, ws, ownerOn(launch), syncPushOutcome{}, fmt.Errorf("check git remotes before on-change mirror spawn: %w", err))
 		return
 	}
 	if !hasRemote {
@@ -244,10 +245,10 @@ func ensureMirrorCoverage(ctx context.Context, inv Invocation, ws workspace.Info
 	if err := os.Remove(remoteAbsentMarkerPath(ws)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(stderr, "lit: remote-absent marker not cleared: %v\n", err)
 	}
-	if err := spawnBackgroundMirror(ctx, inv, ws, spawningProcess()); err != nil {
+	if err := spawnBackgroundMirror(ctx, inv, ws, launch, spawningProcess()); err != nil {
 		releaseClaim()
 		fmt.Fprintf(stderr, "lit: on-change background push not started: %v\n", err)
-		completePushAttempt(ctx, stderr, env, ws, syncPushOutcome{}, fmt.Errorf("spawn on-change mirror: %w", err))
+		completePushAttempt(ctx, stderr, env, ws, ownerOn(launch), syncPushOutcome{}, fmt.Errorf("spawn on-change mirror: %w", err))
 	}
 }
 

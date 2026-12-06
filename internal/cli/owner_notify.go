@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -212,11 +211,11 @@ func ownerNotifyEventForFailure(failure SyncFailure) (ownerNotifyEvent, bool) {
 // receive, the only — detector of a schema refusal.
 // [LAW:dataflow-not-control-flow] every error passes through; the class decides.
 // [LAW:single-enforcer] the five foreground error paths share this one point.
-func surfaceSyncFailure(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, err error) error {
+func surfaceSyncFailure(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, err error) error {
 	err = asSyncFailure(err)
 	var failure SyncFailureError
 	if errors.As(err, &failure) {
-		notifyOwnerForFailure(ctx, stderr, env, ws, failure.Failure)
+		notifyOwnerForFailure(ctx, stderr, env, ws, owner, failure.Failure)
 	}
 	return err
 }
@@ -229,13 +228,13 @@ func surfaceSyncFailure(ctx context.Context, stderr io.Writer, env environ.Env, 
 // here, so a class arriving unmapped is reported as the bug it is rather than
 // passing as a refusal another half will page, which it never saw.
 // [LAW:single-enforcer] [LAW:no-silent-failure]
-func notifyOwnerForFailure(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, failure SyncFailure) {
+func notifyOwnerForFailure(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, failure SyncFailure) {
 	ev, ok := ownerNotifyEventForFailure(failure)
 	if !ok {
 		fmt.Fprintf(stderr, "lit: sync failure %q reached the owner channel with no kind of its own; the owner was not paged — this is a bug; please report it\n", failure.Class)
 		return
 	}
-	maybeNotifyOwner(ctx, stderr, env, ws, ev)
+	maybeNotifyOwner(ctx, stderr, env, ws, owner, ev)
 }
 
 // ownerNotifyMarkerPath is the per-kind sent marker: its content is the episode
@@ -267,6 +266,23 @@ func ownerNotifyDue(markerPath, fingerprint string, now time.Time) bool {
 	return now.Sub(info.ModTime()) >= ownerNotifyCooldown
 }
 
+// ownerConfig is the config a page of the owner reads its hook from, asked
+// only once a page is due: the config in force of the store the caller holds,
+// read then, or, for a caller past its store's close, the read it carries. A
+// page goes out whatever the config in force is (fallbackConfig).
+type ownerConfig func() configRead
+
+// heldOwnerConfig is the config in force of st, the store the paging caller
+// holds.
+func heldOwnerConfig(ctx context.Context, env environ.Env, st storage.ConfigStore) ownerConfig {
+	return func() configRead { return readConfig(ctx, env, st) }
+}
+
+// ownerOn is read, the config a caller past its store's close carries.
+func ownerOn(read configRead) ownerConfig {
+	return func() configRead { return read }
+}
+
 // maybeNotifyOwner runs the owner's configured hook for one detected event,
 // de-duplicated per episode. It honors LIT_DISABLE_AUTO_SYNC — the hook is
 // exactly the class of command side effect that switch exists to suppress in
@@ -277,7 +293,7 @@ func ownerNotifyDue(markerPath, fingerprint string, now time.Time) bool {
 // sync trace; [LAW:effects-at-boundaries] the config read and the process spawn
 // live here, behind one named boundary, and every caller stays a pure
 // "detected this" report.
-func maybeNotifyOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, ev ownerNotifyEvent) {
+func maybeNotifyOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, ev ownerNotifyEvent) {
 	if autoSyncDisabled(env) {
 		return
 	}
@@ -285,16 +301,14 @@ func maybeNotifyOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws
 	if !ownerNotifyDue(markerPath, ev.fingerprint(), time.Now()) {
 		return
 	}
-	cfg, err := config.Load(env, ws.Project)
-	if err != nil {
-		fmt.Fprintf(stderr, "lit: owner notification skipped, config unreadable: %v\n", err)
-		return
-	}
+	cfg, ranOn := fallbackConfig(stderr, env, owner(), "the owner's page")
 	hook := strings.TrimSpace(cfg.Sync.OwnerNotifyCmd)
 	if hook == "" {
 		return
 	}
-	metadata := map[string]string{"remote": ev.Remote, "sync_branch": ev.Branch}
+	// The trace names the config the page read its hook from, the config in
+	// force's fact or the one it fell back to. [LAW:nothing-unseen]
+	metadata := map[string]string{"remote": ev.Remote, "sync_branch": ev.Branch, "config": ranOn}
 	if err := runOwnerNotifyHook(ctx, env, hook, ws.RootDir, ev); err != nil {
 		fmt.Fprintf(stderr, "lit: owner notification hook failed (retries on the next detection): %v\n", err)
 		recordSyncTraceLogged(stderr, env, ws, syncTraceRecord{
@@ -375,14 +389,14 @@ func clearOwnerNotify(stderr io.Writer, ws workspace.Info, kinds ...ownerNotifyK
 // notify arms at all: pushOutcomeOf classifies them as their own non-failed
 // decisions, so this function needs no error inspection of its own — the
 // record IS the classification. [LAW:single-enforcer] [LAW:parse-dont-validate]
-func observePushOutcomeForOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, rec pushOutcomeRecord, refusal SyncFailure, refused bool) {
+func observePushOutcomeForOwner(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, owner ownerConfig, rec pushOutcomeRecord, refusal SyncFailure, refused bool) {
 	switch {
 	case rec.Decision == pushDecisionPushed:
 		clearOwnerNotify(stderr, ws, kindsEndedBy(endedByPush)...)
 	case rec.failed() && refused:
-		notifyOwnerForFailure(ctx, stderr, env, ws, refusal)
+		notifyOwnerForFailure(ctx, stderr, env, ws, owner, refusal)
 	case rec.failed():
-		maybeNotifyOwner(ctx, stderr, env, ws, ownerNotifyEvent{
+		maybeNotifyOwner(ctx, stderr, env, ws, owner, ownerNotifyEvent{
 			Kind:    ownerNotifyPushFailed,
 			Summary: fmt.Sprintf("a lit sync push to %s failed: %s — local ticket changes are not reaching the shared backlog.", pushTarget(rec.Remote, rec.Branch), rec.Reason),
 			Remote:  rec.Remote,

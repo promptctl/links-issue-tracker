@@ -48,7 +48,7 @@ func TestUnquarantineClearsTheBlockingQuarantineAndTheNextOpenRunsIt(t *testing.
 	}
 	// Dolt history names the clear as its own commit, not folded into
 	// whatever commits next.
-	st, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineRead)
+	st, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineRead, judgedByCoResidentHolder())
 	if err != nil {
 		t.Fatalf("openInitialized() error = %v", err)
 	}
@@ -177,7 +177,7 @@ func TestUnquarantineLeavesARowThatBlocksNothing(t *testing.T) {
 // It writes below the migration gate, since an open would migrate the store.
 func recordQuarantineBeyondRegistry(t *testing.T, ctx context.Context, doltRoot string) int64 {
 	t.Helper()
-	s, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineWrite)
+	s, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineWrite, judgedByCoResidentHolder())
 	if err != nil {
 		t.Fatalf("openInitialized error = %v", err)
 	}
@@ -292,7 +292,7 @@ func TestUnquarantineWhoseCommitFailsLeavesTheClearInForce(t *testing.T) {
 	ctx := context.Background()
 	doltRoot, version := quarantinedWorkspace(t, ctx, 1)
 
-	st, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineWrite)
+	st, err := openInitialized(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id", engineWrite, judgedByCoResidentHolder())
 	if err != nil {
 		t.Fatalf("openInitialized() error = %v", err)
 	}

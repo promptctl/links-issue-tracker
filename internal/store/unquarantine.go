@@ -91,7 +91,7 @@ var (
 // Open's migrate is exactly what refuses a quarantined workspace, so this
 // opens through openInitialized and never migrates.
 func Unquarantine(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (_ Unquarantined, err error) {
-	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineWrite)
+	s, err := openInitialized(ctx, env, stderr, doltRootDir, workspaceID, engineWrite, judgedByCoResidentHolder())
 	if err != nil {
 		return Unquarantined{}, err
 	}

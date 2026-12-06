@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -29,8 +31,15 @@ func workerHandoffStdin(t testing.TB, dir string) string {
 // workerHandoffStdinUnder is workerHandoffStdin from a run under deadlines.
 func workerHandoffStdinUnder(t testing.TB, dir string, deadlines deadline.Deadlines) string {
 	t.Helper()
+	return workerHandoffStdinFrom(t, dir, deadlines, launcherOf(t, ""))
+}
+
+// workerHandoffStdinFrom is workerHandoffStdinUnder from a launcher whose
+// store held launcher in force as it closed.
+func workerHandoffStdinFrom(t testing.TB, dir string, deadlines deadline.Deadlines, launcher configRead) string {
+	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }))
+	handoff, err := handoffOf(underInvocation(context.Background()), ws, withFactParts(runEnv(t), func(p *suiteenv.FactParts) { p.Deadlines = deadlines }), launcher)
 	if err != nil {
 		t.Fatalf("handoffOf(%s): %v", dir, err)
 	}
@@ -86,10 +95,14 @@ func twoRemoteCheckout(t *testing.T) string {
 		runGit(t, root, "push", remote, "HEAD")
 	}
 	runGit(t, root, "branch", "--set-upstream-to", "origin/trunk")
-	writeCheckoutProject(t, root, "[sync]\nreceive = false\n")
 	runCLIInDir(t, root, "init", "--skip-hooks")
+	writeCheckoutProject(t, root, workerProjectConfig)
 	return root
 }
+
+// workerProjectConfig is the project config the two-remote checkout puts in
+// force.
+const workerProjectConfig = "[sync]\nreceive = false\n"
 
 // A worker handed a handoff builds the workspace its launcher had, runs under
 // the launcher's run facts and says so on its event, and a worker that
@@ -107,12 +120,13 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 		p.ReleasedSchema = version.SchemaCeiling{Max: 7, Source: "the launcher's own", Bound: version.BoundReleased}
 		p.RaisePolicy = version.RaisePolicy{Release: false}
 	})
-	handed, err := handoffOf(ctx, ws, launcher)
+	launch := launcherOf(t, workerProjectConfig)
+	handed, err := handoffOf(ctx, ws, launcher, launch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || string(handed.Project) != "[sync]\nreceive = false\n" {
-		t.Fatalf("handoffOf = %+v; want origin, root %s, and the checkout's config", handed, ws.RootDir)
+	if handed.SyncRemote != "origin" || handed.CheckoutRoot != ws.RootDir || !reflect.DeepEqual(handed.Config, launch.handed()) {
+		t.Fatalf("handoffOf = %+v; want origin, root %s, and the launcher's config in force", handed, ws.RootDir)
 	}
 	payload, err := json.Marshal(handed)
 	if err != nil {
@@ -122,8 +136,8 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if !ok {
 		t.Fatalf("buildWorkerWorkspace did not build the handed workspace")
 	}
-	if built.ws.WorkspaceID != ws.WorkspaceID || built.ws.Project.Source() != "handed" {
-		t.Fatalf("built workspace id %q source %q; want %q handed", built.ws.WorkspaceID, built.ws.Project.Source(), ws.WorkspaceID)
+	if built.ws.WorkspaceID != ws.WorkspaceID || !reflect.DeepEqual(built.launched, launch) {
+		t.Fatalf("built workspace id %q, config %+v; want %q and the launcher's config %+v", built.ws.WorkspaceID, built.launched, ws.WorkspaceID, launch)
 	}
 	if built.env.Facts() != launcher.Facts() {
 		t.Fatalf("the worker runs under deadlines %+v, ceiling %+v, policy %+v; want the launcher's %+v, %+v, %+v",
@@ -133,12 +147,39 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	if ev.Facts["run_facts"] != launcher.Facts() || ev.Facts["run_facts.source"] != runFactsHanded {
 		t.Fatalf("the worker's event records run facts %+v from %v; want the launcher's, handed", ev.Facts["run_facts"], ev.Facts["run_facts.source"])
 	}
-	reHanded, err := handoffOf(ctx, built.ws, built.env)
+	if want := "launcher:" + launch.fact(); ev.Facts["config.project"] != want {
+		t.Fatalf("the worker's event names config %v; want %q", ev.Facts["config.project"], want)
+	}
+	reHanded, err := handoffOf(ctx, built.ws, built.env, built.launcher())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(reHanded, handed) {
 		t.Fatalf("re-handed %+v; want what was handed, %+v", reHanded, handed)
+	}
+}
+
+// A worker's event records the keys the config it was handed sets that this
+// lit does not read, as a command's event does for the config it ran on.
+func TestAWorkerRecordsTheUnknownKeysOfTheConfigItWasHanded(t *testing.T) {
+	t.Parallel()
+	root := twoRemoteCheckout(t)
+	ws := workspacetest.Resolved(t, runEnv(t), root)
+	recorder := telemetry.Begin(telemetry.Event{})
+	ctx := telemetry.With(context.Background(), recorder)
+	handed, err := handoffOf(ctx, ws, runEnv(t), launcherOf(t, "[snapshot]\nretention_budgt = 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(handed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildWorkerWorkspace(ctx, testStderr(t), runEnv(t), ws.Location, strings.NewReader(string(payload)))
+	ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
+	want := []config.UnknownKey{{Key: "snapshot.retention_budgt", File: config.ProjectInForce}}
+	if got := ev.Facts["config.unknown_keys"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the worker's event records unknown keys %#v; want %#v", got, want)
 	}
 }
 
@@ -161,7 +202,7 @@ func TestAHandoffWithoutItsRunFactsIsRefused(t *testing.T) {
 	t.Parallel()
 	root := twoRemoteCheckout(t)
 	ws := workspacetest.Resolved(t, runEnv(t), root)
-	handed, err := handoffOf(underInvocation(context.Background()), ws, runEnv(t))
+	handed, err := handoffOf(underInvocation(context.Background()), ws, runEnv(t), launcherOf(t, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +272,7 @@ func editJSON(t *testing.T, doc []byte, path []string, set json.RawMessage) []by
 // in the environment it was given, reading the handoff's own encoding.
 func TestTheWorkerSpecIsTheSpawnsDecision(t *testing.T) {
 	t.Parallel()
-	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Project: []byte("[sync]\n"), Facts: runEnv(t).Facts()}
+	handoff := workerHandoff{CheckoutRoot: "/checkout", SyncRemote: "origin", Config: handedConfig{InForce: handedDefaults}, Facts: runEnv(t).Facts()}
 	from, err := parseSpawner("4242")
 	if err != nil {
 		t.Fatal(err)
@@ -307,8 +348,8 @@ func TestAMirrorWithAnUnreadableHandoffRecordsAFailedPush(t *testing.T) {
 	if owed, err := mirrorOwed(ws); err != nil || owed {
 		t.Fatalf("mirrorOwed = %t, %v; want the claim cleared", owed, err)
 	}
-	if got := lastEvent(t).Facts["config.project"]; got != "none" {
-		t.Fatalf("config.project = %v, want none", got)
+	if got := lastEvent(t).Facts["config.project"]; got != unreadableConfig {
+		t.Fatalf("config.project = %v, want %s", got, unreadableConfig)
 	}
 }
 
@@ -334,23 +375,27 @@ func TestAReceiveWithAnUnreadableHandoffRecordsAReceiveError(t *testing.T) {
 	if len(outcomes) != 1 || !strings.Contains(fmt.Sprint(outcomes[0]), "read the launcher's handoff") {
 		t.Fatalf("receive.outcomes = %v; want one error naming the handoff", outcomes)
 	}
-	if got := event.Facts["config.project"]; got != "none" {
-		t.Fatalf("config.project = %v, want none", got)
+	if got := event.Facts["config.project"]; got != unreadableConfig {
+		t.Fatalf("config.project = %v, want %s", got, unreadableConfig)
 	}
 }
 
-// Which project layer a command read is on its event: the checkout's file for
-// a command run in a checkout, and the handed one for a worker.
-func TestTheEventNamesTheProjectLayerItRead(t *testing.T) {
+// The config a command ran on is on its event: the apply in force for a
+// command in a checkout, read from the store it holds, and for a worker the
+// one its launcher handed it, named as the launcher's.
+func TestTheEventNamesTheConfigInForceItRanOn(t *testing.T) {
 	t.Parallel()
 	root := twoRemoteCheckout(t)
+	applied := fmt.Sprintf("applied:%x", sha256.Sum256([]byte(workerProjectConfig)))
 	runCLIInDir(t, root, "backlog")
-	checkoutFile := filepath.Join(workspacetest.Resolved(t, runEnv(t), root).RootDir, ".lit", "config.toml")
-	if got, want := lastEvent(t).Facts["config.project"], "checkout:"+checkoutFile; got != want {
-		t.Fatalf("backlog's config.project = %v, want %q", got, want)
+	if got := lastEvent(t).Facts["config.project"]; got != applied {
+		t.Fatalf("backlog's config.project = %v, want %q", got, applied)
 	}
-	runWorkerInDir(t, root, backgroundReceiveSubcommand)
-	if got := lastEvent(t).Facts["config.project"]; got != "handed" {
-		t.Fatalf("the receive worker's config.project = %v, want handed", got)
+	handoff := workerHandoffStdinFrom(t, root, runEnv(t).Deadlines(), launcherOf(t, workerProjectConfig))
+	if out, err := runCLIInDirWithStdin(t, root, handoff, workerArgv(t, root, backgroundReceiveSubcommand)...); err != nil {
+		t.Fatalf("receive: %v\n%s", err, out)
+	}
+	if got, want := lastEvent(t).Facts["config.project"], "launcher:"+applied; got != want {
+		t.Fatalf("the receive worker's config.project = %v, want %q", got, want)
 	}
 }

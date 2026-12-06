@@ -3,8 +3,6 @@ package memory
 import (
 	"context"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -23,7 +21,7 @@ func (e *Engine) AddPlanReview(ctx context.Context, in storage.AddPlanReviewInpu
 	if err != nil {
 		return model.PlanReview{}, err
 	}
-	review.ID = model.ID("rvw-" + uuid.NewString())
+	review.ID = storage.NewPlanReviewID()
 	review.CreatedAt = e.clock.Now()
 	filed, err := model.PlanReviews().File(review)
 	if err != nil {

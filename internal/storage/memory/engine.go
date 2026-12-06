@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -420,7 +418,7 @@ func (e *Engine) fileEvents(issueID model.ID, specs []eventSpec, now time.Time) 
 	filed := make([]model.Filed[model.IssueEvent], 0, len(specs))
 	for _, spec := range specs {
 		event, err := model.Events().File(model.IssueEvent{
-			ID:          model.ID("evt-" + uuid.NewString()),
+			ID:          storage.NewEventID(),
 			IssueID:     issueID,
 			Action:      strings.TrimSpace(spec.action),
 			Reason:      model.Text(strings.TrimSpace(spec.reason)),

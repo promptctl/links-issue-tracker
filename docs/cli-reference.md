@@ -185,6 +185,42 @@ the place that makes "clone + init = my tickets are here" true. Adoption runs on
 the local store has no tickets of its own — a workspace with local work is never
 overwritten — so it is also safe to re-run after a transient network failure.
 
+Init decides what project config it would put in force before it creates or adopts
+the store, and always makes the workspace. With no `.lit/config.toml` the built-in
+defaults are in force. A committed file that `lit config apply` would accept is in
+force when init finishes. A file it would refuse leaves the defaults in force, and
+init prints `config:` naming every fault. A store that already holds a config in
+force (an adopted backlog's, say) keeps it, whatever the file says, and init prints
+how the file stands against it.
+
+### `lit config apply` / `lit config status`
+
+```text
+lit config apply [--by <name>]
+lit config status
+```
+
+Every clone of a backlog, and every reader of its store, runs on the one project
+config in force in the store. `lit config apply` puts the committed
+`.lit/config.toml` in force; sync carries it to every other clone. Until a file is
+applied, editing or committing it changes nothing. With nothing applied, the built-in
+defaults are in force. The person's global config sits under either, and the config
+in force overrides it.
+
+`apply` refuses a file that is missing, not committed, or changed since HEAD (as
+`git diff` sees it), or that this lit cannot run on, including a key this lit does not
+read. It names every fault and puts nothing in force (exit 3). Applying the file
+already in force changes nothing. Every apply is kept: a newer one replaces an older
+one in force, and the store keeps both. Two clones that apply before they sync keep
+both applies and run on the newer. An apply decided against a config that another
+apply replaced while it ran is refused, so one apply never silently undoes another.
+
+`status` prints the config in force (`applied:<digest>`, who applied it and when, or
+the defaults), whether the working file matches HEAD, and whether it matches the
+config in force. An apply this lit cannot run on, such as one a newer lit made, is
+named with the upgrade it needs; every command that decides on config refuses to run
+on it.
+
 ---
 
 ## Working the queue
@@ -229,10 +265,16 @@ context block printed under the row, but the block splits the reasons across two
 lines: `blocked by:` names the still-open dependencies as concrete blocker ids, and
 `blocked:` carries the other four. A ticket held up by nothing but a dependency
 therefore prints `blocked` in the column with a `blocked by:` line under it and no
-`blocked:` line at all. `lit ls --columns blocked` reads that same verdict and so
-answers the same question — except over a foreign store, where `lit ls --at <dir>`
-evaluates four of the five reasons (see `lit ls` below); what stays particular to
-`backlog` is the context block, which is where the reason is named.
+`blocked:` line at all. `lit ls --columns blocked`, over a foreign store under
+`--at <dir>` too, reads that same verdict and so answers the same question; what
+stays particular to `backlog` is the context block, which is where the reason is
+named.
+
+When `.lit/config.toml` as it stands in the checkout and the project config in
+force are not the same — the committed file not applied, changes not committed,
+or no file while an apply is in force — `backlog` prints one `config:` line
+saying so and naming the command that settles it. When they agree it prints
+none.
 
 ### `lit next`
 
@@ -402,12 +444,10 @@ from the canonical graph, `-` if none) and `blocked` (`blocked` when the readine
 classifier says the ticket cannot be pulled, else `-`). That classifier is the one
 `lit backlog --columns blocked` reads, over all five reasons it knows — a still-open
 dependency, an earlier same-lane sibling still open, a missing required field,
-needs-design, external — so the cell means the same thing on both commands. Across a store
-boundary it narrows by one reason: under `--at <dir>` readiness is
-**store-intrinsic**, because a discovered store carries no repo root to load a
-`required_fields` policy from (the same caveat `lit stores --counts` carries), so
-the missing-required-field reason cannot fire there. A `-` from `--at` is
-authoritative about the other four reasons and silent about that one. What `ls` reports
+needs-design, external — so the cell means the same thing on both commands. Under
+`--at <dir>` the classifier runs on that store's own project config in force,
+`required_fields` included, so a foreign store is judged as its own clones judge
+it. What `ls` reports
 is the fact, never which of the five reasons applies: it is a flat projection, one
 cell per column and no context block, so a reader who needs the why runs
 `lit backlog`, where the `blocked by:` and `blocked:` lines name it. The two
@@ -1185,11 +1225,10 @@ folded-in former `lit overview`; an old `lit overview` invocation returns a poin
 here.
 
 Every store opens strictly read-only, never contending with a project's own writer.
-Readiness under `--counts` is **store-intrinsic**: a repo's own `required_fields`
-policy is not applied across the boundary (a discovered store carries no repo root to
-load it from), so counts can differ from that project's own `lit backlog` when it
-configures `required_fields`. A `focus` label is the other source of divergence: it
-narrows that project's `lit backlog` but never these counts (see `lit label add`).
+Readiness under `--counts` runs on each store's own project config in force,
+`required_fields` included, as that project's own `lit backlog` does. A `focus`
+label is what can still make the two differ: it narrows that project's `lit
+backlog` but never these counts (see `lit label add`).
 
 ### `lit prefix set`
 

@@ -110,8 +110,8 @@ trigger set) left no record anywhere once the process exited.
 
 The cadence — how often lit mirrors the store to the remote — is a single
 config policy you own, not a per-command behavior. Set it under `[sync]` in
-`config.toml` (global at `~/.config/links-issue-tracker/config.toml`, or
-per-project at `.lit/config.toml`):
+your global `~/.config/links-issue-tracker/config.toml`, or for every clone in
+the committed `.lit/config.toml` put in force with `lit config apply`:
 
 ```toml
 [sync]
@@ -393,11 +393,11 @@ re_root_at = 2000  # default
 keep = 1000        # default; at least 1 and fewer than re_root_at
 ```
 
-Each checkout that pushes applies its own window to the shared remote, so set
-it in the committed `.lit/config.toml`, where every clone reads the same one.
-A background push applies the window of the command that spawned it: the
-detached worker is handed that command's project config, so it reads no
-checkout, and finishes after the checkout that spawned it is removed.
+Each checkout that pushes applies its window to the shared remote, so set it
+in the committed `.lit/config.toml` and apply it with `lit config apply`: every
+clone then runs on the same one once it syncs. A push reads the window from
+the project config in force in the store it pushes, so a background push
+reads no checkout, and finishes after the checkout that spawned it is removed.
 A count that is not a whole number, or a window that keeps no commit or keeps
 as many as it re-roots at, is a config error naming `sync.history_bound`.
 Pushes still land, but each says `history bound not kept` with the error, and
@@ -457,7 +457,12 @@ whatever state it ends in; a settle that lands or sits on a head whose
 schema is ahead leaves that episode standing, so the next refused reconcile
 is a repeat inside the cooldown rather than a new page. (A landing adopts the
 head at any schema; what this lit may then do with the store is the open's
-rule, and `lit upgrade` is the remedy either names.) A failed hook is loud on stderr,
+rule, and `lit upgrade` is the remedy either names.) The hook is read from
+the config in force; when that cannot be read, or is an apply this lit cannot
+run on, the page goes out on your global config alone, says so on stderr, and
+its sync trace's `config` names what it ran on: the config in force's
+`config.project` value, `global`, or `built-in` when the global config faults
+too. A failed hook is loud on stderr,
 recorded in the sync traces, and retried on the next detection. Empty (the
 default) configures no channel and runs nothing; `LIT_DISABLE_AUTO_SYNC=1`
 suppresses the hook along with all other automatic sync side effects.

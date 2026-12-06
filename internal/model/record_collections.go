@@ -17,13 +17,15 @@ import (
 // Export's field order.
 func Declared() Registry { return declared }
 
-// Comments, Events, Purges and PlanReviews are the declarations.
-func Comments() OwnedRecords[Comment]       { return comments }
-func Events() OwnedRecords[IssueEvent]      { return events }
-func Purges() StoreWideRecords[Purge]       { return purges }
-func PlanReviews() OwnedRecords[PlanReview] { return planReviews }
+// Comments, Events, Purges, PlanReviews and ConfigApplies are the
+// declarations.
+func Comments() OwnedRecords[Comment]              { return comments }
+func Events() OwnedRecords[IssueEvent]             { return events }
+func Purges() StoreWideRecords[Purge]              { return purges }
+func PlanReviews() OwnedRecords[PlanReview]        { return planReviews }
+func ConfigApplies() StoreWideRecords[ConfigApply] { return configApplies }
 
-var declared = NewRegistry(comments, events, purges, planReviews)
+var declared = NewRegistry(comments, events, purges, planReviews, configApplies)
 
 var comments = OwnedByIssue(RecordSpec[Comment]{
 	Name:   "comments",
@@ -186,6 +188,60 @@ var planReviews = OwnedByIssue(RecordSpec[PlanReview]{
 	},
 }, func(r PlanReview) ID { return r.IssueID })
 
+var configApplies = StoreWide(RecordSpec[ConfigApply]{
+	Name:   "config_applies",
+	Noun:   "config apply",
+	Plural: "config applies",
+	Since:  6,
+	Field:  func(e *Export) *[]ConfigApply { return &e.ConfigApplies },
+	Order:  ConfigApplyOrdering,
+	Table:  "config_applies",
+	Columns: []Column[ConfigApply]{
+		TextCol("id", "id", func(a ConfigApply) string { return a.ID.Raw() }),
+		TextCol("content", "content", func(a ConfigApply) string { return a.Content }),
+		TextCol("over_ids", "over", func(a ConfigApply) string { return joinIDs(a.Over) }),
+		InstantCol("created_at", "created_at", func(a ConfigApply) time.Time { return a.CreatedAt }),
+		TextCol("created_by", "created_by", func(a ConfigApply) string { return a.CreatedBy.Raw() }),
+	},
+	Key: []string{"id"},
+	Decode: func(v Values) (ConfigApply, error) {
+		createdAt, err := v.Instant("created_at")
+		return ConfigApply{
+			ID:        ID(v.Text("id")),
+			Content:   v.Text("content"),
+			Over:      splitIDs(v.Text("over_ids")),
+			CreatedAt: createdAt,
+			CreatedBy: Text(v.Text("created_by")),
+		}, err
+	},
+	// An apply's id is minted once, by the store that applied it, so one id
+	// held with two contents is a corrupt store, and neither side's content
+	// may win silently. A restore lands the config that was in force when its
+	// export was written; an export from before applies says nothing about
+	// them, so the store's stay as they are.
+}, Conflicting[ConfigApply](), ReplaceWhenCarried)
+
+// joinIDs and splitIDs are the over_ids column's encoding: the ids joined by
+// commas, which no apply id holds (storage.NewConfigApplyID); none is the
+// empty text.
+func joinIDs(ids []ID) string {
+	raw := make([]string, len(ids))
+	for i, id := range ids {
+		raw[i] = id.Raw()
+	}
+	return strings.Join(raw, ",")
+}
+
+func splitIDs(column string) []ID {
+	var ids []ID
+	for _, raw := range strings.Split(column, ",") {
+		if raw != "" {
+			ids = append(ids, ID(raw))
+		}
+	}
+	return ids
+}
+
 // joinLaws and splitLaws are the laws column's encoding: the tokens joined by
 // commas, which ParseLaw keeps out of every token; no laws is the empty text.
 func joinLaws(laws []Law) string {
@@ -217,24 +273,29 @@ func splitLaws(column string) []Law {
 // zeros lets the earlier of two instants render as the shorter string and sort
 // after the later one, so no engine orders by the text it stores.
 // [LAW:one-source-of-truth] [LAW:single-enforcer]
-var EventOrdering = recency(func(e IssueEvent) (time.Time, ID) { return e.CreatedAt, e.ID })
+func EventOrdering(a, b IssueEvent) int { return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID) }
 
 // PlanReviewOrdering and CommentOrdering are EventOrdering's rule, for the
 // same reason. An issue's detail and an export carry its reviews and comments
 // in them.
-var (
-	PlanReviewOrdering = recency(func(r PlanReview) (time.Time, ID) { return r.CreatedAt, r.ID })
-	CommentOrdering    = recency(func(c Comment) (time.Time, ID) { return c.CreatedAt, c.ID })
-)
+func PlanReviewOrdering(a, b PlanReview) int {
+	return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID)
+}
 
-// recency is the order lit means by "newer" over records stamped with an
+func CommentOrdering(a, b Comment) int { return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID) }
+
+// ConfigApplyOrdering is the same rule over config applies: the order an
+// export carries them in, and the one InForce picks the newest head by.
+func ConfigApplyOrdering(a, b ConfigApply) int {
+	return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID)
+}
+
+// byRecency is the order lit means by "newer" over records stamped with an
 // instant and an id: oldest first by the instant, ties by id ascending.
-func recency[R any](stamp func(R) (time.Time, ID)) func(a, b R) int {
-	return func(a, b R) int {
-		aAt, aID := stamp(a)
-		bAt, bID := stamp(b)
-		return cmp.Or(aAt.Compare(bAt), cmp.Compare(aID, bID))
-	}
+// [LAW:no-shared-mutable-globals] the orderings are declarations, which no
+// package can reassign.
+func byRecency(aAt time.Time, aID ID, bAt time.Time, bID ID) int {
+	return cmp.Or(aAt.Compare(bAt), cmp.Compare(aID, bID))
 }
 
 // purgeKeyOrder is the order an export carries purge records in: by issue id,

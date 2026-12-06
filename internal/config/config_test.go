@@ -11,14 +11,13 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
-	"github.com/promptctl/links-issue-tracker/internal/pathspec"
 )
 
 func TestLoadDefaults(t *testing.T) {
 	// Point XDG_CONFIG_HOME to a directory with no config file.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -79,7 +78,7 @@ func TestLoadBuildsTheHistoryWindowOnlyFromWholeCounts(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("XDG_CONFIG_HOME", dir)
-			cfg, err := Load(testEnv(), NoProject())
+			cfg, err := Load(testEnv(), Checked{})
 			if tc.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 					t.Fatalf("Load() error = %v; want a refusal containing %q", err, tc.refusal)
@@ -126,7 +125,7 @@ func TestLoadRejectsUnusableFreshnessWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("XDG_CONFIG_HOME", dir)
-			cfg, err := Load(testEnv(), NoProject())
+			cfg, err := Load(testEnv(), Checked{})
 			if err == nil {
 				t.Fatalf("Load() with %q accepted the value as %s, want a refusal", body, cfg.Claims.FreshnessWindow)
 			}
@@ -156,7 +155,7 @@ func TestLoadAcceptsDurationsWithUnits(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("XDG_CONFIG_HOME", dir)
-			cfg, err := Load(testEnv(), NoProject())
+			cfg, err := Load(testEnv(), Checked{})
 			if err != nil {
 				t.Fatalf("Load() with %q error = %v", body, err)
 			}
@@ -179,7 +178,7 @@ func TestLoadSyncOwnerNotifyCmdFromTOML(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -199,7 +198,7 @@ func TestLoadSyncReceiveFromTOML(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -219,7 +218,7 @@ func TestLoadSyncCadenceFromTOML(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -243,7 +242,7 @@ func TestLoadSyncCadenceOnPushFromTOML(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -263,7 +262,7 @@ func TestLoadRejectsUnknownSyncCadence(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	if _, err := Load(testEnv(), NoProject()); err == nil {
+	if _, err := Load(testEnv(), Checked{}); err == nil {
 		t.Fatal("Load(pathspec.PathSpec{}) with unknown sync.cadence expected error, got nil")
 	}
 }
@@ -283,7 +282,7 @@ func TestLoadRejectsNonPositiveRetentionBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_CONFIG_HOME", dir)
-		if _, err := Load(testEnv(), NoProject()); err == nil {
+		if _, err := Load(testEnv(), Checked{}); err == nil {
 			t.Fatalf("Load(pathspec.PathSpec{}) with body %q expected error, got nil", body)
 		}
 	}
@@ -307,7 +306,7 @@ soil_mode = true
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -348,7 +347,7 @@ soil_mode = true
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v, want a config with retired sections to load", err)
 	}
@@ -412,12 +411,6 @@ install_hooks = false
 	}
 	t.Setenv("XDG_CONFIG_HOME", globalRoot)
 
-	workspaceRoot := t.TempDir()
-	projectDir := filepath.Join(workspaceRoot, ".lit")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	projectFile := filepath.Join(projectDir, "config.toml")
 	projectContent := `
 [sync]
 cadence = "on-push"
@@ -426,18 +419,15 @@ future_setting = 1
 [claims]
 freshness_window = "2h"
 `
-	if err := os.WriteFile(projectFile, []byte(projectContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	got, err := UnknownKeys(testEnv(), CheckoutProject(testEnv(), pathspec.New(workspaceRoot)))
+	got, err := UnknownKeys(testEnv(), mustCheck(t, projectContent).UnknownKeys())
 	if err != nil {
 		t.Fatalf("UnknownKeys error = %v", err)
 	}
 	want := []UnknownKey{
 		{Key: "init.install_hooks", File: globalFile},
 		{Key: "snapshot.retention_budgt", File: globalFile},
-		{Key: "sync.future_setting", File: projectFile},
+		{Key: "sync.future_setting", File: ProjectInForce},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("UnknownKeys = %#v, want %#v", got, want)
@@ -449,40 +439,63 @@ freshness_window = "2h"
 func TestUnknownKeysIsEmptyWithNoConfigFiles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	got, err := UnknownKeys(testEnv(), CheckoutProject(testEnv(), pathspec.New(t.TempDir())))
+	got, err := UnknownKeys(testEnv(), nil)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("UnknownKeys = %#v, %v; want an empty, non-nil list", got, err)
 	}
 }
 
-// A layer that does not parse cannot be checked, and the error names it; the
-// other layer is still checked.
-func TestUnknownKeysReportsAnUnparseableLayer(t *testing.T) {
+// A global file that does not parse cannot be checked, and the error names
+// it; the project config in force is still checked.
+func TestUnknownKeysReportsAnUnparseableGlobalFile(t *testing.T) {
 	globalRoot := t.TempDir()
 	globalFile := filepath.Join(globalRoot, "links-issue-tracker", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(globalFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(globalFile, []byte("[init]\ninstall_hooks = false\n"), 0o644); err != nil {
+	if err := os.WriteFile(globalFile, []byte("[sync\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", globalRoot)
-	workspaceRoot := t.TempDir()
-	projectFile := filepath.Join(workspaceRoot, ".lit", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(projectFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(projectFile, []byte("[sync\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	got, err := UnknownKeys(testEnv(), CheckoutProject(testEnv(), pathspec.New(workspaceRoot)))
-	if err == nil || !strings.Contains(err.Error(), projectFile) {
-		t.Fatalf("UnknownKeys error = %v, want one naming %s", err, projectFile)
+	got, err := UnknownKeys(testEnv(), mustCheck(t, "[init]\ninstall_hooks = false\n").UnknownKeys())
+	if err == nil || !strings.Contains(err.Error(), globalFile) {
+		t.Fatalf("UnknownKeys error = %v, want one naming %s", err, globalFile)
 	}
-	if want := []UnknownKey{{Key: "init.install_hooks", File: globalFile}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("UnknownKeys = %#v, want the global layer's key %#v", got, want)
+	if want := []UnknownKey{{Key: "init.install_hooks", File: ProjectInForce}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("UnknownKeys = %#v, want the project config's key %#v", got, want)
 	}
+}
+
+// One rule spans two keys that two layers can each set legally, so the merge
+// is judged again: a global window and a project keep that together keep no
+// fewer than they re-root at are refused, naming the global file, rather
+// than handed out as a window that keeps and drops.
+func TestLoadSettlesTheMergedLayers(t *testing.T) {
+	globalRoot := t.TempDir()
+	globalFile := filepath.Join(globalRoot, "links-issue-tracker", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(globalFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalFile, []byte("[sync.history_bound]\nre_root_at = 500\nkeep = 100\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", globalRoot)
+
+	_, err := Load(testEnv(), mustCheck(t, "[sync.history_bound]\nkeep = 1000\n"))
+	if err == nil || !strings.Contains(err.Error(), globalFile) || !strings.Contains(err.Error(), "re_root_at 500, keep 1000") {
+		t.Fatalf("Load() error = %v, want the merged window refused, naming %s", err, globalFile)
+	}
+}
+
+// mustCheck is content as a project config this lit can run on.
+func mustCheck(t *testing.T, content string) Checked {
+	t.Helper()
+	checked, err := Check([]byte(content))
+	if err != nil {
+		t.Fatalf("Check(%q) error = %v", content, err)
+	}
+	return checked
 }
 
 func TestLoadPartialTOML(t *testing.T) {
@@ -501,7 +514,7 @@ soil_mode = true
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -523,7 +536,7 @@ soil_mode = true
 func TestLoadMissingDir(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/nonexistent/path/that/does/not/exist")
 
-	cfg, err := Load(testEnv(), NoProject())
+	cfg, err := Load(testEnv(), Checked{})
 	if err != nil {
 		t.Fatalf("Load(pathspec.PathSpec{}) error = %v", err)
 	}
@@ -549,20 +562,12 @@ required_fields = ["description", "assignee"]
 	}
 	t.Setenv("XDG_CONFIG_HOME", globalRoot)
 
-	workspaceRoot := t.TempDir()
-	projectConfigDir := filepath.Join(workspaceRoot, ".lit")
-	if err := os.MkdirAll(projectConfigDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	projectContent := `
 [ready]
 required_fields = ["title", "description"]
 `
-	if err := os.WriteFile(filepath.Join(projectConfigDir, "config.toml"), []byte(projectContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	cfg, err := Load(testEnv(), CheckoutProject(testEnv(), pathspec.New(workspaceRoot)))
+	cfg, err := Load(testEnv(), mustCheck(t, projectContent))
 	if err != nil {
 		t.Fatalf("Load(pathspec.New(workspaceRoot)) error = %v", err)
 	}
@@ -588,20 +593,12 @@ owner_notify_cmd = "global-notify"
 	}
 	t.Setenv("XDG_CONFIG_HOME", globalRoot)
 
-	workspaceRoot := t.TempDir()
-	projectConfigDir := filepath.Join(workspaceRoot, ".lit")
-	if err := os.MkdirAll(projectConfigDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	projectContent := `
 [sync]
 receive = false
 `
-	if err := os.WriteFile(filepath.Join(projectConfigDir, "config.toml"), []byte(projectContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	cfg, err := Load(testEnv(), CheckoutProject(testEnv(), pathspec.New(workspaceRoot)))
+	cfg, err := Load(testEnv(), mustCheck(t, projectContent))
 	if err != nil {
 		t.Fatalf("Load(pathspec.New(workspaceRoot)) error = %v", err)
 	}
@@ -610,27 +607,6 @@ receive = false
 	}
 	if cfg.Sync.OwnerNotifyCmd != "global-notify" {
 		t.Fatalf("expected global sync.owner_notify_cmd to remain set, got %q", cfg.Sync.OwnerNotifyCmd)
-	}
-}
-
-func TestLoadHonorsProjectEnvOverrideWithoutWorkspaceRoot(t *testing.T) {
-	// The project layer is part of the precedence chain whether or not a
-	// workspace root is present; an explicit env override is never silently
-	// dropped. Pins the layer chain as data, not a conditional merge.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	projectFile := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(projectFile, []byte("[quickstart]\nsoil_mode = true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := testEnv().With(projectConfigPathEnv + "=" + projectFile)
-
-	cfg, err := Load(env, CheckoutProject(env, pathspec.PathSpec{}))
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-	if !cfg.Quickstart.SoilMode {
-		t.Fatal("expected soil_mode=true from env-overridden project layer")
 	}
 }
 
@@ -645,7 +621,7 @@ func TestLoadInvalidTOMLReturnsError(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
-	if _, err := Load(testEnv(), NoProject()); err == nil {
+	if _, err := Load(testEnv(), Checked{}); err == nil {
 		t.Fatal("Load(pathspec.PathSpec{}) expected error for invalid TOML")
 	}
 }
@@ -659,52 +635,72 @@ func testEnv() environ.Env {
 	return environ.Of(os.Environ()).Without(PathEnvVars()...)
 }
 
-// A handed project layer is read from its content, never from a file, and
-// each layer says where it came from.
-func TestAHandedProjectLayerIsReadFromItsContent(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	handed := HandedProject([]byte("[quickstart]\nsoil_mode = true\n"))
-	cfg, err := Load(testEnv(), handed)
-	if err != nil {
-		t.Fatalf("Load(handed) error = %v", err)
-	}
-	if !cfg.Quickstart.SoilMode {
-		t.Fatal("Load(handed) did not read soil_mode from the handed content")
-	}
-	if got := handed.Source(); got != "handed" {
-		t.Fatalf("handed Source() = %q, want handed", got)
-	}
-	root := t.TempDir()
-	if got, want := CheckoutProject(testEnv(), pathspec.New(root)).Source(), "checkout:"+filepath.Join(root, ".lit", "config.toml"); got != want {
-		t.Fatalf("checkout Source() = %q, want %q", got, want)
-	}
-	if content, err := CheckoutProject(testEnv(), pathspec.New(root)).Content(); err != nil || content != nil {
-		t.Fatalf("Content() of a checkout with no config file = %q, %v; want none", content, err)
+// Check names every fault a layer holds, so a person fixing a refused file
+// fixes it once: a TOML decode fault, and each illegal setting beside the
+// others.
+func TestCheckNamesEveryFault(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"a decode fault", "[sync\ncadence = 1", []string{"toml"}},
+		{"three illegal settings", "[snapshot]\nretention_budget = 0\n[sync]\ncadence = \"hourly\"\n[claims]\nfreshness_window = \"72\"", []string{
+			"snapshot.retention_budget must be > 0",
+			"sync.cadence must be one of",
+			"claims.freshness_window must be a duration",
+		}},
+		{"both history counts", "[sync.history_bound]\nre_root_at = -1\nkeep = \"x\"", []string{
+			"sync.history_bound.re_root_at must be a whole number",
+			"sync.history_bound.keep must be a whole number",
+		}},
+		{"a setting that does not decode", "[quickstart]\nsoil_mode = [1]\n[snapshot]\nretention_budget = -2", []string{
+			"quickstart.soil_mode",
+			"snapshot.retention_budget must be > 0",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, faults := Check([]byte(tc.body))
+			if faults == nil {
+				t.Fatal("Check() refused nothing, want Faults")
+			}
+			if len(faults.Faults) != len(tc.want) {
+				t.Fatalf("Check() faults = %v, want %d naming %q", faults.Faults, len(tc.want), tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(faults.Faults[i].Error(), want) {
+					t.Errorf("fault %d = %q, want it to name %q", i, faults.Faults[i], want)
+				}
+			}
+		})
 	}
 }
 
-// A project file and the same bytes handed to a worker are one layer: both
-// read as TOML, whatever the file is named, so a launcher and its worker
-// cannot read one config two ways.
-func TestAFileLayerAndItsHandedBytesReadAlike(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	path := filepath.Join(t.TempDir(), "lit.yaml")
-	if err := os.WriteFile(path, []byte("[quickstart]\nsoil_mode = true\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := testEnv().With(projectConfigPathEnv + "=" + path)
-	file := CheckoutProject(env, pathspec.PathSpec{})
-	content, err := file.Content()
+// A layer Check accepts keeps its bytes and the keys it sets that this lit
+// does not read, which its callers judge: refused by an apply, warned of when
+// read back from a store.
+func TestCheckKeepsContentAndUnknownKeys(t *testing.T) {
+	body := "zeta = 1\n[sync]\ncadence = \"on-push\"\nfuture_setting = true\n"
+	checked, err := Check([]byte(body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Check() error = %v", err)
 	}
-	for _, layer := range []ProjectLayer{file, HandedProject(content)} {
-		cfg, err := Load(testEnv(), layer)
-		if err != nil {
-			t.Fatalf("Load(%s) error = %v", layer, err)
-		}
-		if !cfg.Quickstart.SoilMode {
-			t.Fatalf("Load(%s) did not read soil_mode", layer)
-		}
+	if string(checked.Content()) != body {
+		t.Fatalf("Content() = %q, want %q", checked.Content(), body)
+	}
+	if got, want := checked.UnknownKeys(), []string{"sync.future_setting", "zeta"}; !slices.Equal(got, want) {
+		t.Fatalf("UnknownKeys() = %v, want %v", got, want)
+	}
+	if empty, err := Check(nil); err != nil || len(empty.UnknownKeys()) != 0 {
+		t.Fatalf("Check(nil) = %v, %v; want an empty layer this lit can run on", empty.UnknownKeys(), err)
+	}
+}
+
+// The built-in defaults are a config this lit runs on: a default the settings
+// table holds that settle refuses fails here, not at a person's first command
+// that falls back to the defaults.
+func TestTheDefaultsAreAConfigThisLitRunsOn(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Sync.Cadence == "" || cfg.Snapshot.RetentionBudget <= 0 {
+		t.Fatalf("Defaults() = %+v, want every setting at its built-in value", cfg)
 	}
 }

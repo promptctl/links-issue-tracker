@@ -206,7 +206,14 @@ func settlePushedHead(ctx context.Context, stderr io.Writer, deadlines deadline.
 // has no adopt pending. The caller releases it once everything it writes
 // under the workspace has landed. [LAW:single-enforcer]
 func acquireLiveStoreHold(ctx context.Context, stderr io.Writer, d deadline.Deadlines, root string) (func() error, error) {
-	release, err := acquireWorkspaceShared(ctx, stderr, d, root)
+	return holdLiveStore(ctx, stderr, d, root, judgedByCoResidentHolder())
+}
+
+// holdLiveStore is acquireLiveStoreHold with the patience of its shared hold
+// stated: a reader that must answer at once refuses a rebuilding holder
+// instead of waiting it out.
+func holdLiveStore(ctx context.Context, stderr io.Writer, d deadline.Deadlines, root string, patience lockPatience) (func() error, error) {
+	release, err := holdWorkspaceShared(ctx, stderr, d, root, patience)
 	if err != nil {
 		return nil, err
 	}
