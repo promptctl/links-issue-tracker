@@ -593,3 +593,60 @@ func TestEveryShippedContractAddsNoColumn(t *testing.T) {
 		t.Fatalf("contractsAddingColumns(a contract adding a column) = %v, %v; want %s", adding, err, bad)
 	}
 }
+
+// A store that has not taken the remote's head never contracts it: a push
+// whose fetch finds the remote moved past this store's own writes holds the
+// contract, and the remote stays uncontracted, never replaced by this store's
+// history.
+func TestADivergedPushHoldsTheContract(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	expand, _ := probeVersions(t)
+	full := probeEnv(t, probeSet(t, true), waitedHistory(t))
+	expandOnly := probeEnv(t, probeSet(t, false), waitedHistory(t))
+	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
+	a, b := migratedDoltDir(t), migratedDoltDir(t)
+	epic := seedReconcileRemote(t, ctx, a, remoteURL)
+	adoptRemote(t, ctx, b, remoteURL)
+	openProbe(t, ctx, full, a, "ws-a")
+	pushProbe(t, ctx, full, a, "ws-a")
+	st, err := OpenSync(ctx, full, testStderr(), a, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SyncForgetWriter(ctx, templateWorkspace); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	pullProbe(t, ctx, expandOnly, b, "ws-b")
+	writeProbe(t, ctx, expandOnly, b, "ws-b", epic, "by b")
+	pushProbe(t, ctx, expandOnly, b, "ws-b")
+	writeProbe(t, ctx, full, a, "ws-a", epic, "by a")
+
+	sync, err := OpenSync(ctx, full, testStderr(), a, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := sync.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	_ = sync.Close()
+	if err == nil || result.Contract.Outcome == storage.ContractRaised {
+		t.Fatalf("a push diverged from the remote = %+v, %v; want the contract held and the push refused", result.Contract, err)
+	}
+	got, _ := remoteSchemaOf(t, ctx, full, a)
+	if got != expand {
+		t.Fatalf("after the diverged push the remote is at %d, want %d", got, expand)
+	}
+}
+
+// A store below the version under a contract has no contract due: its push
+// gates nothing and reports nothing about one.
+func TestAPushFromBelowTheExpandGatesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	full := probeEnv(t, probeSet(t, true), waitedHistory(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	if result := pushProbe(t, ctx, full, root, "ws-a"); result.Contract.Outcome != storage.ContractNone {
+		t.Fatalf("a push from a store below the expand = %+v, want no contract gated", result.Contract)
+	}
+}
