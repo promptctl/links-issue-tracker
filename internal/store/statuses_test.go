@@ -70,9 +70,10 @@ func TestDoctorNamesATicketInAStatusTheSetDoesNotDefine(t *testing.T) {
 	}
 }
 
-// A ticket an apply leaves with no status holds none in the store: its column
-// is NULL, as an epic's is, never an empty name.
-func TestATicketWithNoStatusStoresNull(t *testing.T) {
+// Every leaf holds a status in the store: one an apply carried off a removed
+// status stores the first status of its category, and the schema refuses a
+// leaf with none, as it refuses an epic with one.
+func TestEveryLeafStoresAStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
@@ -93,7 +94,13 @@ func TestATicketWithNoStatusStoresNull(t *testing.T) {
 	if err := st.db.QueryRowContext(ctx, `SELECT status_name FROM issues WHERE id = ?`, ticket.ID).Scan(&stored); err != nil {
 		t.Fatalf("read status_name: %v", err)
 	}
-	if stored.Valid {
-		t.Errorf("status_name of a ticket whose status the apply removed = %q, want NULL", stored.String)
+	if !stored.Valid || stored.String != "impl" {
+		t.Errorf("status_name of a ticket whose status the apply removed = %v, want impl, the first active status", stored)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET status_name = NULL WHERE id = ?`, ticket.ID); err == nil {
+		t.Error("the store let a leaf hold no status")
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET status_name = 'open' WHERE id = ?`, epic.ID); err == nil {
+		t.Error("the store let an epic hold a status")
 	}
 }

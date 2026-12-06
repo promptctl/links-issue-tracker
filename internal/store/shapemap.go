@@ -552,21 +552,60 @@ func Apply(dump RawDump, m ShapeMapping) (model.Export, error) {
 			}
 		}
 	}
-	return assembleExport(dump.WorkspaceID, records, holdsLegacyStatuses(dump))
+	vocabulary, err := statusVocabularyOf(dump)
+	if err != nil {
+		return model.Export{}, err
+	}
+	return assembleExport(dump.WorkspaceID, records, vocabulary)
 }
 
-// holdsLegacyStatuses reports whether dump is of a store from before statuses
-// were named: its issues table has the status column, or it holds
-// issue_history, which only a store from before goose holds. It is read from
-// the dump's tables, not its rows, so a dump with no issue rows (only
-// history, or an empty issues table) is placed by its age all the same.
-func holdsLegacyStatuses(dump RawDump) bool {
-	for _, table := range dump.Tables {
-		if table.Name == "issue_history" || (table.Name == "issues" && slices.Contains(table.Columns, "status")) {
-			return true
+// statusVocabulary is the column a dump's issues hold their status in, which
+// says the store's age.
+type statusVocabulary string
+
+const (
+	// legacyStatuses is issues.status, from a store before statuses were
+	// named: open, in_progress or closed, a started ticket's phase in its
+	// history.
+	legacyStatuses statusVocabulary = "status"
+	// namedStatuses is issues.status_name, a name of the workspace's own set.
+	namedStatuses statusVocabulary = "status_name"
+)
+
+// statusVocabularyOf parses which status column dump's issues table holds:
+// status, from a store before statuses were named, or status_name, from one
+// after. A dump holding issue_history, which only a store from before goose
+// holds, is of the first age. It is read from the dump's tables, not its rows,
+// so a dump with no issue rows is placed by its age all the same. A dump whose
+// issues hold both columns or neither, or a status_name beside issue_history,
+// is no shape any store had, and is refused. [LAW:parse-dont-validate]
+func statusVocabularyOf(dump RawDump) (statusVocabulary, error) {
+	var issues *RawTable
+	history := false
+	for i, table := range dump.Tables {
+		switch table.Name {
+		case "issues":
+			issues = &dump.Tables[i]
+		case "issue_history":
+			history = true
 		}
 	}
-	return false
+	if issues == nil {
+		return "", fmt.Errorf("the dump holds no issues table")
+	}
+	legacy, named := slices.Contains(issues.Columns, string(legacyStatuses)), slices.Contains(issues.Columns, string(namedStatuses))
+	switch {
+	case legacy && !named:
+		return legacyStatuses, nil
+	case named && !legacy && !history:
+		return namedStatuses, nil
+	case named && history:
+		return "", fmt.Errorf("the dump's issues hold status_name beside issue_history, a table only a store from before statuses were named holds")
+	case named:
+		return "", fmt.Errorf("the dump's issues hold both status and status_name; a store holds one")
+	default:
+		return "", fmt.Errorf("the dump's issues hold neither status nor status_name")
+	}
 }
 
 // columnIndex maps a table's column names to their positional index in a row.
@@ -630,7 +669,7 @@ func cellsDiffer(a, b any) bool {
 // structs of a model.Export. A declared record collection's records become its
 // stored rows, field by declared column, with each nested record grafted onto
 // the main record its parent field names, and are decoded by the declaration.
-func assembleExport(workspaceID string, records map[collection][]map[string]any, legacyStatuses bool) (model.Export, error) {
+func assembleExport(workspaceID string, records map[collection][]map[string]any, vocabulary statusVocabulary) (model.Export, error) {
 	export := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: workspaceID,
@@ -639,7 +678,7 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any,
 		Labels:      []model.Label{},
 	}
 	for _, rec := range records[collIssues] {
-		issue, err := buildIssue(rec)
+		issue, err := buildIssue(rec, vocabulary)
 		if err != nil {
 			return model.Export{}, err
 		}
@@ -696,7 +735,7 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any,
 	// started ticket's phase in its history; it is carried onto named
 	// statuses as an export of that age is. Then every ticket's category is
 	// the status set the dump's own applies put in force.
-	if legacyStatuses {
+	if vocabulary == legacyStatuses {
 		export.UpgradeNamedStatuses()
 	}
 	if err := export.ResolveStatuses(); err != nil {
@@ -735,7 +774,7 @@ func recordCells(table model.Shape, records []map[string]any) ([]model.Cells, er
 // value, a container (status NULL) hydrates as an empty AllOf — its derived state
 // is recomputed from restored parent-child relations and never written, so empty
 // members lose nothing durable. [LAW:single-enforcer]
-func buildIssue(rec map[string]any) (model.Issue, error) {
+func buildIssue(rec map[string]any, vocabulary statusVocabulary) (model.Issue, error) {
 	createdAt, err := cellInstant("issues", "created_at", rec)
 	if err != nil {
 		return model.Issue{}, err
@@ -765,13 +804,12 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 	issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))
 	view := model.StatusView{}
 	if !issue.IssueType.IsContainer() {
-		// A dump holds the status under one name: status_name from a store
-		// whose statuses are named, status from one before them.
-		status := rec["status_name"]
-		if legacy, ok := rec["status"]; ok {
-			status = legacy
+		// [LAW:no-silent-failure] every leaf holds a status, so a leaf whose
+		// cell is empty is a damaged row, not a ticket that has not started.
+		view.Value = model.StatusName(cellString(rec[string(vocabulary)]))
+		if view.Value == "" {
+			return model.Issue{}, fmt.Errorf("issue %s holds no %s", cellString(rec["id"]), vocabulary)
 		}
-		view.Value = model.StatusName(cellString(status))
 		view.ClosedAt = cellTimePtr(rec["closed_at"])
 		// Raw conversion on the restore boundary, conserving the sealed bytes a
 		// prior ParseResolution already validated; NewStatus drops it for any

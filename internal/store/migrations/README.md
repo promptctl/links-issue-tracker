@@ -109,6 +109,19 @@ existed writes regardless, whatever its registry: every release through
 v0.20.1 (schema 9), and builds of the schema 10 and 11 registries made before
 it.
 
+## A migration that changes what a stored value means
+
+Nothing gates reads by version. A lit refuses to read a store only when a
+table or column of the shape it reads is missing (`operability`,
+`internal/store/schema_operability.go`), and otherwise reads every row as its
+own code understands it. So a migration after which a released lit would
+misread a value, rather than merely not know a new column, renames or drops
+the baseline column that value lives in: v13 renames `issues.status` to
+`status_name`, because a released lit would read a ticket in `review` as open
+and startable. Every released lit then refuses the store and names
+`lit upgrade`. That breaks every released reader at once, so the ticket and the
+PR state it as a deliberate break.
+
 ## Released migrations are Up-frozen
 
 goose keys migrations by version **number**, not by content: a workspace that has

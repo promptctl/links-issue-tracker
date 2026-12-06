@@ -258,9 +258,9 @@ func TestMoveFollowsTheCustomSetsCategories(t *testing.T) {
 		return strings.TrimSpace(runCLIInDir(t, dir, "show", first, "--field", "status"))
 	}
 	// The custom set defines no open and renames nothing to it, so the apply
-	// leaves the ticket with no status: not started.
-	if got := status(); got != "-" {
-		t.Fatalf("a ticket filed open before the custom set applied is in %q, want - (no status)", got)
+	// carries the ticket to the set's first not-started status.
+	if got := status(); got != "todo" {
+		t.Fatalf("a ticket filed open before the custom set applied is in %q, want todo", got)
 	}
 	for _, step := range []struct {
 		args []string

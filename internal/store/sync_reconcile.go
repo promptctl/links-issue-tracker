@@ -1016,6 +1016,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 	}
 	result.State = settledState
 	result.Pending = nil
+	landing.landing.Settled = merged.StatusSettles
 	landing.report(result)
 	result.ProseRecorded = settled.proseRecorded
 	return nil

@@ -113,8 +113,6 @@ func TestTransitionOccasionExitsAndEntersOneStatus(t *testing.T) {
 	}{
 		{"start", model.Start{Assignee: "claude"}, at("open"), at("plan"),
 			workflows.EventWorkStarted, []string{"open"}, []string{"plan"}},
-		{"start with no status", model.Start{Assignee: "claude"}, at(""), at("plan"),
-			workflows.EventWorkStarted, nil, []string{"plan"}},
 		{"reclaim", model.Start{Assignee: "claude"}, at("review"), at("review"),
 			workflows.EventWorkStarted, nil, nil},
 		{"done", model.Done{}, at("merge"), at("closed"),

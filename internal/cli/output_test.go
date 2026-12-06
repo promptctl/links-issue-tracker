@@ -147,7 +147,6 @@ func TestPrintIssueGroupNamesRetentionRatherThanStatus(t *testing.T) {
 	}{
 		{name: "open", status: "open", retention: model.Live{}, want: "[open]"},
 		{name: "active", status: "review", retention: model.Live{}, want: "[review]"},
-		{name: "no status", status: "", retention: model.Live{}, want: "[-]"},
 		{name: "closed", status: "closed", retention: model.Live{}, want: "[closed]"},
 		{name: "archived", status: "open", retention: model.Archived{At: time.Now()}, want: "[archived]"},
 		// The status axis reads open on both frozen arms: that disagreement is

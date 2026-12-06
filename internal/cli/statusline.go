@@ -49,8 +49,8 @@ func recordStatuslineEvent(ctx context.Context, out statusline.Outcome, err erro
 
 // nextStatuslineFacts is what a `lit next` outcome tells the statusline file.
 // Work handed back to this checkout is what it is working on, whatever narrowed
-// the question, and its rollup progress and phase are read from the evidence
-// routing read. The pick is "what's next" only when the question was the plain
+// the question, and its rollup progress is read from the evidence routing
+// read. The pick is "what's next" only when the question was the plain
 // one: a filtered or --all `lit next` answers a different question.
 func nextStatuslineFacts(outcome NextOutcome, plain bool, evidence claims.Evidence) statusline.Facts {
 	var facts statusline.Facts

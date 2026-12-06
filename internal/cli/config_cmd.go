@@ -74,7 +74,7 @@ func settledLines(ctx context.Context, settled []model.StatusSettle) []string {
 	telemetry.Set(ctx, "config.settled", len(settled))
 	lines := make([]string, 0, len(settled))
 	for _, settle := range settled {
-		lines = append(lines, fmt.Sprintf("  %s moved %s -> %s", settle.IssueID, emptyDash(string(settle.From)), emptyDash(string(settle.To))))
+		lines = append(lines, fmt.Sprintf("  %s moved %s -> %s", settle.IssueID, settle.From, settle.To))
 	}
 	return lines
 }

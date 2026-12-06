@@ -21,7 +21,30 @@ func writeLanding(w io.Writer, backlog string, landing storage.Landing) error {
 	if err := writeRehomed(w, backlog, landing.Rehomed); err != nil {
 		return err
 	}
-	return writeRekeyed(w, backlog, landing.Rekeyed)
+	if err := writeRekeyed(w, backlog, landing.Rekeyed); err != nil {
+		return err
+	}
+	return writeSettled(w, backlog, landing.Settled)
+}
+
+// writeSettled reports the tickets a landing carried onto the statuses the
+// landed config puts in force, a header with the count, then one line each
+// with the status it left and the one it entered, as lit config apply prints
+// the tickets its apply carried. Ids may have arrived from a remote, so each
+// is quoted like every remote-authored id.
+func writeSettled(w io.Writer, backlog string, settled []model.StatusSettle) error {
+	if len(settled) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "carried %d ticket(s) in %s onto the statuses its config puts in force:\n", len(settled), backlog); err != nil {
+		return err
+	}
+	for _, settle := range settled {
+		if _, err := fmt.Fprintf(w, "  %s moved %s -> %s\n", quoteRemote(settle.IssueID.Raw()).inline(), settle.From, settle.To); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeUnlooped reports the parent edges a landing cut because each closed a
@@ -88,6 +111,12 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 	metadata["rehomed_moves"] = strings.Join(describeMoves(landing.Rehomed, identity), ", ")
 	metadata["rekeyed"] = strconv.Itoa(len(landing.Rekeyed))
 	metadata["rekeyed_moves"] = strings.Join(describeRekeys(landing.Rekeyed), ", ")
+	metadata["settled"] = strconv.Itoa(len(landing.Settled))
+	settles := make([]string, len(landing.Settled))
+	for i, settle := range landing.Settled {
+		settles[i] = fmt.Sprintf("%s %s -> %s", settle.IssueID.Raw(), settle.From, settle.To)
+	}
+	metadata["settled_moves"] = strings.Join(settles, ", ")
 }
 
 // settleMetadata records what a reconcile's marker commit wrote on a trace

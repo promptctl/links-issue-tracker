@@ -7,8 +7,9 @@ import "slices"
 const legacyInProgress = "in_progress"
 
 // legacyPhases are the phases a ticket in progress could be in, every one of
-// them a status of the default set now.
-var legacyPhases = []string{"plan", "impl", "review", "merge"}
+// them a status of the default set now, a fresh slice per call so no caller
+// can widen it.
+func legacyPhases() []string { return []string{"plan", "impl", "review", "merge"} }
 
 // UpgradeNamedStatuses carries an export written before statuses were named
 // onto them, as migration 00013 carries a store: each ticket in progress takes
@@ -83,7 +84,7 @@ func phaseSetBy(event IssueEvent) (string, bool) {
 			return "plan", true
 		}
 		if event.Action == "phase" && change.Field == "phase" {
-			if slices.Contains(legacyPhases, change.To) {
+			if slices.Contains(legacyPhases(), change.To) {
 				return change.To, true
 			}
 			return "plan", true

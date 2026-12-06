@@ -31,8 +31,9 @@ var (
 	DefaultStatuses = lifecycle.DefaultStatuses
 )
 
-// statusesKeys is every key the [statuses] section holds.
-var statusesKeys = []string{"not_started", "active", "finished", "renamed_from"}
+// statusesKeys is every key the [statuses] section holds, a fresh slice per
+// call so no caller can widen it.
+func statusesKeys() []string { return []string{"not_started", "active", "finished", "renamed_from"} }
 
 // StatusesOf is the status set a project config's content defines: its
 // [statuses] section, or the default set when it has none. It is the one judge
@@ -55,7 +56,7 @@ func StatusesOf(content []byte) (StatusSet, error) {
 	}
 	var faults []error
 	for _, key := range slices.Sorted(maps.Keys(section)) {
-		if !slices.Contains(statusesKeys, key) {
+		if !slices.Contains(statusesKeys(), key) {
 			faults = append(faults, fmt.Errorf("statuses.%s is not a key lit reads (valid: not_started, active, finished, renamed_from)", key))
 		}
 	}
