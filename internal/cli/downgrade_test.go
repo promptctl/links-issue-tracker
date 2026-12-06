@@ -212,6 +212,7 @@ func TestRunDowngradeRecordsWhatItReversedAndInstalled(t *testing.T) {
 		"downgrade.installed_path":       "/p/lit",
 		"downgrade.workspace_schema":     float64(4),
 		"downgrade.schema_hold":          float64(0),
+		"downgrade.contract_hold":        float64(0),
 		"downgrade.snapshot":             "1700000000000000000-lit-downgrade-1700000000000000001",
 		"downgrade.snapshot_left_out":    []any{"links/.dolt/git-remote-cache"},
 		"downgrade.snapshot_prune_error": nil,
@@ -222,7 +223,7 @@ func TestRunDowngradeRecordsWhatItReversedAndInstalled(t *testing.T) {
 	if !reflect.DeepEqual(facts, want) {
 		t.Errorf("facts = %v; want %v", facts, want)
 	}
-	if want := map[string]int{"downgrade.reversed": 1}; !reflect.DeepEqual(counts, want) {
+	if want := map[string]int{"downgrade.reversed": 1, "downgrade.contracts_reverted": 0}; !reflect.DeepEqual(counts, want) {
 		t.Errorf("counts = %v; want %v", counts, want)
 	}
 }
@@ -239,6 +240,7 @@ func TestRunDowngradeRecordsWhatTheReverseReportedOnEveryOutcome(t *testing.T) {
 	reversed := map[string]any{
 		"downgrade.workspace_schema":     float64(4),
 		"downgrade.schema_hold":          float64(0),
+		"downgrade.contract_hold":        float64(0),
 		"downgrade.snapshot":             "1700000000000000000-lit-downgrade-1700000000000000001",
 		"downgrade.snapshot_left_out":    []any{"links/.dolt/git-remote-cache"},
 		"downgrade.snapshot_prune_error": nil,
@@ -257,26 +259,27 @@ func TestRunDowngradeRecordsWhatTheReverseReportedOnEveryOutcome(t *testing.T) {
 			wantFacts: map[string]any{
 				"downgrade.workspace_schema":     float64(3),
 				"downgrade.schema_hold":          float64(0),
+				"downgrade.contract_hold":        float64(0),
 				"downgrade.snapshot":             "",
 				"downgrade.snapshot_left_out":    nil,
 				"downgrade.snapshot_prune_error": nil,
 				"downgrade.installed_path":       "/p/lit",
 			},
-			wantCounts: map[string]int{"downgrade.reversed": 0},
+			wantCounts: map[string]int{"downgrade.reversed": 0, "downgrade.contracts_reverted": 0},
 		},
 		{
 			name:       "reverse fails after committing",
 			dg:         &stubDowngrader{done: reversedFromV4(), err: afterTheReverse},
 			inst:       &stubInstaller{},
 			wantFacts:  reversed,
-			wantCounts: map[string]int{"downgrade.reversed": 1},
+			wantCounts: map[string]int{"downgrade.reversed": 1, "downgrade.contracts_reverted": 0},
 		},
 		{
 			name:       "install fails",
 			dg:         &stubDowngrader{done: reversedFromV4()},
 			inst:       &stubInstaller{err: errors.New("network down")},
 			wantFacts:  reversed,
-			wantCounts: map[string]int{"downgrade.reversed": 1},
+			wantCounts: map[string]int{"downgrade.reversed": 1, "downgrade.contracts_reverted": 0},
 		},
 		{
 			name:       "store fails before reading the workspace",
@@ -374,6 +377,7 @@ func TestRunDowngradeOnAWorkspacePastRunningSupportIsSchemaAhead(t *testing.T) {
 		"downgrade.tag":                  "v0.4.1",
 		"downgrade.workspace_schema":     float64(ahead),
 		"downgrade.schema_hold":          float64(0),
+		"downgrade.contract_hold":        float64(0),
 		"downgrade.snapshot":             "",
 		"downgrade.snapshot_left_out":    nil,
 		"downgrade.snapshot_prune_error": nil,
@@ -384,7 +388,7 @@ func TestRunDowngradeOnAWorkspacePastRunningSupportIsSchemaAhead(t *testing.T) {
 	if !reflect.DeepEqual(facts, want) {
 		t.Errorf("facts = %v; want %v", facts, want)
 	}
-	if want := map[string]int{"downgrade.reversed": 0}; !reflect.DeepEqual(counts, want) {
+	if want := map[string]int{"downgrade.reversed": 0, "downgrade.contracts_reverted": 0}; !reflect.DeepEqual(counts, want) {
 		t.Errorf("counts = %v; want %v", counts, want)
 	}
 }

@@ -95,7 +95,7 @@ func TestCompletionSubcommandsDerivedFromFamilies(t *testing.T) {
 	bash := renderCompletion(t, "bash")
 	wants := []string{
 		`sync)
-      COMPREPLY=( $(compgen -W "status remote fetch pull push compact reconcile"`,
+      COMPREPLY=( $(compgen -W "status remote fetch pull push compact reconcile forget-writer"`,
 		`remote)
       COMPREPLY=( $(compgen -W "ls"`,
 		`reconcile)
