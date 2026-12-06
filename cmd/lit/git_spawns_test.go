@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/dolthub/dolt/go/libraries/utils/gitcmd"
+
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 )
 
 // TestEachCommandAsksGitEachQuestionOnce pins, for the commands an agent runs
@@ -189,18 +191,12 @@ func newGitSpawnLog(t *testing.T, base string) (gitSpawnLog, string) {
 	log := gitSpawnLog{path: filepath.Join(base, "git-spawns.log")}
 	// A record is NUL-terminated fields: the parent pid, the argument count,
 	// then each argument exactly as git received it. [LAW:parse-dont-validate]
-	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$PPID\" \"$#\" \"$@\" >> %s\nexec %s \"$@\"\n", shellQuoted(log.path), shellQuoted(realGit))
+	shim := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$PPID\" \"$#\" \"$@\" >> %s\nexec %s \"$@\"\n", shellquote.Quote(log.path), shellquote.Quote(realGit))
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
 	log.reset(t)
 	return log, dir + string(os.PathListSeparator) + os.Getenv("PATH")
-}
-
-// shellQuoted is s as one /bin/sh word: single-quoted, so no character in it
-// is expanded, with each embedded single quote closed, escaped and reopened.
-func shellQuoted(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // reset empties the log, so what it holds next is one run's.

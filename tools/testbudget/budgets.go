@@ -54,8 +54,7 @@ var budgets = map[string]time.Duration{
 	// 31s (EPYC 7763 and 9V74) at calibration. The package's tests are
 	// parallel, and the runner's 4 slots pick them up in no fixed order, so the
 	// wall is roughly its longest test plus whatever ran before that test got
-	// a slot: 52s on one run where the then 28s longest started at 23.7s. Keep
-	// every test short rather than only the sum small.
+	// a slot. Keep every test short, not only the sum small.
 	// TestBurstOfMutationsNeverHitsEngineReadOnlyCollision's ~16s is a floor:
 	// its runtime is the production mirror-contention it exists to reproduce.
 	"github.com/promptctl/links-issue-tracker/cmd/lit": 50 * time.Second,

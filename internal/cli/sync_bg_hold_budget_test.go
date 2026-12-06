@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
@@ -477,13 +478,13 @@ func installGitWedge(t *testing.T, rig *mirrorRig, subcommand string) (wedgeMark
 for a in "$@"; do
   case "$a" in
     %s)
-      : > %q
+      : > %s
       exec /bin/sleep 600
       ;;
   esac
 done
-exec %q "$@"
-`, subcommand, wedgeMarker, rig.gitPath)
+exec %s "$@"
+`, subcommand, shellquote.Quote(wedgeMarker), shellquote.Quote(rig.gitPath))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}

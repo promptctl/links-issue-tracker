@@ -8,9 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
@@ -75,21 +78,28 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 		t.Fatalf("mkdir shim dir: %v", err)
 	}
 	started := filepath.Join(base, "fetch-started")
-	release := filepath.Join(base, "fetch-release")
-	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    touch %s\n    while [ ! -e %s ]; do sleep 0.05; done\n  fi\ndone\nexec %s \"$@\"\n",
-		shellQuoted(started), shellQuoted(release), shellQuoted(realGit))
+	// The gate is a FIFO whose only writer this test holds open. The shim's
+	// read of it returns once that writer closes, when the test releases it or
+	// when the test process ends for any reason, so no gated fetch outlives the
+	// test. Opened read-write because a write-only open of a FIFO blocks until
+	// a reader arrives. Only the first fetch is gated: mkdir of the started
+	// marker is the atomic claim, and every later fetch passes, since opening
+	// a FIFO nobody writes would block it. [LAW:no-ambient-temporal-coupling]
+	gate := filepath.Join(base, "fetch-gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatalf("make the fetch gate: %v", err)
+	}
+	held, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("hold the fetch gate: %v", err)
+	}
+	releaseFetch := sync.OnceValue(held.Close)
+	defer releaseFetch()
+	shim := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--refmap=\" ]; then\n    if mkdir %s 2>/dev/null; then read _ < %s; fi\n  fi\ndone\nexec %s \"$@\"\n",
+		shellquote.Quote(started), shellquote.Quote(gate), shellquote.Quote(realGit))
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write git shim: %v", err)
 	}
-	releaseFetch := func() {
-		if err := os.WriteFile(release, nil, 0o644); err != nil {
-			t.Errorf("release the gated fetch: %v", err)
-		}
-	}
-	// Deferred, so a test that fails before the release still frees the
-	// worker: defers run before the worker-join cleanups, which would
-	// otherwise wait out their patience on a gated fetch.
-	defer releaseFetch()
 
 	receiving := isolatedEnv(xdgConfigHome, "0")
 	receiving["PATH"] = shimDir + string(os.PathListSeparator) + os.Getenv("PATH")
@@ -124,12 +134,14 @@ func TestReceiveFetchLeavesTheLiveStoreFree(t *testing.T) {
 	if strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
 		t.Fatalf("the receive worker finished before the write did, so the write did not overlap the gated fetch:\n%s", receiveLog(t, ws.StorageDir))
 	}
-	releaseFetch()
-
-	for deadline := time.Now().Add(60 * time.Second); !strings.Contains(receiveLog(t, ws.StorageDir), endLine); time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the receive worker did not finish:\n%s", receiveLog(t, ws.StorageDir))
-		}
+	if err := releaseFetch(); err != nil {
+		t.Fatalf("release the fetch gate: %v", err)
+	}
+	if err := workersJoined(t, ws.StorageDir); err != nil {
+		t.Fatalf("the receive worker did not finish once its fetch was released: %v", err)
+	}
+	if !strings.Contains(receiveLog(t, ws.StorageDir), endLine) {
+		t.Fatalf("the receive worker ended without its end line:\n%s", receiveLog(t, ws.StorageDir))
 	}
 	backlog := mustLit(consumer, quiet, "backlog")
 	for _, title := range []string{"first-ticket", "peer-ticket", "local-ticket"} {

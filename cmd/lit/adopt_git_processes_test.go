@@ -23,7 +23,7 @@ import (
 // 50 MiB parts are beyond a test. The Dolt fork's Patch 21 (FORKS.md) takes
 // sizes from the one tree listing instead.
 //
-// The larger remote must also start more processes carrying blob bytes: that
+// The deeper remote must also start more processes carrying blob bytes: that
 // is the proof that the extra objects passed through the shim in the adopt
 // being measured. [LAW:verifiable-goals]
 //
@@ -36,7 +36,7 @@ func TestAdoptingAGitRemoteStartsGitProcessesThatDoNotGrowWithItsObjectCount(t *
 	shallow := rig.adoptGitProcesses(t, rig.push(t, "first-pushed-ticket"))
 	deep := rig.adoptGitProcesses(t, rig.push(t, "second-pushed-ticket"))
 	if deep.blobBytes <= shallow.blobBytes {
-		t.Fatalf("adopting the deeper remote started %d git processes carrying blob bytes, the shallower %d; want more for the deeper remote, whose extra objects the adopt reads", deep.blobBytes, shallow.blobBytes)
+		t.Fatalf("adopting the deeper remote started %d git processes carrying blob bytes, the shallower %d; want more for the deeper remote, whose extra objects pass through the shim", deep.blobBytes, shallow.blobBytes)
 	}
 	if !maps.Equal(shallow.besides, deep.besides) {
 		t.Fatalf("git processes an adopt started, besides the ones carrying blob bytes, by subcommand:\n  shallower remote: %v\n  deeper remote: %v", shallow.besides, deep.besides)

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 )
 
 // commandCompletionModel projects the command registry into the name/summary/
@@ -201,7 +203,7 @@ func generateZshCompletion(cmds []CommandSpec) string {
 // name from the description on the first colon, so colons inside the summary are
 // safe; single quotes are not, and must be escaped or the array literal breaks.
 func zshDescribeEntry(name, summary string) string {
-	return "'" + name + ":" + strings.ReplaceAll(summary, "'", `'\''`) + "'"
+	return shellquote.Quote(name + ":" + summary)
 }
 
 func generateFishCompletion(cmds []CommandSpec) string {
