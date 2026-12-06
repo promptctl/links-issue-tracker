@@ -1,162 +1,222 @@
 package lifecycle
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
 
-// The leaf lifecycle of a single issue is a sum type: one variant per state.
-// Each variant carries exactly the fields meaningful in that state — which is
-// none for open and in_progress, and the close timestamp for closed.
+// The leaf lifecycle of a single issue is a sum type: one variant per
+// category, each carrying the status name it is in and exactly the fields
+// meaningful in that category — the close timestamp, resolution and redirect
+// target only when finished.
 //
-// [LAW:types-are-the-program] A close timestamp on a non-closed state is
-// unrepresentable: only closedState has the field, so the illegal state cannot
-// be constructed. Ownership (assignee) is deliberately absent here — it is
-// orthogonal to the status state machine and lives on the issue itself, not in
-// the lifecycle. [LAW:decomposition]
+// [LAW:types-are-the-program] A close timestamp on an unfinished ticket is
+// unrepresentable: only finishedState has the field, so the illegal state
+// cannot be constructed. Ownership (assignee) is deliberately absent here — it
+// is orthogonal to the status state machine and lives on the issue itself, not
+// in the lifecycle. [LAW:decomposition]
 
 // StatusPrimitive is the sealed leaf lifecycle carrying a single issue's status.
-// Its only implementations are the three state variants below; AllOf (a
-// container, whose state derives from children) is deliberately not one, since
-// it does not satisfy Actionable.
+// Its only implementations are the three category variants below; AllOf (a
+// container, whose category derives from children) is deliberately not one,
+// since it does not satisfy Actionable.
 // [LAW:one-type-per-behavior] One contract identifies "this lifecycle is an
 // own-able leaf status" so the projection boundary discriminates on it instead
 // of enumerating concrete variants.
 type StatusPrimitive interface {
 	Actionable
-	// ClosedAt is the close timestamp, present only on the closed state and nil
-	// on every other. The projection seam reads it without knowing the variant.
+	// Name is the status the ticket is in, empty for a ticket with no status.
+	Name() StatusName
+	// ClosedAt is the close timestamp, present only on a finished ticket and
+	// nil on every other. The projection seam reads it without knowing the
+	// variant.
 	ClosedAt() *time.Time
-	// Resolution is the close reason, present only on the closed state and nil
-	// on every other. Like ClosedAt it is read through the seam without the
-	// caller discriminating the variant; on a non-closed state it is structurally
-	// absent, so a resolution on open/in_progress is unrepresentable.
+	// Resolution is the close reason, present only on a finished ticket and nil
+	// on every other; on an unfinished one it is structurally absent.
 	Resolution() *Resolution
 	// RedirectTarget is the canonical ticket a duplicate/superseded close
-	// redirects to, present only on a closed state whose resolution redirects
-	// and nil on every other. The target is the redirecting resolution's
-	// payload: NewStatus attaches it only beside a redirecting resolution, so a
-	// target on a terminal or absent resolution is unrepresentable.
+	// redirects to, present only on a finished ticket whose resolution
+	// redirects. NewStatus attaches it only beside a redirecting resolution, so
+	// a target on a terminal or absent resolution is unrepresentable.
 	RedirectTarget() *string
 }
 
-type openState struct{}
+type notStartedState struct{ name StatusName }
 
-func (openState) State() State       { return Open }
-func (openState) Progress() Progress { return Progress{Open: 1, Total: 1} }
-func (openState) ClosedAt() *time.Time {
-	return nil
-}
-func (openState) Resolution() *Resolution {
-	return nil
-}
-func (openState) RedirectTarget() *string {
-	return nil
-}
-func (o openState) Apply(action StatusAction) Lifecycle {
-	return applyStatusAction(o, action)
+func (notStartedState) Category() Category      { return NotStarted }
+func (notStartedState) Progress() Progress      { return progressOf(NotStarted) }
+func (n notStartedState) Name() StatusName      { return n.name }
+func (notStartedState) ClosedAt() *time.Time    { return nil }
+func (notStartedState) Resolution() *Resolution { return nil }
+func (notStartedState) RedirectTarget() *string { return nil }
+func (n notStartedState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
+	return applyStatusAction(n, action, set)
 }
 
-type inProgressState struct{}
+type activeState struct{ name StatusName }
 
-func (inProgressState) State() State       { return InProgress }
-func (inProgressState) Progress() Progress { return Progress{InProgress: 1, Total: 1} }
-func (inProgressState) ClosedAt() *time.Time {
-	return nil
-}
-func (inProgressState) Resolution() *Resolution {
-	return nil
-}
-func (inProgressState) RedirectTarget() *string {
-	return nil
-}
-func (s inProgressState) Apply(action StatusAction) Lifecycle {
-	return applyStatusAction(s, action)
+func (activeState) Category() Category      { return Active }
+func (activeState) Progress() Progress      { return progressOf(Active) }
+func (a activeState) Name() StatusName      { return a.name }
+func (activeState) ClosedAt() *time.Time    { return nil }
+func (activeState) Resolution() *Resolution { return nil }
+func (activeState) RedirectTarget() *string { return nil }
+func (a activeState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
+	return applyStatusAction(a, action, set)
 }
 
-type closedState struct {
+type finishedState struct {
+	name StatusName
 	// closedAt is a pointer because legacy rows and field-wise merges can settle
-	// on a closed state without a known timestamp; the strongest TRUE theorem is
-	// "closed may carry a close time," not "closed always has one".
+	// on a finished ticket without a known timestamp; the strongest TRUE theorem
+	// is "finished may carry a close time," not "finished always has one".
 	closedAt *time.Time
-	// resolution is a pointer for the same reason closedAt is: a `done` close, a
-	// legacy row, or a field-wise merge can settle on closed with no resolution.
-	// The strongest TRUE theorem is "closed may carry a resolution"; `lit close`
-	// requires one at its command boundary, but the type does not.
+	// resolution is a pointer for the same reason closedAt is: a `done`, a
+	// legacy row, or a field-wise merge can finish a ticket with no resolution.
+	// `lit close` requires one at its command boundary, but the type does not.
 	resolution *Resolution
 	// redirectTarget is the canonical ticket a redirecting resolution points to.
 	// It is a pointer because a legacy redirecting close (backfill-ambiguous, or
-	// pre-column) may carry no recoverable target; the strongest TRUE theorem is
-	// "a redirecting close may carry its target". The store's close-validation
+	// pre-column) may carry no recoverable target. The store's close-validation
 	// floor requires one for every NEW redirecting close, and NewStatus refuses
 	// a target beside a non-redirecting resolution, so the pairings this type
 	// leaves representable are exactly the legal ones.
 	redirectTarget *string
 }
 
-func (closedState) State() State       { return Closed }
-func (closedState) Progress() Progress { return Progress{Closed: 1, Total: 1} }
-func (c closedState) ClosedAt() *time.Time {
-	return cloneTime(c.closedAt)
-}
-func (c closedState) Resolution() *Resolution {
-	return cloneResolution(c.resolution)
-}
-func (c closedState) RedirectTarget() *string {
-	return cloneString(c.redirectTarget)
-}
-func (c closedState) Apply(action StatusAction) Lifecycle {
-	return applyStatusAction(c, action)
+func (finishedState) Category() Category        { return Finished }
+func (finishedState) Progress() Progress        { return progressOf(Finished) }
+func (f finishedState) Name() StatusName        { return f.name }
+func (f finishedState) ClosedAt() *time.Time    { return cloneTime(f.closedAt) }
+func (f finishedState) Resolution() *Resolution { return cloneResolution(f.resolution) }
+func (f finishedState) RedirectTarget() *string { return cloneString(f.redirectTarget) }
+func (f finishedState) Apply(action StatusAction, set StatusSet) (Lifecycle, error) {
+	return applyStatusAction(f, action, set)
 }
 
-// NewStatus builds the leaf variant for state, attaching closedAt, resolution,
-// and redirectTarget only to the closed variant (ignored for the others). Blank
-// or unrecognized states default to open, matching the lenient hydration
-// boundary. The redirect target attaches only beside a redirecting resolution —
-// the target is that resolution's payload — so a target on a terminal or absent
-// resolution is dropped here and cannot reach a leaf.
-// [LAW:single-enforcer] The one place flat (state, closedAt, resolution,
+// NewStatus builds the leaf variant for status name under set: the category
+// set gives the name decides the variant, and closedAt, resolution and
+// redirectTarget attach only to a finished one. No status, and a name set does
+// not define, are not started (StatusSet.CategoryOf) and keep the name they
+// hold, so a reader still shows it. The redirect target attaches only beside a
+// redirecting resolution — the target is that resolution's payload.
+// [LAW:single-enforcer] The one place flat (name, closedAt, resolution,
 // redirectTarget) row data becomes a typed leaf lifecycle, so no caller can
-// mint a variant with a field meaningless in its state.
-func NewStatus(state State, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive {
-	switch DefaultOpen(string(state)) {
-	case Closed:
+// mint a variant with a field meaningless in its category.
+func NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive {
+	switch set.CategoryOf(name) {
+	case Finished:
 		if resolution == nil || !resolution.RedirectsToCanonical() {
 			redirectTarget = nil
 		}
-		return closedState{closedAt: cloneTime(closedAt), resolution: cloneResolution(resolution), redirectTarget: normalizeRedirectTarget(redirectTarget)}
-	case InProgress:
-		return inProgressState{}
+		return finishedState{name: name, closedAt: cloneTime(closedAt), resolution: cloneResolution(resolution), redirectTarget: normalizeRedirectTarget(redirectTarget)}
+	case Active:
+		return activeState{name: name}
 	default:
-		return openState{}
+		return notStartedState{name: name}
 	}
 }
 
-// applyStatusAction is the target-state transition shared by every leaf state:
-// the action names the desired terminal state and we return that state's
-// variant. A same-state call returns the receiver so the store recognizes it as
-// a no-op — including a re-close, which keeps the existing resolution rather
-// than silently rewriting it. Transitioning into closed stamps the close time
-// and attaches the action's outcome — resolution and redirect target both — so
-// a close's payload travels through the machine instead of being re-attached
-// after it; every other target carries none of them, so a close time,
-// resolution, or redirect target can never linger on a non-closed state.
-// It cannot fail: Target is total over StatusAction.
-// [LAW:one-source-of-truth] The action→target mapping is the variant's Target;
-// this function maintains no parallel table.
-func applyStatusAction(current Lifecycle, action StatusAction) Lifecycle {
-	target := action.Target()
-	if current.State() == target {
-		return current
+// applyStatusAction is the transition shared by every leaf. A move names the
+// status it goes to (applyMove); every other action names the category it
+// moves the ticket into, and the ticket enters that category's first status in
+// set. A ticket already in the category is returned as it is, so the store
+// recognizes a no-op — a start on active work reclaims it in the status it
+// reached, a re-close keeps its resolution. Entering finished stamps the close
+// time and attaches the action's outcome, resolution and redirect target both;
+// every other category carries none of them, so a close time, resolution, or
+// redirect target can never linger on an unfinished ticket.
+// [LAW:one-source-of-truth] The action→category mapping is the variant's
+// Target; this function maintains no parallel table.
+func applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet) (Lifecycle, error) {
+	if move, ok := action.(Move); ok {
+		return applyMove(current, move, set)
 	}
+	target := action.Target(set)
+	if current.Category() == target {
+		return current, nil
+	}
+	name := set.First(target)
 	switch target {
-	case Closed:
+	case Finished:
 		now := time.Now().UTC()
-		return closedState{closedAt: &now, resolution: closeResolution(action), redirectTarget: closeRedirectTarget(action)}
-	case InProgress:
-		return inProgressState{}
+		return finishedState{name: name, closedAt: &now, resolution: closeResolution(action), redirectTarget: closeRedirectTarget(action)}, nil
+	case Active:
+		return activeState{name: name}, nil
 	default:
-		return openState{}
+		return notStartedState{name: name}, nil
+	}
+}
+
+// applyMove moves current to the status move names, inside its category: the
+// category and, for a finished ticket, its close fields are kept, so only the
+// name changes. A name set does not define, and one in another category, are
+// refused; the same name is the no-op.
+func applyMove(current StatusPrimitive, move Move, set StatusSet) (Lifecycle, error) {
+	if !set.Defines(move.To) {
+		return nil, UnknownStatusError{Name: move.To, Set: set}
+	}
+	if to := set.CategoryOf(move.To); to != current.Category() {
+		return nil, CategoryMoveError{From: current.Name(), To: move.To, FromCategory: current.Category(), ToCategory: to}
+	}
+	switch c := current.(type) {
+	case finishedState:
+		c.name = move.To
+		return c, nil
+	case activeState:
+		return activeState{name: move.To}, nil
+	default:
+		return notStartedState{name: move.To}, nil
+	}
+}
+
+// UnknownStatusError is a move to a status the set in force does not define.
+type UnknownStatusError struct {
+	Name StatusName
+	Set  StatusSet
+}
+
+// RefusesCommand marks the move refused for the command as issued: no rerun
+// of it can name a status the set does not define (model.Refusal).
+func (UnknownStatusError) RefusesCommand() {}
+
+func (e UnknownStatusError) Error() string {
+	names := make([]string, 0, len(e.Set.Names()))
+	for _, name := range e.Set.Names() {
+		names = append(names, string(name))
+	}
+	return fmt.Sprintf("%q is not a status of this workspace (statuses: %s)", e.Name, strings.Join(names, ", "))
+}
+
+// CategoryMoveError is a move across categories, which only the verbs that
+// cross a category make: it names the verb that does.
+type CategoryMoveError struct {
+	From, To                 StatusName
+	FromCategory, ToCategory Category
+}
+
+// RefusesCommand marks the move refused for the command as issued; its
+// message names the verb that does cross (model.Refusal).
+func (CategoryMoveError) RefusesCommand() {}
+
+func (e CategoryMoveError) Error() string {
+	from := string(e.From)
+	if from == "" {
+		from = "no status"
+	}
+	return fmt.Sprintf("%s is %s and %s is %s; `move` stays inside a category, and %s moves a ticket to %s", from, e.FromCategory.Display(), e.To, e.ToCategory.Display(), crossingVerb(e.ToCategory), e.ToCategory.Display())
+}
+
+// crossingVerb is the command that moves a ticket into category c.
+func crossingVerb(c Category) string {
+	switch c {
+	case Active:
+		return "`lit start`"
+	case Finished:
+		return "`lit done` (or `lit close`)"
+	default:
+		return "`lit open`"
 	}
 }
 

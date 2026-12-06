@@ -590,7 +590,7 @@ Only ever run on a scratch branch.
 1. `ours, oursCut = exportAtCommit(scratch.read, localHead)`.
 2. `theirs = exportAtCommit(scratch.read, remoteHead)`; its cuts are discarded, because the spine's lift of the same commit makes and reports them.
 3. `merged := merge.ThreeWay(s.records, base, ours, theirs)`; a `merged.Conflicts` entry → `model.RecordConflictError{Conflicts: merged.Conflicts}`, with nothing committed (`sync_reconcile.go`).
-4. `export, pending = settle(merged)`.
+4. `export, pending = settle(merged)`; then `landStatusSettles(export, merged.StatusSettles)` appends one event per status settle the merge made: action `settle` (`model.ActionSettle`), actor `lit sync`, reason `lit sync landed a status written under another config onto the statuses in force`, the one change `{Field: "status", From, To}`, stamped past the newest event of the ticket's lane family in the merged history, the event's attribution naming this checkout (`sync_reconcile.go`).
 5. **`len(pending) > 0`** → `result.State = SyncReconcileProsePending`, `result.Pending = pending`, **return with nothing committed**. The data branch is still at `localHead` (`sync_reconcile.go`).
 6. `chain = readFoldedChain(ctx, s.db, localHead, remoteSide...)`.
 7. `stepper = foldStepper{store, readBranch: scratch.read, chain, base, theirs}`.
@@ -1154,6 +1154,8 @@ resolve_prose.go: `type Fingerprint string`; `fingerprintBytes = 6`; `(ProsePend
 
 ### 11.2 `ThreeWay` — export-level algorithm
 
+Before step 1, after step 0: the merged config in force is `model.InForce(merged.ConfigApplies)`, and every side is carried onto its status set by `carryOnto` (`status.go`): `model.CarryBetween(merged.ConfigApplies, <the side's own config in force>, <the merged one>)` composes each ticket's carry, applied through `Issue.Carried`, and the status each ticket stored before the carry is kept. A status one side's apply renamed is then one status on both sides. `newestStatusEvents` takes each side's newest event (by `model.EventOrdering`) with a `status` change, per issue.
+
 0. `conflicts := records.MergeStoreWide(&merged, base, local, remote)` — each store-wide collection's rows unioned across the three sides by stored key, a key the sides hold with different content settled by the collection's tie (the purge declaration's `Earliest`: the earlier purge, then the actor) or, under a `Conflicting` tie, reported in `Conflicts` — then `base, local, remote = records.ApplyPurges(base, merged.Purges), records.ApplyPurges(local, merged.Purges), records.ApplyPurges(remote, merged.Purges)` — before any row is compared, so a purged ticket (an issue some record `Names`: same id and `created_at`) and every row belonging to it are absent from all three sides and no branch below can keep it; an issue under a purged id with a different `created_at` is kept (merge.go; `Registry.MergeStoreWide` in `internal/model/records.go`, `Registry.ApplyPurges` in `internal/model/purge.go`). Test `TestThreeWayAPurgeOutranksAConcurrentEdit` (`purge_test.go`): local purged/remote edited, remote purged/local edited, and no common ancestor all yield only the unpurged issue (with its edit), no relation, comment, or label of the purged one, and the purge record carried in the merged export. Test `TestThreeWayKeepsAnotherTicketUnderAPurgedID` (`purge_test.go`): with no base, one side holding a record of `x` and the other a ticket `x` born at another instant, the merge keeps that ticket and its comment beside the record.
 1. Three id→issue maps from `base.Issues`, `local.Issues`, `remote.Issues`; a duplicate id within one export lets the **last row in slice order** win (merge.go).
 2. Candidate id set = union of all three, **sorted ascending** (merge.go).
@@ -1213,6 +1215,7 @@ Tests: `merge_test.go` (nil vs empty `Labels` compare equal, so JSON round-trip 
 - `Purges` — the union `MergeStoreWide` computed in step 0 of §11.2, sorted by issue id, then birth (merge.go).
 - `Comments`, `Events`, `PlanReviews` — `mergeOwned(records, scope, base, local, remote, merged)`: each owned collection's rows by the membership rule, keyed by owning issue and stored key, each side admitted by the scope for the owning issue (merge.go). Test `plan_test.go`: reviews held by base and both sides, plus one only local and one only remote, merge to all three ids once each, in id order (they share one instant).
 - `Conflicts = conflicts` — the store-wide keys step 0 could not settle (merge.go).
+- `StatusSettles = statusSettles(mergedIssues, local, remote)` — every merged leaf standing in a status other than the one the side its status came from stored before the carry (the local side when its carried status matches the merged one, else the remote side), as `model.StatusSettle{IssueID, From, To}` (merge.go).
 
 `Settled()` returns `(export, len(Pending)==0 && len(Collisions)==0 && len(Conflicts)==0)` (merge.go); `Provisional()` returns `(export, len(Collisions)==0 && len(Conflicts)==0)` (merge.go). Both return the export value alongside `ok`, including when `ok` is false. The export field is unexported, so those two methods are the only access. Tests `resolve_test.go` (pending prose → `Settled()` `ok=false`; a clean merge → `ok=true`) and `collision_test.go` (a collision → `Settled()` and `Provisional()` both `ok=false`).
 
@@ -1279,24 +1282,33 @@ When `hasBase == false`, `r.base` is the zero `model.Issue`, so all base operand
 **Label names** (`mergeLabelNames`, resolve.go): converts base/ours/theirs to sets, iterates the union, applies `twoTier(hasBase, inBase, inOurs, inTheirs, presentOr)` per name. Semantics: added by either → kept; removed by exactly one while the other left it → **stays removed**; removed by both → removed; both add → kept. Returns `nil` (not an empty slice) when nothing survives; else sorted ascending. Tests `resolve_test.go` (base `[keep]`, ours `[keep,ours]`, theirs `[keep,theirs]` → `[keep, ours, theirs]`), `resolve_test.go` (base `[a,b]`, ours `[a]`, theirs `[a,b]` → `[a]`).
 
 **Leaf lifecycle** (`resolveStatus`, resolve.go) — runs only when `!mergedType.IsContainer()` (resolve.go; `IsContainer()` is true only for `epic`, `/Users/bmf/code/links-issue-tracker/internal/model/issue_type.go`):
-- Base operands read only when `hasBase`; else `baseState = 0`, `baseAssignee = ""` (resolve.go).
-- **status**: `stateFromRank(twoTier(hasBase, baseState, stateRank(ours), stateRank(theirs), higher))` (resolve.go). Ranks: `closed = 2`, `in_progress = 1`, everything else `0` → `open` (resolve.go). Tier 2 is the dominant-state join.
+- Both sides arrive carried onto the merged status set, so each status is a name of that set. Base operands read only when `hasBase`; else `baseStatus = ""`, `baseAssignee = ""` (resolve.go).
+- **status**: `twoTier(hasBase, baseStatus, ours.StatusName(), theirs.StatusName(), statusRule.pick)` (resolve.go). Tier 2 is `statusRule.pick` (`status.go`): the side whose status is in the further category (not started < active < finished) wins; within one category, the side whose newest status event is the later one (`newerSide`, `model.EventOrdering`, merge.go); with neither deciding, the symmetric tiebreak.
 - **assignee**: `twoTier(hasBase, baseAssignee, ours.AssigneeValue(), theirs.AssigneeValue(), r.tiebreak)` written to `merged.Assignee` (resolve.go).
-- **closed_at / resolution / redirect_target**: all three stay `nil` unless the merged state is `closed` (resolve.go). When closed: `closedAt = earliestTime(ours.ClosedAtValue(), theirs.ClosedAtValue())` — earliest non-nil, cloned (resolve.go); `resolution, redirectTarget = resolveClosePayload(ours, theirs, r.tiebreak)` (resolve.go).
-- Re-hydration via `model.HydrateStatus(merged, model.StatusView{...})` (resolve.go); a returned error **panics** (resolve.go).
+- **closed_at / resolution / redirect_target**: all three stay `nil` unless the merged status's category is finished (resolve.go). When finished: `closedAt = earliestTime(ours.ClosedAtValue(), theirs.ClosedAtValue())` — earliest non-nil, cloned (resolve.go); `resolution, redirectTarget = resolveClosePayload(ours, theirs, r.tiebreak)` (resolve.go).
+- Re-hydration via `model.HydrateStatus(merged, model.StatusView{...}, set)` on the merged status set (resolve.go); a returned error **panics** (resolve.go).
 - A merged **container** inherits its lifecycle, status, assignee, and close payload untouched from the basis side — never merged.
 
-Status table test `TestResolveIssueStatusTwoTier` (resolve_test.go), all asserting zero pending:
+Status table test `TestResolveIssueStatusTwoTier` (resolve_test.go), all asserting zero pending (default set unless noted; the custom set is `todo`, `icebox` / `doing`, `qa` / `shipped`, `dropped`):
 
-| base | ours | theirs | want |
-|---|---|---|---|
-| in_progress | in_progress | in_progress | in_progress |
-| closed | open | closed | **open** (reopen via Tier 1) |
-| open | open | in_progress | in_progress |
-| open | in_progress | closed | closed |
-| closed | open | in_progress | in_progress (both moved off closed; higher rank) |
+| base | ours | theirs | newer side | want |
+|---|---|---|---|---|
+| plan | plan | plan | — | plan |
+| closed | open | closed | — | **open** (reopen via Tier 1) |
+| open | open | plan | — | plan |
+| plan | plan | review | ours | review (only theirs moved) |
+| open | plan | closed | ours | closed (further category) |
+| closed | open | plan | ours | plan (both moved off closed; further category) |
+| plan | impl | review | ours | impl |
+| plan | impl | review | theirs | review |
+| plan | impl | review | — | review (workspace tiebreak) |
+| todo | qa | dropped | ours | dropped (custom) |
+| doing | icebox | qa | ours | qa (custom) |
+| doing | todo | icebox | theirs | icebox (custom) |
 
-Also: `resolve_test.go` (priority base normal / ours urgent / theirs normal → urgent); `resolve_test.go` (both closed at t2/t1 → `closed_at` = t1; reopen → `closed_at` **nil** even though theirs carries one); `resolve_test.go` (`ID` stays `i1` and `CreatedAt` is the shared instant `t0`, both with a base carrying `t0` and with a base carrying `t2`, which `Classify` drops); `resolve_test.go` (`base = nil`: `in_progress` vs `closed` → closed, and the diverged title yields exactly one `ProseTitle` pending).
+Status-carry tests (`status_test.go`): `TestThreeWayStatusBothMovedTakesTheFurtherCategory`, `TestThreeWayStatusSameCategoryTakesTheNewerStatusEvent`, `TestThreeWayStatusWrittenUnderARenamedConfigLandsInTheNewName`, `TestThreeWayStatusUnderConcurrentAppliesLandsInTheWinnersName`.
+
+Also: `resolve_test.go` (priority base normal / ours urgent / theirs normal → urgent); `resolve_test.go` (both closed at t2/t1 → `closed_at` = t1; reopen → `closed_at` **nil** even though theirs carries one); `resolve_test.go` (`ID` stays `i1` and `CreatedAt` is the shared instant `t0`, both with a base carrying `t0` and with a base carrying `t2`, which `Classify` drops); `resolve_test.go` (`base = nil`: `plan` vs `closed` → closed, the further category, and the diverged title yields exactly one `ProseTitle` pending).
 
 **Tiebreak** (`(*resolver).tiebreak`, resolve.go): if `oursWS != theirsWS`, the value from the **lexicographically greater workspace id** wins (`oursWS > theirsWS` → `ours`, else `theirs`). If the workspace ids are equal (the code calls this "defensive"), the **lexicographically greater value** wins (`ours >= theirs` → `ours`, else `theirs`). Symmetric by construction. `typedTiebreak[T ~string]` wraps it for named string types (resolve.go). Tests `resolve_test.go` (topic base `root`, ours `alice`@wsA, theirs `bob`@wsB → `bob`, same under argument swap), `resolve_test.go` (same for `Assignee`).
 
@@ -1631,6 +1643,12 @@ sha256 `285fb3de85af1b19f541b4093af21a6c7c924b838cebeae09c8bc034b49e528e`.
 **Up** — two statements, both bare: `ALTER TABLE issues ADD COLUMN work_plan text NOT NULL DEFAULT '';` and `CREATE TABLE plan_reviews (id VARCHAR(191) NOT NULL, issue_id VARCHAR(191) NOT NULL, plan_digest VARCHAR(64) NOT NULL, verdict VARCHAR(16) NOT NULL, laws TEXT NOT NULL, created_at VARCHAR(64) NOT NULL, created_by TEXT NOT NULL, PRIMARY KEY (id), KEY idx_plan_reviews_issue_created (issue_id, created_at), CONSTRAINT plan_reviews_issue FOREIGN KEY (issue_id) REFERENCES issues (id) ON DELETE CASCADE, CONSTRAINT plan_reviews_verdict_check CHECK (verdict IN ('pass','fail')));`. No backfill. The comments state that `work_plan` is the ticket's plan — how its work will be done, written before the work starts so a reviewer can judge it against the laws — that the empty text is a ticket with no plan, that each edit is recorded in the history like any field's and those recorded texts are the plan's versions, and that the column is not named `plan` because PLAN is a reserved word in the SQL dialect; and that `plan_reviews` holds one row per law review of a ticket's plan, `plan_digest` the hex SHA-256 of the plan text the review judged — naming the text rather than its version number because the numbers follow the history's order and a sync that merges in an older edit renumbers the versions after it — `laws` the cited law tokens sorted and joined by commas (a token holds no comma), a review never edited, and cascading away with its issue on a purge.
 
 **Down** — `DROP TABLE plan_reviews;` then `ALTER TABLE issues DROP COLUMN work_plan;` (no `IF EXISTS`). Before them, the Down stashes every `work_plan` and every `plan_reviews` row; the next Up's replay writes each plan back and inserts each review whose issue still exists. The stash and its replay are `migrations.Restores` (`internal/store/migrations/stash.go`); the replay runs after the version's Up and deletes every entry it read; a replay that runs late, after an Up that did not replay, writes a column only where it still holds the value the Up left.
+
+### 12.6g `00013_statuses_are_named.sql`
+
+**Up** — the status CHECK is dropped through a prepared statement built from `information_schema.table_constraints` joined to `check_constraints` where the clause is `LIKE '%status%'`, so a store created before goose (an inline, unnamed check) is found too; none, or more than one, fails the `PREPARE` and the migration. Then `DROP INDEX idx_issues_status_priority`, `ALTER TABLE issues RENAME COLUMN status TO status_name` (a rename, so the column keeps its place, which the Down's exact shape depends on). Placement: one single-table `UPDATE` per phase (`impl`, `review`, `merge`) moves a non-epic `in_progress` ticket to the phase of the newest event that set one — a `status` change to `in_progress` set `plan`, a `phase` event's `phase` change set the phase it names, one outside the four reading as `plan` — picked through grouped CTEs joined back on an ordering key (the event's instant in UTC, fraction padded to nine digits, then its id: `model.EventOrdering`), then every remaining `in_progress` ticket becomes `plan`. History: a `status` change from `in_progress` takes the phase in force strictly before its event (else `plan`) as `from_value`; a `status` change to `in_progress` gets `to_value = 'plan'`; a `phase` event's `phase` change becomes a `status` change and the event's action `move`. Finally `ADD CONSTRAINT issues_status_name_check CHECK (issue_type NOT IN ('epic') OR status_name IS NULL)` and `CREATE INDEX idx_issues_status_name_priority ON issues(status_name, priority, updated_at)`. The Up sets no `min_writer_schema`: a released lit checks every baseline column before it touches a store, and `issues.status` is gone, so it refuses the store. `model.Export.UpgradeNamedStatuses` (`internal/model/status_upgrade.go`) states the same carry for an export, and `TestNamedStatusUpgradeAgreesWithTheMigration` holds the two to one answer.
+
+**Down** — stashes every non-epic `status_name` other than `open` and `closed` (a NULL included) and every `status` change row naming `in_progress` or a phase that is not on a `move` event (`namedStatuses`, `internal/store/migrations/stash.go`), then drops `issues_status_name_check` and `idx_issues_status_name_priority`; turns `move` events back into `phase` events with `phase` changes; folds every phase in a `status` change onto `in_progress`; folds each ticket's status onto `open`/`in_progress`/`closed` (no status → `open`; a close time → `closed`; a default-set phase → `in_progress`; any other name by its newest `start`/`done`/`close`/`reopen`: `start` → `in_progress`, `done` or `close` → `closed`, otherwise `open`); renames the column back to `status`; drops every `issues` CHECK and re-adds the baseline's five in order; recreates `idx_issues_status_priority`. The next Up's replay (`migrations.Restores`) writes the stashed values back over what it rederives.
 
 ### 12.7 `embed.go`
 

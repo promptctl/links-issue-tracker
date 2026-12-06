@@ -148,7 +148,7 @@ func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {
 // says it may not use, with the newest migration snapshot it may use offered
 // as a lossy rollback.
 func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *UnsupportedSchemaVersionError {
-	search := s.searchRollbackSnapshot(ctx, op.maxSupported)
+	search := s.searchRollbackSnapshot(ctx)
 	return &UnsupportedSchemaVersionError{
 		WorkspaceVersion:    op.workspaceSchema,
 		MaxSupported:        op.maxSupported,

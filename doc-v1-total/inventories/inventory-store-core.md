@@ -397,7 +397,7 @@ Test evidence:
 5. `issueid.NormalizeTopicForCreate(in.Topic)` (`store.go`) — error propagated. Missing topic yields an error containing `"topic is required"` (`store_test.go`).
 6. `createdBy := storage.Actor(in.Actor)` — the event actor, the label creator, the parent-edge creator, and the id hash's creator (`store.go`).
 7. Builds `model.Issue` with **`strings.TrimSpace` applied to** Title, Description, Prompt, Plan, Lane, Assignee; `Priority`, `IssueType`, `Topic`, `Labels` copied; `CreatedAt = UpdatedAt = now` (`store.go`).
-8. `model.HydrateRow(issue, model.StatusView{Value: model.StateOpen}, nil)` — new issues start `open` (`store.go`). An invalid issue type is rejected here or downstream (`store_test.go`).
+8. `model.HydrateRow(issue, model.StatusView{Value: set.First(model.CategoryNotStarted)}, nil, set)` — a new ticket enters the first not-started status of the status set in force (`open` by default) (`store.go`). An invalid issue type is rejected here or downstream (`store_test.go`).
 9. `parentID := strings.TrimSpace(in.ParentID)` (`store.go`).
 10. `storage.RejectLeafWithoutParent(issueType, parentID)` (`internal/storage/containment.go`) → `model.ValidationError` for a leaf with no parent (`store.go`).
 
@@ -416,7 +416,7 @@ INSERT INTO issues(
    Bound values in order: `issue.ID`, `issue.Title`, `issue.Description`, `nullableString(issue.Prompt)`, `issue.Plan`, `statusForStorage(issue)`, `issue.Priority`, `issue.IssueType`, `issue.Topic`, `issue.AssigneeValue()`, `issue.Rank`, `issue.Lane`, `nullableString(issue.FollowsUp)`, `issue.CreatedAt.Format(time.RFC3339Nano)`, `issue.UpdatedAt.Format(time.RFC3339Nano)`, `archivedCol`, `deletedCol`. `closed_at` is a literal `NULL`. Columns `resolution` and `redirect_target` are **not** in the insert list (left to their defaults). Failure → `fmt.Errorf("insert issue: %w", err)` (`store.go`).
 7. If `parentID != ""`: builds `model.Relation{SrcID: issue.ID, DstID: parentID, Type: model.RelParentChild, CreatedAt: issue.CreatedAt, CreatedBy: createdBy}` and routes it through `insertRelationTx` (`store.go`; `internal/store/relations.go`).
 8. `writeLabelsTx(ctx, tx, issue.ID, nil, issue.Labels, createdBy, now)` — every label is new, so each is inserted (`store.go`; `internal/store/labels.go`).
-9. Event: `createChanges := []model.FieldChange{}`; for **non-container** types appends `{Field:"status", From:"", To:"open"}`; containers get none (`store.go`). Then `s.recordEvent(ctx, tx, issue.ID, "created", "issue created", "links", createChanges)` (`store.go`) — action `"created"`, reason `"issue created"`, actor `"links"`.
+9. Event: `createChanges := []model.FieldChange{}`; for **non-container** types appends `{Field:"status", From:"", To: issue.StatusValue()}` (the first not-started status); containers get none (`store.go`). Then `s.recordEvent(ctx, tx, issue.ID, "created", "issue created", "links", createChanges)` (`store.go`) — action `"created"`, reason `"issue created"`, actor `"links"`.
 10. `smoothRanksIfNeededTx(ctx, tx, issue.Rank)` (`store.go`; `internal/store/ranking.go`).
 11. `issue.Rank` is read back from the row, since a respace can replace the key that set it off.
 
@@ -473,13 +473,13 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 `partialIssue` (`store.go`): `ID, Title, Description, Prompt, Plan string; Priority model.Priority; IssueType model.IssueType; Topic, Assignee, Rank, Lane string; Labels []string; CreatedAt, UpdatedAt time.Time; Retention model.Retention`.
 
-`scanIssue(row)` (`store.go`) scans the 20 columns positionally in `issueColumns` order, `work_plan` straight into `issue.Plan`, with `prompt`, `status`, `closedAt`, `resolution`, `redirectTarget`, `followsUp`, `archivedAt`, `deletedAt` as `sql.NullString`; sets `issue.Prompt = prompt.String` and `issue.FollowsUp = followsUp.String` (NULL → `""`); delegates to `parsedIssueRow`.
+`scanIssue(row)` (`store.go`) scans the 20 columns positionally in `issueColumns` order, `work_plan` straight into `issue.Plan`, with `prompt`, `status` (the `status_name` column), `closedAt`, `resolution`, `redirectTarget`, `followsUp`, `archivedAt`, `deletedAt` as `sql.NullString`; sets `issue.Prompt = prompt.String` and `issue.FollowsUp = followsUp.String` (NULL → `""`); delegates to `parsedIssueRow`.
 
 `scanIssueWithParent(row)` (`store.go`) — identical but with a leading `parentID string` column.
 
 `parsedIssueRow(...)` (`store.go`):
 - parses `created_at`/`updated_at` via `scanTime` (errors propagate);
-- `statusView := model.StatusView{Value: model.State(status.String)}` — NULL status becomes `model.State("")`;
+- `statusView := model.StatusView{Value: model.StatusName(status.String)}` — NULL status becomes the empty `StatusName`, a ticket with no status;
 - valid `closed_at` → parsed into `statusView.ClosedAt`;
 - valid `resolution` → `model.Resolution(resolution.String)` raw-converted (no re-parse) into `statusView.Resolution` (`store.go`);
 - valid `redirect_target` → `statusView.RedirectTarget` (`store.go`);
@@ -492,7 +492,7 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 1. Empty input → `([]model.Issue{}, nil)` with no query (`store.go`).
 2. One `loadLabelsByIssueIDs` query for all ids (`store.go`).
 3. Collects container ids, and for each container a chain `below[id] = &descent{id: id, up: chains[i]}`; one `lifecycleChildrenByEpicIDs(ctx, epicIDs, below)` call for all of them (`store.go`).
-4. Per row, builds a `model.Issue` copying every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry, and calls `model.HydrateRow(base, row.Status, childrenByEpicID[id])` (`store.go`).
+4. Per row, builds a `model.Issue` copying every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry, and calls `model.HydrateRow(base, row.Status, childrenByEpicID[id], set)` under the status set in force (`store.go`).
 5. Post-condition: `!issue.IsHydrated()` → `fmt.Errorf("hydrateIssues: produced unhydrated issue %s", issue.ID)` (`store.go`).
 
 `loadLabelsByIssueIDs` (`store.go`):
@@ -580,11 +580,11 @@ WHERE clauses, appended in this exact order:
 
 Clauses are joined with `" AND "` (`store.go`).
 
-**Status and resolution are NOT filtered in SQL.** `parseStatusFilter(filter.Statuses)` (`store.go`, defined `store.go`) only maps each raw value through `model.DefaultOpen(string(raw))` and never errors; the actual filtering happens post-hydration.
+**Status and resolution are NOT filtered in SQL.** Before the query, `storage.CheckStatusCriteria(set, filter.Statuses)` under the status set in force (`statusesInForce`) refuses a status name the set does not define (`model.UnknownStatusError`); the actual filtering happens post-hydration (`store.go`).
 
-Ordering is not SQL. `listingOrdering(ctx, filter.SortBy, selected, restricted)` (`ranking.go`) runs after `requireIssues` and `selectedIssueIDs`. A listing restricted to known rows reads the framing edges above them through `loadRankAncestryAbove`, one query a level; any other reads them all through `loadRankAncestry`: `SELECT r.src_id, r.dst_id, p.item_rank FROM relations r JOIN issues p ON p.id = r.dst_id WHERE r.type = 'parent-child' AND p.deleted_at IS NULL` — `frameColumn`'s rule for every issue at once. Either way the rows are scanned into `storage.ParentLink`s and handed to `storage.NewRankAncestry`; a query or scan error is returned. Then `storage.IssueOrdering(filter.SortBy, ancestry)` (`internal/storage/ordering.go`, called from `ranking.go`) is parsed before the listing query, so an unsupported sort field (`model.ValidationError{Message: fmt.Sprintf("unsupported sort field %q", spec.Field)}`) costs those reads and not the listing query; it yields a comparator over hydrated issues:
+Ordering is not SQL. `listingOrdering(ctx, filter.SortBy, selected, restricted)` (`ranking.go`) runs after `requireIssues` and `selectedIssueIDs`. A listing restricted to known rows reads the framing edges above them through `loadRankAncestryAbove`, one query a level; any other reads them all through `loadRankAncestry`: `SELECT r.src_id, r.dst_id, p.item_rank FROM relations r JOIN issues p ON p.id = r.dst_id WHERE r.type = 'parent-child' AND p.deleted_at IS NULL` — `frameColumn`'s rule for every issue at once. Either way the rows are scanned into `storage.ParentLink`s and handed to `storage.NewRankAncestry`; a query or scan error is returned. Then `storage.IssueOrdering(filter.SortBy, ancestry, set)` (`internal/storage/ordering.go`, called from `ranking.go`) is parsed before the listing query, so an unsupported sort field (`model.ValidationError{Message: fmt.Sprintf("unsupported sort field %q", spec.Field)}`) costs those reads and not the listing query; it yields a comparator over hydrated issues:
 - no specs → `rank`;
-- sort keys (`sortKeys(ancestry)`, `internal/storage/ordering.go`, the table both engines share): `id`, `title`, `status` (compares the derived `State()`), `priority`, `rank` (`ancestry.Compare` — tree order), `type`, `topic`, `assignee`, `created_at`, `updated_at`;
+- sort keys (`sortKeys(ancestry, set)`, `internal/storage/ordering.go`, the table both engines share): `id`, `title`, `status` (the derived category in work order, then the set's declared order), `priority`, `rank` (`ancestry.Compare` — tree order), `type`, `topic`, `assignee`, `created_at`, `updated_at`;
 - `Desc` negates a key's comparator;
 - ascending `id` is always the final tiebreaker.
 
@@ -592,9 +592,9 @@ Execution and post-processing:
 - each id batch's query runs through `scanListRows`; failure → `fmt.Errorf("list issues: %w (query=%s)", err, query)` — the full SQL is included (`store.go`);
 - rows scanned via `scanIssue`, `rows.Err()` checked (`store.go`);
 - `hydrateIssues` (`store.go`);
-- `slices.SortStableFunc(hydrated, ordering)`, then return `capLimit(filterByResolution(filterByState(hydrated, allowedStates), filter.Resolutions), filter.Limit)` (`store.go`).
+- `slices.SortStableFunc(hydrated, ordering)`, then return `capLimit(filterByResolution(storage.FilterByStatus(hydrated, filter.Statuses), filter.Resolutions), filter.Limit)` (`store.go`).
 
-`filterByState` (`store.go`): empty allow-list passes everything; otherwise keeps issues whose **derived** `issue.State()` is in the set.
+`storage.FilterByStatus` (`internal/storage/selects.go`): no criteria passes everything; otherwise keeps issues any criterion matches — a category against the **derived** `issue.Category()`, a name against a ticket's `StatusName()` (`internal/storage/status_criteria.go`).
 `filterByResolution` (`store.go`): empty allow-list passes everything; otherwise drops every issue whose `ResolutionValue()` is nil and keeps only matching resolutions.
 `capLimit` (`store.go`): `limit <= 0` means uncapped; else truncates to the first `limit`.
 
@@ -980,7 +980,7 @@ There are exactly four producers of DDL that reaches a live workspace:
 | Producer | File | Cited at |
 |---|---|---|
 | goose baseline migration (v1) | `internal/store/migrations/00001_baseline.sql` | `internal/store/migrations/00001_baseline.sql` |
-| goose numbered migrations v2–v11 | `00002_add_lane.sql`, `00003_add_resolution.sql`, `00004_add_redirect_target.sql`, `00005_add_event_attribution.sql`, `00006_add_follows_up.sql`, `00007_every_ticket_inside_a_container.sql`, `00008_blocked_by_edge.sql`, `00009_purges.sql`, `00010_history_can_be_re_rooted.sql`, `00011_plans_and_plan_reviews.sql` | `internal/store/migrations/00002_add_lane.sql`, `00003_add_resolution.sql`, `00004_add_redirect_target.sql`, `00005_add_event_attribution.sql`, `00006_add_follows_up.sql`, `00007_every_ticket_inside_a_container.sql`, `00008_blocked_by_edge.sql`, `00009_purges.sql`, `00010_history_can_be_re_rooted.sql`, `00011_plans_and_plan_reviews.sql` |
+| goose numbered migrations v2–v13 | `00002_add_lane.sql`, `00003_add_resolution.sql`, `00004_add_redirect_target.sql`, `00005_add_event_attribution.sql`, `00006_add_follows_up.sql`, `00007_every_ticket_inside_a_container.sql`, `00008_blocked_by_edge.sql`, `00009_purges.sql`, `00010_history_can_be_re_rooted.sql`, `00011_plans_and_plan_reviews.sql`, `00012_config_applies.sql`, `00013_statuses_are_named.sql` | `internal/store/migrations/00002_add_lane.sql`, `00003_add_resolution.sql`, `00004_add_redirect_target.sql`, `00005_add_event_attribution.sql`, `00006_add_follows_up.sql`, `00007_every_ticket_inside_a_container.sql`, `00008_blocked_by_edge.sql`, `00009_purges.sql`, `00010_history_can_be_re_rooted.sql`, `00011_plans_and_plan_reviews.sql`, `00012_config_applies.sql`, `00013_statuses_are_named.sql` |
 | pre-goose reconcile (`reconcileToBaseline`) | `internal/store/schema_reconcile.go` | `internal/store/schema_reconcile.go` |
 | quarantine bootstrap (`ensureQuarantineTable`) | `internal/store/migration_runner.go` | `internal/store/migration_runner.go` |
 
@@ -997,11 +997,11 @@ Registry constants:
 - Baseline version is `1` (`internal/store/migrations/bounds.go`).
 - HEAD version is derived at runtime as the max numeric filename prefix in the
   embedded registry (`internal/store/migrations/bounds.go`); with the
-  eleven files present, HEAD = 11.
+  thirteen files present, HEAD = 13.
 
 ---
 
-## 2. THE CONVERGED SCHEMA (v1 + v2..v11), table by table
+## 2. THE CONVERGED SCHEMA (v1 + v2..v13), table by table
 
 The authoritative post-migration shape is the byte-compared golden file
 `internal/store/schema_snapshot.sql`, which is the verbatim
@@ -1031,7 +1031,7 @@ CREATE TABLE `issues` (
   `title` text NOT NULL,
   `description` text NOT NULL,
   `agent_prompt` text,
-  `status` varchar(32),
+  `status_name` varchar(32),
   `priority` int NOT NULL,
   `issue_type` varchar(32) NOT NULL,
   `topic` varchar(191) NOT NULL,
@@ -1049,12 +1049,12 @@ CREATE TABLE `issues` (
   `work_plan` text NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `idx_issues_rank` (`item_rank`(191)),
-  KEY `idx_issues_status_priority` (`status`,`priority`,`updated_at`),
-  CONSTRAINT `issues_status_check` CHECK ((((`issue_type` IN ('epic')) AND `status` IS NULL) OR (((NOT((`issue_type` IN ('epic')))) AND (NOT(`status` IS NULL))) AND (`status` IN ('open', 'in_progress', 'closed'))))),
+  KEY `idx_issues_status_name_priority` (`status_name`,`priority`,`updated_at`),
   CONSTRAINT `issues_priority_check` CHECK (((`priority` >= 0) AND (`priority` <= 1))),
   CONSTRAINT `issues_type_check` CHECK ((`issue_type` IN ('task', 'feature', 'bug', 'chore', 'epic'))),
   CONSTRAINT `issues_resolution_check` CHECK ((`resolution` IS NULL OR (`resolution` IN ('duplicate', 'superseded', 'obsolete', 'wontfix')))),
-  CONSTRAINT `issues_redirect_target_check` CHECK ((`redirect_target` IS NULL OR (`resolution` IN ('duplicate', 'superseded'))))
+  CONSTRAINT `issues_redirect_target_check` CHECK ((`redirect_target` IS NULL OR (`resolution` IN ('duplicate', 'superseded')))),
+  CONSTRAINT `issues_status_name_check` CHECK (((NOT((`issue_type` IN ('epic')))) OR `status_name` IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 ```
 
@@ -1066,7 +1066,7 @@ Column-by-column provenance and declared form:
 | `title` | `TEXT` | NOT NULL | none | `00001_baseline.sql` |
 | `description` | `TEXT` | NOT NULL | none | `00001_baseline.sql` |
 | `agent_prompt` | `TEXT` | NULL | none | `00001_baseline.sql` |
-| `status` | `VARCHAR(32)` | NULL | none | `00001_baseline.sql` |
+| `status_name` | `VARCHAR(32)` | NULL | none | `00001_baseline.sql` as `status`, renamed by `00013_statuses_are_named.sql` |
 | `priority` | `INT` | NOT NULL | none | `00001_baseline.sql` |
 | `issue_type` | `VARCHAR(32)` | NOT NULL | none | `00001_baseline.sql` |
 | `topic` | `VARCHAR(191)` | NOT NULL | none | `00001_baseline.sql` |
@@ -1086,21 +1086,19 @@ Column-by-column provenance and declared form:
 - PRIMARY KEY: `(id)` — declared inline as `PRIMARY KEY` on the column (`00001_baseline.sql`).
 - No UNIQUE constraints.
 - Secondary indexes:
-  - `idx_issues_status_priority (status, priority, updated_at)` — `00001_baseline.sql`, also created by reconcile at `internal/store/schema_reconcile.go`.
+  - `idx_issues_status_name_priority (status_name, priority, updated_at)` — `00013_statuses_are_named.sql`, which drops the baseline's `idx_issues_status_priority (status, priority, updated_at)` (the index `00001_baseline.sql` and reconcile at `internal/store/schema_reconcile.go` create) before the rename.
   - `idx_issues_rank (item_rank(191))` — prefix index of length 191 on a `TEXT` column — `00001_baseline.sql`, also `internal/store/schema_reconcile.go`.
 - No FOREIGN KEYs on `issues`. `redirect_target` deliberately has **no** FK to `issues(id)` (`00004_add_redirect_target.sql`), and neither has `follows_up` (`00006_add_follows_up.sql`).
-- CHECK constraints (five, all explicitly named so `SHOW CREATE TABLE` is deterministic — `00001_baseline.sql`):
-  - `issues_status_check` — `00001_baseline.sql`; the identical clause is generated in Go at `internal/store/schema_reconcile.go` and installed by `ensureStatusConstraint` at `internal/store/schema_reconcile.go`.
+- CHECK constraints (five, all explicitly named so `SHOW CREATE TABLE` is deterministic):
+  - `issues_status_name_check` — `issue_type NOT IN ('epic') OR status_name IS NULL`: an epic holds no status; which names a ticket may hold is the workspace's status set, a config the store does not parse (`00013_statuses_are_named.sql`). It replaces the baseline's `issues_status_check` (`00001_baseline.sql`; the identical clause generated in Go at `internal/store/schema_reconcile.go` and installed by `ensureStatusConstraint`), which 00013 drops after finding it by what it constrains rather than by name.
   - `issues_priority_check` — `00001_baseline.sql`; Go form at `internal/store/schema_reconcile.go`, installed at `internal/store/schema_reconcile.go`.
   - `issues_type_check` — `00001_baseline.sql`; Go form at `internal/store/schema_reconcile.go`.
   - `issues_resolution_check` — `00003_add_resolution.sql`.
   - `issues_redirect_target_check` — `00004_add_redirect_target.sql`.
 
-Note the ordering difference: the file declares the indexes as
-`idx_issues_status_priority` then `idx_issues_rank`
-(`00001_baseline.sql`), but `SHOW CREATE TABLE` renders them
-alphabetically, `idx_issues_rank` first
-(`internal/store/schema_snapshot.sql`).
+Note the ordering: `SHOW CREATE TABLE` renders the indexes alphabetically,
+`idx_issues_rank` first, and the checks in the order they were added, so
+`issues_status_name_check` last (`internal/store/schema_snapshot.sql`).
 
 ### 2.2 `relations`
 
@@ -1408,6 +1406,11 @@ Entry point: `internal/store/schema_reconcile.go`. Runs only in
 
 Signature returns `(changed bool, err error)`; `changed` is true iff any step
 performed a write (`internal/store/schema_reconcile.go`).
+
+Reconcile writes the v1 baseline's shape and values — `issues.status` in
+`open`/`in_progress`/`closed`, the `issues_status_check` CHECK — and goose then
+applies v2–v13 over it, so migration 00013 (`00013_statuses_are_named.sql`)
+carries every ticket onto named statuses (§9).
 
 ### 5.1 Phase classification that decides whether reconcile runs at all
 
@@ -1835,7 +1838,32 @@ goose_db_version` and commits. `assertReachedBaseline` asserts
 - v9 Down: `DROP TABLE purges` (`00009_purges.sql`); it first stashes every `purges` row into `schema_stash`, and the next Up's replay (`migrations.Restores`) inserts each back.
 - v10 Down: `SELECT 1;` (`00010_history_can_be_re_rooted.sql`); the LOSS CONTRACT comment: the `producer_binary_version` row the Up deleted is not restored.
 - v11 Down: `DROP TABLE plan_reviews` then `ALTER TABLE issues DROP COLUMN work_plan` (`00011_plans_and_plan_reviews.sql`); it first stashes every `work_plan` and every `plan_reviews` row into `schema_stash`, and the next Up's replay (`migrations.Restores`) writes each plan back and inserts each review whose issue still exists.
+- v13 Down (`00013_statuses_are_named.sql`): first stashes (`namedStatuses`, `internal/store/migrations/stash.go`) every non-epic ticket's `status_name` other than `open` and `closed` (a NULL included), and every `status` change row naming `in_progress` or a phase that is not on a `move` event, so the next Up's replay (`migrations.Restores`) writes them back over what that Up rederives. Then drops `issues_status_name_check` and `idx_issues_status_name_priority`; turns `move` events back into `phase` events (their `status` change into a `phase` change); folds every phase in a `status` change onto `in_progress`; folds each ticket's status onto `open`/`in_progress`/`closed` — no status → `open`, a close time → `closed`, a default-set phase → `in_progress`, any other name by its newest `start`/`done`/`close`/`reopen` event (`start` → `in_progress`, `done` or `close` → `closed`, otherwise `open`); renames `status_name` back to `status`; drops every `issues` CHECK and re-adds the baseline's five in their order, `issues_status_check` first; recreates `idx_issues_status_priority`.
 - v1 Down: `DROP TABLE IF EXISTS` for `issue_event_changes`, `issue_events`, `labels`, `comments`, `relations`, `issues`, `meta` — in that FK-safe order (`00001_baseline.sql`).
+
+v13 Up (`00013_statuses_are_named.sql`) changes the `issues` schema and rewrites
+status data and history, in order: drops the status CHECK, found by a
+`check_clause LIKE '%status%'` over `information_schema` (none, or more than
+one, fails the PREPARE and the migration); drops `idx_issues_status_priority`;
+renames `issues.status` to `status_name` (a rename, so the column keeps its
+place). It then places every non-epic ticket in `in_progress` at the phase of
+the newest event in its history that set one — a `status` change to
+`in_progress` set `plan`, a `phase` event's `phase` change set the phase it
+names (one outside `plan`, `impl`, `review`, `merge` reads as `plan`) — with
+none, `plan`. Newest is `model.EventOrdering`: each event's key is its instant
+in UTC with the fraction padded to nine digits, then its id, so offset and
+trimmed RFC3339Nano spellings sort as instants; the newest setter is picked
+through grouped CTEs joined back by that key, one single-table `UPDATE` per
+phase, then `plan` for the rest. History: a `status` change from `in_progress`
+takes the phase in force strictly before its event (else `plan`) as
+`from_value`; a `status` change to `in_progress` gets `to_value = 'plan'`; a
+`phase` event's `phase` change becomes a `status` change and its action
+`move`. Finally it adds `issues_status_name_check` (an epic holds no status)
+and `idx_issues_status_name_priority`. It sets no `meta.min_writer_schema`: a
+released lit checks every baseline column is present before it touches a
+store, and `issues.status` is gone, so it refuses the store.
+`model.Export.UpgradeNamedStatuses` (`internal/model/status_upgrade.go`)
+states the same carry for an export decoded in Go.
 
 v4 Up also performs data mutations that change `relations` content: a backfill
 `UPDATE issues SET redirect_target = (...)` for rows with
@@ -2270,7 +2298,7 @@ shapemap.go. Starts from:
 model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
   Issues: []model.Issue{}, Relations: []model.Relation{}, Labels: []model.Label{}}
 ```
-(shapemap.go) — `Version` is `model.ExportVersion` (5); the record collections are set by their declarations' `Put` below, so all slices are non-nil.
+(shapemap.go) — `Version` is `model.ExportVersion` (7); the record collections are set by their declarations' `Put` below, so all slices are non-nil.
 
 - **Issues** (596-602): `buildIssue(rec)` per record; error propagated as `model.Export{}, err`.
 - **Relations** (603-611): `model.Relation{SrcID: cellString(rec["src_id"]), DstID: cellString(rec["dst_id"]), Type: model.RelationTypeFromStored(cellString(rec["type"])), CreatedAt: cellTime(rec["created_at"]), CreatedBy: cellString(rec["created_by"])}` — the `type` value is read through `RelationTypeFromStored` (a pre-v8 `blocks` becomes `blocked-by`) and otherwise not validated.
@@ -2290,11 +2318,12 @@ model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
 - `model.Issue{ID: cellString(rec["id"]), Title, Description, Prompt: cellString(rec["prompt"]), Plan: cellString(rec["plan"]), Lane: cellString(rec["lane"]), Priority: model.Priority(cellInt(rec["priority"])), IssueType: model.IssueType(cellString(rec["issue_type"])), Topic, Assignee, Rank: cellString(rec["rank"]), FollowsUp: cellString(rec["follows_up"]), CreatedAt: cellTime(rec["created_at"]), UpdatedAt: cellTime(rec["updated_at"])}` (shapemap.go).
 - `issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))` (shapemap.go).
 - `view := model.StatusView{}`; only if `!issue.IssueType.IsContainer()` (shapemap.go) is it populated:
-  - `view.Value = model.DefaultOpen(cellString(rec["status"]))`
+  - `view.Value = model.StatusName(cellString(status))`, `status` being the record's `status` cell when the dump has one (a store before statuses were named) and its `status_name` cell otherwise
   - `view.ClosedAt = cellTimePtr(rec["closed_at"])`
   - if `cellString(rec["resolution"]) != ""`, `view.Resolution = &model.Resolution(raw)`
   - if `cellString(rec["redirect_target"]) != ""`, `view.RedirectTarget = &raw`
-- Returns `model.HydrateRow(issue, view, nil)` (shapemap.go) — its error is propagated up through `assembleExport`.
+- A container returns `model.HydrateAllOf(issue, nil)`; a leaf returns `model.PendingStatus(issue, view)`, whose category the assembled export resolves (shapemap.go).
+- `assembleExport`, after every collection is set: if any issue record held a `status` cell, `export.UpgradeNamedStatuses()` (`internal/model/status_upgrade.go`) carries the dump onto named statuses as an export of that age is; then `export.ResolveStatuses()` hydrates every leaf under the status set the dump's own config applies put in force, its error propagated (shapemap.go). The shape mapping reads both `status` (`TransformLegacyStatus`) and `status_name` (`TransformIdentity`), each optional (`shapemap.go`).
 
 ### 7. Fan-out: `issue_history` → events + conditional event_changes
 
@@ -2996,7 +3025,7 @@ Smoothing is invoked from `RankToTop`, `RankToBottom`, `RankSet` (over each key 
 
 `rowQueryer` interface with just `QueryContext` so the same loaders run on `*sql.DB` and `*sql.Tx` — `internal/store/ranking.go`.
 
-`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen, model.StateInProgress}})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are excluded by that listing; epics get their state by rollup over children rather than a column peek.
+`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are excluded by that listing; epics get their state by rollup over children rather than a column peek.
 
 `loadRankOrder(ctx, q)` — `internal/store/ranking.go`: `SELECT id, item_rank FROM issues WHERE deleted_at IS NULL`, then `slices.SortFunc(order, compareRankedIssues)`; errors `fmt.Errorf("query rank order: %w", err)`, `fmt.Errorf("scan rank order: %w", err)`, `fmt.Errorf("rank order rows: %w", err)`. Every non-deleted issue, closed and archived ones included — the set the rank verbs place among — in key order.
 
@@ -3135,7 +3164,7 @@ The returned value (`import_export.go`) is `putRecords` over:
 model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Labels: labels}
 ```
 
-`Version` is `model.ExportVersion` (5). `ExportedAt` is wall-clock UTC at export time.
+`Version` is `model.ExportVersion` (7). `ExportedAt` is wall-clock UTC at export time.
 
 Export does **not** re-check hydration; the comment at `import_export.go` states `hydrateIssues` guarantees every issue is hydrated, and `Issue.MarshalJSON` is the boundary that rejects partial values.
 
@@ -3155,10 +3184,11 @@ type Export struct {
 	Events      []IssueEvent `json:"events"`
 	Purges      []Purge      `json:"purges"`
 	PlanReviews []PlanReview `json:"plan_reviews"`
+	ConfigApplies []ConfigApply `json:"config_applies"`
 }
 ```
 
-No `omitempty` anywhere on the envelope — all ten keys are always emitted, in this order. Slices from `Store.Export` are never nil (each list helper initializes `out := []model.X{}`, e.g. `store.go`, `1885`, `1908`; `hydrateIssues` returns `[]model.Issue{}` for zero rows, `store.go`), so empty tables serialize as `[]`, not `null`.
+No `omitempty` anywhere on the envelope — all eleven keys are always emitted, in this order. Slices from `Store.Export` are never nil (each list helper initializes `out := []model.X{}`, e.g. `store.go`, `1885`, `1908`; `hydrateIssues` returns `[]model.Issue{}` for zero rows, `store.go`), so empty tables serialize as `[]`, not `null`.
 
 ### 1.3 The serialized issue object
 
@@ -3171,7 +3201,8 @@ type issueJSON struct {
 	Description string                `json:"description"`
 	Prompt      string                `json:"prompt,omitempty"`
 	Plan        string                `json:"plan,omitempty"`
-	Status      *State                `json:"status,omitempty"`
+	Status      *StatusName           `json:"status,omitempty"`
+	Category    *Category             `json:"category,omitempty"`
 	Priority    Priority              `json:"priority"`
 	IssueType   IssueType             `json:"issue_type"`
 	Topic       string                `json:"topic"`
@@ -3194,12 +3225,13 @@ Marshal rules (`model.go`):
 
 - If `i.pendingHydration` → error `"issue %s requires store hydration"` (`model.go`).
 - If `i.lifecycle == nil` → error `"issue %s has no hydrated lifecycle"` (`model.go`).
-- `status`, `closed_at`, `resolution`, `redirect_target` are populated **only when the lifecycle exposes a Status capability** (`model.go`). Containers (`epic`) expose none, so an epic's JSON object has **no `status`, no `closed_at`, no `resolution`, no `redirect_target` keys at all**.
+- `status`, `closed_at`, `resolution`, `redirect_target` are populated **only when the lifecycle exposes a Status capability** (`model.go`). Containers (`epic`) expose none, so an epic's JSON object has **no `status`, no `closed_at`, no `resolution`, no `redirect_target` keys at all**; a leaf with no status omits `status` too.
+- `category` is always emitted: the lifecycle's `Category()` — a leaf's status's category, an epic's derived one (`model.go`).
 - `archived_at`/`deleted_at` come from `lifecycle.RetentionTimestamps(i.Retention())` (`model.go`); both omitted when nil (a Live issue).
 - `Labels` has no `omitempty`, so `"labels": null` appears when the slice is nil, `[]` when empty-non-nil.
 - `Priority` is `type Priority int` (`internal/model/priority.go`) with constants `PriorityNormal = 0`, `PriorityUrgent = 1` (`priority.go`) — serializes as a bare **integer**.
 - `IssueType` is `type IssueType string` (`internal/model/issue_type.go`) with values `"task"`, `"feature"`, `"bug"`, `"chore"`, `"epic"` (`issue_type.go`) — serializes as a **string**.
-- `State` = `lifecycle.State`, a string (`model.go`; `internal/model/lifecycle/lifecycle.go`), values `"open"`, `"in_progress"`, `"closed"`.
+- `StatusName` = `lifecycle.StatusName`, a string naming a status of the workspace's set (`internal/model/lifecycle/status_set.go`); `Category` = `lifecycle.Category`, one of `"not_started"`, `"active"`, `"finished"`.
 - `Resolution` = `lifecycle.Resolution`, a string (`model.go`; `internal/model/lifecycle/resolution.go`), values `"duplicate"`, `"superseded"`, `"obsolete"`, `"wontfix"`.
 - `time.Time` fields serialize as Go's RFC3339 with nanoseconds (encoding/json default).
 
@@ -3213,7 +3245,8 @@ Fully worked leaf issue:
   "title": "Add login",
   "description": "Body text",
   "prompt": "agent instructions",
-  "status": "in_progress",
+  "status": "closed",
+  "category": "finished",
   "priority": 1,
   "issue_type": "task",
   "topic": "auth",
@@ -3240,6 +3273,7 @@ Minimal epic (no status axis, Live, no prompt/assignee):
   "id": "links-auth-11aa",
   "title": "Auth epic",
   "description": "",
+  "category": "not_started",
   "priority": 0,
   "issue_type": "epic",
   "topic": "auth",
@@ -3305,7 +3339,7 @@ Changes     []FieldChange `json:"changes"`
   "actor": "agent",
   "created_at": "2026-08-27T10:00:00Z",
   "attribution": {"stream":"s-abc","workspace":"ws-1"},
-  "changes": [{"field":"status","from":"open","to":"in_progress"}]
+  "changes": [{"field":"status","from":"open","to":"plan"}]
 }
 ```
 
@@ -3317,7 +3351,7 @@ Changes     []FieldChange `json:"changes"`
 {"id":"rvw-…","issue_id":"links-a-1","plan_digest":"<64 hex chars>","verdict":"fail","laws":["one-source-of-truth"],"created_at":"2026-08-27T10:00:00Z","created_by":"grace"}
 ```
 
-### 1.5 Export decode (`Export.UnmarshalJSON`) — v1 compatibility
+### 1.5 Export decode (`Export.UnmarshalJSON`) — older versions
 
 `model.go`. Decodes into a private struct embedding `current` — `Export` without its methods, so every field is read by its tag — that additionally accepts `"history"` (`model.go`), then copies the `current` fields across with `Version` set to `model.ExportVersion` (`model.go`).
 
@@ -3330,10 +3364,11 @@ These are **appended** to any already-present `events`.
 
 If `raw.Version < 3` (`model.go`), every relation's `Type` is replaced by `RelationTypeFromStored(string(Type))`, so a v1/v2 `"blocks"` edge decodes as `"blocked-by"` with its endpoints unchanged.
 
-Issue decode (`Issue.UnmarshalJSON`, `model.go`): fields copied straight through; `retention` from `lifecycle.RetentionFromTimestamps(archived_at, deleted_at)` (`model.go`); then a three-way dispatch (`model.go`):
+If `raw.Version < 7`, `UpgradeNamedStatuses` (`internal/model/status_upgrade.go`) carries the file onto named statuses: each `in_progress` ticket takes the phase its history puts it in, and history is rewritten to hold one status and no phase (a `phase` event becomes a `move`). Then `ResolveStatuses` hydrates every leaf under the status set the export's own `config_applies` put in force (`model.go`).
+
+Issue decode (`Issue.UnmarshalJSON`, `model.go`): fields copied straight through; `retention` from `lifecycle.RetentionFromTimestamps(archived_at, deleted_at)` (`model.go`); then a two-way dispatch (`model.go`):
 - container type → `pendingHydration = true`, `lifecycle = nil` (so it cannot be re-marshaled until the store hydrates it),
-- non-container with `status` present → `HydrateStatus` with `closed_at`/`resolution`/`redirect_target`,
-- non-container with **no** `status` → error `"issue %s: cannot hydrate lifecycle from JSON (missing status field on non-epic)"` (`model.go`).
+- non-container → `PendingStatus` with the decoded `status` (empty, so no status, when absent) and `closed_at`/`resolution`/`redirect_target`, until the export resolves it.
 
 Attribution decode collapses a half pair to the zero value via `NewAttribution` (`model.go`): stream-without-workspace or workspace-without-stream becomes "unattributed", silently.
 
@@ -3944,7 +3979,7 @@ When the file states a parent on an update, `reparented %d issues` and `%d issue
 
 | constant / literal | value | site |
 |---|---|---|
-| export `Version` | `model.ExportVersion` = `5` | `import_export.go`, `internal/model/model.go` |
+| export `Version` | `model.ExportVersion` = `7` | `import_export.go`, `internal/model/model.go` |
 | restore Dolt commit message | `"replace from export"` | `import_export.go` |
 | `FixIntegrity` Dolt commit message | `"fix integrity"` | `import_export.go` |
 | Doctor healthy `IntegrityCheck` | `"ok"` | `import_export.go` |

@@ -233,7 +233,10 @@ same worker, on the same engine, right after the fast-forward check. The reconci
 three-way state (base = merge-base, ours = local head, theirs = remote head) and
 resolves it field by field with deterministic, no-clock rules: a field only one
 side moved is taken from that side; a field both sides moved to different values
-is settled by its policy (e.g. priority and status take the dominant value). The
+is settled by its policy (e.g. priority takes the dominant value; status takes the
+further category, then the side whose status move is newer). Each side's tickets
+are first carried onto the statuses of the config in force after the merge, as
+an apply carries them. The
 merged result is replayed **forward on top of the remote head**, so the history
 stays linear — no merge commit, no per-machine DAG — and the next push
 fast-forwards. The replay preserves the folded side's per-commit provenance: each

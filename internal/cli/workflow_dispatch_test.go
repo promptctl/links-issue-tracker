@@ -8,7 +8,7 @@ import (
 // Every command that fires a workflow occasion names it on its event: the
 // event, the states it moved (none, outside a transition) and the definitions
 // that fired, an empty list when none did. The transitions are covered by
-// TestPhaseMovesFireStateBoundWorkflows.
+// TestMovesFireStatusBoundWorkflows.
 func TestEveryDispatchingCommandRecordsItsOccasion(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)

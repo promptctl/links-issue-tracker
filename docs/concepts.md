@@ -35,3 +35,8 @@ Issues can be linked as:
 ## Lifecycle is explicit
 
 Issue lifecycle transitions (`open`, `close`, `archive`, `delete`, etc.) require reasons and are recorded in history.
+
+A ticket has one status, from a set the workspace defines. Each status is in one
+category — not started, active or finished — and lit's behavior reads only the
+category, so a workspace names its statuses freely. See
+[Lifecycle](cli-reference.md#lifecycle).

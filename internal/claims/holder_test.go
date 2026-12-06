@@ -48,7 +48,7 @@ func TestTheHolderIsTheCheckoutWhoeverActsInIt(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress), leaf(t, "T2", "", model.StateOpen))
+			issues, parents := epicOf(t, leaf(t, "T1", "", "plan"), leaf(t, "T2", "", "open"))
 			standings := derive(t, issues, parents, tc.events, bothLive)
 			assertStanding(t, standings.Of(laneIn(epicID, "")), tc.want)
 		})

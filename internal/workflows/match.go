@@ -31,9 +31,9 @@ type Occasion struct {
 	Labels []string
 	// Entered and Exited name the states the ticket's transition moved it into
 	// and out of, when one happened: a transition is exit-of-some plus
-	// enter-of-others. A transition can enter or exit several states at once,
-	// because a state can sit inside another — a phase is a state inside
-	// in_progress, so a start enters both. Both empty when no transition
+	// enter-of-others. A ticket's state is its status, so a transition today
+	// exits one and enters one; both are lists because a hypothetical a
+	// dry-run describes may name several. Both empty when no transition
 	// occurred.
 	Entered []string
 	Exited  []string

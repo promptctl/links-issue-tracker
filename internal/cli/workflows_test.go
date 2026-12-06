@@ -506,25 +506,25 @@ func TestWorkflowsDryRunNeverRecordsAFiringTrace(t *testing.T) {
 	}
 }
 
-// A start enters in_progress and plan at once, and dry-run can say so: --enter
+// A hypothetical can enter several states, and dry-run can say so: --enter
 // repeats, the occasion line lists every state entered, and each definition
-// names the one state that matched it.
+// names the one state that matched it — a status and a custom stage alike.
 func TestWorkflowsDryRunEntersEveryRepeatedState(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 	writeCLIWorkflow(t, root, "plan.md", "---\nid: plan-note\nstates: [plan]\n---\nPlan <id> first.")
-	writeCLIWorkflow(t, root, "working.md", "---\nid: working-note\nstates: [in_progress]\n---\nWorking on <id>.")
+	writeCLIWorkflow(t, root, "working.md", "---\nid: working-note\nstates: [drafting]\n---\nWorking on <id>.")
 
-	output, err := runLit(t, root, "workflows", "dry-run", "--event", "work_started", "--exit", "open", "--enter", "in_progress", "--enter", "plan", "--issue", "lit-7")
+	output, err := runLit(t, root, "workflows", "dry-run", "--event", "work_started", "--exit", "open", "--enter", "drafting", "--enter", "plan", "--issue", "lit-7")
 	if err != nil {
 		t.Fatalf("Run(workflows dry-run) error = %v", err)
 	}
 	for _, want := range []string{
-		`occasion: event=work_started labels=- entered=["in_progress","plan"] exited=["open"] issue=lit-7` + "\n",
+		`occasion: event=work_started labels=- entered=["drafting","plan"] exited=["open"] issue=lit-7` + "\n",
 		"Fired (3)\n",
 		`phase-plan "Plan the ticket, then record when the code starts" (embedded)  [state:plan(enter)]` + "\n",
 		"plan-note (project)  [state:plan(enter)]\n",
-		"working-note (project)  [state:in_progress(enter)]\n",
+		"working-note (project)  [state:drafting(enter)]\n",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("dry-run output = %q, want it to contain %q", output, want)
@@ -532,10 +532,10 @@ func TestWorkflowsDryRunEntersEveryRepeatedState(t *testing.T) {
 	}
 }
 
-// The phases are built-in states: the overview walks them after in_progress,
-// in work order, before closed, each with the embedded default bound to
-// entering it.
-func TestWorkflowsOverviewWalksThePhasesInsideInProgress(t *testing.T) {
+// The statuses in force are the built-in states: the overview walks the
+// default set in work order, each active status with the embedded default
+// bound to entering it.
+func TestWorkflowsOverviewWalksTheStatusesInForce(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 
@@ -550,7 +550,7 @@ func TestWorkflowsOverviewWalksThePhasesInsideInProgress(t *testing.T) {
 		"merge":  `phase-merge "Close the ticket once it has merged"`,
 	}
 	var spine strings.Builder
-	for _, state := range []string{"open", "in_progress", "plan", "impl", "review", "merge", "closed"} {
+	for _, state := range []string{"open", "plan", "impl", "review", "merge", "closed"} {
 		enter := "    enter\n"
 		if def, ok := shipped[state]; ok {
 			enter = "    enter  [" + def + " (embedded)]\n"
@@ -562,9 +562,9 @@ func TestWorkflowsOverviewWalksThePhasesInsideInProgress(t *testing.T) {
 	}
 }
 
-// A phase named bare is a built-in state, so edit scaffolds it as one, on the
+// A status named bare is a built-in state, so edit scaffolds it as one, on the
 // enter side, rather than as a label.
-func TestWorkflowsEditScaffoldsABarePhaseAsAState(t *testing.T) {
+func TestWorkflowsEditScaffoldsABareStatusAsAState(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 
@@ -582,9 +582,9 @@ func TestWorkflowsEditScaffoldsABarePhaseAsAState(t *testing.T) {
 }
 
 // lit workflows --help names every state and event a definition can bind to:
-// each phase among the built-in states, and each catalog event in the event
+// the default statuses by category, and each catalog event in the event
 // catalog with the command that dispatches it.
-func TestWorkflowsHelpNamesThePhasesAndEveryEvent(t *testing.T) {
+func TestWorkflowsHelpNamesTheDefaultStatusesAndEveryEvent(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
 
@@ -593,12 +593,7 @@ func TestWorkflowsHelpNamesThePhasesAndEveryEvent(t *testing.T) {
 		t.Fatalf("Run(workflows --help) error = %v", err)
 	}
 	flowed := strings.Join(strings.Fields(page), " ")
-	phases := make([]string, 0, len(model.Phases()))
-	for _, phase := range model.Phases() {
-		phases = append(phases, string(phase))
-	}
-	listed := strings.Join(phases[:len(phases)-1], ", ") + " and " + phases[len(phases)-1]
-	if want := "the phases " + listed + " inside in_progress"; !strings.Contains(flowed, want) {
+	if want := "by default open; plan, impl, review, merge; closed"; !strings.Contains(flowed, want) {
 		t.Errorf("workflows --help does not say %q:\n%s", want, page)
 	}
 	for _, event := range workflows.Catalog() {

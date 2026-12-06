@@ -13,7 +13,7 @@ import (
 // merge admits every side's rows of it, with each side's export built by fill.
 func recordsSides(t *testing.T, fill func(e model.Export, side string) model.Export) (base, local, remote model.Export) {
 	t.Helper()
-	ticket := issueWithStatus(t, model.Issue{ID: "owner-1", Title: "owner", IssueType: "task", CreatedAt: recordstest.At, UpdatedAt: recordstest.At}, model.StateOpen)
+	ticket := issueWithStatus(t, model.Issue{ID: "owner-1", Title: "owner", IssueType: "task", CreatedAt: recordstest.At, UpdatedAt: recordstest.At}, "open")
 	empty := model.Export{Issues: []model.Issue{ticket}}
 	return fill(empty, "base"), fill(empty, "local"), fill(empty, "remote")
 }
@@ -49,7 +49,7 @@ func TestThreeWayCarriesEveryRecordCollection(t *testing.T) {
 				}
 				return rows
 			})
-			result := ThreeWay(model.Declared(), base, local, remote)
+			result := mustThreeWay(t, model.Declared(), base, local, remote)
 			merged, ok := result.Settled()
 			if !ok {
 				t.Fatalf("merge did not settle: %+v", result)
@@ -83,7 +83,7 @@ func TestThreeWayKeepsAnOwnedRecordDeletedOnOneSideDeleted(t *testing.T) {
 					}
 					return out
 				})
-				merged, ok := ThreeWay(model.Declared(), base, local, remote).Settled()
+				merged, ok := mustThreeWay(t, model.Declared(), base, local, remote).Settled()
 				if !ok {
 					t.Fatal("merge did not settle")
 				}
@@ -132,7 +132,7 @@ func TestThreeWaySettlesASharedKeyByTheDeclaredRule(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWay(model.Declared(), base, local, remote)
+			result := mustThreeWay(t, model.Declared(), base, local, remote)
 			if len(result.Conflicts) != 0 {
 				t.Fatalf("collection %q: conflicts %v under its declared tie", c.Name(), result.Conflicts)
 			}
@@ -168,7 +168,7 @@ func TestConflictsWithholdTheExport(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWay(model.Declared(), base, local, remote)
+			result := mustThreeWay(t, model.Declared(), base, local, remote)
 			want := []model.Conflict{{Collection: c.Name(), Key: storedKeys(t, c, local)[0].Parts()}}
 			if !reflect.DeepEqual(result.Conflicts, want) {
 				t.Fatalf("conflicts = %v, want %v", result.Conflicts, want)

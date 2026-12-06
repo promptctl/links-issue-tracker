@@ -51,19 +51,32 @@ func configApplyLeaf() appLeaf {
 			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", config.ProjectPath, held.Fact())
 			return err
 		case applyContent:
-			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Against: held})
+			applied, settled, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Against: held})
 			if err != nil {
 				return err
 			}
 			telemetry.Set(ctx, "config.applied", true)
 			telemetry.Set(ctx, "config.digest", string(applied.Apply.Digest()))
-			_, err = fmt.Fprintf(inv.Stdout, "%s is in force (%s), over %s\n", config.ProjectPath, applied.Fact(), held.Fact())
+			lines := append([]string{fmt.Sprintf("%s is in force (%s), over %s", config.ProjectPath, applied.Fact(), held.Fact())}, settledLines(ctx, settled)...)
+			_, err = fmt.Fprintln(inv.Stdout, strings.Join(lines, "\n"))
 			return err
 		}
 		// [LAW:types-are-the-program] exception: Go has no closed sum;
 		// decideApply returns only the arms above, and another stops here.
 		panic(fmt.Sprintf("lit config apply: no arm for %T", decision))
 	}}
+}
+
+// settledLines reports the tickets an apply carried onto the statuses it puts
+// in force, one line each with the status it left and the one it entered, and
+// records how many, zero included.
+func settledLines(ctx context.Context, settled []model.StatusSettle) []string {
+	telemetry.Set(ctx, "config.settled", len(settled))
+	lines := make([]string, 0, len(settled))
+	for _, settle := range settled {
+		lines = append(lines, fmt.Sprintf("  %s moved %s -> %s", settle.IssueID, emptyDash(string(settle.From)), emptyDash(string(settle.To))))
+	}
+	return lines
 }
 
 // configStatusLeaf is `lit config status`: the config in force, whether the

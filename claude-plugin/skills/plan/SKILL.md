@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Plan a ticket that lit has put in the plan phase. Explore the code, design the approach, and record the plan on the ticket. Use when `lit start` or `lit phase <id> --to plan` has put a ticket in plan, with the ticket id as the argument.
+description: Plan a ticket that lit has put in the plan status. Explore the code, design the approach, and record the plan on the ticket. Use when `lit start` or `lit move <id> --to plan` has put a ticket in plan, with the ticket id as the argument.
 ---
 
 # Plan
@@ -71,4 +71,4 @@ Goal: Write your final plan to the ticket (`lit update <id> --plan-file <path>`)
 
 Don't make large assumptions about what the ticket requires; when it leaves a question open, answer it as Phase 3 describes and record the answer on the ticket. The goal is a well researched plan recorded on the ticket, with every loose end tied before implementation begins.
 
-Planning is done once the plan is recorded on the ticket. Moving the ticket on (`lit phase <id> --to impl`) is the workflow's step, after this one.
+Planning is done once the plan is recorded on the ticket. Moving the ticket on (`lit move <id> --to impl`) is the workflow's step, after this one.

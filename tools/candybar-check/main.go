@@ -16,7 +16,7 @@
 // Every case prints one line on stdout, whatever its verdict, and the run ends
 // with a summary:
 //
-//	candybar-check: case=phase verdict=ok cells=["🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4 · review"] rows=[]
+//	candybar-check: case=status verdict=ok cells=["🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4 · review"] rows=[]
 //	candybar-check: cc-candybar=1.136.0 plugin=/path/to/links cases=10 failed=0
 //
 // plugin= is the repository the plugin was installed from: the checkout the
@@ -106,9 +106,9 @@ const (
 
 var cases = []renderCase{
 	{
-		name: "phase",
+		name: "status",
 		write: litWrites(statusline.NewStarted(one, lane),
-			statusline.PhaseRead{ID: one.ID, Phase: "review"}, statusline.Picked{Ticket: &two}),
+			statusline.StatusRead{ID: one.ID, Status: "review"}, statusline.Picked{Ticket: &two}),
 		cells: []string{"🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4 · review · next [t-2](cc-candybar://dispatch/e=copy%2Ft-2)"},
 	},
 	{
@@ -116,7 +116,7 @@ var cases = []renderCase{
 		// without (every other case) carries none.
 		name: "description",
 		write: litWrites(statusline.NewStarted(described, lane),
-			statusline.PhaseRead{ID: one.ID, Phase: "review"}, statusline.Picked{Ticket: &two}),
+			statusline.StatusRead{ID: one.ID, Status: "review"}, statusline.Picked{Ticket: &two}),
 		cells: []string{"🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4 · review · next [t-2](cc-candybar://dispatch/e=copy%2Ft-2) " + more},
 	},
 	{
@@ -137,15 +137,15 @@ var cases = []renderCase{
 		cells:  []string{"🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4"},
 	},
 	{
-		// No phase read: it is null. next names the ticket being worked, so it
+		// No status read: it is null. next names the ticket being worked, so it
 		// says nothing ticket does not, and hides.
-		name:  "null-phase",
+		name:  "null-status",
 		write: litWrites(statusline.NewStarted(one, lane), statusline.Picked{Ticket: &one}),
 		cells: []string{"🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4"},
 	},
 	{
-		name:  "no-phase-key",
-		write: olderLitWrites(withoutKey("phase"), statusline.NewStarted(one, lane)),
+		name:  "no-status-key",
+		write: olderLitWrites(withoutKey("status"), statusline.NewStarted(one, lane)),
 		cells: []string{"🎫 [t-1](cc-candybar://dispatch/e=copy%2Ft-1) 1/4"},
 	},
 	{

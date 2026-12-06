@@ -236,7 +236,7 @@ type backlogRowContext struct {
 	run   backlogRun
 	// laneHeld is whether anybody holds this row's lane right now. It is
 	// resolved here, beside the claim line and off the same lane, because the
-	// two describe one hold: an "in_progress: ... (ORPHANED)" line above a
+	// two describe one hold: an "<status>: ... (ORPHANED)" line above a
 	// claim line naming a live worktree is a self-contradiction, and deriving
 	// both from one lookup is what makes it unspellable. [LAW:one-source-of-truth]
 	laneHeld bool
@@ -326,7 +326,7 @@ func openingRun[T any, S comparable](value T, subject, above S) T {
 // backlog row. Every annotation kind has its own line shape so a reader
 // can scan vertically and see exactly why an item sits where it does:
 // "blocked: ..." surfaces non-dependency blockers, "blocked by: ..." names
-// open dependencies, "in_progress: ..." surfaces age/orphan status, and
+// open dependencies, "<status>: ..." surfaces an active ticket's age/orphan status, and
 // "unblocks: ..." shows leverage.
 func printBacklogContext(w io.Writer, entry annotation.AnnotatedIssue, unblocks []model.ID, group backlogRowContext) error {
 	readiness := ClassifyReadiness(entry.Annotations)
@@ -343,8 +343,8 @@ func printBacklogContext(w io.Writer, entry annotation.AnnotatedIssue, unblocks 
 	if err := printIDListLine(w, contextIndent, "blocked by", readiness.DependencyLabels()); err != nil {
 		return err
 	}
-	if entry.State() == model.StateInProgress {
-		if _, err := fmt.Fprintf(w, "%sin_progress: %s\n", contextIndent, inProgressSuffix(entry, group.laneHeld)); err != nil {
+	if entry.Category() == model.CategoryActive {
+		if _, err := fmt.Fprintf(w, "%s%s: %s\n", contextIndent, entry.StatusName(), inProgressSuffix(entry, group.laneHeld)); err != nil {
 			return err
 		}
 	}

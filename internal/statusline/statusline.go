@@ -66,9 +66,13 @@ type WorkingOn struct {
 	// RollupProgress is the progress of the ticket's lane, counted by the
 	// command that started the record.
 	RollupProgress RollupProgress `json:"rollup_progress"`
-	// Phase is where the ticket's work stands — plan, impl, review or merge —
-	// as the ticket's history put it when a command last read it; nil when
-	// the command that made the record read none.
+	// Status is the ticket's status as the command that last read it saw it;
+	// nil when that command read none.
+	Status *string `json:"status"`
+	// Phase is null in every file this lit writes: a ticket's status says
+	// where its work stands, and no command reads a phase. The key stays
+	// because the file's fields are only ever added (SchemaVersion), so a
+	// reader written for an older lit finds it and shows nothing.
 	Phase      *string   `json:"phase"`
 	RecordedAt time.Time `json:"recorded_at"`
 }
@@ -122,11 +126,11 @@ type Picked struct{ Ticket *Ticket }
 // change.
 type Retitled struct{ Ticket Ticket }
 
-// PhaseRead says ticket ID's history puts it in Phase, so the record of
-// working on ID shows that phase.
-type PhaseRead struct {
-	ID    string
-	Phase string
+// StatusRead says ticket ID is in Status, so the record of working on ID
+// shows that status.
+type StatusRead struct {
+	ID     string
+	Status string
 }
 
 // Invalidated says ticket ID has left the state the file's records describe —
@@ -164,10 +168,10 @@ func (r Retitled) apply(f File, _ time.Time) File {
 	return f
 }
 
-func (r PhaseRead) apply(f File, _ time.Time) File {
+func (r StatusRead) apply(f File, _ time.Time) File {
 	if f.WorkingOn != nil && f.WorkingOn.Ticket.ID == r.ID {
-		working, phase := *f.WorkingOn, r.Phase
-		working.Phase = &phase
+		working, status := *f.WorkingOn, r.Status
+		working.Status = &status
 		f.WorkingOn = &working
 	}
 	return f
@@ -232,9 +236,9 @@ type Outcome struct {
 	// RollupProgress is the rollup progress the written file's working_on
 	// shows; nil when nothing was written, or the file shows no working_on.
 	RollupProgress *RollupProgress
-	// Phase is the phase the written file's working_on shows; nil when
-	// nothing was written, or the file shows no working_on or no phase for it.
-	Phase *string
+	// Status is the status the written file's working_on shows; nil when
+	// nothing was written, or the file shows no working_on or no status for it.
+	Status *string
 	// Created is true when the file did not exist before this write.
 	Created bool
 	// ExcludeAdded is true when this write added the exclude entry.
@@ -308,7 +312,7 @@ func Write(loc Location, facts Facts, now time.Time) (Outcome, error) {
 	if written.WorkingOn != nil {
 		progress := written.WorkingOn.RollupProgress
 		out.RollupProgress = &progress
-		out.Phase = written.WorkingOn.Phase
+		out.Status = written.WorkingOn.Status
 	}
 	return out, nil
 }
@@ -362,6 +366,8 @@ func parse(raw []byte) (f File, dropped error, err error) {
 	default:
 		working := on.WorkingOn
 		working.RollupProgress = *on.RollupProgress
+		// A phase an older lit recorded is not carried: this lit writes none.
+		working.Phase = nil
 		f.WorkingOn = &working
 	}
 	return f, dropped, nil

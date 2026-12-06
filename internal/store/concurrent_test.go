@@ -190,13 +190,14 @@ func TestConcurrentMutationsMixedOperations(t *testing.T) {
 		})
 	}
 
-	// Plan: transition pre-created issues. start -> in_progress, close -> closed.
+	// Plan: transition pre-created issues. start -> plan, close -> closed.
 	for i, id := range issues[:3] {
 		var action model.StatusAction = model.Start{Assignee: "concurrent-tester"}
+		transitionPlan[id] = "plan"
 		if i%2 == 0 {
 			action = model.Close{Outcome: model.Obsolete{}}
+			transitionPlan[id] = "closed"
 		}
-		transitionPlan[id] = string(action.Target())
 		eg.Go(func() error {
 			_, err := st.Apply(egCtx, id, storage.Change{
 				Action: action,

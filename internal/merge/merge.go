@@ -30,6 +30,9 @@ type MergeResult struct {
 	// row is kept for one, so they withhold the export as Collisions do.
 	// Empty on every ordinary merge.
 	Conflicts []model.Conflict
+	// StatusSettles is every ticket the merge moved off the status its winning
+	// side stored (model.StatusSettle), for the store to record.
+	StatusSettles []model.StatusSettle
 }
 
 // Settled returns the merged export to commit autonomously, and ok=true ONLY
@@ -96,7 +99,7 @@ func bothSidesOf[T any](locals, remotes []T) []sidedRows[T] {
 // ThreeWay merges local and remote from their base, carrying the record
 // collections records declares: a store passes the registry it holds, so the
 // rules it merges by are the ones it restores and takes by.
-func ThreeWay(records model.Registry, base model.Export, local model.Export, remote model.Export) MergeResult {
+func ThreeWay(records model.Registry, base model.Export, local model.Export, remote model.Export) (MergeResult, error) {
 	merged := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: local.WorkspaceID,
@@ -111,6 +114,25 @@ func ThreeWay(records model.Registry, base model.Export, local model.Export, rem
 	// purge is applied.
 	conflicts := records.MergeStoreWide(&merged, base, local, remote)
 	base, local, remote = records.ApplyPurges(base, merged.Purges), records.ApplyPurges(local, merged.Purges), records.ApplyPurges(remote, merged.Purges)
+	// Every side is carried onto the statuses the merged config puts in force
+	// before anything compares them, so a status one side's apply renamed is the
+	// same status on the side that wrote it under the old name.
+	held, err := model.InForce(merged.ConfigApplies)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	set, err := held.Statuses()
+	if err != nil {
+		return MergeResult{}, err
+	}
+	var carried [3]carriedSide
+	for i, side := range []model.Export{base, local, remote} {
+		if carried[i], err = carryOnto(side, merged.ConfigApplies, held, set); err != nil {
+			return MergeResult{}, err
+		}
+	}
+	base, local, remote = carried[0].export, carried[1].export, carried[2].export
+	localNewest, remoteNewest := newestStatusEvents(local.Events), newestStatusEvents(remote.Events)
 
 	baseMap := mapIssues(base.Issues)
 	localMap := mapIssues(local.Issues)
@@ -174,7 +196,7 @@ func ThreeWay(records model.Registry, base model.Export, local model.Export, rem
 					keep(localIssue, fromLocal)
 					continue
 				}
-				resolution := ResolveIssue(same)
+				resolution := ResolveIssue(same, statusRule{set: set, newer: newerSide(localNewest[id], remoteNewest[id])})
 				keep(resolution.Provisional(), bothSides)
 				pending = append(pending, resolution.Pending...)
 			case hasLocal:
@@ -197,7 +219,47 @@ func ThreeWay(records model.Registry, base model.Export, local model.Export, rem
 	merged.Relations = mergeRelations(scope, base.Relations, local.Relations, remote.Relations)
 	merged.Labels = mergeLabels(scope, base.Labels, local.Labels, remote.Labels)
 	merged = mergeOwned(records, scope, base, local, remote, merged)
-	return MergeResult{export: merged, Pending: pending, Collisions: SortCollisions(collisions), Conflicts: conflicts}
+	return MergeResult{export: merged, Pending: pending, Collisions: SortCollisions(collisions), Conflicts: conflicts, StatusSettles: statusSettles(mergedIssues, carried[1], carried[2])}, nil
+}
+
+// newerSide is the side whose newest status event for an issue is the later
+// one; zero when they are the same event or neither side holds one.
+func newerSide(local, remote model.IssueEvent) side {
+	switch order := model.EventOrdering(local, remote); {
+	case local.ID == remote.ID:
+		return 0
+	case order > 0:
+		return fromLocal
+	case order < 0:
+		return fromRemote
+	}
+	return 0
+}
+
+// statusSettles is every merged ticket standing in a status other than the one
+// the side its status came from stored. The local side's carried status wins
+// the attribution when it matches, since local history is the one the merge
+// lands on.
+func statusSettles(merged []model.Issue, local, remote carriedSide) []model.StatusSettle {
+	localStatus := map[model.ID]model.StatusName{}
+	for _, issue := range local.export.Issues {
+		localStatus[issue.ID] = issue.StatusName()
+	}
+	var settles []model.StatusSettle
+	for _, issue := range merged {
+		if issue.IsContainer() {
+			continue
+		}
+		to := issue.StatusName()
+		from, ok := local.raw[issue.ID]
+		if status, held := localStatus[issue.ID]; !held || status != to {
+			from, ok = remote.raw[issue.ID]
+		}
+		if ok && from != to {
+			settles = append(settles, model.StatusSettle{IssueID: issue.ID, From: from, To: to})
+		}
+	}
+	return settles
 }
 
 func mapIssues(issues []model.Issue) map[model.ID]model.Issue {

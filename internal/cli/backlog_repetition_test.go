@@ -316,7 +316,8 @@ func openLeaf(t *testing.T, id model.ID, title, lane string) model.Issue {
 	t.Helper()
 	issue, err := model.HydrateStatus(
 		model.Issue{ID: id, Title: model.Text(title), Lane: model.Text(lane), IssueType: model.TypeTask},
-		model.StatusView{Value: model.StateOpen},
+		model.StatusView{Value: "open"},
+		model.DefaultStatuses(),
 	)
 	if err != nil {
 		t.Fatalf("HydrateStatus(%q) error = %v", id, err)

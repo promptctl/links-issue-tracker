@@ -31,7 +31,8 @@ func aConfigApplyIsDecidedAgainstTheConfigInForce(t *testing.T, ctx context.Cont
 		if faults != nil {
 			t.Fatalf("Check(%q) faults = %v", content, faults)
 		}
-		return st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: checked, By: "ada", Against: over})
+		applied, _, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: checked, By: "ada", Against: over})
+		return applied, err
 	}
 	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	clk.Pin(at)

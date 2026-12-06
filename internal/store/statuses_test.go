@@ -1,0 +1,99 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"testing"
+
+	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
+)
+
+// A ticket holding a status the set in force does not define is what no
+// write was there to settle, so doctor names it, and names only it: a ticket
+// in a status the set defines is not reported.
+func TestDoctorNamesATicketInAStatusTheSetDoesNotDefine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	if err != nil {
+		t.Fatalf("CreateIssue epic error = %v", err)
+	}
+	kept, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("kept"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue kept error = %v", err)
+	}
+	ghost, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ghost"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue ghost error = %v", err)
+	}
+
+	clean, err := st.Doctor(ctx)
+	if err != nil {
+		t.Fatalf("Doctor() error = %v", err)
+	}
+	if clean.UndefinedStatuses != 0 {
+		t.Fatalf("Doctor().UndefinedStatuses = %d with every ticket in a defined status, want 0", clean.UndefinedStatuses)
+	}
+
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET status_name = 'ghost' WHERE id = ?`, ghost.ID); err != nil {
+		t.Fatalf("seed an undefined status: %v", err)
+	}
+	if err := st.commitWorkingSet(ctx, "seed an undefined status"); err != nil {
+		t.Fatalf("commit the undefined status: %v", err)
+	}
+
+	report, err := st.Doctor(ctx)
+	if err != nil {
+		t.Fatalf("Doctor() error = %v", err)
+	}
+	if report.UndefinedStatuses != 1 {
+		t.Errorf("Doctor().UndefinedStatuses = %d, want 1", report.UndefinedStatuses)
+	}
+	var found []string
+	for _, warning := range report.Warnings {
+		if strings.Contains(warning, "do not define") {
+			found = append(found, warning)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("Doctor() warnings naming undefined statuses = %q, want one", found)
+	}
+	if !strings.Contains(found[0], ghost.ID.Raw()+" (ghost)") || strings.Contains(found[0], kept.ID.Raw()) || !strings.Contains(found[0], "'lit move <id> --to open'") {
+		t.Errorf("warning = %q, want it to name %s (ghost), not %s, and the move to open", found[0], ghost.ID, kept.ID)
+	}
+	if len(report.Errors) != 0 {
+		t.Errorf("Doctor().Errors = %q, want none: an undefined status is a warning", report.Errors)
+	}
+}
+
+// A ticket an apply leaves with no status holds none in the store: its column
+// is NULL, as an epic's is, never an empty name.
+func TestATicketWithNoStatusStoresNull(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	if err != nil {
+		t.Fatalf("CreateIssue epic error = %v", err)
+	}
+	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	if err != nil {
+		t.Fatalf("CreateIssue ticket error = %v", err)
+	}
+	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply start error = %v", err)
+	}
+	configtest.Apply(t, st, "[statuses]\nnot_started = [\"open\"]\nactive = [\"impl\"]\nfinished = [\"closed\"]\n")
+
+	var stored sql.NullString
+	if err := st.db.QueryRowContext(ctx, `SELECT status_name FROM issues WHERE id = ?`, ticket.ID).Scan(&stored); err != nil {
+		t.Fatalf("read status_name: %v", err)
+	}
+	if stored.Valid {
+		t.Errorf("status_name of a ticket whose status the apply removed = %q, want NULL", stored.String)
+	}
+}

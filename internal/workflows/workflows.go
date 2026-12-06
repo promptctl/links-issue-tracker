@@ -43,9 +43,9 @@ const (
 )
 
 // StateActivation binds a definition to one state from one side. State names
-// are open strings, deliberately not the lifecycle enum: built-in states
-// (open, in_progress, closed) and future custom stages are the same shape,
-// so new stage names need zero new machinery here.
+// are open strings, deliberately not a closed enum: the statuses a
+// workspace puts in force and any custom stage are the same shape, so a new
+// status name needs zero new machinery here.
 // [LAW:one-type-per-behavior]
 type StateActivation struct {
 	State string

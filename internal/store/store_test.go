@@ -139,8 +139,8 @@ func TestEpicLifecycleCapabilitiesAndProgress(t *testing.T) {
 		t.Fatalf("epic Capabilities().Status = %#v, want nil", loadedEpic.Capabilities().Status)
 	}
 	progress := loadedEpic.Progress()
-	if progress.Open != 1 || progress.Closed != 1 || progress.Total != 2 {
-		t.Fatalf("epic Progress() = %#v, want open=1 closed=1 total=2", progress)
+	if progress.NotStarted != 1 || progress.Finished != 1 || progress.Total != 2 {
+		t.Fatalf("epic Progress() = %#v, want not_started=1 finished=1 total=2", progress)
 	}
 	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
@@ -263,13 +263,13 @@ func TestListIssuesStatusFilterUsesDerivedEpicState(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		statuses []model.State
+		statuses []storage.StatusCriterion
 		want     map[model.ID]bool
 	}{
-		{name: "default open+in_progress", statuses: []model.State{model.StateOpen, model.StateInProgress}, want: map[model.ID]bool{openEpic.ID: true, mixedEpic.ID: true, closedEpic.ID: false}},
-		{name: "open only", statuses: []model.State{model.StateOpen}, want: map[model.ID]bool{openEpic.ID: true, mixedEpic.ID: false, closedEpic.ID: false}},
-		{name: "in_progress only", statuses: []model.State{model.StateInProgress}, want: map[model.ID]bool{openEpic.ID: false, mixedEpic.ID: true, closedEpic.ID: false}},
-		{name: "closed only", statuses: []model.State{model.StateClosed}, want: map[model.ID]bool{openEpic.ID: false, mixedEpic.ID: false, closedEpic.ID: true}},
+		{name: "not started and active", statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive), want: map[model.ID]bool{openEpic.ID: true, mixedEpic.ID: true, closedEpic.ID: false}},
+		{name: "not started only", statuses: storage.CategoryCriteria(model.CategoryNotStarted), want: map[model.ID]bool{openEpic.ID: true, mixedEpic.ID: false, closedEpic.ID: false}},
+		{name: "active only", statuses: storage.CategoryCriteria(model.CategoryActive), want: map[model.ID]bool{openEpic.ID: false, mixedEpic.ID: true, closedEpic.ID: false}},
+		{name: "finished only", statuses: storage.CategoryCriteria(model.CategoryFinished), want: map[model.ID]bool{openEpic.ID: false, mixedEpic.ID: false, closedEpic.ID: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -888,7 +888,7 @@ func TestNewIssueIDCollisionsAdvanceNonce(t *testing.T) {
 		t.Fatalf("newIssueID(first) error = %v", err)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO issues(
-		id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at
+		id, title, description, status_name, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
 		firstID, "Duplicate title", "Duplicate description", "open", 1, "task", "parser", "", createdAt.Format(time.RFC3339Nano), createdAt.Format(time.RFC3339Nano))
 	if err != nil {
@@ -1078,7 +1078,7 @@ func TestStoreListIssuesSupportsAdvancedFilters(t *testing.T) {
 	after := now.Add(time.Hour)
 	hasComments := true
 	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{
-		Statuses:      []model.State{model.StateOpen},
+		Statuses:      storage.CategoryCriteria(model.CategoryNotStarted),
 		IssueTypes:    []model.IssueType{model.TypeTask},
 		Assignees:     []string{"bmf"},
 		SearchTerms:   []string{"renderer", "draw prep"},
@@ -1311,9 +1311,9 @@ func TestStoreLabelsAreWritableFirstClassData(t *testing.T) {
 	}
 }
 
-func issueWithStatus(t *testing.T, issue model.Issue, status model.State) model.Issue {
+func issueWithStatus(t *testing.T, issue model.Issue, status model.StatusName) model.Issue {
 	t.Helper()
-	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status})
+	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
@@ -1347,7 +1347,7 @@ func TestReplaceFromExport(t *testing.T) {
 			Labels:      model.Texts([]string{"imported"}),
 			CreatedAt:   time.Now().UTC(),
 			UpdatedAt:   time.Now().UTC(),
-		}, model.StateOpen), {
+		}, "open"), {
 			ID:        "issue-home",
 			Title:     "Home",
 			IssueType: "epic",
@@ -1411,14 +1411,14 @@ func TestIssueLifecycleTracksReasonHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(close) error = %v", err)
 	}
-	if closed.Issue.State() != model.StateClosed || closed.Issue.ClosedAtValue() == nil {
+	if closed.Issue.StatusName() != "closed" || closed.Issue.ClosedAtValue() == nil {
 		t.Fatalf("closed = %#v", closed.Issue)
 	}
 	reopened, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Reopen{}, Actor: "tester", Reason: "follow-up work"})
 	if err != nil {
 		t.Fatalf("Apply(reopen) error = %v", err)
 	}
-	if reopened.Issue.State() != model.StateOpen || reopened.Issue.ClosedAtValue() != nil {
+	if reopened.Issue.StatusName() != "open" || reopened.Issue.ClosedAtValue() != nil {
 		t.Fatalf("reopened = %#v", reopened.Issue)
 	}
 	archived, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Archive{}, Reason: "inactive", Actor: "tester"})
@@ -1487,8 +1487,8 @@ func TestCloseTransitionAllowsEmptyReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(close, empty reason) error = %v", err)
 	}
-	if closed.Issue.State() != model.StateClosed {
-		t.Fatalf("closed.State() = %q, want closed", closed.Issue.State())
+	if closed.Issue.StatusName() != "closed" {
+		t.Fatalf("closed.StatusName() = %q, want closed", closed.Issue.StatusName())
 	}
 	detail, err := st.GetIssueDetail(ctx, issue.ID)
 	if err != nil {
@@ -1512,18 +1512,19 @@ func TestCloseTransitionAllowsEmptyReason(t *testing.T) {
 func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		from   model.State
+		from   model.Category
 		action model.StatusAction
 	}{
-		{from: model.StateOpen, action: model.Start{Assignee: "tester"}},
-		{from: model.StateOpen, action: model.Done{}},
-		{from: model.StateInProgress, action: model.Reopen{}},
-		{from: model.StateInProgress, action: model.Done{}},
-		{from: model.StateClosed, action: model.Reopen{}},
-		{from: model.StateClosed, action: model.Start{Assignee: "tester"}},
+		{from: model.CategoryNotStarted, action: model.Start{Assignee: "tester"}},
+		{from: model.CategoryNotStarted, action: model.Done{}},
+		{from: model.CategoryActive, action: model.Reopen{}},
+		{from: model.CategoryActive, action: model.Done{}},
+		{from: model.CategoryFinished, action: model.Reopen{}},
+		{from: model.CategoryFinished, action: model.Start{Assignee: "tester"}},
 	}
+	set := model.DefaultStatuses()
 	for _, tc := range cases {
-		t.Run(string(tc.from)+"_to_"+string(tc.action.Target()), func(t *testing.T) {
+		t.Run(string(tc.from)+"_to_"+string(tc.action.Target(set)), func(t *testing.T) {
 			ctx := context.Background()
 			st := openIssueStore(t, ctx)
 			epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home epic"), Lane: storage.SharedLane, Topic: "lifecycle", IssueType: "epic", Priority: 1})
@@ -1540,12 +1541,12 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 			}
 			// Drive the issue into the from-state with separate Apply calls so
 			// the setup path is independent of the call under test.
-			if tc.from != model.StateOpen {
+			if tc.from != model.CategoryNotStarted {
 				if _, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Start{Assignee: "setup"}, Actor: "setup"}); err != nil {
 					t.Fatalf("setup Apply(start) error = %v", err)
 				}
 			}
-			if tc.from == model.StateClosed {
+			if tc.from == model.CategoryFinished {
 				if _, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Done{}, Actor: "setup"}); err != nil {
 					t.Fatalf("setup Apply(done) error = %v", err)
 				}
@@ -1558,10 +1559,10 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 
 			updated, err := st.Apply(ctx, issue.ID, storage.Change{Action: tc.action, Actor: "tester"})
 			if err != nil {
-				t.Fatalf("Apply(%s -> %s) error = %v", tc.from, tc.action.Target(), err)
+				t.Fatalf("Apply(%s -> %s) error = %v", tc.from, tc.action.Target(set), err)
 			}
-			if updated.Issue.State() != tc.action.Target() {
-				t.Fatalf("updated.State() = %q, want %q", updated.Issue.State(), tc.action.Target())
+			if updated.Issue.Category() != tc.action.Target(set) {
+				t.Fatalf("updated.Category() = %q, want %q", updated.Issue.Category(), tc.action.Target(set))
 			}
 
 			after, err := st.GetIssueDetail(ctx, issue.ID)
@@ -1571,11 +1572,11 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 			added := after.Events[eventsBefore:]
 			if len(added) != 1 {
 				t.Fatalf("Apply(%s -> %s) recorded %d events, want exactly 1: %#v",
-					tc.from, tc.action.Target(), len(added), added)
+					tc.from, tc.action.Target(set), len(added), added)
 			}
 			if added[0].Action != string(tc.action.Name()) {
 				t.Fatalf("Apply(%s -> %s) action = %q, want %q",
-					tc.from, tc.action.Target(), added[0].Action, tc.action.Name())
+					tc.from, tc.action.Target(set), added[0].Action, tc.action.Name())
 			}
 		})
 	}
@@ -1684,8 +1685,8 @@ func TestApplySameStateSameAssigneeRecordsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(same-state same-assignee start) error = %v, want no-op success", err)
 	}
-	if result.Issue.State() != model.StateInProgress {
-		t.Fatalf("result.State() = %q, want in_progress", result.Issue.State())
+	if result.Issue.StatusName() != "plan" {
+		t.Fatalf("result.StatusName() = %q, want plan", result.Issue.StatusName())
 	}
 
 	after, err := st.GetIssueDetail(ctx, issue.ID)
@@ -1713,16 +1714,16 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
-	if issue.State() != model.StateOpen {
-		t.Fatalf("issue.State() = %q, want open", issue.State())
+	if issue.StatusName() != "open" {
+		t.Fatalf("issue.StatusName() = %q, want open", issue.StatusName())
 	}
 
 	started, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Start{Assignee: "agent-a"}, Actor: "agent-a", Reason: "claim"})
 	if err != nil {
 		t.Fatalf("Apply(start agent-a) error = %v", err)
 	}
-	if started.Issue.State() != model.StateInProgress {
-		t.Fatalf("started.State() = %q, want in_progress", started.Issue.State())
+	if started.Issue.StatusName() != "plan" {
+		t.Fatalf("started.StatusName() = %q, want plan", started.Issue.StatusName())
 	}
 
 	// Under the target-state lifecycle, `start --by` is sugar for
@@ -1739,8 +1740,8 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue() error = %v", err)
 	}
-	if reclaimed.State() != model.StateInProgress {
-		t.Fatalf("reclaimed.State() = %q, want in_progress", reclaimed.State())
+	if reclaimed.StatusName() != "plan" {
+		t.Fatalf("reclaimed.StatusName() = %q, want plan", reclaimed.StatusName())
 	}
 	if reclaimed.AssigneeValue() != "agent-b" {
 		t.Fatalf("reclaimed.AssigneeValue() = %q, want agent-b", reclaimed.AssigneeValue())
@@ -1750,11 +1751,11 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(done) error = %v", err)
 	}
-	if done.Issue.State() != model.StateClosed || done.Issue.ClosedAtValue() == nil {
+	if done.Issue.StatusName() != "closed" || done.Issue.ClosedAtValue() == nil {
 		t.Fatalf("done = %#v, want closed with ClosedAt", done.Issue)
 	}
 
-	openIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen}})
+	openIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted)})
 	if err != nil {
 		t.Fatalf("ListIssues(open) error = %v", err)
 	}
@@ -1764,7 +1765,7 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 
 	// The epic's state derives from its one child, so closing the child
 	// closes the epic too.
-	closedIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateClosed}})
+	closedIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryFinished)})
 	if err != nil {
 		t.Fatalf("ListIssues(closed) error = %v", err)
 	}
@@ -1975,7 +1976,7 @@ func TestListByParentReturnsEpicChildrenWithDerivedLifecycle(t *testing.T) {
 		t.Fatalf("children = %#v, want sub epic %s", children, sub.ID)
 	}
 	progress := children[0].Progress()
-	if !children[0].IsContainer() || progress.Closed != 1 || progress.Total != 1 {
+	if !children[0].IsContainer() || progress.Finished != 1 || progress.Total != 1 {
 		t.Fatalf("sub epic container/progress = %v/%#v, want closed 1 total 1", children[0].IsContainer(), progress)
 	}
 }
@@ -2031,7 +2032,7 @@ func TestGetIssueDetailRelationSidesAreHydrated(t *testing.T) {
 	if detail.Parent == nil || !detail.Parent.IsContainer() {
 		t.Fatalf("parent = %#v, want hydrated container", detail.Parent)
 	}
-	if len(detail.BlockedBy) != 1 || !detail.BlockedBy[0].IsContainer() || detail.BlockedBy[0].State() != model.StateClosed {
+	if len(detail.BlockedBy) != 1 || !detail.BlockedBy[0].IsContainer() || detail.BlockedBy[0].Category() != model.CategoryFinished {
 		t.Fatalf("BlockedBy = %#v, want closed hydrated epic", detail.BlockedBy)
 	}
 	if len(detail.Related) != 1 || !detail.Related[0].IsContainer() {
@@ -2079,7 +2080,7 @@ func TestEpicAsDependencyDerivedState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssueDetail() error = %v", err)
 	}
-	if len(detail.BlockedBy) != 1 || detail.BlockedBy[0].State() != model.StateClosed {
+	if len(detail.BlockedBy) != 1 || detail.BlockedBy[0].Category() != model.CategoryFinished {
 		t.Fatalf("BlockedBy = %#v, want epic dependency with closed derived state", detail.BlockedBy)
 	}
 }
@@ -2100,16 +2101,16 @@ func TestCreateEpicPersistsNullStatusColumn(t *testing.T) {
 		t.Fatalf("CreateIssue(leaf) error = %v", err)
 	}
 	var epicStatus, leafStatus sql.NullString
-	if err := st.db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", epic.ID).Scan(&epicStatus); err != nil {
+	if err := st.db.QueryRowContext(ctx, "SELECT status_name FROM issues WHERE id = ?", epic.ID).Scan(&epicStatus); err != nil {
 		t.Fatalf("query epic status error = %v", err)
 	}
-	if err := st.db.QueryRowContext(ctx, "SELECT status FROM issues WHERE id = ?", leaf.ID).Scan(&leafStatus); err != nil {
+	if err := st.db.QueryRowContext(ctx, "SELECT status_name FROM issues WHERE id = ?", leaf.ID).Scan(&leafStatus); err != nil {
 		t.Fatalf("query leaf status error = %v", err)
 	}
 	if epicStatus.Valid {
 		t.Fatalf("epic.status = %q (Valid=true), want NULL", epicStatus.String)
 	}
-	if !leafStatus.Valid || leafStatus.String != string(model.StateOpen) {
+	if !leafStatus.Valid || leafStatus.String != "open" {
 		t.Fatalf("leaf.status = %#v, want Valid open", leafStatus)
 	}
 }
@@ -2292,8 +2293,8 @@ func TestFieldWriteDoesNotClobberConcurrentLifecycle(t *testing.T) {
 	if got.Title != "Renamed" {
 		t.Fatalf("Title = %q, want %q (the field change must land)", got.Title, "Renamed")
 	}
-	if got.State() != model.StateClosed || got.ClosedAtValue() == nil {
-		t.Fatalf("State = %q closedAt = %v; the stale field write clobbered the concurrent close", got.State(), got.ClosedAtValue())
+	if got.StatusName() != "closed" || got.ClosedAtValue() == nil {
+		t.Fatalf("StatusName = %q closedAt = %v; the stale field write clobbered the concurrent close", got.StatusName(), got.ClosedAtValue())
 	}
 	if _, ok := got.Retention().(model.Archived); !ok {
 		t.Fatalf("Retention = %#v; the stale field write clobbered the concurrent archive", got.Retention())
@@ -2347,7 +2348,7 @@ func TestArchivedEpicProgressIncludesArchivedChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(archive epic) error = %v", err)
 	}
-	if progress := archivedEpic.Issue.Progress(); progress.Total != 1 || progress.Open != 1 {
+	if progress := archivedEpic.Issue.Progress(); progress.Total != 1 || progress.NotStarted != 1 {
 		t.Fatalf("archived epic Progress() = %#v, want archived child snapshot included", progress)
 	}
 }
@@ -2375,7 +2376,7 @@ func TestReopenClearsClosedAt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply(reopen) error = %v", err)
 	}
-	if reopened.Issue.StatusValue() != string(model.StateOpen) || reopened.Issue.ClosedAtValue() != nil {
+	if reopened.Issue.StatusValue() != "open" || reopened.Issue.ClosedAtValue() != nil {
 		t.Fatalf("reopened status/closed_at = %q/%#v, want open/nil", reopened.Issue.StatusValue(), reopened.Issue.ClosedAtValue())
 	}
 	loaded, err := st.GetIssue(ctx, issue.ID)
@@ -2491,7 +2492,7 @@ func TestCloseRedirectToMissingTargetRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue() error = %v", err)
 	}
-	if loaded.StatusValue() != string(model.StateOpen) {
+	if loaded.StatusValue() != "open" {
 		t.Fatalf("status = %q, want open — the failed close must not persist", loaded.StatusValue())
 	}
 	if loaded.ResolutionValue() != nil || loaded.ClosedAtValue() != nil {
@@ -2521,7 +2522,7 @@ func TestCloseRedirectToSelfRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue() error = %v", err)
 	}
-	if loaded.StatusValue() != string(model.StateOpen) {
+	if loaded.StatusValue() != "open" {
 		t.Fatalf("status = %q, want open — the rejected close must not persist", loaded.StatusValue())
 	}
 }
@@ -2593,7 +2594,7 @@ func TestCloseRedirectToDeletedCanonicalRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue() error = %v", err)
 	}
-	if loaded.StatusValue() != string(model.StateOpen) {
+	if loaded.StatusValue() != "open" {
 		t.Fatalf("status = %q, want open — the rejected close must not persist", loaded.StatusValue())
 	}
 	if loaded.ResolutionValue() != nil || loaded.RedirectTargetValue() != nil || loaded.ClosedAtValue() != nil {

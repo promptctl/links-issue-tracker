@@ -13,8 +13,9 @@ import (
 type ConfigStore interface {
 	// ApplyConfig records content as an apply decided over the store's heads,
 	// by ConfigApplyOf against the config in force the store holds inside the
-	// write, and returns it in force.
-	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, error)
+	// write, and returns it in force with every ticket the same write carried
+	// onto the statuses it puts in force (SettleOnto), in id order.
+	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, []model.StatusSettle, error)
 	// ConfigInForce is the config the store's decisions run on now.
 	ConfigInForce(ctx context.Context) (model.ConfigInForce, error)
 }

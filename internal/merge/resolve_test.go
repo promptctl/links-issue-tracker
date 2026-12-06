@@ -22,7 +22,7 @@ func leaf(t *testing.T, id model.ID, view model.StatusView, mut func(*model.Issu
 	if mut != nil {
 		mut(&iss)
 	}
-	hydrated, err := model.HydrateStatus(iss, view)
+	hydrated, err := model.HydrateStatus(iss, view, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus(%s): %v", id, err)
 	}
@@ -30,7 +30,7 @@ func leaf(t *testing.T, id model.ID, view model.StatusView, mut func(*model.Issu
 }
 
 func open(t *testing.T, id model.ID) model.Issue {
-	return leaf(t, id, model.StatusView{Value: model.StateOpen}, nil)
+	return leaf(t, id, model.StatusView{Value: "open"}, nil)
 }
 
 // same routes a fixture through the real checkpoint on its way to ResolveIssue,
@@ -47,26 +47,50 @@ func same(t *testing.T, base, ours, theirs *model.Issue, oursWS, theirsWS string
 	return in
 }
 
+// TestResolveIssueStatusTwoTier pins the status merge: a status only one side
+// moved is taken from that side (Tier 1); a status both moved goes to the
+// further category, and within one category to the side whose newest status
+// event is newer, with the workspace tiebreak when neither history decides.
+// The custom set proves the join reads categories, not default names.
 func TestResolveIssueStatusTwoTier(t *testing.T) {
+	custom, err := model.NewStatusSet([]string{"todo", "icebox"}, []string{"doing", "qa"}, []string{"shipped", "dropped"}, nil)
+	if err != nil {
+		t.Fatalf("NewStatusSet() error = %v", err)
+	}
+	def := model.DefaultStatuses()
 	cases := []struct {
 		name               string
-		base, ours, theirs model.State
-		want               model.State
+		set                model.StatusSet
+		newer              side
+		base, ours, theirs model.StatusName
+		want               model.StatusName
 	}{
-		{"unchanged keeps base", model.StateInProgress, model.StateInProgress, model.StateInProgress, model.StateInProgress},
-		{"reopen via tier1 (only ours moved off closed)", model.StateClosed, model.StateOpen, model.StateClosed, model.StateOpen},
-		{"only theirs moved -> take theirs", model.StateOpen, model.StateOpen, model.StateInProgress, model.StateInProgress},
-		{"concurrent closed vs in_progress -> closed dominates", model.StateOpen, model.StateInProgress, model.StateClosed, model.StateClosed},
-		{"concurrent open vs in_progress (off closed) -> in_progress dominates", model.StateClosed, model.StateOpen, model.StateInProgress, model.StateInProgress},
+		{"unchanged keeps base", def, 0, "plan", "plan", "plan", "plan"},
+		{"reopen via tier1 (only ours moved off closed)", def, 0, "closed", "open", "closed", "open"},
+		{"only theirs moved -> take theirs", def, 0, "open", "open", "plan", "plan"},
+		{"only theirs moved inside active -> take theirs", def, fromLocal, "plan", "plan", "review", "review"},
+		{"concurrent finished vs active -> finished", def, fromLocal, "open", "plan", "closed", "closed"},
+		{"concurrent not started vs active (off closed) -> active", def, fromLocal, "closed", "open", "plan", "plan"},
+		{"concurrent inside active, ours newer -> ours", def, fromLocal, "plan", "impl", "review", "impl"},
+		{"concurrent inside active, theirs newer -> theirs", def, fromRemote, "plan", "impl", "review", "review"},
+		{"concurrent inside active, no history -> workspace tiebreak", def, 0, "plan", "impl", "review", "review"},
+		{"custom: concurrent active vs finished -> finished", custom, fromLocal, "todo", "qa", "dropped", "dropped"},
+		{"custom: concurrent not started vs active -> active", custom, fromLocal, "doing", "icebox", "qa", "qa"},
+		{"custom: concurrent inside not started, theirs newer -> theirs", custom, fromRemote, "doing", "todo", "icebox", "icebox"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			base := leaf(t, "i1", model.StatusView{Value: tc.base}, nil)
-			ours := leaf(t, "i1", model.StatusView{Value: tc.ours}, nil)
-			theirs := leaf(t, "i1", model.StatusView{Value: tc.theirs}, nil)
-			got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
-			if got.Provisional().StatusValue() != string(tc.want) {
-				t.Fatalf("status = %q, want %q", got.Provisional().StatusValue(), tc.want)
+			hydrate := func(name model.StatusName) model.Issue {
+				issue, err := model.HydrateStatus(model.Issue{ID: "i1", IssueType: "task", CreatedAt: t0, UpdatedAt: t0}, model.StatusView{Value: name}, tc.set)
+				if err != nil {
+					t.Fatalf("HydrateStatus(%q) error = %v", name, err)
+				}
+				return issue
+			}
+			base, ours, theirs := hydrate(tc.base), hydrate(tc.ours), hydrate(tc.theirs)
+			got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), statusRule{set: tc.set, newer: tc.newer})
+			if got.Provisional().StatusName() != tc.want {
+				t.Fatalf("status = %q, want %q", got.Provisional().StatusName(), tc.want)
 			}
 			if len(got.Pending) != 0 {
 				t.Fatalf("status is code-resolvable; unexpected pending = %#v", got.Pending)
@@ -76,20 +100,20 @@ func TestResolveIssueStatusTwoTier(t *testing.T) {
 }
 
 func TestResolveIssuePriorityUrgentWins(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Priority = model.PriorityNormal })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Priority = model.PriorityUrgent })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Priority = model.PriorityNormal })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Priority = model.PriorityNormal })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Priority = model.PriorityUrgent })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Priority = model.PriorityNormal })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if got.Provisional().Priority != model.PriorityUrgent {
 		t.Fatalf("priority = %d, want urgent", got.Provisional().Priority)
 	}
 }
 
 func TestResolveIssueProseTier1TakesMover(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a"; i.Description = "d" })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "b"; i.Description = "d" })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a"; i.Description = "d" })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a"; i.Description = "d" })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "b"; i.Description = "d" })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a"; i.Description = "d" })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if len(got.Pending) != 0 {
 		t.Fatalf("only one side rewrote title; should not need the agent: %#v", got.Pending)
 	}
@@ -100,28 +124,28 @@ func TestResolveIssueProseTier1TakesMover(t *testing.T) {
 
 func TestIssueResolutionSettledGatesOnPending(t *testing.T) {
 	// No prose conflict -> Settled hands back a committable row.
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateClosed}, nil)
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateClosed}, nil)
-	if row, ok := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB")).Settled(); !ok || row.StatusValue() != string(model.StateClosed) {
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	ours := leaf(t, "i1", model.StatusView{Value: "closed"}, nil)
+	theirs := leaf(t, "i1", model.StatusView{Value: "closed"}, nil)
+	if row, ok := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule).Settled(); !ok || row.StatusValue() != "closed" {
 		t.Fatalf("Settled() = (%v, %v), want a committable closed row", row.StatusValue(), ok)
 	}
 
 	// Concurrent prose rewrite -> Settled refuses; only Provisional yields the row.
-	pbase := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a" })
-	pours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "ours" })
-	ptheirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "theirs" })
-	res := ResolveIssue(same(t, &pbase, &pours, &ptheirs, "wsA", "wsB"))
+	pbase := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a" })
+	pours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "ours" })
+	ptheirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "theirs" })
+	res := ResolveIssue(same(t, &pbase, &pours, &ptheirs, "wsA", "wsB"), defaultRule)
 	if _, ok := res.Settled(); ok {
 		t.Fatalf("Settled() ok=true with prose pending; the autonomous-commit path must refuse unresolved prose")
 	}
 }
 
 func TestResolveIssueProseTier2EmitsPendingNeverAutoPicks(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a"; i.Description = "base d"; i.Prompt = "p" })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a"; i.Description = "ours d"; i.Prompt = "p" })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "a"; i.Description = "theirs d"; i.Prompt = "p" })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a"; i.Description = "base d"; i.Prompt = "p" })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a"; i.Description = "ours d"; i.Prompt = "p" })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "a"; i.Description = "theirs d"; i.Prompt = "p" })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if len(got.Pending) != 1 {
 		t.Fatalf("pending = %#v, want exactly the description", got.Pending)
 	}
@@ -139,12 +163,12 @@ func TestResolveIssueTiebreakSymmetry(t *testing.T) {
 	mk := func(topic string) func(*model.Issue) {
 		return func(i *model.Issue) { i.Topic = model.Text(topic) }
 	}
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, mk("root"))
-	alice := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, mk("alice"))
-	bob := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, mk("bob"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, mk("root"))
+	alice := leaf(t, "i1", model.StatusView{Value: "open"}, mk("alice"))
+	bob := leaf(t, "i1", model.StatusView{Value: "open"}, mk("bob"))
 
-	forward := ResolveIssue(same(t, &base, &alice, &bob, "wsA", "wsB"))
-	swapped := ResolveIssue(same(t, &base, &bob, &alice, "wsB", "wsA"))
+	forward := ResolveIssue(same(t, &base, &alice, &bob, "wsA", "wsB"), defaultRule)
+	swapped := ResolveIssue(same(t, &base, &bob, &alice, "wsB", "wsA"), defaultRule)
 	if forward.Provisional().Topic != swapped.Provisional().Topic {
 		t.Fatalf("tiebreak not symmetric: forward=%q swapped=%q", forward.Provisional().Topic, swapped.Provisional().Topic)
 	}
@@ -163,13 +187,13 @@ func TestResolveIssueAssigneeTiebreakSymmetry(t *testing.T) {
 	mk := func(assignee string) func(*model.Issue) {
 		return func(i *model.Issue) { i.Assignee = model.Text(assignee) }
 	}
-	inProgress := model.StatusView{Value: model.StateInProgress}
-	base := leaf(t, "i1", inProgress, mk("root"))
-	alice := leaf(t, "i1", inProgress, mk("alice"))
-	bob := leaf(t, "i1", inProgress, mk("bob"))
+	active := model.StatusView{Value: "plan"}
+	base := leaf(t, "i1", active, mk("root"))
+	alice := leaf(t, "i1", active, mk("alice"))
+	bob := leaf(t, "i1", active, mk("bob"))
 
-	forward := ResolveIssue(same(t, &base, &alice, &bob, "wsA", "wsB"))
-	swapped := ResolveIssue(same(t, &base, &bob, &alice, "wsB", "wsA"))
+	forward := ResolveIssue(same(t, &base, &alice, &bob, "wsA", "wsB"), defaultRule)
+	swapped := ResolveIssue(same(t, &base, &bob, &alice, "wsB", "wsA"), defaultRule)
 	if forward.Provisional().AssigneeValue() != swapped.Provisional().AssigneeValue() {
 		t.Fatalf("assignee tiebreak not symmetric: forward=%q swapped=%q",
 			forward.Provisional().AssigneeValue(), swapped.Provisional().AssigneeValue())
@@ -200,7 +224,7 @@ func TestThreeWayUnionsConcurrentNonParentRelations(t *testing.T) {
 		Issues:      issues,
 		Relations:   []model.Relation{{SrcID: "a", DstID: "c", Type: model.RelRelatedTo, CreatedAt: t2}},
 	}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	var hasBlocks, hasRelated bool
 	for _, relation := range provisional(t, got).Relations {
 		if relation.SrcID == "a" && relation.DstID == "b" && relation.Type == model.RelBlockedBy {
@@ -217,11 +241,11 @@ func TestThreeWayUnionsConcurrentNonParentRelations(t *testing.T) {
 
 func TestResolveIssueClosedAtSlavedToStatus(t *testing.T) {
 	// Both sides closed concurrently -> closed; closed_at is the earliest close.
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t2}, nil)
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil)
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
-	if got.Provisional().StatusValue() != string(model.StateClosed) {
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	ours := leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t2}, nil)
+	theirs := leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil)
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
+	if got.Provisional().StatusValue() != "closed" {
 		t.Fatalf("status = %q, want closed", got.Provisional().StatusValue())
 	}
 	closedAt := got.Provisional().ClosedAtValue()
@@ -230,15 +254,15 @@ func TestResolveIssueClosedAtSlavedToStatus(t *testing.T) {
 	}
 
 	// Reopen wins -> closed_at must be cleared even though theirs still carries one.
-	reopenBase := leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil)
-	reopenOurs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	reopenTheirs := leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil)
-	reopened := ResolveIssue(same(t, &reopenBase, &reopenOurs, &reopenTheirs, "wsA", "wsB"))
-	if reopened.Provisional().StatusValue() != string(model.StateOpen) {
+	reopenBase := leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil)
+	reopenOurs := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	reopenTheirs := leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil)
+	reopened := ResolveIssue(same(t, &reopenBase, &reopenOurs, &reopenTheirs, "wsA", "wsB"), defaultRule)
+	if reopened.Provisional().StatusValue() != "open" {
 		t.Fatalf("reopen status = %q, want open", reopened.Provisional().StatusValue())
 	}
 	if reopened.Provisional().ClosedAtValue() != nil {
-		t.Fatalf("closed_at = %v, want nil (slaved to non-closed status)", reopened.Provisional().ClosedAtValue())
+		t.Fatalf("closed_at = %v, want nil (slaved to the unfinished status)", reopened.Provisional().ClosedAtValue())
 	}
 }
 
@@ -246,7 +270,7 @@ func TestResolveIssueClosedAtSlavedToStatus(t *testing.T) {
 // (optionally) its redirect target — through the real hydration boundary.
 func closedLeaf(t *testing.T, id model.ID, resolution model.Resolution, target string) model.Issue {
 	t.Helper()
-	view := model.StatusView{Value: model.StateClosed, ClosedAt: &t1, Resolution: &resolution}
+	view := model.StatusView{Value: "closed", ClosedAt: &t1, Resolution: &resolution}
 	if target != "" {
 		view.RedirectTarget = &target
 	}
@@ -276,12 +300,12 @@ func TestResolveClosePayloadAtomicity(t *testing.T) {
 	}{
 		{
 			name:   "both absent stays absent",
-			ours:   leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil),
-			theirs: leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil),
+			ours:   leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil),
+			theirs: leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil),
 		},
 		{
 			name:           "one-sided resolution wins with its target",
-			ours:           leaf(t, "i1", model.StatusView{Value: model.StateClosed, ClosedAt: &t1}, nil),
+			ours:           leaf(t, "i1", model.StatusView{Value: "closed", ClosedAt: &t1}, nil),
 			theirs:         closedLeaf(t, "i1", duplicate, "links-canon"),
 			wantResolution: "duplicate",
 			wantTarget:     "links-canon",
@@ -344,44 +368,44 @@ func TestResolveClosePayloadAtomicity(t *testing.T) {
 // or a competing close such that the surviving payload is internally
 // consistent — target present iff its redirecting resolution won.
 func TestResolveIssueRedirectTargetSlavedToResolution(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
 	theirs := closedLeaf(t, "i1", model.ResolutionDuplicate, "links-canon")
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB")).Provisional()
-	if got.StatusValue() != string(model.StateClosed) {
-		t.Fatalf("status = %q, want closed (dominant-state join)", got.StatusValue())
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule).Provisional()
+	if got.StatusValue() != "closed" {
+		t.Fatalf("status = %q, want closed (the further category wins)", got.StatusValue())
 	}
 	if target := got.RedirectTargetValue(); target == nil || *target != "links-canon" {
 		t.Fatalf("RedirectTargetValue() = %v, want links-canon riding with the winning duplicate resolution", target)
 	}
 
-	// Reopen wins on state -> the whole close payload clears, target included.
+	// Reopen wins on status -> the whole close payload clears, target included.
 	reopenBase := closedLeaf(t, "i1", model.ResolutionDuplicate, "links-canon")
-	reopenOurs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
+	reopenOurs := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
 	reopenTheirs := closedLeaf(t, "i1", model.ResolutionDuplicate, "links-canon")
-	reopened := ResolveIssue(same(t, &reopenBase, &reopenOurs, &reopenTheirs, "wsA", "wsB")).Provisional()
-	if reopened.StatusValue() != string(model.StateOpen) {
+	reopened := ResolveIssue(same(t, &reopenBase, &reopenOurs, &reopenTheirs, "wsA", "wsB"), defaultRule).Provisional()
+	if reopened.StatusValue() != "open" {
 		t.Fatalf("reopen status = %q, want open", reopened.StatusValue())
 	}
 	if reopened.RedirectTargetValue() != nil {
-		t.Fatalf("RedirectTargetValue() = %v, want nil (slaved to the non-closed status)", reopened.RedirectTargetValue())
+		t.Fatalf("RedirectTargetValue() = %v, want nil (slaved to the unfinished status)", reopened.RedirectTargetValue())
 	}
 }
 
 func TestResolveIssueArchivedAtEarliestWhenBothArchive(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t2}) })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t2}) })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if archived, ok := got.Provisional().Retention().(model.Archived); !ok || !archived.At.Equal(t1) {
 		t.Fatalf("retention = %#v, want Archived at earliest %v", got.Provisional().Retention(), t1)
 	}
 
 	// Only ours archived -> tier1 takes the archive; timestamp is ours.
-	soloBase := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	soloOurs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t2}) })
-	soloTheirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, nil)
-	solo := ResolveIssue(same(t, &soloBase, &soloOurs, &soloTheirs, "wsA", "wsB"))
+	soloBase := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	soloOurs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.SetRetention(model.Archived{At: t2}) })
+	soloTheirs := leaf(t, "i1", model.StatusView{Value: "open"}, nil)
+	solo := ResolveIssue(same(t, &soloBase, &soloOurs, &soloTheirs, "wsA", "wsB"), defaultRule)
 	if archived, ok := solo.Provisional().Retention().(model.Archived); !ok || !archived.At.Equal(t2) {
 		t.Fatalf("solo archive = %#v, want Archived at %v", solo.Provisional().Retention(), t2)
 	}
@@ -393,13 +417,13 @@ func TestResolveIssueArchivedAtEarliestWhenBothArchive(t *testing.T) {
 // encoding: deletion dominates. These rows pin the fold and the per-flag
 // two-tier rule for each concurrent-retention shape.
 func TestResolveIssueRetentionRaces(t *testing.T) {
-	open := model.StatusView{Value: model.StateOpen}
+	open := model.StatusView{Value: "open"}
 
 	// Concurrent archive vs delete (no base): both flags win their per-flag
 	// merge; the fold resolves the pair to Deleted.
 	ours := leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
 	theirs := leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t2}) })
-	got := ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"))
+	got := ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if deleted, ok := got.Provisional().Retention().(model.Deleted); !ok || !deleted.At.Equal(t2) {
 		t.Fatalf("archive vs delete = %#v, want Deleted at %v", got.Provisional().Retention(), t2)
 	}
@@ -411,7 +435,7 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	liveBase := leaf(t, "i1", open, nil)
 	ours = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
 	theirs = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t2}) })
-	got = ResolveIssue(same(t, &liveBase, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, &liveBase, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if deleted, ok := got.Provisional().Retention().(model.Deleted); !ok || !deleted.At.Equal(t2) {
 		t.Fatalf("archive vs delete with base = %#v, want Deleted at %v", got.Provisional().Retention(), t2)
 	}
@@ -420,7 +444,7 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	// as the earliest of the two stamps.
 	ours = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t2}) })
 	theirs = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t1}) })
-	got = ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if deleted, ok := got.Provisional().Retention().(model.Deleted); !ok || !deleted.At.Equal(t1) {
 		t.Fatalf("delete vs delete = %#v, want Deleted at earliest %v", got.Provisional().Retention(), t1)
 	}
@@ -430,7 +454,7 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	base := leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t1}) })
 	ours = leaf(t, "i1", open, nil)
 	theirs = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t1}) })
-	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if _, ok := got.Provisional().Retention().(model.Live); !ok {
 		t.Fatalf("solo restore = %#v, want Live", got.Provisional().Retention())
 	}
@@ -439,7 +463,7 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	base = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
 	ours = leaf(t, "i1", open, nil)
 	theirs = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
-	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if _, ok := got.Provisional().Retention().(model.Live); !ok {
 		t.Fatalf("solo unarchive = %#v, want Live", got.Provisional().Retention())
 	}
@@ -449,7 +473,7 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	base = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Archived{At: t1}) })
 	ours = leaf(t, "i1", open, nil)
 	theirs = leaf(t, "i1", open, nil)
-	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if _, ok := got.Provisional().Retention().(model.Live); !ok {
 		t.Fatalf("both unarchive = %#v, want Live", got.Provisional().Retention())
 	}
@@ -459,17 +483,17 @@ func TestResolveIssueRetentionRaces(t *testing.T) {
 	base = leaf(t, "i1", open, func(i *model.Issue) { i.SetRetention(model.Deleted{At: t1}) })
 	ours = leaf(t, "i1", open, nil)
 	theirs = leaf(t, "i1", open, nil)
-	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	got = ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	if _, ok := got.Provisional().Retention().(model.Live); !ok {
 		t.Fatalf("both restore = %#v, want Live", got.Provisional().Retention())
 	}
 }
 
 func TestResolveIssueLabelsUnion(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep"}) })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep", "ours"}) })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep", "theirs"}) })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep"}) })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep", "ours"}) })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"keep", "theirs"}) })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 	want := []string{"keep", "ours", "theirs"}
 	if len(got.Provisional().Labels) != len(want) {
 		t.Fatalf("labels = %#v, want union %#v", got.Provisional().Labels, want)
@@ -484,10 +508,10 @@ func TestResolveIssueLabelsUnion(t *testing.T) {
 func TestResolveIssueLabelRemovalNotResurrected(t *testing.T) {
 	// base=[a,b]; ours removed b; theirs left both -> b stays removed (Tier 1),
 	// a survives. A naive union would resurrect b.
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a", "b"}) })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a"}) })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a", "b"}) })
-	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB")).Provisional()
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a", "b"}) })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a"}) })
+	theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Labels = model.Texts([]string{"a", "b"}) })
+	got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule).Provisional()
 	if len(got.Labels) != 1 || got.Labels[0] != "a" {
 		t.Fatalf("labels = %#v, want [a] (b removed by ours must not be resurrected)", got.Labels)
 	}
@@ -510,7 +534,7 @@ func TestThreeWayLabelTableHonorsConcurrentRemoval(t *testing.T) {
 		Issues:      issues,
 		Labels:      []model.Label{{IssueID: "i1", Name: "a"}, {IssueID: "i1", Name: "b"}},
 	}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	names := map[string]bool{}
 	for _, label := range provisional(t, got).Labels {
 		names[label.Name] = true
@@ -533,10 +557,10 @@ func TestResolveIssueImmutableIDAndCreatedAt(t *testing.T) {
 		{"base dropped as a reused id", t2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = tc.baseAt })
-			ours := leaf(t, "i1", model.StatusView{Value: model.StateInProgress}, func(i *model.Issue) { i.CreatedAt = t0 })
-			theirs := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t0 })
-			got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"))
+			base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = tc.baseAt })
+			ours := leaf(t, "i1", model.StatusView{Value: "plan"}, func(i *model.Issue) { i.CreatedAt = t0 })
+			theirs := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t0 })
+			got := ResolveIssue(same(t, &base, &ours, &theirs, "wsA", "wsB"), defaultRule)
 			if got.Provisional().ID != "i1" {
 				t.Fatalf("id = %q, want i1", got.Provisional().ID)
 			}
@@ -555,11 +579,11 @@ func TestResolveIssueNoMergeBaseTreatsEveryFieldAsChanged(t *testing.T) {
 	// is a Collision, and Classify keeps it away from this path entirely.) The
 	// resolver must not touch the zero-value base's lifecycle accessors, and must
 	// converge every field as "both changed".
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateInProgress}, func(i *model.Issue) { i.Title = "ours" })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateClosed}, func(i *model.Issue) { i.Title = "theirs" })
-	got := ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"))
-	if got.Provisional().StatusValue() != string(model.StateClosed) {
-		t.Fatalf("status = %q, want closed (dominant join with no base)", got.Provisional().StatusValue())
+	ours := leaf(t, "i1", model.StatusView{Value: "plan"}, func(i *model.Issue) { i.Title = "ours" })
+	theirs := leaf(t, "i1", model.StatusView{Value: "closed"}, func(i *model.Issue) { i.Title = "theirs" })
+	got := ResolveIssue(same(t, nil, &ours, &theirs, "wsA", "wsB"), defaultRule)
+	if got.Provisional().StatusValue() != "closed" {
+		t.Fatalf("status = %q, want closed (the further category, with no base)", got.Provisional().StatusValue())
 	}
 	if len(got.Pending) != 1 || got.Pending[0].Field != ProseTitle {
 		t.Fatalf("pending = %#v, want concurrent title", got.Pending)
@@ -569,13 +593,13 @@ func TestResolveIssueNoMergeBaseTreatsEveryFieldAsChanged(t *testing.T) {
 func TestMergeResultSettledGatesOnPending(t *testing.T) {
 	mk := func(title string) model.Export {
 		return model.Export{WorkspaceID: "ws", Issues: []model.Issue{
-			leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = model.Text(title) }),
+			leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = model.Text(title) }),
 		}}
 	}
 	// Concurrent title rewrite -> export carries provisional prose -> Settled refuses.
 	base, local, remote := mk("a"), mk("ours"), mk("theirs")
 	local.WorkspaceID, remote.WorkspaceID = "wsA", "wsB"
-	res := ThreeWay(model.Declared(), base, local, remote)
+	res := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(res.Pending) == 0 {
 		t.Fatalf("expected pending prose")
 	}
@@ -583,7 +607,7 @@ func TestMergeResultSettledGatesOnPending(t *testing.T) {
 		t.Fatalf("Settled() ok=true with prose pending; a provisional export must not reach the autonomous-commit path")
 	}
 	// Clean merge -> Settled hands back the export.
-	clean := ThreeWay(model.Declared(), mk("a"), mk("a"), mk("a"))
+	clean := mustThreeWay(t, model.Declared(), mk("a"), mk("a"), mk("a"))
 	if _, ok := clean.Settled(); !ok {
 		t.Fatalf("Settled() ok=false for a clean merge; want a committable export")
 	}
@@ -603,10 +627,10 @@ func TestThreeWayDetectsPromptAndLaneOnlyEdits(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			base := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{open(t, "i1")}}
-			edited := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, tc.mut)
+			edited := leaf(t, "i1", model.StatusView{Value: "open"}, tc.mut)
 			local := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{edited}}
 			remote := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{open(t, "i1")}}
-			got := ThreeWay(model.Declared(), base, local, remote)
+			got := mustThreeWay(t, model.Declared(), base, local, remote)
 			if len(provisional(t, got).Issues) != 1 || !tc.check(provisional(t, got).Issues[0]) {
 				t.Fatalf("%s edit dropped: merged = %#v", tc.name, provisional(t, got).Issues)
 			}
@@ -617,9 +641,9 @@ func TestThreeWayDetectsPromptAndLaneOnlyEdits(t *testing.T) {
 func TestThreeWayDeleteVsEditPreservesSurvivingEdit(t *testing.T) {
 	base := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{open(t, "i1")}}
 	local := model.Export{WorkspaceID: "wsA"} // local removed the whole row
-	edited := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = "edited" })
+	edited := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = "edited" })
 	remote := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{edited}}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(provisional(t, got).Issues) != 1 || provisional(t, got).Issues[0].Title != "edited" {
 		t.Fatalf("issues = %#v, want the surviving remote edit kept (no silent drop)", provisional(t, got).Issues)
 	}
@@ -631,7 +655,7 @@ func TestThreeWayBothRemovedBaseRowAppendsNothing(t *testing.T) {
 	base := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{open(t, "i1")}}
 	local := model.Export{WorkspaceID: "wsA"}
 	remote := model.Export{WorkspaceID: "wsB"}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(provisional(t, got).Issues) != 0 {
 		t.Fatalf("issues = %#v, want none (both removed; no zero-value row)", provisional(t, got).Issues)
 	}
@@ -649,7 +673,7 @@ func TestThreeWayUnionsConcurrentComments(t *testing.T) {
 		Issues:      []model.Issue{open(t, "i1")},
 		Comments:    []model.Comment{{ID: "c-theirs", IssueID: "i1", Body: "theirs", CreatedAt: t2}},
 	}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	ids := map[model.ID]bool{}
 	for _, comment := range provisional(t, got).Comments {
 		ids[comment.ID] = true
@@ -672,7 +696,7 @@ func TestThreeWayKeepsSingleParentOnConcurrentReparent(t *testing.T) {
 		Issues:      issues,
 		Relations:   []model.Relation{{SrcID: "c1", DstID: "p2", Type: model.RelParentChild, CreatedAt: t2}},
 	}
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 	parents := 0
 	for _, relation := range provisional(t, got).Relations {
 		if relation.SrcID == "c1" && relation.Type == model.RelParentChild {

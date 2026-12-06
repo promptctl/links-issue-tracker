@@ -81,8 +81,8 @@ func TestExportDeltaRewritesARelationChangedOutsideItsKey(t *testing.T) {
 	restamped.CreatedBy = "second"
 
 	issues := []model.Issue{
-		hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask}, model.StateOpen),
-		hydratedIssue(t, model.Issue{ID: "b", IssueType: model.TypeTask}, model.StateOpen),
+		hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask}, "open"),
+		hydratedIssue(t, model.Issue{ID: "b", IssueType: model.TypeTask}, "open"),
 	}
 	prev := model.Export{Issues: issues, Relations: []model.Relation{relation}}
 	next := model.Export{Issues: issues, Relations: []model.Relation{restamped}}
@@ -108,10 +108,10 @@ func TestExportDeltaRewritesARelationChangedOutsideItsKey(t *testing.T) {
 // missing with no error anywhere.
 func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
 	t.Parallel()
-	touched := hydratedIssue(t, model.Issue{ID: "touched", IssueType: model.TypeTask, Title: "before"}, model.StateOpen)
+	touched := hydratedIssue(t, model.Issue{ID: "touched", IssueType: model.TypeTask, Title: "before"}, "open")
 	retitled := touched
 	retitled.Title = "after"
-	untouched := hydratedIssue(t, model.Issue{ID: "untouched", IssueType: model.TypeTask}, model.StateOpen)
+	untouched := hydratedIssue(t, model.Issue{ID: "untouched", IssueType: model.TypeTask}, "open")
 
 	comment := model.Comment{ID: "c1", IssueID: "touched", Body: "unchanged"}
 	label := model.Label{IssueID: "touched", Name: "keep"}
@@ -162,8 +162,8 @@ func TestExportDeltaLeavesAnUnchangedBacklogAlone(t *testing.T) {
 	t.Parallel()
 	export := model.Export{
 		Issues: []model.Issue{
-			hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask, Title: "t"}, model.StateOpen),
-			hydratedIssue(t, model.Issue{ID: "b", IssueType: model.TypeTask}, model.StateOpen),
+			hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask, Title: "t"}, "open"),
+			hydratedIssue(t, model.Issue{ID: "b", IssueType: model.TypeTask}, "open"),
 		},
 		Relations: []model.Relation{{SrcID: "a", DstID: "b", Type: model.RelBlockedBy}},
 		Comments:  []model.Comment{{ID: "c", IssueID: "a"}},
@@ -191,7 +191,7 @@ func TestExportDeltaLeavesAnUnchangedBacklogAlone(t *testing.T) {
 // through a needless delete-and-reinsert.
 func TestExportDeltaLeavesTheIssueRowAloneWhenOnlyALabelMoves(t *testing.T) {
 	t.Parallel()
-	before := hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask, Title: "t", Labels: model.Texts([]string{"keep"})}, model.StateOpen)
+	before := hydratedIssue(t, model.Issue{ID: "a", IssueType: model.TypeTask, Title: "t", Labels: model.Texts([]string{"keep"})}, "open")
 	after := before
 	after.Labels = model.Texts([]string{"keep", "urgent"})
 
@@ -235,8 +235,8 @@ func TestExportDeltaLeavesTheIssueRowAloneWhenOnlyALabelMoves(t *testing.T) {
 // exactly the shape of change a folded commit makes.
 func TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses(t *testing.T) {
 	t.Parallel()
-	openChild := hydratedIssue(t, model.Issue{ID: "child", IssueType: model.TypeTask, Title: "c"}, model.StateOpen)
-	closedChild := hydratedIssue(t, model.Issue{ID: "child", IssueType: model.TypeTask, Title: "c"}, model.StateClosed)
+	openChild := hydratedIssue(t, model.Issue{ID: "child", IssueType: model.TypeTask, Title: "c"}, "open")
+	closedChild := hydratedIssue(t, model.Issue{ID: "child", IssueType: model.TypeTask, Title: "c"}, "closed")
 
 	epic := model.Issue{ID: "epic", IssueType: model.TypeEpic, Title: "e"}
 	comment := model.Comment{ID: "c1", IssueID: "epic", Body: "untouched"}
@@ -270,8 +270,8 @@ func TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses(t *testing.T) {
 // the cascade already did).
 func TestExportDeltaDropsARemovedIssueWithoutResurrectingItsChildren(t *testing.T) {
 	t.Parallel()
-	gone := hydratedIssue(t, model.Issue{ID: "gone", IssueType: model.TypeTask}, model.StateOpen)
-	stays := hydratedIssue(t, model.Issue{ID: "stays", IssueType: model.TypeTask}, model.StateOpen)
+	gone := hydratedIssue(t, model.Issue{ID: "gone", IssueType: model.TypeTask}, "open")
+	stays := hydratedIssue(t, model.Issue{ID: "stays", IssueType: model.TypeTask}, "open")
 	prev := model.Export{
 		Issues:   []model.Issue{gone, stays},
 		Comments: []model.Comment{{ID: "c", IssueID: "gone"}},
@@ -304,10 +304,10 @@ func TestExportDeltaDropsARemovedIssueWithoutResurrectingItsChildren(t *testing.
 // (HydrateStatus vs HydrateAllOf) and so do these, so no call site has to pass an
 // argument that means nothing to it. [LAW:decomposition]
 
-// hydratedIssue returns a leaf issue carrying the given state.
-func hydratedIssue(t *testing.T, issue model.Issue, state model.State) model.Issue {
+// hydratedIssue returns a leaf issue carrying the given status.
+func hydratedIssue(t *testing.T, issue model.Issue, status model.StatusName) model.Issue {
 	t.Helper()
-	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: state})
+	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus(%s): %v", issue.ID, err)
 	}

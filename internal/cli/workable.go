@@ -245,20 +245,19 @@ func workableLeaf(view workableView) appLeaf {
 }
 
 // parseWorkableStatus is the strict trust boundary for --status: blank means
-// "no narrowing", and only the states a workable row can hold are legal.
-// Closed is rejected rather than accepted-and-empty — a filter whose result is
-// empty by construction is a question the user didn't mean to ask.
-// [LAW:no-silent-failure] lenient DefaultOpen coercion stays at ingestion
-// boundaries (store/import); the CLI flag fails loudly instead.
-func parseWorkableStatus(raw string) (model.State, error) {
+// "no narrowing", and only the categories a workable row can stand in are
+// legal. Finished is rejected rather than accepted-and-empty — a filter whose
+// result is empty by construction is a question the user didn't mean to ask.
+// [LAW:no-silent-failure]
+func parseWorkableStatus(raw string) ([]storage.StatusCriterion, error) {
 	if strings.TrimSpace(raw) == "" {
-		return "", nil
+		return nil, nil
 	}
-	state, err := model.ParseState(raw)
-	if err != nil || state == model.StateClosed {
-		return "", model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: open, in_progress)", raw)}
+	category, err := model.ParseCategory(strings.TrimSpace(raw))
+	if err != nil || category == model.CategoryFinished {
+		return nil, model.ValidationError{Message: fmt.Sprintf("invalid --status %q (valid: not_started, active)", raw)}
 	}
-	return state, nil
+	return []storage.StatusCriterion{storage.CategoryCriterion(category)}, nil
 }
 
 // workableFilterFlags is the narrowing surface `lit backlog` and `lit next`
@@ -279,7 +278,7 @@ func registerWorkableFilter(fs *cobraFlagSet) workableFilterFlags {
 	return workableFilterFlags{
 		assignee:  fs.StringArray("assignee", assigneeFlagUsage),
 		issueType: fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices()),
-		status:    fs.String("status", "", "Filter by status: open|in_progress"),
+		status:    fs.String("status", "", "Filter by status category: not_started|active"),
 		labels:    fs.StringArray("labels", "Labels all of which must match, comma-separated or repeated"),
 	}
 }
@@ -304,7 +303,7 @@ func (f workableFilterFlags) parse() (workableFilter, error) {
 	if err != nil {
 		return workableFilter{}, err
 	}
-	return workableFilter{Assignees: assignees, IssueTypes: issueTypes, Status: status, Labels: labels}, nil
+	return workableFilter{Assignees: assignees, IssueTypes: issueTypes, Statuses: status, Labels: labels}, nil
 }
 
 // optionalString registers the flag only when the view exposes it; an

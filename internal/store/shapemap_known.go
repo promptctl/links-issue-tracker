@@ -205,6 +205,7 @@ func buildKnownSourceColumns() map[string]map[string]TargetKey {
 			"agent_prompt":    "issues.prompt", // v1 name
 			"prompt":          "issues.prompt", // pre-goose, pre-rename
 			"status":          "issues.status",
+			"status_name":     "issues.status_name",
 			"priority":        "issues.priority",
 			"issue_type":      "issues.issue_type",
 			"topic":           "issues.topic",

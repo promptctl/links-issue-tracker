@@ -90,7 +90,7 @@ func (h readyTestHarness) runNext() string {
 }
 
 // Two sessions in the checkout that holds a ticket both act on it as its
-// holder: the second session's `lit next` hands it back, and its start, phase
+// holder: the second session's `lit next` hands it back, and its start, move
 // and done all land with no --take and nothing said about a hold.
 func TestTwoSessionsInTheHoldingCheckoutBothActWithoutTake(t *testing.T) {
 	t.Parallel()
@@ -106,8 +106,8 @@ func TestTwoSessionsInTheHoldingCheckoutBothActWithoutTake(t *testing.T) {
 		args []string
 	}{
 		{"session-b", startSpec, nil},
-		{"session-a", phaseSpec, []string{"--to", string(model.PhaseImpl)}},
-		{"session-b", phaseSpec, []string{"--to", string(model.PhaseReview)}},
+		{"session-a", moveSpec, []string{"--to", "impl"}},
+		{"session-b", moveSpec, []string{"--to", "review"}},
 		{"session-a", doneSpec, nil},
 	} {
 		out, err := h.runTransitionAs(step.spec, ticket.ID, step.by, step.args...)
@@ -118,8 +118,8 @@ func TestTwoSessionsInTheHoldingCheckoutBothActWithoutTake(t *testing.T) {
 			t.Fatalf("%s %v as %s printed %q, want nothing about the hold", step.spec.name, step.args, step.by, out)
 		}
 	}
-	if got := h.issueDetail(ticket.ID).State(); got != model.StateClosed {
-		t.Fatalf("state after done = %v, want closed", got)
+	if got := h.issueDetail(ticket.ID).StatusName(); got != "closed" {
+		t.Fatalf("status after done = %v, want closed", got)
 	}
 }
 
@@ -197,11 +197,11 @@ func withoutLivenessWarning(text string) string {
 	return text
 }
 
-// `lit phase` and `lit done` on a ticket another checkout holds are refused,
+// `lit move` and `lit done` on a ticket another checkout holds are refused,
 // and leave it as it was; the same command with --take is applied and says
 // what it did to the hold: done establishes, so it takes the lane over, and a
-// phase move does not, so it says it acted without taking it.
-func TestPhaseAndDoneRefusedForAnotherCheckoutUnlessTake(t *testing.T) {
+// move does not, so it says it acted without taking it.
+func TestMoveAndDoneRefusedForAnotherCheckoutUnlessTake(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		verb string
@@ -214,15 +214,11 @@ func TestPhaseAndDoneRefusedForAnotherCheckoutUnlessTake(t *testing.T) {
 		// landed reports whether the transition took effect.
 		landed func(h readyTestHarness, id model.ID) bool
 	}{
-		{"phase", phaseSpec, []string{"--to", string(model.PhaseReview)}, actsOnHeld, "phase: plan → review\n", func(h readyTestHarness, id model.ID) bool {
-			state, err := readTicketState(h.ctx, h.ap.Store, h.issueDetail(id))
-			if err != nil {
-				h.t.Fatalf("read %s: %v", id, err)
-			}
-			return state.phase == model.PhaseReview
+		{"move", moveSpec, []string{"--to", "review"}, actsOnHeld, "status: plan → review\n", func(h readyTestHarness, id model.ID) bool {
+			return h.issueDetail(id).StatusName() == "review"
 		}},
 		{"done", doneSpec, nil, takesOver, "", func(h readyTestHarness, id model.ID) bool {
-			return h.issueDetail(id).State() == model.StateClosed
+			return h.issueDetail(id).StatusName() == "closed"
 		}},
 	} {
 		t.Run(tc.verb, func(t *testing.T) {
@@ -252,22 +248,22 @@ func TestPhaseAndDoneRefusedForAnotherCheckoutUnlessTake(t *testing.T) {
 }
 
 // A transition that records nothing crosses no hold, so another checkout is
-// neither refused nor told it took anything over: a phase move to the phase
-// the ticket is already in passes silently and leaves the hold where it was.
+// neither refused nor told it took anything over: a move to the status the
+// ticket is already in passes silently and leaves the hold where it was.
 func TestNoOpTransitionFromAnotherCheckoutIsNotGated(t *testing.T) {
 	t.Parallel()
 	h := holdHarness(t)
 	_, ticket := h.heldTicket(foreignStream, "session-a")
 
-	out, err := h.runTransitionAs(phaseSpec, ticket.ID, "session-b", "--to", string(model.PhasePlan))
+	out, err := h.runTransitionAs(moveSpec, ticket.ID, "session-b", "--to", "plan")
 	if err != nil {
-		t.Fatalf("no-op phase move from another checkout = %v, want it to pass ungated", err)
+		t.Fatalf("no-op move from another checkout = %v, want it to pass ungated", err)
 	}
 	if strings.Contains(out, "--take") || strings.Contains(out, "held by") {
-		t.Fatalf("no-op phase move printed %q, want nothing about the hold", out)
+		t.Fatalf("no-op move printed %q, want nothing about the hold", out)
 	}
-	if _, err := h.runTransitionAs(phaseSpec, ticket.ID, "session-b", "--to", string(model.PhaseReview)); err == nil {
-		t.Fatalf("a real phase move from another checkout passed, want the hold to still be the other checkout's")
+	if _, err := h.runTransitionAs(moveSpec, ticket.ID, "session-b", "--to", "review"); err == nil {
+		t.Fatalf("a real move from another checkout passed, want the hold to still be the other checkout's")
 	}
 }
 
@@ -302,7 +298,7 @@ func TestTakeBackThroughAnUnchangedTicketMovesTheLaneHold(t *testing.T) {
 	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
 	h.startIn(foreignStream, sibling.ID, "session-c")
 
-	_, err := h.runTransitionAs(phaseSpec, sibling.ID, "session-a", "--to", string(model.PhaseReview))
+	_, err := h.runTransitionAs(moveSpec, sibling.ID, "session-a", "--to", "review")
 	assertRefused(t, err, h.heldByForeign(sibling.ID)+actsOnHeld.refusal)
 
 	out, err := h.runTransitionAs(startSpec, mine.ID, "session-a", "--take")
@@ -312,8 +308,8 @@ func TestTakeBackThroughAnUnchangedTicketMovesTheLaneHold(t *testing.T) {
 	if !strings.Contains(out, "--take") {
 		t.Fatalf("start %s --take printed %q, want the takeover announced", mine.ID, out)
 	}
-	if _, err := h.runTransitionAs(phaseSpec, sibling.ID, "session-a", "--to", string(model.PhaseReview)); err != nil {
-		t.Fatalf("phase %s after taking the lane back = %v, want the hold to be this checkout's", sibling.ID, err)
+	if _, err := h.runTransitionAs(moveSpec, sibling.ID, "session-a", "--to", "review"); err != nil {
+		t.Fatalf("move %s after taking the lane back = %v, want the hold to be this checkout's", sibling.ID, err)
 	}
 }
 

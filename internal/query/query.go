@@ -99,10 +99,10 @@ func applyTerm(filter *storage.ListIssuesFilter, term string) error {
 	switch {
 	case strings.HasPrefix(term, "status:"):
 		// [LAW:one-source-of-truth] The status: term and the --status flag both
-		// route through the one model.ParseStates, exactly as sort: and --sort
-		// share ParseSortSpecs; the query grammar owns no second copy of what a
-		// comma-separated state set means.
-		parsed, err := model.ParseStates(strings.TrimPrefix(term, "status:"))
+		// route through the one storage.ParseStatusCriteria, exactly as sort:
+		// and --sort share ParseSortSpecs; the query grammar owns no second copy
+		// of what a comma-separated status set means.
+		parsed, err := storage.ParseStatusCriteria(strings.TrimPrefix(term, "status:"))
 		if err != nil {
 			return err
 		}

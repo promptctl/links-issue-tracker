@@ -21,6 +21,10 @@ func (e *Engine) ListIssues(ctx context.Context, filter storage.ListIssuesFilter
 }
 
 func (e *Engine) listIssues(filter storage.ListIssuesFilter) ([]model.Issue, error) {
+	set, err := e.statuses()
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range filter.ParentIDs {
 		if _, err := e.mustRecord(id); err != nil {
 			return nil, err
@@ -28,7 +32,10 @@ func (e *Engine) listIssues(filter storage.ListIssuesFilter) ([]model.Issue, err
 	}
 	pos := e.positions()
 	ancestry := e.rankAncestry(pos)
-	order, err := storage.IssueOrdering(filter.SortBy, ancestry)
+	if err := storage.CheckStatusCriteria(set, filter.Statuses); err != nil {
+		return nil, err
+	}
+	order, err := storage.IssueOrdering(filter.SortBy, ancestry, set)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +47,7 @@ func (e *Engine) listIssues(filter storage.ListIssuesFilter) ([]model.Issue, err
 	for _, id := range e.order {
 		ranked = append(ranked, e.issues[id])
 	}
-	hydrated, err := e.hydrateAll(ranked, pos)
+	hydrated, err := e.hydrateAll(ranked, pos, set)
 	if err != nil {
 		return nil, err
 	}

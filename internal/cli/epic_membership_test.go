@@ -75,7 +75,7 @@ func TestReparentedChildLeavesTheEpicOnEverySurface(t *testing.T) {
 
 	// The progress count is the same membership question asked as a number, so
 	// it moves with the listing rather than trailing it.
-	if want := "children: 0 closed, 0 in_progress, 1 open (1 total)"; !strings.Contains(epicView, want) {
+	if want := "children: 0 finished, 0 active, 1 not started (1 total)"; !strings.Contains(epicView, want) {
 		t.Errorf("epic progress should count only the remaining child, want %q in:\n%s", want, epicView)
 	}
 

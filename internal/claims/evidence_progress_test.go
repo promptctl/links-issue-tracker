@@ -8,38 +8,49 @@ import (
 )
 
 // TestLaneProgressCountsAndNamesTheActiveMember exercises LaneProgress
-// against an epic-major lane with a closed member, an in-progress member,
-// and an open one — the shape the dossier's "5/9 done" line and its named
-// active ticket both come from.
+// against an epic-major lane with a finished member, an active member, and a
+// not-started one — the shape the dossier's "5/9 done" line and its named
+// active ticket both come from. The custom set proves it counts by category.
 func TestLaneProgressCountsAndNamesTheActiveMember(t *testing.T) {
-	children := []model.Issue{
-		leaf(t, "T1", "lane", model.StateClosed),
-		leaf(t, "T2", "lane", model.StateInProgress),
-		leaf(t, "T3", "lane", model.StateOpen),
-	}
-	issues, parents := epicOf(t, children...)
-	evidence, err := claims.NewEvidence(issues, parents, nil)
-	if err != nil {
-		t.Fatalf("NewEvidence() error = %v", err)
-	}
+	custom := customSet(t)
+	for name, children := range map[string][]model.Issue{
+		"default set": {
+			leaf(t, "T1", "lane", "closed"),
+			leaf(t, "T2", "lane", "review"),
+			leaf(t, "T3", "lane", "open"),
+		},
+		"custom set": {
+			leafUnder(t, "T1", "lane", "dropped", custom),
+			leafUnder(t, "T2", "lane", "qa", custom),
+			leafUnder(t, "T3", "lane", "icebox", custom),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issues, parents := epicOf(t, children...)
+			evidence, err := claims.NewEvidence(issues, parents, nil)
+			if err != nil {
+				t.Fatalf("NewEvidence() error = %v", err)
+			}
 
-	progress := evidence.LaneProgress(laneIn(epicID, "lane"))
-	if progress.Done != 1 || progress.Total != 3 {
-		t.Fatalf("LaneProgress = {Done:%d Total:%d}, want {Done:1 Total:3}", progress.Done, progress.Total)
-	}
-	if progress.Active == nil || progress.Active.ID != "T2" {
-		t.Fatalf("LaneProgress.Active = %v, want T2", progress.Active)
+			progress := evidence.LaneProgress(laneIn(epicID, "lane"))
+			if progress.Done != 1 || progress.Total != 3 {
+				t.Fatalf("LaneProgress = {Done:%d Total:%d}, want {Done:1 Total:3}", progress.Done, progress.Total)
+			}
+			if progress.Active == nil || progress.Active.ID != "T2" {
+				t.Fatalf("LaneProgress.Active = %v, want T2", progress.Active)
+			}
+		})
 	}
 }
 
-// TestLaneProgressWithNoInProgressMemberNamesNoActiveTicket covers the
-// common case — a lane whose evidence carries no in_progress member at all,
+// TestLaneProgressWithNoActiveMemberNamesNoActiveTicket covers the
+// common case — a lane whose evidence carries no active member at all,
 // which formatLaneProgress in the cli package reads as "done/total" with no
 // ticket named.
-func TestLaneProgressWithNoInProgressMemberNamesNoActiveTicket(t *testing.T) {
+func TestLaneProgressWithNoActiveMemberNamesNoActiveTicket(t *testing.T) {
 	children := []model.Issue{
-		leaf(t, "T1", "lane", model.StateClosed),
-		leaf(t, "T2", "lane", model.StateOpen),
+		leaf(t, "T1", "lane", "closed"),
+		leaf(t, "T2", "lane", "open"),
 	}
 	issues, parents := epicOf(t, children...)
 	evidence, err := claims.NewEvidence(issues, parents, nil)
@@ -61,8 +72,8 @@ func TestLaneProgressWithNoInProgressMemberNamesNoActiveTicket(t *testing.T) {
 // now stands — and the evidence it asked still reads as it did.
 func TestLaneProgressWithCountsTheWrittenTicketInPlaceOfTheOneRead(t *testing.T) {
 	children := []model.Issue{
-		leaf(t, "T1", "lane", model.StateClosed),
-		leaf(t, "T2", "lane", model.StateOpen),
+		leaf(t, "T1", "lane", "closed"),
+		leaf(t, "T2", "lane", "open"),
 	}
 	issues, parents := epicOf(t, children...)
 	evidence, err := claims.NewEvidence(issues, parents, nil)
@@ -75,8 +86,8 @@ func TestLaneProgressWithCountsTheWrittenTicketInPlaceOfTheOneRead(t *testing.T)
 		written     model.Issue
 		done, total int
 	}{
-		{"starting an open ticket leaves the done count", leaf(t, "T2", "lane", model.StateInProgress), 1, 2},
-		{"starting a closed ticket takes it out of the done count", leaf(t, "T1", "lane", model.StateInProgress), 0, 2},
+		{"starting a not-started ticket leaves the done count", leaf(t, "T2", "lane", "plan"), 1, 2},
+		{"starting a finished ticket takes it out of the done count", leaf(t, "T1", "lane", "plan"), 0, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,7 +105,7 @@ func TestLaneProgressWithCountsTheWrittenTicketInPlaceOfTheOneRead(t *testing.T)
 	}
 }
 
-// An archived or deleted ticket has left the lane's work, closed or not, so it
+// An archived or deleted ticket has left the lane's work, finished or not, so it
 // is neither done nor outstanding: a deleted open ticket would otherwise hold
 // the lane short of finished for good. The same tickets live count, which is
 // what makes the frozen ones' absence the rule rather than a miscount.
@@ -104,11 +115,11 @@ func TestLaneProgressCountsOnlyMembersInTheFlow(t *testing.T) {
 		return issue
 	}
 	live := []model.Issue{
-		leaf(t, "T1", "lane", model.StateClosed),
-		leaf(t, "T2", "lane", model.StateOpen),
-		leaf(t, "T3", "lane", model.StateOpen),
-		leaf(t, "T4", "lane", model.StateClosed),
-		leaf(t, "T5", "lane", model.StateInProgress),
+		leaf(t, "T1", "lane", "closed"),
+		leaf(t, "T2", "lane", "open"),
+		leaf(t, "T3", "lane", "open"),
+		leaf(t, "T4", "lane", "closed"),
+		leaf(t, "T5", "lane", "plan"),
 	}
 	cases := []struct {
 		name        string
@@ -159,16 +170,16 @@ func TestLaneProgressOfUnseenLaneIsZero(t *testing.T) {
 // closed ticket would otherwise read as E's. A frozen member of an admitted
 // lane has left the work there as it has in a lane's own count.
 func TestScopeProgressCountsEveryAdmittedLaneAndNothingElse(t *testing.T) {
-	archived := leaf(t, "E3", "b", model.StateClosed)
+	archived := leaf(t, "E3", "b", "closed")
 	archived.SetRetention(model.Archived{})
 	issues, parents := epicOf(t,
-		leaf(t, "E1", "a", model.StateClosed),
-		leaf(t, "E2", "a", model.StateOpen),
+		leaf(t, "E1", "a", "closed"),
+		leaf(t, "E2", "a", "open"),
 		archived,
-		leaf(t, "E4", "b", model.StateClosed),
-		leaf(t, "E5", "b", model.StateInProgress),
+		leaf(t, "E4", "b", "closed"),
+		leaf(t, "E5", "b", "plan"),
 	)
-	other := leaf(t, "F1", "", model.StateClosed)
+	other := leaf(t, "F1", "", "closed")
 	epicF := container(t, "F", other)
 	issues = append(issues, epicF, other)
 	parents[other.ID] = epicF.ID

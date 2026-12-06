@@ -17,6 +17,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/storage/storagetest"
+	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
 // TestMigrateSnapshotFreshDBOpenTakesExactlyOneSnapshot pins the "fresh-DB
@@ -694,55 +695,81 @@ func breakSnapshotBaseline(t *testing.T, ctx context.Context, snapshotPath strin
 	}
 }
 
-// TestRollbackSnapshotIsOneTheOlderLitOpens runs the search over the two-step
-// history by the rule a lit's open applies: a snapshot ahead of the lit is
-// offered while its baseline is intact, since the lit operates it and it is
-// the closest rollback; one whose baseline is broken is passed over; the empty
-// workspace the fresh open captured is never offered, since restoring it would
-// discard every issue.
+// stampSnapshotAhead leaves the workspace a snapshot holds as a newer lit's
+// migration one past this binary's registry leaves it, declaring minWriter as
+// its minimum writer schema ("" declares none): stampWriteRuleChangeAhead, on
+// a snapshot.
+func stampSnapshotAhead(t *testing.T, ctx context.Context, snapshotPath, minWriter string) {
+	t.Helper()
+	registryMax, err := migrations.MaxVersion()
+	if err != nil {
+		t.Fatalf("migrations.MaxVersion() error = %v", err)
+	}
+	snap, err := openStoreConnection(ctx, testEnv(), testStderr(), snapshotPath, "test-workspace-id", engineWrite)
+	if err != nil {
+		t.Fatalf("open snapshot %s: %v", snapshotPath, err)
+	}
+	mustExec(t, ctx, snap, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)`, registryMax+1)
+	if minWriter != "" {
+		declareMinWriterSchema(t, ctx, snap, minWriter)
+	}
+	mustCommit(t, ctx, snap, "test: a newer lit's migration")
+	if err := snap.Close(); err != nil {
+		t.Fatalf("close snapshot %s: %v", snapshotPath, err)
+	}
+}
+
+// aheadSnapshot is the migration snapshot a newer lit's migration takes of
+// the workspace at doltRoot, which stands at this binary's schema, and
+// leaves one past it (stampSnapshotAhead): the newest snapshot, holding the
+// shape this binary reads. No engine may hold doltRoot.
+func aheadSnapshot(t *testing.T, ctx context.Context, doltRoot, minWriter string) dbsnapshot.Snapshot {
+	t.Helper()
+	now := time.Now().UnixNano()
+	name := fmt.Sprintf("%d-%s", now, formatMigrationSnapshotLabel(time.Unix(0, now)))
+	path := filepath.Join(dbsnapshot.DirFor(doltRoot), name)
+	if err := dbsnapshot.CloneTree(ctx, doltRoot, path); err != nil {
+		t.Fatalf("clone the workspace into %s: %v", name, err)
+	}
+	stampSnapshotAhead(t, ctx, path, minWriter)
+	return dbsnapshot.Snapshot{Path: path, Name: name}
+}
+
+// TestRollbackSnapshotIsOneTheOlderLitOpens runs the search by the rule this
+// binary's open applies: a snapshot ahead of it is offered while it holds the
+// shape this binary reads, and passed over once it does not; one at or behind
+// its schema is offered whatever its shape, since the open migrates it
+// forward; the empty workspace the fresh open captured is never offered, since
+// restoring it would discard every issue.
 func TestRollbackSnapshotIsOneTheOlderLitOpens(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	doltRoot := filepath.Join(t.TempDir(), "dolt")
 	snaps := rollbackHistory(t, ctx, doltRoot)
 	fromV5, fromV3 := snaps[0], snaps[1]
+	ahead := aheadSnapshot(t, ctx, doltRoot, "")
 
-	type want struct {
-		snapshot string
-		examined int
-	}
-	search := func(stage string, cases map[int64]want) {
+	search := func(stage, snapshot string, examined int) {
 		t.Helper()
 		withStore(t, ctx, doltRoot, func(st *Store) {
-			for maxSupported, w := range cases {
-				got := st.searchRollbackSnapshot(ctx, maxSupported)
-				if got.err != nil || got.unreadable != 0 {
-					t.Errorf("%s: search(max %d) err = %v, unreadable = %d; want every snapshot read", stage, maxSupported, got.err, got.unreadable)
-				}
-				if got.snapshot != w.snapshot || got.examined != w.examined {
-					t.Errorf("%s: search(max %d) = %q after %d examined, want %q after %d", stage, maxSupported, got.snapshot, got.examined, w.snapshot, w.examined)
-				}
+			got := st.searchRollbackSnapshot(ctx)
+			if got.err != nil || got.unreadable != 0 {
+				t.Errorf("%s: search err = %v, unreadable = %d; want every snapshot read", stage, got.err, got.unreadable)
+			}
+			if got.snapshot != snapshot || got.examined != examined {
+				t.Errorf("%s: search = %q after %d examined, want %q after %d", stage, got.snapshot, got.examined, snapshot, examined)
 			}
 		})
 	}
 
-	search("baselines intact", map[int64]want{
-		2: {fromV5.Name, 1},
-		3: {fromV5.Name, 1},
-		5: {fromV5.Name, 1},
-	})
+	search("ahead, holding the shape this binary reads", ahead.Name, 1)
+	breakSnapshotBaseline(t, ctx, ahead.Path)
+	search("ahead, missing a column this binary reads", fromV5.Name, 2)
 	breakSnapshotBaseline(t, ctx, fromV5.Path)
-	search("v5 baseline broken", map[int64]want{
-		2: {fromV3.Name, 2},
-		3: {fromV3.Name, 2},
-		4: {fromV3.Name, 2},
-		5: {fromV5.Name, 1},
-	})
-	breakSnapshotBaseline(t, ctx, fromV3.Path)
-	search("v3 and v5 baselines broken", map[int64]want{
-		2: {"", 3},
-		3: {fromV3.Name, 2},
-	})
+	search("behind, missing a column", fromV5.Name, 2)
+	stampSnapshotAhead(t, ctx, fromV5.Path, "")
+	stampSnapshotAhead(t, ctx, fromV3.Path, "")
+	search("every snapshot with data ahead and missing a column", "", 4)
 }
 
 // TestRollbackSnapshotPassesOverAnUnreadableSnapshot pins that a migration
@@ -780,9 +807,9 @@ func TestRollbackSnapshotPassesOverAnUnreadableSnapshot(t *testing.T) {
 	}
 
 	withStore(t, ctx, doltRoot, func(st *Store) {
-		got := st.searchRollbackSnapshot(ctx, 3)
+		got := st.searchRollbackSnapshot(ctx)
 		if got.snapshot != fromV3 || got.examined != 2 || got.unreadable != 1 {
-			t.Errorf("search(max 3) = %q after %d examined, %d unreadable; want %q past the unreadable %q, 2 examined, 1 unreadable", got.snapshot, got.examined, got.unreadable, fromV3, unreadable)
+			t.Errorf("search = %q after %d examined, %d unreadable; want %q past the unreadable %q, 2 examined, 1 unreadable", got.snapshot, got.examined, got.unreadable, fromV3, unreadable)
 		}
 		if got.err == nil || !strings.Contains(got.err.Error(), unreadable) {
 			t.Errorf("search err = %v; want the unreadable snapshot %q named", got.err, unreadable)
@@ -800,7 +827,7 @@ func TestRollbackSnapshotSearchStopsWhenCanceled(t *testing.T) {
 	withStore(t, ctx, doltRoot, func(st *Store) {
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
-		got := st.searchRollbackSnapshot(canceled, 3)
+		got := st.searchRollbackSnapshot(canceled)
 		if !errors.Is(got.err, context.Canceled) || got.unreadable != 0 || got.examined != 0 || got.snapshot != "" {
 			t.Errorf("canceled search = %+v; want only the cancellation, nothing examined or unreadable", got)
 		}

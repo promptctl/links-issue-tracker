@@ -207,9 +207,9 @@ var everyAction = map[model.ActionName]model.Action{
 	model.ActionUnarchive: model.Unarchive{},
 	model.ActionDelete:    model.Delete{},
 	model.ActionRestore:   model.Restore{},
-	// A phase move is not a StatusAction, so After cannot be handed one: the
-	// claimant of a ticket whose phase moves is whoever held it before.
-	model.ActionPhase: model.SetPhase{Phase: model.PhaseImpl},
+	// A move between statuses of one category is work on a ticket already
+	// held, so it keeps the claimant whoever performs it.
+	model.ActionMove: model.Move{To: "review"},
 }
 
 func TestEveryActionHasASample(t *testing.T) {
@@ -311,5 +311,54 @@ func TestClaimantEqualityDistinguishesEveryField(t *testing.T) {
 
 	if base != (claims.Claimant{Established: true, Assignee: "ada", Checkout: streamA}) {
 		t.Error("identical claimants compared unequal: every re-run of a held ticket would record a transfer to itself")
+	}
+}
+
+// TestPlanStatusRecordsWhatMoves pins the one answer to "does this transition
+// write": a move of the status records, a verb whose category the ticket is
+// already in records nothing from the holder's own checkout — a start on a
+// ticket in `review` keeps it in review — and the same start from another
+// checkout records the takeover. The custom set proves it reads categories.
+func TestPlanStatusRecordsWhatMoves(t *testing.T) {
+	heldByA := []model.IssueEvent{event("e1", "T", model.ActionStart, ago(time.Hour), streamA)}
+	hydrate := func(status model.StatusName, set model.StatusSet) model.Issue {
+		issue, err := model.HydrateStatus(model.Issue{ID: "T", IssueType: model.TypeTask, Assignee: "ada"}, model.StatusView{Value: status}, set)
+		if err != nil {
+			t.Fatalf("HydrateStatus(%q) error = %v", status, err)
+		}
+		return issue
+	}
+	custom := customSet(t)
+	for _, tc := range []struct {
+		name    string
+		issue   model.Issue
+		set     model.StatusSet
+		action  model.StatusAction
+		taker   model.Attribution
+		records bool
+		status  model.StatusName
+	}{
+		{"a move inside active", hydrate("plan", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, true, "review"},
+		{"a move to the status held", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, false, "review"},
+		{"a start on active work by its holder", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamA, false, "review"},
+		{"a start on active work from another checkout", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamB, true, "review"},
+		{"a done on finished work", hydrate("closed", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, false, "closed"},
+		{"a done on active work", hydrate("merge", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, true, "closed"},
+		{"custom: a start on active work by its holder", hydrate("qa", custom), custom, model.Start{Assignee: "ada"}, streamA, false, "qa"},
+		{"custom: a reopen on not-started work", hydrate("icebox", custom), custom, model.Reopen{}, streamA, false, "icebox"},
+		{"custom: a done on active work", hydrate("qa", custom), custom, model.Done{}, streamA, true, "shipped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := claims.PlanStatus(tc.issue, heldByA, tc.action, tc.set, tc.taker)
+			if err != nil {
+				t.Fatalf("PlanStatus() error = %v", err)
+			}
+			if plan.Records() != tc.records {
+				t.Errorf("Records() = %v, want %v", plan.Records(), tc.records)
+			}
+			if got := plan.Updated.StatusName(); got != tc.status {
+				t.Errorf("Updated.StatusName() = %q, want %q", got, tc.status)
+			}
+		})
 	}
 }

@@ -114,13 +114,14 @@ type crossEpicEdges struct {
 	BlockedFromOutside []crossEpicEdge // ticket inside the epic blocked by one outside it
 }
 
-// statusMarkerWidth pads the short markers ([closed]/[in_progress]/[ready]) to
-// a common column so child titles align. Markers wider than the column — a
+// statusMarkerWidth pads the short markers ([closed]/[review]/[ready]) to a
+// common column so child titles align. A status a workspace names longer than
+// the default set's longest overflows it like the markers below. Markers wider than the column — a
 // blocked child's reasons, which are of unbounded width, and a close carrying
 // its reason ([closed:superseded]) — intentionally overflow it rather than
 // pushing every title rightward to accommodate the longest one. So the row that
 // overflows is in each case the rare loud one, and the common rows stay aligned.
-const statusMarkerWidth = len("[in_progress]")
+const statusMarkerWidth = len("[closed]")
 
 // classifyChildStatus maps a child issue and the readiness verdict for it to a
 // display status.
@@ -128,7 +129,7 @@ const statusMarkerWidth = len("[in_progress]")
 // lifecycle state; ready vs blocked is decided by the verdict value, not by
 // whether some branch runs.
 //
-// The readiness verdict describes exactly one child — live and open. Every
+// The readiness verdict describes exactly one child — live and not started. Every
 // other child's own lifecycle already names where it stands, and reporting such
 // a child as ready or blocked answers a question the reader did not ask: an
 // archived child's status describes work nobody may do, and a closed one's work
@@ -146,7 +147,7 @@ const statusMarkerWidth = len("[in_progress]")
 // exactly when BlockingReasons is non-empty, by that type's construction, so
 // the head index below is total.
 func classifyChildStatus(child model.Issue, readiness IssueReadiness) childStatus {
-	if model.Frozen(child.Retention()) || child.State() != model.StateOpen {
+	if model.Frozen(child.Retention()) || child.Category() != model.CategoryNotStarted {
 		return statusStanding{standing: issueStanding(child)}
 	}
 	if readiness.IsReady() {

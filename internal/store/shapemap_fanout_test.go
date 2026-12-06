@@ -86,10 +86,6 @@ func TestFanOutConservesIssueHistoryAgainstReconcile(t *testing.T) {
 	insertLegacyHistory(t, first, "hist-close", seeded.ID, strPtr("close"), "shipped", strPtr("in_progress"), strPtr("closed"), "2026-01-01T11:00:00Z", "bob")
 	insertLegacyHistory(t, first, "hist-same-status", seeded.ID, strPtr("touch"), "no movement", strPtr("closed"), strPtr("closed"), "2026-01-01T11:30:00Z", "bob")
 	insertLegacyHistory(t, first, "hist-whitespace", seeded.ID, strPtr("  start  "), "  padded reason  ", nil, nil, "2026-01-01T12:00:00Z", "  carol  ")
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
-		_ = first.Close()
-		t.Fatalf("drop status check: %v", err)
-	}
 	insertLegacyHistory(t, first, "hist-legacy-transition", seeded.ID, strPtr("close"), "legacy close", strPtr("todo"), strPtr("done"), "2026-01-01T12:30:00Z", "carol")
 	insertLegacyHistory(t, first, "hist-legacy-nontransition", seeded.ID, strPtr("touch"), "spelling differs only", strPtr("in-progress"), strPtr("in_progress"), "2026-01-01T12:45:00Z", "carol")
 	hijackToPreGoose(t, first)

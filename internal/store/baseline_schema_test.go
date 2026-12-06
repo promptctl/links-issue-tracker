@@ -100,13 +100,13 @@ func TestOpenForwardMigratesPreConvergedColumnShape(t *testing.T) {
 		t.Fatalf("Open(second) error = %v — reconcile must forward-migrate pre-converged workspaces, not refuse", err)
 	}
 	defer second.Close()
-	// topic column is back at the canonical shape; verifyBaselineShape says yes.
-	_, missing, err := second.verifyBaselineShape(ctx)
+	// topic column is back, and the store holds the shape HEAD reads.
+	missing, err := second.verifyConvergedShape(ctx)
 	if err != nil {
-		t.Fatalf("verifyBaselineShape() error = %v", err)
+		t.Fatalf("verifyConvergedShape() error = %v", err)
 	}
 	if len(missing) != 0 {
-		t.Fatalf("after forward migration, baseline shape is still missing: %v", missing)
+		t.Fatalf("after forward migration, the converged shape is still missing: %v", missing)
 	}
 	// Adoption stamps baseline, then Open forward-migrates to HEAD.
 	v, err := second.recordedMigrationVersion(ctx)

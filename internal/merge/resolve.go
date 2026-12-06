@@ -83,9 +83,9 @@ func (r IssueResolution) Provisional() model.Issue {
 // calls its own. [LAW:no-ambient-temporal-coupling] Causality comes from the
 // merge-base, not a clock: a field only one side moved is taken from that side
 // (Tier 1), which is what makes reopen converge with no timestamp.
-func ResolveIssue(in SameEntity) IssueResolution {
+func ResolveIssue(in SameEntity, rule statusRule) IssueResolution {
 	base, ours, theirs := in.base, &in.ours, &in.theirs
-	r := resolver{oursWS: in.oursWS, theirsWS: in.theirsWS, hasBase: base != nil}
+	r := resolver{oursWS: in.oursWS, theirsWS: in.theirsWS, hasBase: base != nil, status: rule}
 	if r.hasBase {
 		r.base = *base
 	}
@@ -161,6 +161,7 @@ type resolver struct {
 	hasBase          bool
 	oursWS, theirsWS string
 	pending          []ProsePending
+	status           statusRule
 }
 
 // twoTier is the one merge primitive: Tier 1 takes whichever single side moved
@@ -198,32 +199,36 @@ func (r *resolver) prose(field ProseField, base, ours, theirs string) string {
 	})
 }
 
-// resolveStatus settles the leaf lifecycle fields and re-hydrates the row.
-// status uses the dominant-state join (closed > in_progress > open); assignee is
-// a symmetric tiebreak; closed_at is DERIVED from the resolved status.
+// resolveStatus settles the leaf lifecycle fields and re-hydrates the row on
+// the merged status set. Both sides arrive carried onto it, so the status is a
+// name of that set; a status both moved goes by statusRule.pick; assignee is a
+// symmetric tiebreak; closed_at is DERIVED from the resolved status's category.
 func (r *resolver) resolveStatus(merged model.Issue) model.Issue {
 	// Status/assignee live in the lifecycle, whose accessors require a hydrated
 	// issue. base is the zero value when there is no merge-base, so read those
 	// fields only when it actually exists; without a base every field is "changed"
 	// and the base operand is unused anyway.
-	baseState := 0
+	var baseStatus model.StatusName
 	var baseAssignee model.Text
 	if r.hasBase {
-		baseState = stateRank(r.base.StatusValue())
+		baseStatus = r.base.StatusName()
 		baseAssignee = r.base.AssigneeValue()
 	}
-	state := stateFromRank(twoTier(r.hasBase, baseState, stateRank(r.ours.StatusValue()), stateRank(r.theirs.StatusValue()), higher))
-	// Assignee is an issue-level field resolved independently of state — it is not
-	// part of the lifecycle, so it travels on merged.Assignee, not the StatusView.
+	status := twoTier(r.hasBase, baseStatus, r.ours.StatusName(), r.theirs.StatusName(), func(ours, theirs model.StatusName) model.StatusName {
+		return r.status.pick(r, ours, theirs)
+	})
+	// Assignee is an issue-level field resolved independently of status — it is
+	// not part of the lifecycle, so it travels on merged.Assignee, not the
+	// StatusView.
 	merged.Assignee = twoTier(r.hasBase, baseAssignee, r.ours.AssigneeValue(), r.theirs.AssigneeValue(), typedTiebreak[model.Text](r))
 
 	var closedAt *time.Time
 	var resolution *model.Resolution
 	var redirectTarget *string
-	if state == model.StateClosed {
+	if r.status.set.CategoryOf(status) == model.CategoryFinished {
 		closedAt = earliestTime(r.ours.ClosedAtValue(), r.theirs.ClosedAtValue())
 		// The close payload (resolution + its redirect target) is settled only
-		// when the merged state is closed. The symmetric tiebreak makes both
+		// when the merged status is finished. The symmetric tiebreak makes both
 		// machines pick the same winner when each side closed with a different
 		// payload; a side with no resolution (a `done` or legacy close)
 		// contributes the empty payload, which loses to any real one. The target
@@ -233,7 +238,7 @@ func (r *resolver) resolveStatus(merged model.Issue) model.Issue {
 		resolution, redirectTarget = resolveClosePayload(r.ours, r.theirs, r.tiebreak)
 	}
 
-	hydrated, err := model.HydrateStatus(merged, model.StatusView{Value: state, ClosedAt: closedAt, Resolution: resolution, RedirectTarget: redirectTarget})
+	hydrated, err := model.HydrateStatus(merged, model.StatusView{Value: status, ClosedAt: closedAt, Resolution: resolution, RedirectTarget: redirectTarget}, r.status.set)
 	if err != nil {
 		// HydrateStatus never errors for a leaf StatusView; surface loudly
 		// rather than silently keep an unmerged status. [LAW:no-silent-failure]
@@ -358,35 +363,13 @@ func (r *resolver) derivedFlagTime(base bool, ours, theirs *time.Time) *time.Tim
 	return earliestTime(ours, theirs)
 }
 
-// higher is the Tier-2 dominant-state join: the larger value on a fixed total
-// order (priority: urgent>normal; status via rank: closed>in_progress>open).
+// higher is the Tier-2 dominant join: the larger value on a fixed total order
+// (priority: urgent>normal).
 func higher[T cmp.Ordered](ours, theirs T) T {
 	if ours >= theirs {
 		return ours
 	}
 	return theirs
-}
-
-func stateRank(state string) int {
-	switch model.State(state) {
-	case model.StateClosed:
-		return 2
-	case model.StateInProgress:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func stateFromRank(rank int) model.State {
-	switch rank {
-	case 2:
-		return model.StateClosed
-	case 1:
-		return model.StateInProgress
-	default:
-		return model.StateOpen
-	}
 }
 
 func boolBase(t *time.Time, hasBase bool) bool {

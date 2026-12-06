@@ -268,8 +268,8 @@ func TestCommandErrorReason(t *testing.T) {
 			"container action already satisfied",
 			model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionDone,
-				Target: model.StateClosed, State: model.StateClosed,
-				Progress: model.Progress{Total: 3, Closed: 3},
+				Target: model.CategoryFinished, Category: model.CategoryFinished,
+				Progress: model.Progress{Total: 3, Finished: 3},
 			},
 			"state_already_holds",
 		},
@@ -277,8 +277,8 @@ func TestCommandErrorReason(t *testing.T) {
 			"container action refused",
 			model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionDone,
-				Target: model.StateClosed, State: model.StateOpen,
-				Progress: model.Progress{Total: 3, Closed: 1},
+				Target: model.CategoryFinished, Category: model.CategoryNotStarted,
+				Progress: model.Progress{Total: 3, Finished: 1},
 			},
 			"validation_refused",
 		},

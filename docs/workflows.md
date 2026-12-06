@@ -1,13 +1,13 @@
 # Workflows
 
 Workflows are guidance you write yourself, which `lit` injects into its own output at
-declared moments in the work lifecycle — a ticket entering `in_progress`, its work
+declared moments in the work lifecycle — a ticket entering `plan`, its work
 moving into `review`, a `lit done` closing one, an agent viewing the backlog. One definition is a markdown file with YAML
 frontmatter: the frontmatter says when to fire, the body says what to inject. Nothing
 here is enforced. A definition only adds text to what a command already prints; it
 never blocks or gates anything.
 
-A definition fires on a label the ticket carries, a state it enters or leaves, a
+A definition fires on a label the ticket carries, a status it enters or leaves, a
 semantic event a command dispatched, or any combination of the three. Because
 definitions bind to events rather than to command names, a command can be renamed
 without breaking guidance somebody wrote a year ago.
@@ -18,8 +18,9 @@ defaults shipped inside the binary. The nearest layer wins outright — a projec
 replaces a global or embedded one carrying the same id whole, never field by field —
 so customizing the guidance `lit` ships with means copying that definition down into
 the repository and editing it there. `lit` ships `done`, which fires on `lit done`, and
-one definition for entering each phase — `phase-plan`, `phase-impl`, `phase-review`,
-`phase-merge` — that names the command recording the work's next move.
+one definition for entering each active status of the default set — `phase-plan`,
+`phase-impl`, `phase-review`, `phase-merge`, bound to `plan`, `impl`, `review` and
+`merge` — that names the command recording the work's next move.
 
 Run `lit workflows --help` for the rest: the frontmatter keys and what a minimal
 definition looks like, how the three activation dimensions combine (alternatives within

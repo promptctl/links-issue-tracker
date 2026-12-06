@@ -16,7 +16,7 @@ import (
 func collidingIssue(t *testing.T, id model.ID, title, description string, born time.Time) model.Issue {
 	t.Helper()
 	issue := model.Issue{ID: id, IssueType: "task", Title: model.Text(title), Description: description, CreatedAt: born, UpdatedAt: born}
-	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: model.StateOpen})
+	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus(%s): %v", id, err)
 	}

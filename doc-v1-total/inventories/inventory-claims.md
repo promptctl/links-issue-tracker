@@ -136,7 +136,7 @@ Precedence, exactly: **`CLAUDE_CODE_SESSION_ID` (trimmed, non-empty) always wins
 - Actor flag: `--by`, empty default, help string `byUsage`, registered by `registerActor` which never exposes the raw pointer — every read passes through `resolveIdentity` (`internal/cli/cli.go`). `os.Getenv("USER")` was deliberately removed as a privacy violation; the fallback is `""`, normalized by the store to the opaque `"unknown"` (`internal/cli/cli.go`).
 - Applied in `transitionLeaf`: the same `actor` goes to `Store.Apply(ctx, issueID, storage.Change{Action: action, Actor: actor, Reason: *reason})` (`internal/cli/cli.go`).
 - Every relation/label/bulk verb resolves through the same rule; tests pin `label add`, `parent set`, `dep add`, `bulk label add`, `bulk close` to `"claude_" + sessionID` and assert raw `$USER` never lands in `CreatedBy`/`Actor` (`internal/cli/attribution_test.go`, helpers).
-- `Start` is the only lifecycle action that rewrites the assignee: `type Start struct{ Assignee string }` (`internal/model/lifecycle/action.go`), `Target() State` = `InProgress` (`internal/model/lifecycle/action.go`). `Issue.Assignee` is orthogonal to the status machine (`internal/model/model.go`).
+- `Start` is the only lifecycle action that rewrites the assignee: `type Start struct{ Assignee string; Reclaim bool }` (`internal/model/lifecycle/action.go`), `Target(set) Category` = `Active` (`internal/model/lifecycle/action.go`). `Issue.Assignee` is orthogonal to the status machine (`internal/model/model.go`).
 
 Note the interaction pinned by test: because the env var overrides `--by`, an e2e test must clear `CLAUDE_CODE_SESSION_ID` or both checkouts flatten to one assignee and a same-state `start` becomes a documented no-op in `store.Apply`, so the claim never transfers (`internal/cli/claims_takeover_e2e_test.go`).
 
@@ -169,11 +169,11 @@ type LaneProgress struct { Progress; Active *model.Issue }
 ```
 `internal/claims/evidence.go`.
 
-`Evidence.LaneProgress(lane)` (`internal/claims/evidence.go`): iterate `members[lane]`; `Total++` for every member; `Done++` when `issue.State() == model.StateClosed`; `Active` set to a copy of the member whose state is `model.StateInProgress` (last such member wins, since it is assigned unconditionally in the loop). A lane the evidence never saw returns the zero value (`Total 0`), matching `Standings.Of`'s totality convention (`internal/claims/evidence.go`).
+`Evidence.LaneProgress(lane)` (`internal/claims/evidence.go`): iterate `members[lane]`; `Total++` for every member; `Done++` when `issue.Category() == model.CategoryFinished`; `Active` set to a copy of the member whose category is `model.CategoryActive` (last such member wins, since it is assigned unconditionally in the loop). A lane the evidence never saw returns the zero value (`Total 0`), matching `Standings.Of`'s totality convention (`internal/claims/evidence.go`).
 
-`Evidence.ScopeProgress(inScope)` (`internal/claims/evidence.go`): the same count over the members of every lane `inScope` admits, as one set, returning only the `Progress` — no `Active`, since a scope can hold an in-progress member in each lane. `lit next` reads it for the scope an exhaustion names (`routeNext`, `internal/cli/next_route.go`).
+`Evidence.ScopeProgress(inScope)` (`internal/claims/evidence.go`): the same count over the members of every lane `inScope` admits, as one set, returning only the `Progress` — no `Active`, since a scope can hold an active member in each lane. `lit next` reads it for the scope an exhaustion names (`routeNext`, `internal/cli/next_route.go`).
 
-Pinned: closed+in-progress+open lane → `{Done:1, Total:3, Active:T2}` (`internal/claims/evidence_progress_test.go`); no in-progress member → `Active == nil`; unseen lane → zero.
+Pinned: finished+active+not-started lane → `{Done:1, Total:3, Active:T2}` (`internal/claims/evidence_progress_test.go`); no active member → `Active == nil`; unseen lane → zero.
 
 ### 3.3 What counts as an establishing act
 
@@ -187,14 +187,15 @@ var establishing = map[model.ActionName]bool{
 	model.ActionUnarchive: false,
 	model.ActionDelete:    false,
 	model.ActionRestore:   false,
-	// A phase move is work on a ticket already held; it takes nothing.
-	model.ActionPhase: false,
+	// A move between statuses of one category is work on a ticket already
+	// held; it takes nothing.
+	model.ActionMove: false,
 }
 ```
 `internal/claims/establish.go`.
 
 - **Exactly two verbs establish**: `start` and `done` (`internal/claims/establish.go`). `start` is the act of taking work; `done` is the neutral success close, so a checkout that just completed a ticket mid-lane still holds the lane (`internal/claims/establish.go`).
-- `close` (which carries an Outcome: duplicate/superseded/obsolete/wontfix), `reopen`, and the four retention verbs never establish (`internal/claims/establish.go`).
+- `close` (which carries an Outcome: duplicate/superseded/obsolete/wontfix), `reopen`, `move`, and the four retention verbs never establish (`internal/claims/establish.go`).
 - `establishes(event)` looks up `establishing[model.ActionName(event.Action)]`; an empty `Action` (plain field update) and an unrecognized verb both read false through the same lookup (`internal/claims/establish.go`). Pinned by `TestAbsentVerbDoesNotEstablish` (`internal/claims/establish_internal_test.go`).
 - A map rather than a switch so `TestEstablishingCoversEveryAction` can assert every verb in `model.Actions()` is classified and that the map names no retired verb (`internal/claims/establish_internal_test.go`). `TestOnlyStartAndDoneEstablish` pins the exact classification.
 - Actions vocabulary: `ActionStart = "start"` etc. (`internal/model/lifecycle/lifecycle.go`), sealed list at `internal/model/lifecycle/lifecycle.go`.
@@ -283,7 +284,7 @@ On error it returns the zero value **and** the error — it reports what it prov
 
 `standingOf` (`internal/claims/derive.go`) runs the legs in dependency order **1, 4, 2, 3** (`internal/claims/derive.go`):
 
-**Leg 1 — the lane is unfinished.** `if !slices.ContainsFunc(members, model.Issue.InPlay) { return Unclaimed{} }` (`internal/claims/derive.go`). `Issue.InPlay()` = `!lifecycle.Frozen(i.Retention()) && i.State() != model.StateClosed` (`internal/model/model.go`) — so archived and deleted issues are out of play as well as closed ones. Pinned by `TestPredicateGrid`'s "leg 1 dropped" cases: an all-closed lane and a lane whose sole open ticket is archived both read `Unclaimed` (`internal/claims/claims_test.go`).
+**Leg 1 — the lane is unfinished.** `if !slices.ContainsFunc(members, model.Issue.InPlay) { return Unclaimed{} }` (`internal/claims/derive.go`). `Issue.InPlay()` = `!lifecycle.Frozen(i.Retention()) && i.Category() != model.CategoryFinished` (`internal/model/model.go`) — so archived and deleted issues are out of play as well as finished ones. Pinned by `TestPredicateGrid`'s "leg 1 dropped" cases: an all-closed lane and a lane whose sole open ticket is archived both read `Unclaimed` (`internal/claims/claims_test.go`).
 
 **Leg 4 — the holder is live as far as this machine can tell.** Applied as a *filter* over events, before leg 2:
 ```go
@@ -301,11 +302,11 @@ establisher, found := LatestEstablisher(admissible)
 if !found { return Unclaimed{} }
 holder := establisher.Attribution
 ```
-`internal/claims/derive.go`. `LatestEstablisher` is exported and lives in `internal/claims/establish.go`, not `derive.go` — it scans the whole slice for the newest event by `model.EventOrdering` (in `internal/model/record_collections.go`, shared with phase derivation and the events declaration) for which `establishes` is true, **regardless of attribution**.
+`internal/claims/derive.go`. `LatestEstablisher` is exported and lives in `internal/claims/establish.go`, not `derive.go` — it scans the whole slice for the newest event by `model.EventOrdering` (in `internal/model/record_collections.go`, shared with the events declaration) for which `establishes` is true, **regardless of attribution**.
 
 **The derivation stops at the latest establisher, attributed or not; it never scans back to an older ancestor** (`internal/claims/derive.go`). An establishing event with no attribution belongs to the public checkout — `model.Attribution`'s zero value — and holds the lane exactly like any other holder: an older attributed event is positively known to be superseded, so scanning past the newest establisher would hand the lane to a checkout that has demonstrably moved on. Pinned by `TestUnattributedLatestStopsRatherThanScanning` (`internal/claims/claims_test.go`): A starts then completes T1, then the public checkout starts T2 later — the lane reads `Held{By: public}`, **not** `Held{By: A}`. Contrast with a *void* event, which is disproven rather than merely superseded and therefore falls through at leg 4, before leg 2 ever runs (`internal/claims/local.go`).
 
-`lastActivityOf(establisher, admissible)` returns the establisher's checkout's latest act (`internal/claims/derive.go`): seeded with `establisher.CreatedAt`, then overwritten by every event whose `Attribution` matches the establisher's, whichever actor recorded it (last write wins → the checkout's latest act, because events are oldest-first).
+`lastActivityOf(establisher, admissible)` returns the establisher's checkout's latest act (`internal/claims/derive.go`): seeded with `establisher.CreatedAt`, then overwritten by every event whose `Attribution` matches the establisher's and whose action is not `settle` (`model.ActionSettle`), whichever actor recorded it (last write wins → the checkout's latest act, because events are oldest-first). A settle is lit carrying the lane's tickets onto a changed status set, so it keeps no hold fresh and revives none that expired.
 
 `tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: lastActivityOf(establisher, admissible)}` (`internal/claims/derive.go`).
 
@@ -419,9 +420,9 @@ Callers: `next` (`internal/cli/next.go`), `workable`/`backlog` runner (`internal
 
 ## 9. Gates: which operations consult claims, and what happens on conflict
 
-### 9.1 `lit start`, `lit phase`, `lit done` — the hold gate (the only write gate)
+### 9.1 `lit start`, `lit move`, `lit done` — the hold gate (the only write gate)
 
-`transitionSpec.authorize` is an optional hook that runs after the action is built and **before** `Store.Apply`, and may abort the transition by returning an error; `start`, `phase` and `done` supply one, and the other transitions use `noAuthorize` (`internal/cli/cli.go`). All three are built through `withHoldGate` (`internal/cli/claims_takeover.go`), which registers the one `--take` flag and runs `authorizeHold` ahead of the verb's own hook (`authorizeStart`, `authorizePhase`, `authorizeDone`). The flag: `--take`, help string `"Confirm acting on a ticket whose lane another checkout holds right now (required for non-interactive callers; without it an interactive terminal is prompted instead)"` (`internal/cli/claims_takeover.go`).
+`transitionSpec.authorize` is an optional hook that runs after the action is built and **before** `Store.Apply`, and may abort the transition by returning an error; `start`, `move` and `done` supply one, and the other transitions use `noAuthorize` (`internal/cli/cli.go`). All three are built through `withHoldGate` (`internal/cli/claims_takeover.go`), which registers the one `--take` flag and runs `authorizeHold` ahead of the verb's own hook (`authorizeStart`, `authorizeMove`, `authorizeDone`). The flag: `--take`, help string `"Confirm acting on a ticket whose lane another checkout holds right now (required for non-interactive callers; without it an interactive terminal is prompted instead)"` (`internal/cli/claims_takeover.go`).
 
 **`relationOf(standing, self) laneRelation`** — pure, no I/O (`internal/cli/claims_takeover.go`). It is the one place a `Standing` is read against an identity, and both the gate and routing consume its value, so they cannot disagree about whose lane it is. `self` is this checkout's attribution (`ownAttribution`, `internal/cli/claims_context.go`), and a lane's holder is the `Attribution` of its latest establishing event, whichever actor recorded it.
 
@@ -436,11 +437,11 @@ The `self.Present()` half is load-bearing: a zero checkout compared against the 
 There is no row for an expired claim. The derivation returns `Unclaimed` the moment the window closes (unless the holder's worktree is locked), so `relationOf` never learns a claim existed. The `laneRelation` constants are at `internal/cli/claims_takeover.go`. Pinned by `TestRelationOf` (`internal/cli/claims_takeover_test.go`).
 
 **`authorizeHold(ctx, inv, ap, issueID, prior, action, take)`** (`internal/cli/claims_takeover.go`):
-1. `landable(prior, action)` — `Issue.PlanPhase` for a phase move, `Issue.Apply` for a status action — so a transition that cannot land is refused before any lane is gated.
+1. `landable(prior, action, self, set)` — `claims.PlanStatus` (`internal/claims/claimant.go`) under the status set in force (`statusesInForce`), the plan both engines run inside `Apply` — so a transition that cannot land (a frozen issue, a container, a move to an undefined status or across categories) is refused before any lane is gated. A transition whose plan records nothing (`StatusPlan.Records`) is not gated, except a `start`.
 2. `ap.Store.LaneFamily(ctx, issueID)`, whose size `<verb>.lane_family_issues` records, parsed by `claims.NewLane(issueID, family)` into the `claims.Lane` the ticket is in. `NewLane` shares `partition` with `NewEvidence`, refusals included.
 3. `gatherCheckouts`.
 4. `relationOf(standing, ownAttribution(ap))` over `standing := lane.Standing(checkouts.fresh, checkouts.local)`; `<verb>.lane_held` is set on the invocation's event to whether the relation is anything but `laneUnclaimed`, then `laneHeldForeign` → `confirmFreshTakeover` runs and its error aborts the transition.
-5. `withHoldGate` prints the takeover line `confirmFreshTakeover` returned (empty unless `--take` crossed a foreign hold) ahead of whatever the verb's own `afterApply` owes. `authorizeStart`'s is `transferNotice(standing, handover)`, and it sets `start.handover` and `start.transfer_announced` (whether the transfer notice is non-empty) on the event. `lit phase`'s hook (`authorizePhase`) sets `phase.*` facts and returns `""`; `lit done`'s (`authorizeDone`) and every other transition's (`noAuthorize`) returns `""`. An unclaimed lane, this checkout's own lane when nothing changed hands, and a lane whose claim has expired all pass with no output.
+5. `withHoldGate` prints the takeover line `confirmFreshTakeover` returned (empty unless `--take` crossed a foreign hold) ahead of whatever the verb's own `afterApply` owes. `authorizeStart`'s is `transferNotice(standing, handover)`, and it sets `start.handover` and `start.transfer_announced` (whether the transfer notice is non-empty) on the event. `lit move`'s hook (`authorizeMove`) sets `move.from`, `move.to` and `move.changed` and returns the `status: <from> → <to>` (or `status: <to> (unchanged)`) line; `lit done`'s (`authorizeDone`) and every other transition's (`noAuthorize`) returns `""`. An unclaimed lane, this checkout's own lane when nothing changed hands, and a lane whose claim has expired all pass with no output.
 
 **`confirmFreshTakeover(stdin, stdout, line, how, take)`** (`internal/cli/claims_takeover.go`). `authorizeHold` renders `line` with `heldByLine(issueID, standing.(claims.Held), checkouts.addresses, time.Now())` — `"%s is held by %s (active %s ago)"`: the ticket, the holding checkout named by `checkoutAddress` (`<path> (<branch>)` when this machine enumerated it, else the stream label), and how long since the holder last acted in the lane — since it reaches here only for a `Held` standing.
 - `take == true`, at a terminal or not → returns `"<line> — taking over (--take)\n"` and proceeds; the transition prints it as part of its notice after `Apply`, so one that fails at `Apply` prints none. It is read before the terminal is.
@@ -454,7 +455,7 @@ E2E, over two real clones and a real git remote (`internal/cli/claims_takeover_e
 
 ### 9.2 `lit next` — claim-aware routing (a read gate)
 
-Registered `app.AccessRead`; it performs no writes (`internal/cli/register.go`). Flags (`internal/cli/next.go`): `--assignee`, `--type`, `--status` (`open|in_progress`), `--labels`, and `--all`, help string `"Ignore the focus scope and route over the whole queue"`. No `--limit`, no `--columns`. `--continue` is retired: `--continue` and `--continue=<x>` are wrapped at the parse boundary as an `UnsupportedError` carrying ``--continue is retired; claim routing already serves your checkout's lanes first in `lit next` — run `lit next` with no flag`` (`internal/cli/next.go`).
+Registered `app.AccessRead`; it performs no writes (`internal/cli/register.go`). Flags (`internal/cli/next.go`): `--assignee`, `--type`, `--status` (`not_started|active`), `--labels`, and `--all`, help string `"Ignore the focus scope and route over the whole queue"`. No `--limit`, no `--columns`. `--continue` is retired: `--continue` and `--continue=<x>` are wrapped at the parse boundary as an `UnsupportedError` carrying ``--continue is retired; claim routing already serves your checkout's lanes first in `lit next` — run `lit next` with no flag`` (`internal/cli/next.go`).
 
 The leaf gathers rows, relation details and the focus scope, then the claim context, then routes: `routeNext(rows, details, cc.standings, cc.self, focus.scopeFor(*all))` (`internal/cli/next.go`). `focusScope.scopeFor(all)` returns the zero `focusScope` — the whole queue — when `--all` is set, so the flag picks a value and every stage after it stays unconditional (`internal/cli/ready_state.go`).
 
@@ -472,7 +473,7 @@ The leaf gathers rows, relation details and the focus scope, then the claim cont
 
 `Exhausted`, `Narrowed` and `NoWork` are themselves `error` implementations and travel outward **as themselves** rather than being rendered into a generic error, which is what keeps the exit-code and reason sinks reading the routing verdict instead of a copy that could drift (`internal/cli/next.go`).
 
-**`capacityFor(row, standing, self) capacity`** — the admission rule; pure, total, no I/O (`internal/cli/next_route.go`). Three capacities: `routeAround` (not this checkout's to take right now), `serveWork`, `resumeWork` (`internal/cli/next_route.go`). It reads `relation := relationOf(standing, self)` and `started := row.State() == model.StateInProgress`, and `readiness := ClassifyReadiness(row.Annotations)`. Evaluated top-down:
+**`capacityFor(row, standing, self) capacity`** — the admission rule; pure, total, no I/O (`internal/cli/next_route.go`). Three capacities: `routeAround` (not this checkout's to take right now), `serveWork`, `resumeWork` (`internal/cli/next_route.go`). It reads `relation := relationOf(standing, self)` and `started := row.Category() == model.CategoryActive`, and `readiness := ClassifyReadiness(row.Annotations)`. Evaluated top-down:
 
 | # | condition | capacity |
 |---|---|---|
@@ -548,7 +549,7 @@ The `%s` in both non-empty arms is the rows clause.
 
 **Exit code and reason.** `ExitNoWork = 6` (`internal/cli/exit.go`). **All three** of `Exhausted`, `Narrowed` and `NoWork` map to it (`internal/cli/error_output.go`): distinct from `ExitGeneric` because a caller looping `lit next` has to tell "stop, there is nothing for you" from "lit is broken", and under one code its only way to do that was to parse the English; not `ExitOK`, because for `lit next` 0 means "a ticket is on stdout", and exiting 0 with no row would hand the caller a success-shaped void (`internal/cli/exit.go`). Reasons: `scope_exhausted` for `Exhausted`, `scope_narrowed` for `Narrowed`, `no_ready_work` for `NoWork` (`internal/cli/error_output.go`).
 
-**`startAdvice(row, lane, place)`** (`internal/cli/next.go`) — the line every pick that would establish a claim prints above its row: what running `lit start` would lock, never what this command did. `lit next` claims nothing and starts nothing. `object, named := lane.Describe()`, with `object = "it"` when the lane is not named; the advice is ``%srun `lit start %s` to claim %s`` (`place.where()`, Row.ID, object), `place.where()` naming the worktree to run it from for a pick that leaves this checkout and empty otherwise (`next_place.go`), and an in-progress row prefixes it with ``%s is in progress and nobody holds it — `` (Row.ID). Routing serves an in-progress row from a lane this checkout does not hold only when nobody holds that lane, so the prefix states exactly what the standing proves and nothing about who left the row or when — an expired claim is not a claim, and the row's history is `lit show`'s to tell.
+**`startAdvice(row, lane, place)`** (`internal/cli/next.go`) — the line every pick that would establish a claim prints above its row: what running `lit start` would lock, never what this command did. `lit next` claims nothing and starts nothing. `object, named := lane.Describe()`, with `object = "it"` when the lane is not named; the advice is ``%srun `lit start %s` to claim %s`` (`place.where()`, Row.ID, object), `place.where()` naming the worktree to run it from for a pick that leaves this checkout and empty otherwise (`next_place.go`), and an active row (`model.CategoryActive`) prefixes it with ``%s is in progress and nobody holds it — `` (Row.ID). Routing serves an active row from a lane this checkout does not hold only when nobody holds that lane, so the prefix states exactly what the standing proves and nothing about who left the row or when — an expired claim is not a claim, and the row's history is `lit show`'s to tell.
 
 **`poolPick.advice(place)`** (`internal/cli/next.go`) — `startAdvice(p.Row, p.Lane, place) + p.Scope.pickClause()`, the advice for every pick the global pool served. `focusScope.pickClause()` is the empty string for the zero scope and otherwise ``" (focused on %s: picked from the focus path alone — `lit next --all` to route over the whole queue)"`` on `describe()`, the goals joined by `", "`.
 
@@ -572,7 +573,7 @@ For the five served cases the announcement is written only when non-empty, then 
 
 ### 9.3 Surfaces that render but do not gate
 
-- `lit backlog` — `printBacklogContext` prints the claim line, indented, after the `in_progress:` line and before `unblocks:` (`internal/cli/backlog.go`). `backlogView` is the only `workableView` preset (`internal/cli/workable.go`), and its render function is `printBacklogOutput(w, columns, issues, details, cc)` (`internal/cli/backlog.go`).
+- `lit backlog` — `printBacklogContext` prints the claim line, indented, after the `<status>: <age>` line an active row carries and before `unblocks:` (`internal/cli/backlog.go`). `backlogView` is the only `workableView` preset (`internal/cli/workable.go`), and its render function is `printBacklogOutput(w, columns, issues, details, cc)` (`internal/cli/backlog.go`).
 - `printInlineDeps` — the shared epic/blocked-by/claim/unblocks block used by `lit next`'s summary, printing the claim line between `blocked by` and `unblocks` (`internal/cli/ready_state.go`). `printNextSummary` calls it after the issue's column line (`internal/cli/ready_state.go`).
 
 No other command consults `claims.Standings`: the only readers of `cc.standings` / `cc.self` outside `internal/cli/claims_*.go` are `next.go` (routing) — everything else consumes `cc` only for rendering (`internal/cli/workable.go`, `internal/cli/backlog.go`, `internal/cli/ready_state.go`).

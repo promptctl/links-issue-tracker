@@ -87,7 +87,7 @@ func TestHydrationReadsCoverEveryID(t *testing.T) {
 	if !ok {
 		t.Fatalf("the childless epic is missing from the listing")
 	}
-	empty := issues[at].State()
+	empty := issues[at].Category()
 
 	seen := 0
 	for _, id := range epics {
@@ -100,13 +100,13 @@ func TestHydrationReadsCoverEveryID(t *testing.T) {
 			t.Fatalf("epic %s (%d of %d) Labels = %v, want [%s] — its labels were never read",
 				id, seen, epicCount, got.Labels, label)
 		}
-		if got.State() == empty {
-			t.Fatalf("epic %s (%d of %d) hydrated to %q, the state a childless epic has — its children were never read",
-				id, seen, epicCount, got.State())
+		if got.Category() == empty {
+			t.Fatalf("epic %s (%d of %d) hydrated to %q, the category a childless epic has — its children were never read",
+				id, seen, epicCount, got.Category())
 		}
-		if got.State() != model.StateClosed {
-			t.Fatalf("epic %s (%d of %d) hydrated to %q, want closed — its one child is closed, so any other state means the children it composed were not the ones wired",
-				id, seen, epicCount, got.State())
+		if got.Category() != model.CategoryFinished {
+			t.Fatalf("epic %s (%d of %d) hydrated to %q, want finished — its one child is closed, so any other category means the children it composed were not the ones wired",
+				id, seen, epicCount, got.Category())
 		}
 		seen++
 	}

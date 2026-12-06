@@ -26,9 +26,20 @@ const (
 	acmeUnfiledNext = "acme-unfiled-3a40"
 )
 
+// mergeSides is the three-way merge of the sides, failing the test when it
+// cannot run.
+func mergeSides(t *testing.T, base, local, remote model.Export) merge.MergeResult {
+	t.Helper()
+	result, err := merge.ThreeWay(model.Declared(), base, local, remote)
+	if err != nil {
+		t.Fatalf("ThreeWay() error = %v", err)
+	}
+	return result
+}
+
 func leaf(t *testing.T, id model.ID, rank string) model.Issue {
 	t.Helper()
-	issue, err := model.HydrateStatus(model.Issue{ID: id, Title: model.Text(id), IssueType: model.TypeTask, Topic: "core", Rank: rank, CreatedAt: born, UpdatedAt: born}, model.StatusView{Value: model.StateOpen})
+	issue, err := model.HydrateStatus(model.Issue{ID: id, Title: model.Text(id), IssueType: model.TypeTask, Topic: "core", Rank: rank, CreatedAt: born, UpdatedAt: born}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus(%s): %v", id, err)
 	}
@@ -346,7 +357,7 @@ func TestALandingThatCutsAMergedParentCycleStrandsNothing(t *testing.T) {
 	local, remote := base, base
 	local.Relations = []model.Relation{under("acme-core-x0a", "acme-core-y0a")}
 	remote.Relations = []model.Relation{under("acme-core-y0a", "acme-core-x0a")}
-	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
+	merged, ok := mergeSides(t, base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}
@@ -375,7 +386,7 @@ func TestAMergeThatRetypesAParentHomesItsChild(t *testing.T) {
 		Issues:    []model.Issue{baseEpic, leaf(t, "acme-core-e01.1", "M")},
 		Relations: []model.Relation{under("acme-core-e01.1", "acme-core-e01")},
 	}
-	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
+	merged, ok := mergeSides(t, base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}
@@ -402,7 +413,7 @@ func TestAMergeThatPurgesAParentHomesItsChild(t *testing.T) {
 		Issues:    []model.Issue{epic("acme-core-e01"), epic("acme-core-e02"), leaf(t, "acme-core-e01.1", "M")},
 		Relations: []model.Relation{under("acme-core-e01.1", "acme-core-e01")},
 	}
-	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Settled()
+	merged, ok := mergeSides(t, base, local, remote).Settled()
 	if !ok {
 		t.Fatalf("merge did not settle")
 	}

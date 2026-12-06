@@ -214,7 +214,7 @@ func startAdvice(row annotation.AnnotatedIssue, lane model.LaneID, place startPl
 		object = "it"
 	}
 	advice := fmt.Sprintf("%srun `lit start %s` to claim %s", place.where(), row.ID, object)
-	if row.State() == model.StateInProgress {
+	if row.Category() == model.CategoryActive {
 		return fmt.Sprintf("%s is in progress and nobody holds it — %s", row.ID, advice)
 	}
 	return advice

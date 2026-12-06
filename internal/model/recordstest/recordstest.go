@@ -178,12 +178,18 @@ func review(ns string, owner model.ID, i int, verdict model.PlanVerdict) model.P
 	}
 }
 
+// configApply is the i-th apply of a chain: the first is decided over
+// nothing, and each later one over the one before it, so every apply it is
+// decided over is one the export holds.
 func configApply(ns string, i int, by string) model.ConfigApply {
-	return model.ConfigApply{
+	apply := model.ConfigApply{
 		ID:        model.ID(fmt.Sprintf("cfg-%s-%d", ns, i)),
 		Content:   fmt.Sprintf("[snapshot]\nretention_budget = %d\n", i+1),
-		Over:      []model.ID{model.ID(fmt.Sprintf("cfg-%s-%d", ns, i-1))},
 		CreatedAt: at(i),
 		CreatedBy: model.Text(by),
 	}
+	if i > 0 {
+		apply.Over = []model.ID{model.ID(fmt.Sprintf("cfg-%s-%d", ns, i-1))}
+	}
+	return apply
 }

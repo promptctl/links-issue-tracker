@@ -159,7 +159,7 @@ func TestAnnotatedIssueJSONShape(t *testing.T) {
 		ID:        "lit-abc",
 		Title:     "Test issue",
 		IssueType: "task",
-	}, model.StatusView{Value: model.StateOpen})
+	}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}

@@ -56,7 +56,7 @@ Input normalization on the issue insert (`import_export.go`), values worth pinni
 |---|---|
 | `agent_prompt` | `""` → SQL NULL |
 | `work_plan` | verbatim; `""` stays `""` (the column is NOT NULL) |
-| `status` | leaf → status string; container → NULL |
+| `status_name` | leaf → its status name (`statusForStorage`, `store.go`); container → NULL |
 | `priority` | `CanonicalPriority` — any int ≠ 1 coerces to 0, **never rejects**, so a legacy out-of-range priority cannot fail a restore |
 | `topic` | slug-normalized, then `COALESCE(NULLIF(?, ''), 'misc')` — an empty result becomes the literal `misc` |
 | `issue_type` | verbatim — no parse gate on this path |
@@ -78,6 +78,7 @@ The CLI restore flow (`lit backup restore`, `internal/cli/backup.go`): usage is 
 | invalid related-to ordering | `COUNT(*) ... type='related-to' AND src_id >= dst_id` | **warning** `invalid related-to ordering rows: %d` |
 | orphan event rows | events joined to missing issues, plus event changes joined to missing events, summed; the audit log's one verdict, so the verification above leaves `issue_events` and `issue_event_changes` out | **warning** `orphan issue event rows: %d` |
 | containment | non-epics with no parent-child edge, and parent-child edges onto a non-epic (`containmentFindings`) | **warning** `tickets outside an epic: …` and `tickets under a parent that is not an epic: …`, naming each and `lit parent set --child <id> --parent <epic-id>` |
+| undefined statuses | `undefinedStatusFindings`: every leaf whose `status_name` the status set in force does not define, in id order; recorded in `UndefinedStatuses` | **warning** `tickets in a status the statuses in force do not define: <id> (<status>), … (each reads as not started; move it to one with 'lit move <id> --to <first not-started status>', or start it)` |
 | rank inversions | `len(invertedEdges(order, dependencies, live))` over every non-deleted issue in key order and `live`, the blocked-by edges between live issues, loaded once for this row and the three after it (computed in Go): an edge whose dependency tree order lists after its dependent, an edge between an issue and its own container and one inside a group of frame-mates whose lifted edges loop excepted (`storage.DependencyOrder.Inverted`) | **warning** `rank inversions: %d (dependencies ranked below dependents)` |
 | interleaved | `dependencies.Interleaved()`: frame-mates whose issues wait on one another both ways, read off the edges lifted onto them, so no order of them lists every dependency first; recorded in `Interleaved` | per group, **warning** `interleaved: <members> — work in each waits on work in another, so no rank order lists every dependency among them first; 'lit doctor --fix=rank' does not reorder them for those edges` |
 | duplicate rank keys | `rankCollisions(order)` over the same order: each key two or more non-deleted issues hold, an empty rank excluded | **warning** `duplicate rank keys: %d (<"key" shared by a, b; …>; each key's holders list by id instead of by rank — 'lit doctor --fix=rank' gives each its own key without changing the order)` |

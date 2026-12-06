@@ -838,6 +838,10 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		if err != nil {
 			return err
 		}
+		set, err := s.statusesInForce(ctx)
+		if err != nil {
+			return err
+		}
 		if hook := s.planReadsHookForTest; hook != nil {
 			hook()
 		}
@@ -857,7 +861,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
-		issue, err = model.HydrateRow(issue, model.StatusView{Value: model.StateOpen}, nil)
+		issue, err = model.HydrateRow(issue, model.StatusView{Value: set.First(model.CategoryNotStarted)}, nil, set)
 		if err != nil {
 			return err
 		}
@@ -898,7 +902,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			}
 			archivedCol, deletedCol := retentionColumns(issue)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO issues(
-			id, title, description, agent_prompt, work_plan, status, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, archived_at, deleted_at
+			id, title, description, agent_prompt, work_plan, status_name, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, archived_at, deleted_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
 				issue.ID, issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, statusForStorage(issue), issue.Priority, issue.IssueType, issue.Topic,
 				issue.AssigneeValue(), issue.Rank, issue.Lane, nullableString(issue.FollowsUp.Raw()), issue.CreatedAt.Format(time.RFC3339Nano), issue.UpdatedAt.Format(time.RFC3339Nano), archivedCol, deletedCol); err != nil {
@@ -933,7 +937,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			// field-change row. Containers don't carry status so no row for them.
 			createChanges := []model.FieldChange{}
 			if !issue.IssueType.IsContainer() {
-				createChanges = append(createChanges, model.FieldChange{Field: "status", From: "", To: "open"})
+				createChanges = append(createChanges, model.FieldChange{Field: "status", From: "", To: issue.StatusValue()})
 			}
 			// A follow-up's origin is a birth fact no later event can record, so
 			// the create event carries it: `lit history` shows which ticket this
@@ -966,11 +970,15 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 		where = append(where, "i.deleted_at IS NULL")
 	}
 	// [LAW:one-source-of-truth] Container DB status is dead data; the lifecycle
-	// derivation in hydrateIssues is the only truth source for epic state. The
-	// status filter therefore lives entirely past the hydration boundary; here we
-	// only validate the requested tokens so bad input fails before the query runs.
-	allowedStates, err := parseStatusFilter(filter.Statuses)
+	// derivation in hydrateIssues is the only truth source for epic category.
+	// The status filter therefore lives entirely past the hydration boundary;
+	// here we only check the requested names against the set in force, so a
+	// status nothing can be in fails before the query runs.
+	set, err := s.statusesInForce(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := storage.CheckStatusCriteria(set, filter.Statuses); err != nil {
 		return nil, err
 	}
 	if err := s.requireIssues(ctx, filter.ParentIDs); err != nil {
@@ -994,7 +1002,7 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 	// past hydration for the same reason (see filterByState) — and tree order
 	// reads the keys of containers the listing may have filtered out.
 	// [LAW:one-source-of-truth]
-	ordering, err := s.listingOrdering(ctx, filter.SortBy, selected, restricted)
+	ordering, err := s.listingOrdering(ctx, filter.SortBy, selected, restricted, set)
 	if err != nil {
 		return nil, err
 	}
@@ -1099,7 +1107,7 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 	// absorb "no order", "no filter" and "no limit" as data so the body stays a
 	// straight pipe.
 	slices.SortStableFunc(hydrated, ordering)
-	return capLimit(filterByResolution(filterByState(hydrated, allowedStates), filter.Resolutions), filter.Limit), nil
+	return capLimit(filterByResolution(storage.FilterByStatus(hydrated, filter.Statuses), filter.Resolutions), filter.Limit), nil
 }
 
 // distinctTypes drops repeats from an issue-type filter, which is what bounds
@@ -1242,37 +1250,6 @@ func (s *Store) requireIssues(ctx context.Context, ids []model.ID) error {
 		}
 	}
 	return nil
-}
-
-func parseStatusFilter(input []model.State) ([]model.State, error) {
-	out := make([]model.State, 0, len(input))
-	for _, raw := range input {
-		state := model.DefaultOpen(string(raw))
-		out = append(out, state)
-	}
-	return out, nil
-}
-
-// filterByState keeps only issues whose lifecycle State() is in allowed; an
-// empty allow-list passes everything through so callers can route every list
-// through one boundary that always reads State(), never the DB column.
-// [LAW:single-enforcer] Status filtering happens against derived lifecycle
-// state because container DB status is dead data; hydration is the truth source.
-func filterByState(issues []model.Issue, allowed []model.State) []model.Issue {
-	if len(allowed) == 0 {
-		return issues
-	}
-	allow := make(map[model.State]struct{}, len(allowed))
-	for _, state := range allowed {
-		allow[state] = struct{}{}
-	}
-	out := make([]model.Issue, 0, len(issues))
-	for _, issue := range issues {
-		if _, ok := allow[issue.State()]; ok {
-			out = append(out, issue)
-		}
-	}
-	return out
 }
 
 // filterByResolution keeps only issues whose recorded close resolution is in
@@ -1737,7 +1714,11 @@ func (s *Store) apply(ctx context.Context, id model.ID, plan storage.ChangePlan)
 			if err != nil {
 				return err
 			}
-			lw, err = s.planLifecycleAction(current, history, at, actor, strings.TrimSpace(c.Reason), c.Action)
+			set, err := s.statusesInForce(ctx)
+			if err != nil {
+				return err
+			}
+			lw, err = s.planLifecycleAction(current, history, at, actor, strings.TrimSpace(c.Reason), c.Action, set)
 			if err != nil {
 				return err
 			}
@@ -1863,14 +1844,14 @@ type lifecycleWrite interface {
 
 // planLifecycleAction plans any lifecycle action by its axis: StatusActions
 // travel the status state machine, RetentionActions travel the Retain
-// transition table, and SetPhase moves an in-progress ticket's phase. The
-// three partition the sealed sum, so the dispatch is the sum's own structure —
+// transition table. The two partition the sealed sum, so the dispatch is the
+// sum's own structure —
 // a retention action reaching the status machine, or vice versa, is
 // unrepresentable. [LAW:types-are-the-program]
-func (s *Store) planLifecycleAction(issue model.Issue, history []model.IssueEvent, at time.Time, actor string, reason string, action model.Action) (lifecycleWrite, error) {
+func (s *Store) planLifecycleAction(issue model.Issue, history []model.IssueEvent, at time.Time, actor string, reason string, action model.Action, set model.StatusSet) (lifecycleWrite, error) {
 	switch a := action.(type) {
 	case model.StatusAction:
-		w, err := s.planStatusTransition(issue, history, at, actor, reason, a)
+		w, err := s.planStatusTransition(issue, history, at, actor, reason, a, set)
 		if err != nil {
 			return nil, err
 		}
@@ -1881,58 +1862,11 @@ func (s *Store) planLifecycleAction(issue model.Issue, history []model.IssueEven
 			return nil, err
 		}
 		return w, nil
-	case model.SetPhase:
-		w, err := s.planPhaseMove(issue, history, at, actor, reason, a)
-		if err != nil {
-			return nil, err
-		}
-		return w, nil
 	default:
-		// [LAW:no-silent-failure] The sealed sum has no fourth axis; only an
+		// [LAW:no-silent-failure] The sealed sum has no third axis; only an
 		// impostor Action reaches here.
 		panic(fmt.Sprintf("illegal Action value %T", action))
 	}
-}
-
-// phaseWrite is a planned phase move. The phase is derived from the issue's
-// history (model.PhaseOf), so the move's whole record is its event; the row
-// moves only updated_at, at the event's instant. Issue.PlanPhase refuses a
-// ticket that is not in progress, and the plan reads the ticket under the hold
-// its write lands in, so the status it planned against is the status written on.
-type phaseWrite struct {
-	move  model.PhaseChange
-	event model.IssueEvent
-	post  model.Issue
-}
-
-func (w phaseWrite) postIssue() model.Issue     { return w.post }
-func (w phaseWrite) isNoop() bool               { return !w.move.Changed() }
-func (w phaseWrite) handover() *claims.Handover { return nil }
-
-func (w phaseWrite) applyTx(ctx context.Context, s *Store, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at = ? WHERE id = ?`,
-		w.event.CreatedAt.Format(time.RFC3339Nano), w.event.IssueID); err != nil {
-		return fmt.Errorf("update issue for phase move: %w", err)
-	}
-	return insertRecord(ctx, tx, model.Events(), w.event)
-}
-
-// planPhaseMove plans the move against the issue's history through
-// Issue.PlanPhase, the rule both engines share. [LAW:single-enforcer] A move
-// mints its event here, so the post-move issue a following field write
-// baselines on carries the event's instant, as the memory engine's does.
-func (s *Store) planPhaseMove(issue model.Issue, history []model.IssueEvent, at time.Time, actor, reason string, action model.SetPhase) (phaseWrite, error) {
-	move, err := issue.PlanPhase(history, action.Phase)
-	if err != nil {
-		return phaseWrite{}, err
-	}
-	if !move.Changed() {
-		return phaseWrite{move: move, post: issue}, nil
-	}
-	event := s.newEvent(issue.ID, string(model.ActionPhase), reason, actor, at, move.FieldChanges())
-	post := issue
-	post.UpdatedAt = event.CreatedAt
-	return phaseWrite{move: move, event: event, post: post}, nil
 }
 
 // transitionWrite is a fully-planned status transition, ready to execute
@@ -1969,14 +1903,14 @@ func (w transitionWrite) postIssue() model.Issue     { return w.post }
 func (w transitionWrite) isNoop() bool               { return w.noop }
 func (w transitionWrite) handover() *claims.Handover { return w.claimHandover }
 
-func (s *Store) planStatusTransition(issue model.Issue, history []model.IssueEvent, at time.Time, actor string, reason string, action model.StatusAction) (transitionWrite, error) {
+func (s *Store) planStatusTransition(issue model.Issue, history []model.IssueEvent, at time.Time, actor string, reason string, action model.StatusAction, set model.StatusSet) (transitionWrite, error) {
 	// Who holds the ticket is the claimant claims owns, read from this issue's
 	// own history — never the assignee alone. The taker is s.attribution
 	// because it is exactly what recordEvent will stamp on the event this plan
 	// is deciding whether to write. Whether it is owed at all is
 	// claims.StatusPlan's to say, where the memory engine and the hold gate
 	// read it too. [LAW:one-source-of-truth]
-	plan, err := claims.PlanStatus(issue, history, action, s.attribution)
+	plan, err := claims.PlanStatus(issue, history, action, set, s.attribution)
 	if err != nil {
 		return transitionWrite{}, err
 	}
@@ -1984,56 +1918,18 @@ func (s *Store) planStatusTransition(issue model.Issue, history []model.IssueEve
 		return transitionWrite{noop: true, post: issue}, nil
 	}
 	updated := plan.Updated
-	fromStatus := issue.StatusValue()
 	toStatus := updated.StatusValue()
 	now := at
-	var closedAtArg any
-	if value := updated.ClosedAtValue(); value != nil {
-		closedAtArg = value.Format(time.RFC3339Nano)
-	}
-	// The close outcome traveled through the state machine into the closed leaf,
-	// so the post-transition resolution is read back off the updated issue — no
-	// re-attachment, and a non-closed target structurally carries none, so a
-	// resolution can never linger on a non-closed row. [LAW:types-are-the-program]
-	postResolution := updated.ResolutionValue()
-	var resolutionArg any
-	if postResolution != nil {
-		resolutionArg = string(*postResolution)
-	}
-	// The redirect target traveled through the state machine into the closed
-	// leaf exactly like the resolution — only the redirecting outcomes carry
-	// one, structurally — so the plan reads it back off the post-transition
-	// issue. Its integrity (target exists, is not the issue itself, is not a
-	// deleted canonical) is validated by applyTransitionTx on the write's tx,
-	// not here: the plan reads nothing itself, and validateRedirectTarget reads
-	// a FOREIGN row. [LAW:effects-at-boundaries] [LAW:one-source-of-truth] The leaf is
-	// the single carrier; there is no separate outcome re-extraction to drift
-	// from it.
-	postRedirect := updated.RedirectTargetValue()
-	var redirectTargetArg any
-	if postRedirect != nil {
-		redirectTargetArg = *postRedirect
-	}
+	// The close payload traveled through the state machine into the leaf, so
+	// the plan reads it back off the post-transition issue: a non-closed target
+	// structurally carries none, so none can linger on a non-closed row. The
+	// redirect target's integrity is validated by applyTransitionTx on the
+	// write's tx, since it reads a FOREIGN row. [LAW:types-are-the-program]
+	closedAtArg, resolutionArg, redirectTargetArg := closeColumns(updated)
 	// [LAW:one-source-of-truth] Change rows mirror the columns that actually
 	// moved. A same-state reclaim records only the assignee row — a from==to
 	// status row would be a schema lie.
-	var changes []model.FieldChange
-	if fromStatus != toStatus {
-		changes = append(changes, model.FieldChange{Field: "status", From: fromStatus, To: toStatus})
-	}
-	priorClosedAt := issue.ClosedAtValue()
-	newClosedAt := updated.ClosedAtValue()
-	if !timesEqual(priorClosedAt, newClosedAt) {
-		changes = append(changes, model.FieldChange{Field: "closed_at", From: formatNullableTime(priorClosedAt), To: formatNullableTime(newClosedAt)})
-	}
-	priorResolution := issue.ResolutionValue()
-	if !resolutionsEqual(priorResolution, postResolution) {
-		changes = append(changes, model.FieldChange{Field: "resolution", From: formatNullableResolution(priorResolution), To: formatNullableResolution(postResolution)})
-	}
-	priorRedirect := issue.RedirectTargetValue()
-	if !stringPointersEqual(priorRedirect, postRedirect) {
-		changes = append(changes, model.FieldChange{Field: "redirect_target", From: formatNullableString(priorRedirect), To: formatNullableString(postRedirect)})
-	}
+	changes := storage.StatusChanges(issue, updated)
 	if plan.Prior.Assignee != plan.Post.Assignee {
 		changes = append(changes, model.FieldChange{Field: "assignee", From: plan.Prior.Assignee.Raw(), To: plan.Post.Assignee.Raw()})
 	}
@@ -2076,7 +1972,7 @@ func (s *Store) applyTransitionTx(ctx context.Context, tx *sql.Tx, w transitionW
 		return err
 	}
 	// [LAW:dataflow-not-control-flow] Status transitions always execute one write.
-	if _, err := tx.ExecContext(ctx, `UPDATE issues SET status = ?, assignee = ?, updated_at = ?, closed_at = ?, resolution = ?, redirect_target = ? WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE issues SET status_name = ?, assignee = ?, updated_at = ?, closed_at = ?, resolution = ?, redirect_target = ? WHERE id = ?`,
 		w.toStatus, w.postAssignee, w.now.Format(time.RFC3339Nano), w.closedAtArg, w.resolutionArg, w.redirectTargetArg, w.issueID); err != nil {
 		return fmt.Errorf("update issue status: %w", err)
 	}
@@ -2121,7 +2017,6 @@ func (w retentionWrite) isNoop() bool { return false }
 // is the compute half: it decides nothing about when, so it reads no clock and
 // stays testable with no store at all.
 func planRetentionTransition(issue model.Issue, actor string, reason string, action model.RetentionAction, now time.Time) (retentionWrite, error) {
-	priorArchivedAt, priorDeletedAt := model.RetentionTimestamps(issue.Retention())
 	next, err := model.Retain(issue.Retention(), action, now)
 	if err != nil {
 		return retentionWrite{}, err
@@ -2129,15 +2024,8 @@ func planRetentionTransition(issue model.Issue, actor string, reason string, act
 	post := issue
 	post.SetRetention(next)
 	post.UpdatedAt = now
-	nextArchivedAt, nextDeletedAt := model.RetentionTimestamps(next)
 	nextArchived, nextDeleted := retentionColumns(post)
-	var changes []model.FieldChange
-	if !timesEqual(priorArchivedAt, nextArchivedAt) {
-		changes = append(changes, model.FieldChange{Field: "archived_at", From: formatNullableTime(priorArchivedAt), To: formatNullableTime(nextArchivedAt)})
-	}
-	if !timesEqual(priorDeletedAt, nextDeletedAt) {
-		changes = append(changes, model.FieldChange{Field: "deleted_at", From: formatNullableTime(priorDeletedAt), To: formatNullableTime(nextDeletedAt)})
-	}
+	changes := storage.RetentionChanges(issue.Retention(), next)
 	return retentionWrite{
 		issueID:      issue.ID,
 		now:          now,
@@ -2852,7 +2740,7 @@ func nextRankForPlacement(ctx context.Context, tx *sql.Tx, p storage.RankPlaceme
 // site through the derived projections, leaving only the two adjacent scanners
 // to move with it. [LAW:one-source-of-truth] [FRAMING:representation]
 var issueColumns = []string{
-	"id", "title", "description", "agent_prompt", "work_plan", "status", "priority",
+	"id", "title", "description", "agent_prompt", "work_plan", "status_name", "priority",
 	"issue_type", "topic", "assignee", "item_rank", "lane", "created_at",
 	"updated_at", "closed_at", "resolution", "redirect_target", "follows_up", "archived_at", "deleted_at",
 }
@@ -2929,7 +2817,7 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	// [LAW:single-enforcer] The decision "use StatusView vs derive from children"
 	// lives in hydrateIssues; here we just carry the row data as it appears.
 	issue.Assignee = assignee
-	statusView := model.StatusView{Value: model.State(status.String)}
+	statusView := model.StatusView{Value: model.StatusName(status.String)}
 	if closedAt.Valid {
 		t, err := scanTime(closedAt.String)
 		if err != nil {
@@ -2993,21 +2881,26 @@ func scanNullableTime(value sql.NullString) (*time.Time, error) {
 	return &t, nil
 }
 
-// statusForStorage returns the value to persist in the issues.status column.
-// The capability presence is the type-encoded answer to the container-vs-leaf
-// question — leaves expose Status, containers do not — so this projection
-// never asks IsContainer; it asks the lifecycle.
+// statusForStorage returns the value to persist in the issues.status_name
+// column. The capability presence is the type-encoded answer to the
+// container-vs-leaf question — leaves expose Status, containers do not — so
+// this projection never asks IsContainer; it asks the lifecycle.
 // [LAW:one-source-of-truth] Container state lives in the AllOf lifecycle, not
-// the DB column. Writing NULL keeps the column from lying about what it owns.
+// the DB column, and a leaf with no status holds none: both store NULL, which
+// keeps the column from lying about what it owns.
 func statusForStorage(issue model.Issue) sql.NullString {
 	if status := issue.Capabilities().Status; status != nil {
-		return sql.NullString{String: string(status.Value), Valid: true}
+		return sql.NullString{String: string(status.Value), Valid: status.Value != ""}
 	}
 	return sql.NullString{}
 }
 
 func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow) ([]model.Issue, error) {
-	return s.hydrateBelow(ctx, rows, make([]*descent, len(rows)))
+	set, err := s.statusesInForce(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
 }
 
 // descent is the chain of containers a hydration descended through to reach a
@@ -3039,7 +2932,7 @@ func (d *descent) loopTo(id model.ID) []model.ID {
 // naming the loop, rather than descending into it again. The chain is what
 // bounds the descent: no row is hydrated below itself.
 // [LAW:no-silent-failure]
-func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*descent) ([]model.Issue, error) {
+func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*descent, set model.StatusSet) ([]model.Issue, error) {
 	if len(rows) == 0 {
 		return []model.Issue{}, nil
 	}
@@ -3059,7 +2952,7 @@ func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*des
 			below[row.Issue.ID] = &descent{id: row.Issue.ID, up: chains[i]}
 		}
 	}
-	childrenByEpicID, err := s.lifecycleChildrenByEpicIDs(ctx, epicIDs, below)
+	childrenByEpicID, err := s.lifecycleChildrenByEpicIDs(ctx, epicIDs, below, set)
 	if err != nil {
 		return nil, err
 	}
@@ -3069,7 +2962,7 @@ func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*des
 		// [LAW:single-enforcer] This store hydrator is the only read boundary
 		// that turns row status plus child relations into model lifecycle state.
 		// HydrateRow owns the container-vs-leaf dispatch.
-		issue, err := model.HydrateRow(base, row.Status, childrenByEpicID[row.Issue.ID])
+		issue, err := model.HydrateRow(base, row.Status, childrenByEpicID[row.Issue.ID], set)
 		if err != nil {
 			return nil, err
 		}
@@ -3087,7 +2980,7 @@ func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*des
 // lifecycleChildrenByEpicIDs hydrates the children of each epic in epicIDs,
 // grouped by epic. below holds each epic's chain, the epic itself nearest, and
 // every child is hydrated under its epic's.
-func (s *Store) lifecycleChildrenByEpicIDs(ctx context.Context, epicIDs []model.ID, below map[model.ID]*descent) (map[model.ID][]model.Issue, error) {
+func (s *Store) lifecycleChildrenByEpicIDs(ctx context.Context, epicIDs []model.ID, below map[model.ID]*descent, set model.StatusSet) (map[model.ID][]model.Issue, error) {
 	out := make(map[model.ID][]model.Issue, len(epicIDs))
 
 	// [LAW:dataflow-not-control-flow] Hydrate every epic's children in a single
@@ -3109,7 +3002,7 @@ func (s *Store) lifecycleChildrenByEpicIDs(ctx context.Context, epicIDs []model.
 			return nil, storage.ParentCycleError{Cycle: loop}
 		}
 	}
-	hydrated, err := s.hydrateBelow(ctx, childRows, chains)
+	hydrated, err := s.hydrateBelow(ctx, childRows, chains, set)
 	if err != nil {
 		return nil, err
 	}
@@ -3216,66 +3109,21 @@ func nullableString(value string) any {
 	return value
 }
 
-// formatNullableTime renders a *time.Time for storage in a FieldChange's
-// from/to value: nil → "" (SQL NULL via nullableString), non-nil → RFC3339Nano.
-func formatNullableTime(value *time.Time) string {
-	if value == nil {
-		return ""
+// closeColumns is issue's close payload as the columns store it: closed_at,
+// resolution and redirect_target, SQL NULL for each the leaf does not carry.
+// [LAW:single-enforcer] every write of a status projects the close payload
+// here.
+func closeColumns(issue model.Issue) (closedAt, resolution, redirectTarget any) {
+	if value := issue.ClosedAtValue(); value != nil {
+		closedAt = value.Format(time.RFC3339Nano)
 	}
-	return value.Format(time.RFC3339Nano)
-}
-
-// timesEqual compares two *time.Time pointers by value (both nil is equal,
-// nil vs non-nil is not, two non-nil compared with .Equal).
-func timesEqual(a, b *time.Time) bool {
-	if a == nil && b == nil {
-		return true
+	if value := issue.ResolutionValue(); value != nil {
+		resolution = string(*value)
 	}
-	if a == nil || b == nil {
-		return false
+	if value := issue.RedirectTargetValue(); value != nil {
+		redirectTarget = *value
 	}
-	return a.Equal(*b)
-}
-
-func formatNullableResolution(value *model.Resolution) string {
-	if value == nil {
-		return ""
-	}
-	return string(*value)
-}
-
-// resolutionsEqual compares two *model.Resolution pointers by value, the same
-// nil-aware contract as timesEqual so the event-change diff treats "no
-// resolution" symmetrically on both sides.
-func resolutionsEqual(a, b *model.Resolution) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
-
-// formatNullableString renders an optional string for a FieldChange's from/to
-// value: nil → "" (SQL NULL via nullableString), matching formatNullableTime.
-func formatNullableString(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
-// stringPointersEqual compares two *string by value, the same nil-aware
-// contract as timesEqual/resolutionsEqual.
-func stringPointersEqual(a, b *string) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
+	return closedAt, resolution, redirectTarget
 }
 
 // nullableStringPtr stores a nil optional string as SQL NULL, the pointer

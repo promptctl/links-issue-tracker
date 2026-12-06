@@ -121,7 +121,7 @@ func revertToBaseline(t *testing.T, st *Store) {
 }
 
 // assertReachedBaseline opens st and asserts the post-reconcile invariants:
-// shape converges to baseline, goose forward-migrates to HEAD.
+// goose forward-migrates to HEAD, and the store holds the shape HEAD reads.
 func assertReachedBaseline(t *testing.T, doltRoot string) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -130,12 +130,12 @@ func assertReachedBaseline(t *testing.T, doltRoot string) *Store {
 		t.Fatalf("Open() error = %v — reconcile must forward-migrate, not refuse", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	_, missing, err := st.verifyBaselineShape(ctx)
+	missing, err := st.verifyConvergedShape(ctx)
 	if err != nil {
-		t.Fatalf("verifyBaselineShape() error = %v", err)
+		t.Fatalf("verifyConvergedShape() error = %v", err)
 	}
 	if len(missing) != 0 {
-		t.Fatalf("post-reconcile shape still missing: %v", missing)
+		t.Fatalf("post-migration shape still missing: %v", missing)
 	}
 	v, err := st.recordedMigrationVersion(ctx)
 	if err != nil {
@@ -254,27 +254,29 @@ func TestReconcileNormalizesLegacyStatusValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(first) error = %v", err)
 	}
-	// Drop the status check so we can write legacy values. The reconcile
-	// will reinstall the canonical CHECK after normalizing.
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
-		_ = first.Close()
-		t.Fatalf("drop status check error = %v", err)
-	}
-	// Insert rows with legacy status values directly. We use raw SQL so the
-	// values bypass the canonical Store validation.
-	insert := func(id, status string) {
-		if err := first.ExecRawForTest(ctx,
-			`INSERT INTO issues (id, title, description, agent_prompt, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES (?, ?, '', NULL, ?, 0, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
-			id, id, status, "rank-"+id,
-		); err != nil {
+	hijackToPreGooseReshaping(t, first, func() {
+		// Legacy values are written in the baseline shape, after the revert: the
+		// Down migrations reinstall the canonical CHECK, which they would refuse.
+		// The reconcile reinstalls it after normalizing.
+		if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
 			_ = first.Close()
-			t.Fatalf("insert legacy %s error = %v", status, err)
+			t.Fatalf("drop status check error = %v", err)
 		}
-	}
-	insert("legacy-todo", "todo")
-	insert("legacy-inprog", "in-progress")
-	insert("legacy-done", "done")
-	hijackToPreGoose(t, first)
+		// Insert rows with legacy status values directly. We use raw SQL so the
+		// values bypass the canonical Store validation.
+		insert := func(id, status string) {
+			if err := first.ExecRawForTest(ctx,
+				`INSERT INTO issues (id, title, description, agent_prompt, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES (?, ?, '', NULL, ?, 0, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?)`,
+				id, id, status, "rank-"+id,
+			); err != nil {
+				_ = first.Close()
+				t.Fatalf("insert legacy %s error = %v", status, err)
+			}
+		}
+		insert("legacy-todo", "todo")
+		insert("legacy-inprog", "in-progress")
+		insert("legacy-done", "done")
+	})
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close(first) error = %v", err)
 	}
@@ -285,7 +287,7 @@ func TestReconcileNormalizesLegacyStatusValues(t *testing.T) {
 	// itself survives. closed_at gets nulled for non-closed; do not assert it.
 	cases := map[model.ID]string{
 		"legacy-todo":   "open",
-		"legacy-inprog": "in_progress",
+		"legacy-inprog": "plan",
 		"legacy-done":   "closed",
 	}
 	for id, want := range cases {
@@ -293,8 +295,8 @@ func TestReconcileNormalizesLegacyStatusValues(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetIssue(%s) error = %v — reconcile dropped a row during status normalization", id, err)
 		}
-		if string(issue.State()) != want {
-			t.Errorf("issue %s state = %q, want %q (legacy not normalized)", id, issue.State(), want)
+		if string(issue.StatusName()) != want {
+			t.Errorf("issue %s status = %q, want %q (legacy not normalized)", id, issue.StatusName(), want)
 		}
 	}
 }
@@ -316,16 +318,18 @@ func TestReconcileNullsEpicStatus(t *testing.T) {
 		_ = first.Close()
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
-	// Drop the constraint so we can write a non-NULL status onto the epic.
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
-		_ = first.Close()
-		t.Fatalf("drop status check error = %v", err)
-	}
-	if err := first.ExecRawForTest(ctx, "UPDATE issues SET status = 'open' WHERE id = ?", epic.ID); err != nil {
-		_ = first.Close()
-		t.Fatalf("set epic status error = %v", err)
-	}
-	hijackToPreGoose(t, first)
+	hijackToPreGooseReshaping(t, first, func() {
+		// Drop the constraint so we can write a non-NULL status onto the epic, in
+		// the baseline shape, after the Downs that reinstall it.
+		if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
+			_ = first.Close()
+			t.Fatalf("drop status check error = %v", err)
+		}
+		if err := first.ExecRawForTest(ctx, "UPDATE issues SET status = 'open' WHERE id = ?", epic.ID); err != nil {
+			_ = first.Close()
+			t.Fatalf("set epic status error = %v", err)
+		}
+	})
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close(first) error = %v", err)
 	}
@@ -338,7 +342,7 @@ func TestReconcileNullsEpicStatus(t *testing.T) {
 	// directly to assert the reconcile's contract on disk.
 	var statusIsNull bool
 	if err := st.db.QueryRowContext(ctx,
-		`SELECT status IS NULL FROM issues WHERE id = ?`, epic.ID,
+		`SELECT status_name IS NULL FROM issues WHERE id = ?`, epic.ID,
 	).Scan(&statusIsNull); err != nil {
 		t.Fatalf("query epic status error = %v — reconcile dropped the epic row", err)
 	}
@@ -367,16 +371,17 @@ func TestReconcileBackfillsTopicDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(first) error = %v", err)
 	}
-	// `topic VARCHAR(191) NOT NULL` admits empty strings — NOT NULL
-	// only forbids NULL. Inserting topic='' directly produces the
-	// "empty topic" state pre-goose workspaces actually carried.
-	if err := first.ExecRawForTest(ctx,
-		`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('topic-empty', 'no topic', '', 'open', 0, 'task', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'r1')`,
-	); err != nil {
-		_ = first.Close()
-		t.Fatalf("insert empty-topic row error = %v", err)
-	}
-	hijackToPreGoose(t, first)
+	hijackToPreGooseReshaping(t, first, func() {
+		// `topic VARCHAR(191) NOT NULL` admits empty strings — NOT NULL
+		// only forbids NULL. Inserting topic='' directly produces the
+		// "empty topic" state pre-goose workspaces actually carried.
+		if err := first.ExecRawForTest(ctx,
+			`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('topic-empty', 'no topic', '', 'open', 0, 'task', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'r1')`,
+		); err != nil {
+			_ = first.Close()
+			t.Fatalf("insert empty-topic row error = %v", err)
+		}
+	})
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close(first) error = %v", err)
 	}
@@ -404,23 +409,25 @@ func TestReconcileResetsLegacyPriorities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open(first) error = %v", err)
 	}
-	// Replace the canonical priority CHECK with the legacy one so we can
-	// insert priority=3 rows.
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_priority_check"); err != nil {
-		_ = first.Close()
-		t.Fatalf("drop priority check error = %v", err)
-	}
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues ADD CONSTRAINT issues_priority_check CHECK (priority >= 0 AND priority <= 4)"); err != nil {
-		_ = first.Close()
-		t.Fatalf("add legacy priority check error = %v", err)
-	}
-	if err := first.ExecRawForTest(ctx,
-		`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('p3-row', 'legacy P3', '', 'open', 3, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'r1')`,
-	); err != nil {
-		_ = first.Close()
-		t.Fatalf("insert legacy P3 error = %v", err)
-	}
-	hijackToPreGoose(t, first)
+	hijackToPreGooseReshaping(t, first, func() {
+		// Replace the canonical priority CHECK with the legacy one so we can
+		// insert priority=3 rows, after the revert: the Down migrations reinstall
+		// the canonical CHECK, which a priority=3 row would make them refuse.
+		if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_priority_check"); err != nil {
+			_ = first.Close()
+			t.Fatalf("drop priority check error = %v", err)
+		}
+		if err := first.ExecRawForTest(ctx, "ALTER TABLE issues ADD CONSTRAINT issues_priority_check CHECK (priority >= 0 AND priority <= 4)"); err != nil {
+			_ = first.Close()
+			t.Fatalf("add legacy priority check error = %v", err)
+		}
+		if err := first.ExecRawForTest(ctx,
+			`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('p3-row', 'legacy P3', '', 'open', 3, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'r1')`,
+		); err != nil {
+			_ = first.Close()
+			t.Fatalf("insert legacy P3 error = %v", err)
+		}
+	})
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close(first) error = %v", err)
 	}
@@ -698,14 +705,6 @@ func TestReconcileTranslatesLegacyIssueHistoryToEvents(t *testing.T) {
 	insertLegacyHistory(t, first, "hist-close", seeded.ID, strPtr("close"), "shipped", strPtr("in_progress"), strPtr("closed"), "2026-01-01T11:00:00Z", "bob")
 	insertLegacyHistory(t, first, "hist-same-status", seeded.ID, strPtr("touch"), "no movement", strPtr("closed"), strPtr("closed"), "2026-01-01T11:30:00Z", "bob")
 	insertLegacyHistory(t, first, "hist-whitespace", seeded.ID, strPtr("  start  "), "  padded reason  ", nil, nil, "2026-01-01T12:00:00Z", "  carol  ")
-	// Drop the issues.status check constraint so we can write legacy
-	// status spellings into issue_history's referenced workspace state
-	// without violating the canonical CHECK. (issue_history itself has
-	// no status check — the constraint lives on the issues table.)
-	if err := first.ExecRawForTest(ctx, "ALTER TABLE issues DROP CHECK issues_status_check"); err != nil {
-		_ = first.Close()
-		t.Fatalf("drop status check error = %v", err)
-	}
 	// Legacy-status transition: ('todo' → 'done') must normalize to
 	// ('open' → 'closed') in the canonical event log.
 	insertLegacyHistory(t, first, "hist-legacy-transition", seeded.ID, strPtr("close"), "legacy close", strPtr("todo"), strPtr("done"), "2026-01-01T12:30:00Z", "carol")
@@ -831,9 +830,11 @@ func TestReconcileTranslatesLegacyIssueHistoryToEvents(t *testing.T) {
 			t.Errorf("non-transition row %q produced a change record; only real status transitions should emit changes", id)
 		}
 	}
+	// Read at HEAD: 00013 carries each in_progress onto the phase in force,
+	// plan for a start with no phase after it.
 	wantChanges := map[string]change{
-		"hist-start": {Field: "status", From: "open", To: "in_progress"},
-		"hist-close": {Field: "status", From: "in_progress", To: "closed"},
+		"hist-start": {Field: "status", From: "open", To: "plan"},
+		"hist-close": {Field: "status", From: "plan", To: "closed"},
 		// hist-legacy-transition: raw legacy 'todo'→'done' must normalize
 		// to 'open'→'closed' in the change row (matching the rules
 		// ensureUnifiedStatusSchema applies to issues.status).
@@ -1095,8 +1096,9 @@ func TestReconcileTranslateIsIdempotentWithExistingEvents(t *testing.T) {
 	}
 	freshChange.From = fromNull.String
 	freshChange.To = toNull.String
-	if freshChange != (struct{ Field, From, To string }{Field: "status", From: "open", To: "in_progress"}) {
-		t.Errorf("fresh change = %+v, want {status open in_progress}", freshChange)
+	// Read at HEAD, where 00013 has carried the start onto plan.
+	if freshChange != (struct{ Field, From, To string }{Field: "status", From: "open", To: "plan"}) {
+		t.Errorf("fresh change = %+v, want {status open plan}", freshChange)
 	}
 }
 
@@ -1292,10 +1294,11 @@ func TestReconcileCreatedTablesMatchBaselineConstraintNames(t *testing.T) {
 
 	st := assertReachedBaseline(t, doltRoot)
 
-	// Probe the actual constraint names reconcile installed. They must
-	// match the names defined in 00001_baseline.sql.
+	// Probe the constraint names the store holds once forward-migrated from
+	// what reconcile installed. They must be the ones schema_snapshot.sql
+	// holds: baseline's, with issues_status_check replaced by 00013.
 	expected := []string{
-		"issues_status_check",
+		"issues_status_name_check",
 		"issues_priority_check",
 		"issues_type_check",
 		"relations_type_check",
@@ -1395,13 +1398,14 @@ func TestReconcileRankBackfillCoexistsWithExistingRanks(t *testing.T) {
 		_ = first.Close()
 		t.Fatalf("seeded ranked issue has empty item_rank — fixture invalid")
 	}
-	if err := first.ExecRawForTest(ctx,
-		`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('unranked-row', 'no rank', '', 'open', 0, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '')`,
-	); err != nil {
-		_ = first.Close()
-		t.Fatalf("insert unranked row error = %v", err)
-	}
-	hijackToPreGoose(t, first)
+	hijackToPreGooseReshaping(t, first, func() {
+		if err := first.ExecRawForTest(ctx,
+			`INSERT INTO issues (id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, item_rank) VALUES ('unranked-row', 'no rank', '', 'open', 0, 'task', 'misc', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '')`,
+		); err != nil {
+			_ = first.Close()
+			t.Fatalf("insert unranked row error = %v", err)
+		}
+	})
 	if err := first.Close(); err != nil {
 		t.Fatalf("Close(first) error = %v", err)
 	}

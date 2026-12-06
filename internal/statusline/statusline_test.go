@@ -57,8 +57,8 @@ func TestWritesFoldFactsIntoTheFile(t *testing.T) {
 	working := func(ticket Ticket, lane RollupProgress) *WorkingOn {
 		return &WorkingOn{Ticket: ticket, RollupProgress: lane, RecordedAt: at}
 	}
-	inPhase := func(ticket Ticket, lane RollupProgress, phase string) *WorkingOn {
-		return &WorkingOn{Ticket: ticket, RollupProgress: lane, Phase: &phase, RecordedAt: at}
+	inStatus := func(ticket Ticket, lane RollupProgress, status string) *WorkingOn {
+		return &WorkingOn{Ticket: ticket, RollupProgress: lane, Status: &status, RecordedAt: at}
 	}
 	next := func(ticket *Ticket) *Next { return &Next{Ticket: ticket, RecordedAt: at} }
 	cases := []struct {
@@ -127,38 +127,38 @@ func TestWritesFoldFactsIntoTheFile(t *testing.T) {
 			want:   File{SchemaVersion: SchemaVersion, WorkingOn: working(bravo, bravoLane)},
 		},
 		{
-			name:   "a phase shows on the work it names",
-			writes: [][]Fact{{Started{alpha, progress}, PhaseRead{alpha.ID, "plan"}}},
-			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inPhase(alpha, progress, "plan")},
+			name:   "a status shows on the work it names",
+			writes: [][]Fact{{Started{alpha, progress}, StatusRead{alpha.ID, "plan"}}},
+			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inStatus(alpha, progress, "plan")},
 		},
 		{
-			name:   "a later phase replaces the one recorded",
-			writes: [][]Fact{{Started{alpha, progress}, PhaseRead{alpha.ID, "plan"}}, {PhaseRead{alpha.ID, "impl"}}},
-			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inPhase(alpha, progress, "impl")},
+			name:   "a later status replaces the one recorded",
+			writes: [][]Fact{{Started{alpha, progress}, StatusRead{alpha.ID, "plan"}}, {StatusRead{alpha.ID, "impl"}}},
+			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inStatus(alpha, progress, "impl")},
 		},
 		{
-			name:   "a phase for another ticket shows nowhere",
-			writes: [][]Fact{{Started{alpha, progress}, Picked{&bravo}, PhaseRead{bravo.ID, "impl"}}},
+			name:   "a status for another ticket shows nowhere",
+			writes: [][]Fact{{Started{alpha, progress}, Picked{&bravo}, StatusRead{bravo.ID, "impl"}}},
 			want:   File{SchemaVersion: SchemaVersion, WorkingOn: working(alpha, progress), Next: next(&bravo)},
 		},
 		{
-			name:   "a phase with no work recorded shows nowhere",
-			writes: [][]Fact{{PhaseRead{alpha.ID, "impl"}}},
+			name:   "a status with no work recorded shows nowhere",
+			writes: [][]Fact{{StatusRead{alpha.ID, "impl"}}},
 			want:   File{SchemaVersion: SchemaVersion},
 		},
 		{
-			name:   "a retitle keeps the phase",
-			writes: [][]Fact{{Started{alpha, progress}, PhaseRead{alpha.ID, "review"}}, {Retitled{alphaRenamed}}},
-			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inPhase(alphaRenamed, progress, "review")},
+			name:   "a retitle keeps the status",
+			writes: [][]Fact{{Started{alpha, progress}, StatusRead{alpha.ID, "review"}}, {Retitled{alphaRenamed}}},
+			want:   File{SchemaVersion: SchemaVersion, WorkingOn: inStatus(alphaRenamed, progress, "review")},
 		},
 		{
-			name:   "a new start drops the last ticket's phase",
-			writes: [][]Fact{{Started{alpha, progress}, PhaseRead{alpha.ID, "review"}}, {Started{bravo, bravoLane}}},
+			name:   "a new start drops the last ticket's status",
+			writes: [][]Fact{{Started{alpha, progress}, StatusRead{alpha.ID, "review"}}, {Started{bravo, bravoLane}}},
 			want:   File{SchemaVersion: SchemaVersion, WorkingOn: working(bravo, bravoLane)},
 		},
 		{
-			name:   "invalidating the work clears its phase with it",
-			writes: [][]Fact{{Started{alpha, progress}, PhaseRead{alpha.ID, "merge"}}, {Invalidated{alpha.ID}}},
+			name:   "invalidating the work clears its status with it",
+			writes: [][]Fact{{Started{alpha, progress}, StatusRead{alpha.ID, "merge"}}, {Invalidated{alpha.ID}}},
 			want:   File{SchemaVersion: SchemaVersion},
 		},
 		{
@@ -198,7 +198,7 @@ func TestARetitleKeepsWhenTheRecordWasMade(t *testing.T) {
 // own types.
 func TestFileEncodesTheDocumentedShape(t *testing.T) {
 	loc := testLocation(t)
-	write(t, loc, Started{alpha, progress}, PhaseRead{alpha.ID, "impl"}, Picked{nil})
+	write(t, loc, Started{alpha, progress}, StatusRead{alpha.ID, "impl"}, Picked{nil})
 	raw, err := os.ReadFile(loc.File)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,8 @@ func TestFileEncodesTheDocumentedShape(t *testing.T) {
 		"working_on": map[string]any{
 			"ticket":          map[string]any{"id": "t-alpha", "title": "Alpha", "description": "What alpha is."},
 			"rollup_progress": map[string]any{"rollup_completed_count": float64(1), "rollup_total_count": float64(4)},
-			"phase":           "impl",
+			"status":          "impl",
+			"phase":           nil,
 			"recorded_at":     "2026-10-15T09:30:00Z",
 		},
 		"next": map[string]any{"ticket": nil, "recorded_at": "2026-10-15T09:30:00Z"},
@@ -242,6 +243,7 @@ var schemaV1Fields = []string{
 	"working_on.rollup_progress.rollup_total_count",
 	"working_on.phase",
 	"working_on.recorded_at",
+	"working_on.status",
 	"next",
 	"next.ticket",
 	"next.ticket.id",
@@ -259,7 +261,7 @@ func TestEveryVersion1FieldIsStillWritten(t *testing.T) {
 		contract[field] = true
 	}
 	for _, facts := range [][]Fact{
-		{Started{alpha, progress}, PhaseRead{alpha.ID, "impl"}, Picked{&bravo}},
+		{Started{alpha, progress}, StatusRead{alpha.ID, "impl"}, Picked{&bravo}},
 		{Started{alpha, progress}, Picked{nil}},
 		{Picked{&bravo}},
 		{Started{bravo, bravoLane}},
@@ -402,8 +404,8 @@ func TestAWriteNamesTheSlotsItChanged(t *testing.T) {
 		{[]Fact{Retitled{alphaRenamed}}, []string{"working_on"}},
 		{[]Fact{Invalidated{bravo.ID}}, []string{"next"}},
 		{[]Fact{Started{bravo, bravoLane}, Picked{&alpha}}, []string{"working_on", "next"}},
-		{[]Fact{PhaseRead{bravo.ID, "impl"}}, []string{"working_on"}},
-		{[]Fact{PhaseRead{bravo.ID, "impl"}}, []string{}},
+		{[]Fact{StatusRead{bravo.ID, "impl"}}, []string{"working_on"}},
+		{[]Fact{StatusRead{bravo.ID, "impl"}}, []string{}},
 		{[]Fact{Replaced{}}, []string{"working_on", "next"}},
 		{[]Fact{Replaced{}}, []string{}},
 	} {
@@ -437,29 +439,64 @@ func TestAWriteReportsTheRollupProgressItsWorkingOnShows(t *testing.T) {
 	}
 }
 
-// A working_on no command read a phase for encodes it as null, not as a
-// missing field: missing is what an older lit's file says.
-func TestAnUnreadPhaseEncodesAsNull(t *testing.T) {
-	loc := testLocation(t)
-	write(t, loc, Started{alpha, progress})
-	raw, err := os.ReadFile(loc.File)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		WorkingOn map[string]any `json:"working_on"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	if phase, ok := got.WorkingOn["phase"]; !ok || phase != nil {
-		t.Fatalf("working_on.phase = %v (present %t) in %s; want null", phase, ok, raw)
+// A working_on no command read a status for encodes it as null, not as a
+// missing field: missing is what an older lit's file says. Its phase is null
+// whatever the command read, since no command reads a phase.
+func TestAnUnreadStatusAndEveryPhaseEncodeAsNull(t *testing.T) {
+	for name, tc := range map[string]struct {
+		facts      []Fact
+		wantStatus any
+	}{
+		"no status read": {[]Fact{Started{alpha, progress}}, nil},
+		"a status read":  {[]Fact{Started{alpha, progress}, StatusRead{alpha.ID, "review"}}, "review"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loc := testLocation(t)
+			write(t, loc, tc.facts...)
+			raw, err := os.ReadFile(loc.File)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				WorkingOn map[string]any `json:"working_on"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if status, ok := got.WorkingOn["status"]; !ok || status != tc.wantStatus {
+				t.Fatalf("working_on.status = %v (present %t) in %s; want %v", status, ok, raw, tc.wantStatus)
+			}
+			if phase, ok := got.WorkingOn["phase"]; !ok || phase != nil {
+				t.Fatalf("working_on.phase = %v (present %t) in %s; want null", phase, ok, raw)
+			}
+		})
 	}
 }
 
-// Each write reports the phase the working_on it wrote shows, whichever command
+// A phase an older lit recorded is not carried into the next write: this lit
+// writes none, so the working_on it keeps shows a null phase.
+func TestAPhaseAnOlderLitRecordedIsNotCarried(t *testing.T) {
+	loc := testLocation(t)
+	if err := os.MkdirAll(filepath.Dir(loc.File), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"schema_version": 1, "working_on": {"ticket": {"id": "t-alpha", "title": "Alpha"}, "rollup_progress": {"rollup_completed_count": 1, "rollup_total_count": 4}, "phase": "impl", "recorded_at": "2026-10-15T09:30:00Z"}, "next": null}`
+	if err := os.WriteFile(loc.File, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write(t, loc, Retitled{Ticket{ID: "t-other", Title: "Other"}})
+	got := readFile(t, loc)
+	if got.WorkingOn == nil || got.WorkingOn.Ticket.ID != "t-alpha" {
+		t.Fatalf("working_on = %+v, want the older lit's record of t-alpha kept", got.WorkingOn)
+	}
+	if got.WorkingOn.Phase != nil {
+		t.Fatalf("working_on.phase = %q, want null", *got.WorkingOn.Phase)
+	}
+}
+
+// Each write reports the status the working_on it wrote shows, whichever command
 // read it, and nothing when that record shows none or is null.
-func TestAWriteReportsThePhaseItsWorkingOnShows(t *testing.T) {
+func TestAWriteReportsTheStatusItsWorkingOnShows(t *testing.T) {
 	loc := testLocation(t)
 	for _, step := range []struct {
 		facts []Fact
@@ -467,13 +504,13 @@ func TestAWriteReportsThePhaseItsWorkingOnShows(t *testing.T) {
 	}{
 		{[]Fact{Picked{&bravo}}, nil},
 		{[]Fact{Started{alpha, progress}}, nil},
-		{[]Fact{PhaseRead{alpha.ID, review}}, &review},
+		{[]Fact{StatusRead{alpha.ID, review}}, &review},
 		{[]Fact{Retitled{alphaRenamed}}, &review},
 		{[]Fact{Invalidated{alpha.ID}}, nil},
 	} {
 		out := write(t, loc, step.facts...)
-		if !reflect.DeepEqual(out.Phase, step.want) {
-			t.Fatalf("Write(%v).Phase = %v, want %v", step.facts, out.Phase, step.want)
+		if !reflect.DeepEqual(out.Status, step.want) {
+			t.Fatalf("Write(%v).Status = %v, want %v", step.facts, out.Status, step.want)
 		}
 	}
 }

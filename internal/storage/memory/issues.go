@@ -26,6 +26,10 @@ func (e *Engine) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (
 // not there reports the missing issue rather than whatever the caller left out
 // of a call it was never going to complete.
 func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
+	set, err := e.statuses()
+	if err != nil {
+		return model.Issue{}, err
+	}
 	title, err := in.Title.Text()
 	if err != nil {
 		return model.Issue{}, err
@@ -103,14 +107,14 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 		followsUp:   followsUp,
 		createdAt:   now,
 		updatedAt:   now,
-		status:      model.StatusView{Value: model.StateOpen},
+		status:      model.StatusView{Value: set.First(model.CategoryNotStarted)},
 		retention:   model.Live{},
 	}
 	// The create event records the initial status as one field-change row. A
 	// container has no status of its own to record, so it records none.
 	changes := []model.FieldChange{}
 	if !issueType.IsContainer() {
-		changes = append(changes, model.FieldChange{Field: "status", From: "", To: string(model.StateOpen)})
+		changes = append(changes, model.FieldChange{Field: "status", From: "", To: string(set.First(model.CategoryNotStarted))})
 	}
 	// A follow-up's origin is a birth fact no later event can record, so the
 	// create event carries it, as the Dolt engine's does. [LAW:nothing-unseen]
@@ -139,7 +143,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 	}
 	e.recordEvents(created)
 
-	return e.hydrate(rec, e.positions())
+	return e.hydrate(rec, e.positions(), set)
 }
 
 // place files a newly created issue in the rank order. RankBottom is the zero
@@ -283,16 +287,24 @@ func (e *Engine) GetIssue(ctx context.Context, id model.ID) (model.Issue, error)
 }
 
 func (e *Engine) getIssue(id model.ID) (model.Issue, error) {
+	set, err := e.statuses()
+	if err != nil {
+		return model.Issue{}, err
+	}
 	rec, err := e.mustRecord(id)
 	if err != nil {
 		return model.Issue{}, err
 	}
-	return e.hydrate(rec, e.positions())
+	return e.hydrate(rec, e.positions(), set)
 }
 
 func (e *Engine) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDetail, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	set, err := e.statuses()
+	if err != nil {
+		return model.IssueDetail{}, err
+	}
 
 	adjacency, err := e.adjacency(id)
 	if err != nil {
@@ -304,7 +316,7 @@ func (e *Engine) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDe
 		if rec.followsUp != id {
 			continue
 		}
-		hydrated, err := e.hydrate(rec, pos)
+		hydrated, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return model.IssueDetail{}, err
 		}
@@ -321,6 +333,10 @@ func (e *Engine) GetIssueAdjacency(ctx context.Context, id model.ID) (storage.Is
 }
 
 func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
+	set, err := e.statuses()
+	if err != nil {
+		return storage.IssueAdjacency{}, err
+	}
 	issue, err := e.getIssue(id)
 	if err != nil {
 		return storage.IssueAdjacency{}, err
@@ -328,12 +344,12 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	pos := e.positions()
 	ancestry := e.rankAncestry(pos)
 	relations := e.incidentRelations(id)
-	structural, err := e.bucketRelations(id, relations, pos, ancestry)
+	structural, err := e.bucketRelations(id, relations, pos, set, ancestry)
 	if err != nil {
 		return storage.IssueAdjacency{}, err
 	}
 	structural.Issue = issue
-	related, err := e.relatedIssues(id, relations, pos, ancestry)
+	related, err := e.relatedIssues(id, relations, pos, set, ancestry)
 	if err != nil {
 		return storage.IssueAdjacency{}, err
 	}
@@ -342,7 +358,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	// only child yields the empty group rather than a special case.
 	siblings := []model.Issue{}
 	if structural.Parent != nil {
-		children, err := e.hydrateAll(e.childRecords(structural.Parent.ID, pos), pos)
+		children, err := e.hydrateAll(e.childRecords(structural.Parent.ID, pos), pos, set)
 		if err != nil {
 			return storage.IssueAdjacency{}, err
 		}
@@ -358,7 +374,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	var redirectTarget *model.Issue
 	if target := issue.RedirectTargetValue(); target != nil {
 		if rec, ok := e.issues[model.ID(*target)]; ok {
-			hydrated, err := e.hydrate(rec, pos)
+			hydrated, err := e.hydrate(rec, pos, set)
 			if err != nil {
 				return storage.IssueAdjacency{}, err
 			}
@@ -369,7 +385,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	// one whose record is gone hydrates as absent. [LAW:one-source-of-truth]
 	var followsUp *model.Issue
 	if rec, ok := e.issues[issue.FollowsUp]; ok {
-		hydrated, err := e.hydrate(rec, pos)
+		hydrated, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return storage.IssueAdjacency{}, err
 		}

@@ -10,9 +10,9 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
 
-func issueWithStatus(t *testing.T, issue model.Issue, status model.State) model.Issue {
+func issueWithStatus(t *testing.T, issue model.Issue, status model.StatusName) model.Issue {
 	t.Helper()
-	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status})
+	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
@@ -33,7 +33,7 @@ func TestWriteAndReadAtomicExport(t *testing.T) {
 			Labels:    model.Texts([]string{"renderer"}),
 			CreatedAt: time.Now().UTC(),
 			UpdatedAt: time.Now().UTC(),
-		}, model.StateOpen)},
+		}, "open")},
 	}
 	hash, err := WriteAtomic(path, export)
 	if err != nil {
@@ -53,6 +53,9 @@ func TestWriteAndReadAtomicExport(t *testing.T) {
 	if len(readExport.Issues) != 1 || readExport.Issues[0].ID != "issue-1" {
 		t.Fatalf("readExport = %#v", readExport)
 	}
+	if got := readExport.Issues[0]; got.StatusName() != "open" || got.Category() != model.CategoryNotStarted {
+		t.Fatalf("decoded status = %q (%s), want open (not_started)", got.StatusName(), got.Category())
+	}
 }
 
 // Two exports of an unchanged store differ only in when they were taken, and
@@ -70,7 +73,7 @@ func TestContentHashCoversWhatTheExportHoldsNotWhenItWasTaken(t *testing.T) {
 				IssueType: "task",
 				CreatedAt: taken,
 				UpdatedAt: taken,
-			}, model.StateOpen)},
+			}, "open")},
 		}
 	}
 	hash := func(e model.Export) string {

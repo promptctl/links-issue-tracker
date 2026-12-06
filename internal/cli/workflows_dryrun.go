@@ -27,7 +27,7 @@ func workflowsDryRunLeaf() wsLeaf {
 	fs := newCobraFlagSet("workflows dry-run")
 	event := fs.String("event", "", "Semantic event the hypothetical occasion fires (see the event catalog in 'lit workflows')")
 	labels := fs.StringArray("label", "Label the hypothetical ticket carries (repeatable)")
-	enter := fs.StringArray("enter", "State the hypothetical ticket enters (repeatable: a start enters in_progress and plan)")
+	enter := fs.StringArray("enter", "State the hypothetical ticket enters (repeatable: a start from open exits open and enters plan)")
 	exit := fs.StringArray("exit", "State the hypothetical ticket exits (repeatable)")
 	issue := fs.String("issue", "", "Issue id to interpolate into <id> in previewed bodies")
 	return wsLeaf{fs: fs, positionals: 0, usage: workflowsUsage, work: func(_ context.Context, inv Invocation, ws workspace.Info, _ []string) error {

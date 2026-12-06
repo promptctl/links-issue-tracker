@@ -78,33 +78,30 @@ func commentAddedOccasion(issue model.Issue) workflows.Occasion {
 }
 
 // transitionEvents maps every lifecycle action to the event it fires: the
-// four status actions and the phase move. Retention actions fire nothing and
+// four category actions and the move. Retention actions fire nothing and
 // have no entry (see transitionOccasion).
 var transitionEvents = map[model.ActionName]workflows.Event{
 	model.ActionStart:  workflows.EventWorkStarted,
-	model.ActionPhase:  workflows.EventPhaseSet,
+	model.ActionMove:   workflows.EventStatusMoved,
 	model.ActionDone:   workflows.EventWorkFinished,
 	model.ActionClose:  workflows.EventTicketClosed,
 	model.ActionReopen: workflows.EventTicketReopened,
 }
 
 // ticketState is where a ticket stands at one moment: its row, which carries
-// its status, the history read beside it, and the phase that history puts it
-// in — empty when it has none, which is every ticket not in progress.
+// its status, and the history read beside it.
 type ticketState struct {
 	issue  model.Issue
 	events []model.IssueEvent
-	phase  model.Phase
 }
 
-// states is every state the ticket is in, outermost first: its status, then
-// the phase inside it.
+// states is the state the ticket is in: its status, or none for a ticket with
+// no status.
 func (t ticketState) states() []string {
-	states := []string{string(t.issue.State())}
-	if t.phase != "" {
-		states = append(states, string(t.phase))
+	if status := t.issue.StatusName(); status != "" {
+		return []string{string(status)}
 	}
-	return states
+	return nil
 }
 
 // transitionOccasion is the single builder every lifecycle transition routes
@@ -113,14 +110,12 @@ func (t ticketState) states() []string {
 // into the event it fires. [LAW:single-enforcer] before and after are where
 // the ticket stood on either side of the write.
 //
-// The states are read as a statechart reads nested states, a phase being a
-// state inside in_progress: a transition exits the states the ticket was in
-// and no longer is, and enters the ones it is in now and was not. So a start
-// from open enters in_progress and plan, a done from review exits in_progress
-// and review, and a phase move exits and enters one phase each, never leaving
-// in_progress. A call that leaves the ticket where it was — a reclaim, a move
-// to the phase it is in — exits and enters nothing, while its event still
-// fires: history records mutations that happened, not calls that were made.
+// A transition exits the status the ticket was in and enters the one it is in
+// now. So a start from open exits open and enters plan, a done from review
+// exits review and enters closed, and a move exits and enters one status each.
+// A call that leaves the ticket where it was — a reclaim, a move to the status
+// it is in — exits and enters nothing, while its event still fires: history
+// records mutations that happened, not calls that were made.
 //
 // A retention action (archive/unarchive/delete/restore) is no lifecycle
 // transition and fires nothing, so fires is false. Any other action without

@@ -17,7 +17,7 @@ import (
 func TestThreeWayAPurgeOutranksAConcurrentEdit(t *testing.T) {
 	now := time.Now().UTC()
 	mk := func(id model.ID, title string) model.Issue {
-		return issueWithStatus(t, model.Issue{ID: id, Title: model.Text(title), IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen)
+		return issueWithStatus(t, model.Issue{ID: id, Title: model.Text(title), IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open")
 	}
 	purge := model.Purge{IssueID: "doomed", IssueCreatedAt: now, PurgedAt: now, PurgedBy: "grace"}
 	held := model.Export{
@@ -39,7 +39,7 @@ func TestThreeWayAPurgeOutranksAConcurrentEdit(t *testing.T) {
 		{"no common ancestor", model.Export{}, edited, purged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			merged := provisional(t, ThreeWay(model.Declared(), tc.base, tc.local, tc.remote))
+			merged := provisional(t, mustThreeWay(t, model.Declared(), tc.base, tc.local, tc.remote))
 			if len(merged.Issues) != 1 || merged.Issues[0].ID != "kept" || merged.Issues[0].Title != "kept, edited" {
 				t.Errorf("merged issues = %+v, want only kept, with its edit", merged.Issues)
 			}
@@ -60,7 +60,7 @@ func TestThreeWayAPurgeOutranksAConcurrentEdit(t *testing.T) {
 // it lands in the merge whole, beside the record.
 func TestThreeWayKeepsAnotherTicketUnderAPurgedID(t *testing.T) {
 	born := time.Date(2026, 10, 13, 0, 0, 0, 0, time.UTC)
-	stranger := issueWithStatus(t, model.Issue{ID: "x", Title: "unrelated", IssueType: "task", CreatedAt: born.Add(time.Minute), UpdatedAt: born}, model.StateOpen)
+	stranger := issueWithStatus(t, model.Issue{ID: "x", Title: "unrelated", IssueType: "task", CreatedAt: born.Add(time.Minute), UpdatedAt: born}, "open")
 	purge := model.Purge{IssueID: "x", IssueCreatedAt: born, PurgedAt: born, PurgedBy: "grace"}
 	purged := model.Export{Purges: []model.Purge{purge}}
 	holding := model.Export{
@@ -68,7 +68,7 @@ func TestThreeWayKeepsAnotherTicketUnderAPurgedID(t *testing.T) {
 		Comments: []model.Comment{{ID: "c1", IssueID: "x", Body: "its own", CreatedAt: born}},
 	}
 
-	merged := provisional(t, ThreeWay(model.Declared(), model.Export{}, purged, holding))
+	merged := provisional(t, mustThreeWay(t, model.Declared(), model.Export{}, purged, holding))
 	if len(merged.Issues) != 1 || merged.Issues[0].Title != "unrelated" || len(merged.Comments) != 1 {
 		t.Errorf("merged issues = %+v comments = %+v, want the unrelated ticket and its comment kept", merged.Issues, merged.Comments)
 	}

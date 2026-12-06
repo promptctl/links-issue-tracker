@@ -44,7 +44,7 @@ func TestUnfiledEpicMatchesMigration00007(t *testing.T) {
 	migrated.createdAt, migrated.updatedAt = mustParseTime(t, created), mustParseTime(t, updated)
 
 	born := mustParseTime(t, f.now)
-	loose, err := model.HydrateStatus(model.Issue{ID: "acme-core-bb22", Title: "issue acme-core-bb22", IssueType: model.TypeTask, Topic: "core", Rank: "M", CreatedAt: born, UpdatedAt: born}, model.StatusView{Value: model.StateOpen})
+	loose, err := model.HydrateStatus(model.Issue{ID: "acme-core-bb22", Title: "issue acme-core-bb22", IssueType: model.TypeTask, Topic: "core", Rank: "M", CreatedAt: born, UpdatedAt: born}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus: %v", err)
 	}

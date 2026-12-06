@@ -139,11 +139,11 @@ func TestRedirectTargetMigrationDownToleratesExistingManualEdge(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := st.db.ExecContext(ctx, `INSERT INTO issues(id, title, description, status, priority, issue_type, topic, assignee, item_rank, lane, created_at, updated_at)
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO issues(id, title, description, status_name, priority, issue_type, topic, assignee, item_rank, lane, created_at, updated_at)
 		VALUES ('t-canon', 'canonical', '', 'open', 0, 'task', 'redirect', '', 'a', '', ?, ?)`, now, now); err != nil {
 		t.Fatalf("seed canonical: %v", err)
 	}
-	if _, err := st.db.ExecContext(ctx, `INSERT INTO issues(id, title, description, status, priority, issue_type, topic, assignee, item_rank, lane, created_at, updated_at, closed_at, resolution, redirect_target)
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO issues(id, title, description, status_name, priority, issue_type, topic, assignee, item_rank, lane, created_at, updated_at, closed_at, resolution, redirect_target)
 		VALUES ('t-dup', 'duplicate', '', 'closed', 0, 'task', 'redirect', '', 'b', '', ?, ?, ?, 'duplicate', 't-canon')`, now, now, now); err != nil {
 		t.Fatalf("seed duplicate: %v", err)
 	}

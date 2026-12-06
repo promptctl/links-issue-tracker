@@ -76,7 +76,7 @@ func newBlockingLabelAnnotator() annotation.Annotator {
 	}
 }
 
-// orphanedThreshold is the quiet window after which an in_progress issue
+// orphanedThreshold is the quiet window after which an active issue
 // is flagged as orphaned. Both `lit backlog`'s in-progress rows and `lit
 // orphaned` read from this single value, so the two surfaces agree on when a
 // row has gone quiet. They differ in one deliberate respect: the backlog
@@ -630,7 +630,7 @@ type focusGraphSource interface {
 // [LAW:one-source-of-truth] The memo is derived, never authoritative.
 func fetchFocusPathGoals(ctx context.Context, src focusGraphSource, seeds ...map[model.ID]storage.IssueRelations) (map[model.ID]model.ID, error) {
 	goals, err := src.ListIssues(ctx, storage.ListIssuesFilter{
-		Statuses:  []model.State{model.StateOpen, model.StateInProgress},
+		Statuses:  storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive),
 		LabelsAll: []string{FocusLabel},
 	})
 	if err != nil {
@@ -946,11 +946,11 @@ func (s focusScope) partition(rows []annotation.AnnotatedIssue, details map[mode
 // views use. [LAW:one-source-of-truth] one wording for one fact.
 func (s focusScope) describe() string { return model.JoinIDs(s.goals, ", ") }
 
-// newOrphanedAnnotator returns an annotator that flags in_progress issues
+// newOrphanedAnnotator returns an annotator that flags active issues
 // with no update in the given threshold as orphaned.
 func newOrphanedAnnotator(threshold time.Duration) annotation.Annotator {
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
-		if issue.State() != model.StateInProgress {
+		if issue.Category() != model.CategoryActive {
 			return nil, nil
 		}
 		age := time.Since(issue.UpdatedAt)
@@ -959,7 +959,7 @@ func newOrphanedAnnotator(threshold time.Duration) annotation.Annotator {
 		}
 		return []annotation.Annotation{{
 			Kind:    annotation.Orphaned,
-			Message: fmt.Sprintf("in_progress for %s with no update", age.Truncate(time.Minute)),
+			Message: fmt.Sprintf("%s for %s with no update", issue.StatusName(), age.Truncate(time.Minute)),
 		}}, nil
 	}
 }
@@ -1065,7 +1065,7 @@ func partitionWorkable(issues []annotation.AnnotatedIssue) (inProgress, ready []
 	for i := range issues {
 		readiness := ClassifyReadiness(issues[i].Annotations)
 		switch {
-		case issues[i].State() == model.StateInProgress:
+		case issues[i].Category() == model.CategoryActive:
 			inProgress = append(inProgress, issues[i])
 		case !readiness.IsReady():
 			blocked = append(blocked, readiness)
@@ -1102,7 +1102,7 @@ func printInlineDeps(w io.Writer, entry annotation.AnnotatedIssue, cc claimConte
 // inProgressSuffix renders the age of an in-flight row and, when that age has
 // crossed the orphan threshold in a lane nobody holds, says so.
 //
-// The orphan annotation is a clock and only a clock: in_progress, no update in
+// The orphan annotation is a clock and only a clock: active, no update in
 // the threshold. It is enough to say a ticket has gone quiet and was never
 // enough to say its holder left. A lane somebody holds is not orphaned
 // whatever the row's own clock reads — the holder is active elsewhere in the

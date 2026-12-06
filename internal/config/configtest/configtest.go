@@ -40,7 +40,7 @@ func Apply(t testing.TB, st storage.ConfigStore, toml string) {
 	if err != nil {
 		t.Fatalf("read the config in force: %v", err)
 	}
-	if _, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: Project(t, toml), By: "test", Against: over}); err != nil {
+	if _, _, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: Project(t, toml), By: "test", Against: over}); err != nil {
 		t.Fatalf("apply project config %q: %v", toml, err)
 	}
 }

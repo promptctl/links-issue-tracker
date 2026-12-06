@@ -278,10 +278,10 @@ func progressOf(members []model.Issue) LaneProgress {
 	inFlow := slices.DeleteFunc(slices.Clone(members), func(member model.Issue) bool { return model.Frozen(member.Retention()) })
 	for _, issue := range inFlow {
 		progress.Total++
-		switch issue.State() {
-		case model.StateClosed:
+		switch issue.Category() {
+		case model.CategoryFinished:
 			progress.Done++
-		case model.StateInProgress:
+		case model.CategoryActive:
 			active := issue
 			progress.Active = &active
 		}

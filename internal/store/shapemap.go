@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -268,7 +269,11 @@ func buildTargetRegistry() map[TargetKey]targetField {
 	add(collIssues, TransformIdentity, optional, "prompt", "plan", "assignee", "topic", "rank", "lane", "resolution", "redirect_target", "follows_up")
 	add(collIssues, TransformTimestamp, required, "created_at", "updated_at", "closed_at")
 	add(collIssues, TransformTimestamp, optional, "archived_at", "deleted_at")
-	add(collIssues, TransformLegacyStatus, required, "status")
+	// A dump carries one of the two: status before statuses were named, in
+	// the legacy vocabulary the transform canonicalizes, and status_name
+	// after, a name of the workspace's own set that nothing may rewrite.
+	add(collIssues, TransformLegacyStatus, optional, "status")
+	add(collIssues, TransformIdentity, optional, "status_name")
 	add(collRelations, TransformIdentity, required, "src_id", "dst_id", "type", "created_by")
 	add(collRelations, TransformTimestamp, required, "created_at")
 	add(collLabels, TransformIdentity, required, "issue_id", "name", "created_by")
@@ -547,7 +552,21 @@ func Apply(dump RawDump, m ShapeMapping) (model.Export, error) {
 			}
 		}
 	}
-	return assembleExport(dump.WorkspaceID, records)
+	return assembleExport(dump.WorkspaceID, records, holdsLegacyStatuses(dump))
+}
+
+// holdsLegacyStatuses reports whether dump is of a store from before statuses
+// were named: its issues table has the status column, or it holds
+// issue_history, which only a store from before goose holds. It is read from
+// the dump's tables, not its rows, so a dump with no issue rows (only
+// history, or an empty issues table) is placed by its age all the same.
+func holdsLegacyStatuses(dump RawDump) bool {
+	for _, table := range dump.Tables {
+		if table.Name == "issue_history" || (table.Name == "issues" && slices.Contains(table.Columns, "status")) {
+			return true
+		}
+	}
+	return false
 }
 
 // columnIndex maps a table's column names to their positional index in a row.
@@ -611,7 +630,7 @@ func cellsDiffer(a, b any) bool {
 // structs of a model.Export. A declared record collection's records become its
 // stored rows, field by declared column, with each nested record grafted onto
 // the main record its parent field names, and are decoded by the declaration.
-func assembleExport(workspaceID string, records map[collection][]map[string]any) (model.Export, error) {
+func assembleExport(workspaceID string, records map[collection][]map[string]any, legacyStatuses bool) (model.Export, error) {
 	export := model.Export{
 		Version:     model.ExportVersion,
 		WorkspaceID: workspaceID,
@@ -672,6 +691,16 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 		if export, err = c.Put(export, stored); err != nil {
 			return model.Export{}, err
 		}
+	}
+	// A dump from before statuses were named holds issues.status, with each
+	// started ticket's phase in its history; it is carried onto named
+	// statuses as an export of that age is. Then every ticket's category is
+	// the status set the dump's own applies put in force.
+	if legacyStatuses {
+		export.UpgradeNamedStatuses()
+	}
+	if err := export.ResolveStatuses(); err != nil {
+		return model.Export{}, err
 	}
 	return export, nil
 }
@@ -736,11 +765,17 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 	issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))
 	view := model.StatusView{}
 	if !issue.IssueType.IsContainer() {
-		view.Value = model.DefaultOpen(cellString(rec["status"]))
+		// A dump holds the status under one name: status_name from a store
+		// whose statuses are named, status from one before them.
+		status := rec["status_name"]
+		if legacy, ok := rec["status"]; ok {
+			status = legacy
+		}
+		view.Value = model.StatusName(cellString(status))
 		view.ClosedAt = cellTimePtr(rec["closed_at"])
 		// Raw conversion on the restore boundary, conserving the sealed bytes a
 		// prior ParseResolution already validated; NewStatus drops it for any
-		// non-closed state, so a stray value cannot leak onto a non-closed leaf.
+		// unfinished ticket, so a stray value cannot leak onto one.
 		if raw := cellString(rec["resolution"]); raw != "" {
 			resolution := model.Resolution(raw)
 			view.Resolution = &resolution
@@ -749,7 +784,12 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 			view.RedirectTarget = &raw
 		}
 	}
-	return model.HydrateRow(issue, view, nil)
+	if issue.IssueType.IsContainer() {
+		return model.HydrateAllOf(issue, nil)
+	}
+	// A ticket's category is the status set the dump's own applies put in
+	// force, which the assembled export resolves (Export.ResolveStatuses).
+	return model.PendingStatus(issue, view), nil
 }
 
 // applyTransform converts one source cell. [LAW:types-are-the-program] Each

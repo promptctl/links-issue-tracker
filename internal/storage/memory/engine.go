@@ -240,11 +240,16 @@ func (e *Engine) ScratchDeletes() ([]storage.ScratchDelete, bool) {
 
 // stamp is the instant a write planned against family's history takes.
 func (e *Engine) stamp(family map[model.ID]bool) time.Time {
+	return e.stamps.Stamp(e.clock, e.newestIn(family))
+}
+
+// newestIn is the newest instant in the history of the issues of family.
+func (e *Engine) newestIn(family map[model.ID]bool) time.Time {
 	var seen []model.IssueEvent
 	for id := range family {
 		seen = append(seen, model.Events().In(e.rows)[id]...)
 	}
-	return e.stamps.Stamp(e.clock, model.NewestInstant(seen))
+	return model.NewestInstant(seen)
 }
 
 // ObserveChanges adds observe to the observers notify calls, once for every
@@ -300,7 +305,7 @@ func rankAt(index int) string { return fmt.Sprintf("%09d", index) }
 // derived fact — rank, labels, a container's state — is computed here and
 // stored nowhere, so a read is the record plus its derivations and never a
 // snapshot that could have gone stale.
-func (e *Engine) hydrate(rec *record, pos map[model.ID]int) (model.Issue, error) {
+func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet) (model.Issue, error) {
 	issue := model.Issue{
 		ID:          rec.id,
 		Title:       model.Text(rec.title),
@@ -319,19 +324,19 @@ func (e *Engine) hydrate(rec *record, pos map[model.ID]int) (model.Issue, error)
 		UpdatedAt:   rec.updatedAt,
 	}
 	issue.SetRetention(rec.retention)
-	children, err := e.lifecycleChildren(rec, pos)
+	children, err := e.lifecycleChildren(rec, pos, set)
 	if err != nil {
 		return model.Issue{}, err
 	}
-	return model.HydrateRow(issue, rec.status, children)
+	return model.HydrateRow(issue, rec.status, children, set)
 }
 
 // hydrateAll composes the issues for a list of records, preserving input
 // order.
-func (e *Engine) hydrateAll(recs []*record, pos map[model.ID]int) ([]model.Issue, error) {
+func (e *Engine) hydrateAll(recs []*record, pos map[model.ID]int, set model.StatusSet) ([]model.Issue, error) {
 	out := make([]model.Issue, 0, len(recs))
 	for _, rec := range recs {
-		issue, err := e.hydrate(rec, pos)
+		issue, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return nil, err
 		}
@@ -344,7 +349,7 @@ func (e *Engine) hydrateAll(recs []*record, pos map[model.ID]int) ([]model.Issue
 // container's state, rank-ordered. A leaf has none — its state is its own
 // primitive — so it always returns an empty set rather than a case that skips
 // the call. [LAW:dataflow-not-control-flow]
-func (e *Engine) lifecycleChildren(rec *record, pos map[model.ID]int) ([]model.Issue, error) {
+func (e *Engine) lifecycleChildren(rec *record, pos map[model.ID]int, set model.StatusSet) ([]model.Issue, error) {
 	if !rec.issueType.IsContainer() {
 		return nil, nil
 	}
@@ -354,7 +359,7 @@ func (e *Engine) lifecycleChildren(rec *record, pos map[model.ID]int) ([]model.I
 			kids = append(kids, child)
 		}
 	}
-	return e.hydrateAll(kids, pos)
+	return e.hydrateAll(kids, pos, set)
 }
 
 // visibleUnder decides whether a child counts toward its container's derived
@@ -440,4 +445,14 @@ func (e *Engine) recordEvents(events []model.Filed[model.IssueEvent]) {
 	for _, event := range events {
 		model.Events().Add(e.rows, event)
 	}
+}
+
+// statuses is the status set the config in force puts in force, read once per
+// operation: a ticket's category is that set's to say. Called with e.mu held.
+func (e *Engine) statuses() (model.StatusSet, error) {
+	held, err := model.InForce(*model.ConfigApplies().In(e.rows))
+	if err != nil {
+		return model.StatusSet{}, err
+	}
+	return held.Statuses()
 }

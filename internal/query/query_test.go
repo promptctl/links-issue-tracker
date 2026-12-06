@@ -19,6 +19,15 @@ func boolPtr(b bool) *bool { return &b }
 // named flag; the token column is the superset claim. Every dimension sits in
 // the one table so a future token drop is caught here, not in the field.
 func TestQueryTokenSupersetOfDiscreteFlags(t *testing.T) {
+	// flagStatuses is the status filter runList assembles from --status.
+	flagStatuses := func(t *testing.T, value string) []storage.StatusCriterion {
+		t.Helper()
+		criteria, err := storage.ParseStatusCriteria(value)
+		if err != nil {
+			t.Fatalf("ParseStatusCriteria(%q) error = %v", value, err)
+		}
+		return criteria
+	}
 	updatedTS, err := time.Parse(time.RFC3339, "2026-03-07T10:00:00Z")
 	if err != nil {
 		t.Fatalf("time.Parse setup error = %v", err)
@@ -31,11 +40,12 @@ func TestQueryTokenSupersetOfDiscreteFlags(t *testing.T) {
 		query string
 		want  storage.ListIssuesFilter
 	}{
-		{"status", "--status open", "status:open", storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen}}},
+		{"status", "--status open", "status:open", storage.ListIssuesFilter{Statuses: flagStatuses(t, "open")}},
+		{"status category", "--status active", "status:active", storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryActive)}},
 		// The superset claim has to hold at every arity, not just one value. Both
-		// spellings route through model.ParseStates, so this row fails the moment
-		// one grammar grows a comma rule the other does not.
-		{"status set", "--status closed,in_progress", "status:closed,in_progress", storage.ListIssuesFilter{Statuses: []model.State{model.StateClosed, model.StateInProgress}}},
+		// spellings route through storage.ParseStatusCriteria, so this row fails
+		// the moment one grammar grows a comma rule the other does not.
+		{"status set", "--status finished,review", "status:finished,review", storage.ListIssuesFilter{Statuses: flagStatuses(t, "finished,review")}},
 		{"type", "--type task", "type:task", storage.ListIssuesFilter{IssueTypes: []model.IssueType{model.TypeTask}}},
 		{"type set", "--type bug,task", "type:bug,task", storage.ListIssuesFilter{IssueTypes: []model.IssueType{model.TypeBug, model.TypeTask}}},
 		{"assignee", "--assignee bmf", "assignee:bmf", storage.ListIssuesFilter{Assignees: []string{"bmf"}}},
@@ -103,7 +113,7 @@ func TestQueryMultiTokenAppliesAllFourNewTokens(t *testing.T) {
 // id:, parent: or label: naming nothing, or with a blank slot, must be loud
 // rather than widen or narrow the listing. [LAW:no-silent-failure]
 func TestQueryRefusalsAreValidationErrors(t *testing.T) {
-	for _, term := range []string{`parent:`, `id:`, `label:`, `id:,`, `id:a,`, `label:" , "`, `type:bogus`, `type:bug,`, `status:todo`, `limit:lots`, `"unterminated`} {
+	for _, term := range []string{`parent:`, `id:`, `label:`, `id:,`, `id:a,`, `label:" , "`, `type:bogus`, `type:bug,`, `status:Todo`, `status:open,`, `limit:lots`, `"unterminated`} {
 		_, err := Parse(term)
 		var refusal model.ValidationError
 		if !errors.As(err, &refusal) {
@@ -172,11 +182,11 @@ func TestMergeSortByDedupsExactDuplicates(t *testing.T) {
 }
 
 func TestParseBuildsFilterFromQueryExpression(t *testing.T) {
-	result, err := Parse(`status:in_progress type:task assignee:bmf has:comments updated>=2026-03-07T10:00:00Z "render contract" id:issue-123 label:renderer`)
+	result, err := Parse(`status:review type:task assignee:bmf has:comments updated>=2026-03-07T10:00:00Z "render contract" id:issue-123 label:renderer`)
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	if len(result.Filter.Statuses) != 1 || result.Filter.Statuses[0] != "in_progress" {
+	if len(result.Filter.Statuses) != 1 || result.Filter.Statuses[0].String() != "review" {
 		t.Fatalf("Statuses = %q", result.Filter.Statuses)
 	}
 	if len(result.Filter.IssueTypes) != 1 || result.Filter.IssueTypes[0] != "task" {
@@ -220,19 +230,35 @@ func TestMergeMultipleStatusesCombines(t *testing.T) {
 	}
 }
 
-func TestStatusAliasInProgressNormalizesToBeadsValue(t *testing.T) {
-	result, err := Parse(`status:in-progress`)
+// A status: term that spells a category is a category criterion, matching
+// every ticket and epic in it; any other term is a status name.
+func TestStatusTermIsACategoryOrAName(t *testing.T) {
+	result, err := Parse(`status:finished,review`)
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	if len(result.Filter.Statuses) != 1 || result.Filter.Statuses[0] != "in_progress" {
-		t.Fatalf("Statuses = %q, want [in_progress]", result.Filter.Statuses)
+	got := result.Filter.Statuses
+	if len(got) != 2 || got[0] != storage.CategoryCriterion(model.CategoryFinished) {
+		t.Fatalf("Statuses = %q, want the finished category first", got)
+	}
+	for _, c := range model.Categories() {
+		if got[1] == storage.CategoryCriterion(c) {
+			t.Fatalf("status:review parsed as the %s category, want a status name", c)
+		}
+	}
+	if got[1].String() != "review" {
+		t.Fatalf("Statuses[1] = %q, want review", got[1])
 	}
 }
 
+// A status: term that cannot be a status name is refused at the grammar seam;
+// whether a well-spelled name is a status of the workspace is decided where
+// the workspace's set is known.
 func TestParseRejectsInvalidStatus(t *testing.T) {
-	if _, err := Parse(`status:todo`); err == nil {
-		t.Fatal("expected invalid status error")
+	for _, term := range []string{`status:Todo`, `status:`, `status:open,`, `status:open,,closed`, `status:9lives`} {
+		if _, err := Parse(term); err == nil {
+			t.Fatalf("Parse(%s) error = nil, want an invalid status error", term)
+		}
 	}
 }
 

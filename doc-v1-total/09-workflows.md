@@ -22,7 +22,7 @@ A definition is a markdown file with optional YAML frontmatter (`internal/workfl
 
 **`labels`**: each entry is normalized exactly as stored labels are — lowercased, trimmed, empty rejected, commas forbidden (`internal/model/label.go`). Entries that trim to empty are silently dropped; a comma-bearing entry is dropped with the warning `label %q can never match: <err>` (`parse.go`). Because both sides are canonical, downstream matching is exact-string yet case-insensitive by construction (`parse.go`).
 
-**`states`**: an entry is either a bare state name (meaning `when: enter`) or a mapping `{name: <state>, when: enter|exit}` (`parse.go`). `when` is lowercased and trimmed; absent means `enter`; any other value is a parse error (`when must be "enter" or "exit", got %q`) that skips the whole file (`parse.go`). A mapping with an empty name (`state entry mapping requires a non-empty name`) or any other YAML node kind (`state entry must be a state name or a {name, when} mapping`) is likewise a file-skipping parse error (`parse.go`). State names are lowercased and trimmed (`parse.go`); bare empty entries are dropped without warning (`parse.go`). State names are open strings, deliberately not a closed enum — custom stage names (which may contain colons or commas) are legal with no code change (`workflows.go`); the built-in states are `open`, `in_progress`, `closed`, and the phases `plan`, `impl`, `review`, `merge`, which are states inside `in_progress` (`internal/cli/workflows.go`). Duplicate activations for one state with different `when` are preserved as two entries.
+**`states`**: an entry is either a bare state name (meaning `when: enter`) or a mapping `{name: <state>, when: enter|exit}` (`parse.go`). `when` is lowercased and trimmed; absent means `enter`; any other value is a parse error (`when must be "enter" or "exit", got %q`) that skips the whole file (`parse.go`). A mapping with an empty name (`state entry mapping requires a non-empty name`) or any other YAML node kind (`state entry must be a state name or a {name, when} mapping`) is likewise a file-skipping parse error (`parse.go`). State names are lowercased and trimmed (`parse.go`); bare empty entries are dropped without warning (`parse.go`). State names are open strings, deliberately not a closed enum — custom stage names (which may contain colons or commas) are legal with no code change (`workflows.go`); the built-in states are the statuses of the workspace's status set in force — `open`, `plan`, `impl`, `review`, `merge`, `closed` under the default set — and a ticket's state is its status (`internal/cli/workflows.go`, `internal/cli/workflow_events.go`). Duplicate activations for one state with different `when` are preserved as two entries.
 
 **`events`**: entries are lowercased and trimmed; empties dropped (`parse.go`). An event not in this binary's catalog still loads, preserved as authored, with the warning `unknown event %q: not in this lit's catalog, will never fire here` (`parse.go`).
 
@@ -30,7 +30,7 @@ A definition is a markdown file with optional YAML frontmatter (`internal/workfl
 
 **Body substitution**: exactly one substitution exists — every literal `<id>` in the body is replaced with the occasion's issue ID at injection time, unconditionally; when the occasion carries no issue ID (e.g. `show_backlog`) it is replaced with the empty string (`dispatch.go`). A prior mechanism's `<token>` substitution is not supported (`dispatch.go`).
 
-The shipped defaults are embedded in the binary (`internal/workflows/defaults/`). Four are bound to entering a phase — `phase-plan.md` (`states: [plan]`), `phase-impl.md`, `phase-review.md`, `phase-merge.md` — and each body names the command that records the next move: `lit phase <id> --to impl`, `--to review`, `--to merge`, and from `merge`, `lit done <id>`. The fifth is `done.md`:
+The shipped defaults are embedded in the binary (`internal/workflows/defaults/`). Four are bound to entering a status of the default set — `phase-plan.md` (`states: [plan]`), `phase-impl.md` (`[impl]`), `phase-review.md` (`[review]`), `phase-merge.md` (`[merge]`) — and each body names the command that records the next move: `lit move <id> --to impl`, `--to review`, `--to merge`, and from `merge`, `lit done <id>`. A workspace whose status set defines none of those four statuses never enters them, so they never fire there (`match.go`). The fifth is `done.md`:
 
 ```
 ---
@@ -76,7 +76,7 @@ Eleven events, defined as string constants (`internal/workflows/events.go`). Eve
 | `show_ticket` | agent views one ticket's details | `lit show` |
 | `next_pulled` | agent asks for the next workable ticket | `lit next` |
 | `work_started` | a ticket is claimed and work begins | `lit start` |
-| `phase_set` | an in-progress ticket's phase is set, whether or not it moves | `lit phase` |
+| `status_moved` | a ticket is moved to another status of its category, whether or not the status changes | `lit move` |
 | `work_finished` | claimed work finishes on the success path | `lit done` |
 | `ticket_closed` | a ticket is closed without finishing | `lit close` |
 | `ticket_reopened` | a closed ticket is reopened | `lit open` |
@@ -84,22 +84,22 @@ Eleven events, defined as string constants (`internal/workflows/events.go`). Eve
 | `ticket_updated` | an existing ticket's fields change | `lit update` |
 | `comment_added` | a comment lands on a ticket | `lit comment` |
 
-`Catalog()` returns display order — `show_backlog, next_pulled, show_ticket, work_started, phase_set, work_finished, ticket_closed, ticket_reopened, ticket_created, ticket_updated, comment_added` — which differs from declaration order and is the order `lit workflows` prints (`events.go`).
+`Catalog()` returns display order — `show_backlog, next_pulled, show_ticket, work_started, status_moved, work_finished, ticket_closed, ticket_reopened, ticket_created, ticket_updated, comment_added` — which differs from declaration order and is the order `lit workflows` prints (`events.go`).
 
 ### The occasion payload
 
-The single payload type is `Occasion` (`match.go`): `Event` (zero when none), `IssueID` (never read by matching — used only for `<id>` interpolation, display, tracing), `Labels` (canonical form; nil when no single ticket), `Entered` and `Exited` (lists of states, set only when a transition happened; one transition can enter or exit several, since a phase is a state inside `in_progress`). Per-event payloads as actually built (`internal/cli/workflow_events.go`):
+The single payload type is `Occasion` (`match.go`): `Event` (zero when none), `IssueID` (never read by matching — used only for `<id>` interpolation, display, tracing), `Labels` (canonical form; nil when no single ticket), `Entered` and `Exited` (lists of states, set only when a transition happened; a ticket's state is its status, so a transition enters and exits at most one each). Per-event payloads as actually built (`internal/cli/workflow_events.go`):
 
 | Event | Payload set |
 |---|---|
 | `show_ticket`, `next_pulled`, `ticket_created`, `comment_added` | Event, IssueID, Labels |
 | `show_backlog` | Event only — no IssueID, no Labels, no transition |
 | `ticket_updated` | Event, IssueID, Labels; never a transition — `lit update` rejects `--status` (`workflow_events.go`) |
-| `work_started`/`work_finished`/`ticket_closed`/`ticket_reopened`/`phase_set` | Event, IssueID, post-transition Labels, `Entered` = the states after (the status, then the phase while in progress) that were not states before, `Exited` = the states before that are not states after (`workflow_events.go`) |
+| `work_started`/`status_moved`/`work_finished`/`ticket_closed`/`ticket_reopened` | Event, IssueID, post-transition Labels, `Entered` = the status after if it was not the status before, `Exited` = the status before if it is not the status after; a ticket with no status contributes no state (`workflow_events.go`) |
 
-So `lit start` from open exits `[open]` and enters `[in_progress, plan]`; `lit done` from `review` exits `[in_progress, review]` and enters `[closed]`; `lit phase --to review` from `impl` exits `[impl]` and enters `[review]`, never the status, which the move leaves at `in_progress`. A call that leaves the ticket where it was — a reclaim, a move to the current phase — exits and enters `[]`, and its event still fires. Both sides are read on the write store, the phase through `model.PhaseOf`, before and after `Apply` (`cli.go`).
+So, under the default set, `lit start` from `open` exits `[open]` and enters `[plan]`; `lit done` from `review` exits `[review]` and enters `[closed]`; `lit move --to review` from `impl` exits `[impl]` and enters `[review]`. A call that leaves the ticket where it was — a reclaim, a move to the current status — exits and enters `[]`, and its event still fires. Both sides are read on the write store before and after `Apply` (`cli.go`).
 
-The lifecycle-action→event map is `start→work_started`, `phase→phase_set`, `done→work_finished`, `close→ticket_closed`, `reopen→ticket_reopened`; a non-retention action with no entry panics (`workflow_events.go`). Retention actions (archive/unarchive/delete/restore) fire **no event at all** (`internal/cli/cli.go`, `workflow_events.go`).
+The lifecycle-action→event map is `start→work_started`, `move→status_moved`, `done→work_finished`, `close→ticket_closed`, `reopen→ticket_reopened`; a non-retention action with no entry panics (`workflow_events.go`). Retention actions (archive/unarchive/delete/restore) fire **no event at all** (`internal/cli/cli.go`, `workflow_events.go`).
 
 ### Dispatch call sites
 
@@ -110,7 +110,7 @@ Where each event actually fires, and where in the command's output the injected 
 | `lit new` (`cli.go`), `lit followup` (`cli.go`) | `ticket_created` | after create succeeds, before the issue summary and breadcrumb |
 | `lit show` (`cli.go`) | `show_ticket` | after detail load, before either `--field` output or the full view — fires for both |
 | `lit update` (`cli.go`) | `ticket_updated` | after apply, before summary |
-| transitions (`cli.go`) | one of the four status transition events, or `phase_set` | after apply and authorize, before the claim-transfer notice |
+| transitions (`cli.go`) | one of the four category transition events, or `status_moved` | after apply and authorize, before the claim-transfer notice |
 | `lit comment` (`cli.go`) | `comment_added` | after the comment is stored, before it is printed |
 | `lit next` (`internal/cli/next.go`) | `next_pulled` | last, after the start advice and summary; only when a row was actually served — exhausted/no-work paths return before any occasion is built |
 | `lit backlog` (`internal/cli/workable.go`) | `show_backlog` | last, after the table render |
@@ -156,7 +156,7 @@ Record shape (`internal/workflows/trace.go`), marshaled indented with a trailing
   "issue_id": "lit-42",
   "labels": ["needs-design"],
   "entered": ["closed"],
-  "exited": ["in_progress", "review"],
+  "exited": ["review"],
   "fired": [
     { "id": "needs-design-note", "source": "project", "path": "needs-design.md",
       "reasons": ["event:show_ticket", "label:needs-design"] }
@@ -166,7 +166,7 @@ Record shape (`internal/workflows/trace.go`), marshaled indented with a trailing
 
 ## The `lit workflows` command
 
-Registered as a workspace-only command — it resolves a workspace from the working directory but never opens the store (`internal/cli/register.go`). Usage:
+Registered as a workspace-only command — it resolves a workspace from the working directory (`internal/cli/register.go`); the overview and `edit` read the store's config in force for its status set through `engine.PeekConfigInForce`, which neither migrates nor waits (`workspaceStatuses`, `internal/cli/workflows.go`). Usage:
 
 ```
 lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]
@@ -174,7 +174,7 @@ lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--labe
 
 Routing: no positionals → overview; `show <id>`; `edit <id-or-point>`; `dry-run`; anything else is a usage error (exit 2) (`internal/cli/workflows.go`). Overview, show, and edit take no flags — any flag-shaped token there is a usage error.
 
-**Overview** (`workflows.go`) prints, in order: the header `lit workflows — work lifecycle guidance (project > global > embedded)`; an `Events` spine (the full catalog, always, bound or not, in catalog order); a `States` spine (the built-in states in lifecycle order — `open`, `in_progress`, the four phases in work order, `closed` — then any custom state a loaded definition binds, alphabetically, each with `enter`/`exit` sub-lines); a `Labels` spine (every label any definition binds — not every label used on tickets — deduped and sorted, or `(none bound)`); then warnings. Each spine point shows the bound definitions as `<id> "<name>" (<source>)` refs, least specific layer first (embedded, then global, then project; `DefinitionsByLayer` in `workflows.go`), and a definition appears at every point it binds. Dispatch does not use this order: `Matching` keeps the ID order of `Set.Definitions`, so injected guidance is unchanged. The warnings section, printed only on the overview and only when non-empty, is headed `Warnings (loaded but not fully active)` in the same layer order (`WarningsByLayer`) with each warning collapsed to one line.
+**Overview** (`workflows.go`) prints, in order: the header `lit workflows — work lifecycle guidance (project > global > embedded)`; an `Events` spine (the full catalog, always, bound or not, in catalog order); a `States` spine (the statuses of the set in force, in `StatusSet.Names` order — not-started, then active, then finished, each in declared order; `open`, `plan`, `impl`, `review`, `merge`, `closed` under the default set — then any other state a loaded definition binds, alphabetically, each with `enter`/`exit` sub-lines); a `Labels` spine (every label any definition binds — not every label used on tickets — deduped and sorted, or `(none bound)`); then warnings. Each spine point shows the bound definitions as `<id> "<name>" (<source>)` refs, least specific layer first (embedded, then global, then project; `DefinitionsByLayer` in `workflows.go`), and a definition appears at every point it binds. Dispatch does not use this order: `Matching` keeps the ID order of `Set.Definitions`, so injected guidance is unchanged. The warnings section, printed only on the overview and only when non-empty, is headed `Warnings (loaded but not fully active)` in the same layer order (`WarningsByLayer`) with each warning collapsed to one line.
 
 **`show <id>`** prints exactly `id:`, `name:` (`-` when empty), `source:`, `path:`, `labels:`, `states:` (as `state(when)`), `events:`, a `---` separator, then the body (`workflows.go`). Unknown ID → validation error naming the id, exit 3; missing ID → usage error.
 
@@ -190,7 +190,7 @@ Routing: no positionals → overview; `show <id>`; `edit <id-or-point>`; `dry-ru
 
 1. a `<state>:enter` / `<state>:exit` suffix → a state point; the split is at the **last** colon, so `deploy:staging:enter` names the state `deploy:staging`;
 2. a name in the event catalog → an event point (`events: ["<point>"]`);
-3. a bare built-in state → a state point defaulting to `enter`;
+3. a bare status of the set in force → a state point defaulting to `enter` (`isBuiltinState`);
 4. anything else → a label point (`labels: ["<point>"]`).
 
 The scaffold's live line for a state point is `states: ["<state>"]` (enter) or `states: [{name: "<state>", when: exit}]` (exit); every embedded value is uniformly double-quoted with `\` and `"` escaped, which keeps a comma-bearing state name from splitting into two YAML flow entries (`workflows_edit.go`).

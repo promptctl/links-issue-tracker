@@ -9,7 +9,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
-	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/spf13/cobra"
@@ -712,7 +711,7 @@ func commandSpecs(ctx context.Context, inv Invocation) []CommandSpec {
 		retiredSpec("queue", "operations", "use `lit backlog` or `lit next`", workableRetirementGuidance),
 		{Name: "next", Summary: "Print the next workable leaf to lit start, serving this checkout's lanes first", GroupID: "operations",
 			Run: r.appCmd(app.AccessRead, nextLeaf)},
-		{Name: "orphaned", Summary: "List in_progress issues with no recent updates", GroupID: "operations",
+		{Name: "orphaned", Summary: "List active issues with no recent updates", GroupID: "operations",
 			Run: r.appCmd(app.AccessRead, orphanedLeaf)},
 		// ls is a raw runner (not appCmd) because `--at <store-dir>` points it at a
 		// foreign store by path and must work outside the current workspace; the
@@ -740,8 +739,9 @@ func commandSpecs(ctx context.Context, inv Invocation) []CommandSpec {
 			Run: r.transitionCmd(closeSpec)},
 		{Name: openSpec.name, Summary: "Reopen issue(s)", GroupID: "operations",
 			Run: r.transitionCmd(openSpec)},
-		{Name: phaseSpec.name, Summary: "Move an in-progress ticket to a phase: " + model.JoinPhases(", "), GroupID: "operations",
-			Run: r.transitionCmd(phaseSpec)},
+		{Name: moveSpec.name, Summary: "Move a ticket to another status of its category", GroupID: "operations",
+			Run: r.transitionCmd(moveSpec)},
+		retiredSpec("phase", "operations", "use `lit move <id> --to <status>`", "a ticket's phase is its status now: move it with `lit move <id> --to <status>`"),
 		// Retention quartet: distinct RetentionAction transitions, grouped apart
 		// from the status lifecycle so the core verbs stay prominent. Each stays a
 		// first-class command — moved in help, unchanged in dispatch.

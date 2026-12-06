@@ -62,7 +62,7 @@ CREATE TABLE `issues` (
   `title` text NOT NULL,
   `description` text NOT NULL,
   `agent_prompt` text,
-  `status` varchar(32),
+  `status_name` varchar(32),
   `priority` int NOT NULL,
   `issue_type` varchar(32) NOT NULL,
   `topic` varchar(191) NOT NULL,
@@ -80,12 +80,12 @@ CREATE TABLE `issues` (
   `work_plan` text NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `idx_issues_rank` (`item_rank`(191)),
-  KEY `idx_issues_status_priority` (`status`,`priority`,`updated_at`),
-  CONSTRAINT `issues_status_check` CHECK ((((`issue_type` IN ('epic')) AND `status` IS NULL) OR (((NOT((`issue_type` IN ('epic')))) AND (NOT(`status` IS NULL))) AND (`status` IN ('open', 'in_progress', 'closed'))))),
+  KEY `idx_issues_status_name_priority` (`status_name`,`priority`,`updated_at`),
   CONSTRAINT `issues_priority_check` CHECK (((`priority` >= 0) AND (`priority` <= 1))),
   CONSTRAINT `issues_type_check` CHECK ((`issue_type` IN ('task', 'feature', 'bug', 'chore', 'epic'))),
   CONSTRAINT `issues_resolution_check` CHECK ((`resolution` IS NULL OR (`resolution` IN ('duplicate', 'superseded', 'obsolete', 'wontfix')))),
-  CONSTRAINT `issues_redirect_target_check` CHECK ((`redirect_target` IS NULL OR (`resolution` IN ('duplicate', 'superseded'))))
+  CONSTRAINT `issues_redirect_target_check` CHECK ((`redirect_target` IS NULL OR (`resolution` IN ('duplicate', 'superseded')))),
+  CONSTRAINT `issues_status_name_check` CHECK (((NOT((`issue_type` IN ('epic')))) OR `status_name` IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE `labels` (

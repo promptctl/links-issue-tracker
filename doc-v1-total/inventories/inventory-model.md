@@ -14,45 +14,79 @@ outside `internal/model` must not import this package, and that container
 non-`Container` descendant's `Progress`. A wrapper primitive that does not
 implement `Container` contributes only its own `Progress`.
 
-## 1.1 `State` (activity axis)
+## 1.1 `Category` and `StatusName` (activity axis)
 
-`type State string` — `lifecycle.go`.
+`type Category string` — `status_set.go`. What a status means to lit: start, done, claims, the ready queue and epic progress read only the category.
 
-Complete value set (`lifecycle.go`):
+Complete value set (`status_set.go`), in the order work moves through them:
 
-| Constant | Wire/storage value |
+| Constant | Token |
 |---|---|
-| `Open` | `"open"` |
-| `InProgress` | `"in_progress"` |
-| `Closed` | `"closed"` |
+| `NotStarted` | `"not_started"` |
+| `Active` | `"active"` |
+| `Finished` | `"finished"` |
 
-`State.Display() string` — `lifecycle.go`. Returns `"in progress"` for
-`InProgress`; for every other value returns `string(s)` unchanged (so an unknown
-State stringifies as itself). Wire/storage keep the underscored form
-(`lifecycle.go`).
+- `Categories() []Category` — `status_set.go`: a fresh slice per call in that
+  order.
+- `ParseCategory(value string) (Category, error)` — `status_set.go`: exact
+  match against `Categories()`; error text
+  `unknown status category %q (valid: not_started, active, finished)`.
+- `(Category).Display() string` — `status_set.go`: the token with `_`
+  replaced by a space (`not started`, `active`, `finished`). Pinned by
+  `TestCategoryDisplay`, `lifecycle_test.go`.
 
-### `ParseState(value string) (State, error)` — `lifecycle.go`
-- Normalizes: `strings.TrimSpace` then `strings.ToLower` (`lifecycle.go`).
-- Alias: the literal normalized string `"in-progress"` (hyphen) is rewritten to
-  `"in_progress"` (`lifecycle.go`).
-- Accepts exactly `open`, `in_progress`, `closed` (`lifecycle.go`).
-- Otherwise error text: `invalid status %q (valid: open, in_progress, closed)`
-  where `%q` is the **original** (un-normalized) input (`lifecycle.go`).
-- Blank input is rejected (test `TestParseStateRejectsBlank`,
-  `lifecycle_test.go`). Case/alias normalization pinned by
-  `TestParseStateNormalizes`, `lifecycle_test.go`.
+`type StatusName string` — `status_set.go`. The zero value is a leaf with no
+status, which reads as not started; `ParseStatusName` never returns it.
 
-### `DefaultOpen(value string) State` — `lifecycle.go`
-Parses via `ParseState`; on any error returns `Open`. Documented as the lenient
-boundary (import, hydration, storage); strict boundaries use `ParseState`
-(`lifecycle.go`). Pinned by `TestDefaultOpenReturnsOpenForInvalid`,
-`lifecycle_test.go`.
+### `ParseStatusName(value string) (StatusName, error)` — `status_set.go`
+- No normalization: the value must match `^[a-z][a-z0-9_-]*$`, else
+  ``status name %q must be lowercase letters, digits, `_` or `-`, starting with a letter``.
+- At most 32 characters (`maxStatusNameLen`, the width of the column a status
+  is stored in), else `status name %q is longer than %d characters`.
+- Never a category token, else
+  `status name %q is a category; a status may not share a category's name`.
+
+### `StatusSet` — `status_set.go`
+The statuses a workspace defines, in order within each category, and the
+renames its config declares (new name → old names). Unexported fields; only
+`NewStatusSet` mints one.
+
+- `NewStatusSet(notStarted, active, finished []string, renamedFrom map[string][]string) (StatusSet, error)`
+  names every fault at once (`errors.Join`): a category with no status
+  (`statuses: %s holds no status; every category needs at least one`), a name
+  `ParseStatusName` refuses (`statuses.<category>: …`), a name declared twice
+  (`statuses: %q is declared twice (in %s and %s)`), a rename target the set
+  does not define (`statuses.renamed_from: %q is not a status this config defines`),
+  an old name the set still defines
+  (`statuses.renamed_from.%s: %q is still a status this config defines, so nothing is renamed from it`),
+  and an old name renamed to two targets
+  (`statuses.renamed_from: %q is renamed to both %q and %q`). Pinned by
+  `TestNewStatusSetNamesEveryFault`, `status_set_test.go`.
+- `DefaultStatuses()` — not started `open`; active `plan`, `impl`, `review`,
+  `merge`; finished `closed`; no renames. Panics if malformed. Pinned by
+  `TestDefaultStatusesNeverChange`, `status_set_test.go`.
+- `Names()` — every status, not-started first, then active, then finished,
+  each category in declared order (a clone). `In(c)` — one category's statuses
+  in order. `First(c)` — the status a verb moving a ticket into `c` enters.
+  `Defines(name)`.
+- `CategoryOf(name)` — the category `name` holds; no status and an undefined
+  name read as `NotStarted`.
+- `Order(name)` — `slices.Index(names, name) + 1`, so no status and an
+  undefined name sort first. Pinned by `TestStatusSetFirstAndCategory`.
+- `Carry(name)` — where a ticket stands once this set replaces the one it was
+  written under: a defined name is kept, a name declared renamed moves to its
+  new name, any other name becomes no status. Pinned by
+  `TestCarryMovesATicketOntoANewSet`.
+- `CarryBack(name, older)` — `Carry`'s inverse toward `older`: a name `older`
+  defines is kept, a name this set renamed from one of `older`'s moves back to
+  it, any other becomes no status. Pinned by `TestCarryBackUndoesARename`.
 
 ## 1.2 `Progress` — `lifecycle.go`
 
 Struct with four `int` fields and JSON tags:
-`Open` (`json:"open"`), `InProgress` (`json:"in_progress"`), `Closed`
-(`json:"closed"`), `Total` (`json:"total"`).
+`NotStarted` (`json:"not_started"`), `Active` (`json:"active"`), `Finished`
+(`json:"finished"`), `Total` (`json:"total"`). `progressOf(c)` is one leaf's
+progress: `Total 1` and a one in `c`'s bucket (`lifecycle.go`).
 
 ## 1.3 `ActionName` and the action vocabulary
 
@@ -70,7 +104,7 @@ Complete value set (`lifecycle.go`):
 | `ActionUnarchive` | `"unarchive"` | retention |
 | `ActionDelete` | `"delete"` | retention |
 | `ActionRestore` | `"restore"` | retention |
-| `ActionPhase` | `"phase"` | phase (`phase.go`) |
+| `ActionMove` | `"move"` | status (within a category) |
 
 ### `(ActionName).Verb() string` — `lifecycle.go`
 `ActionName` is documented as the persisted event verb — the encoding written
@@ -79,18 +113,21 @@ the word a caller types to invoke it.
 
 `var actionVerbs = map[ActionName]string` — `lifecycle.go` — has an entry
 for every one of the nine actions, including the eight whose two names are
-identical: `start`, `done`, `close`, `phase`, `archive`, `unarchive`, `delete`,
-`restore`. `ActionReopen` is the only action whose two names differ: persisted
-as `"reopen"`, invoked as `"open"` (the command is `lit open`; there is no
-`lit reopen`).
+identical: `start`, `done`, `close`, `archive`, `unarchive`, `delete`,
+`restore`, `move`. `ActionReopen` is the only action whose two names differ:
+persisted as `"reopen"`, invoked as `"open"` (the command is `lit open`; there
+is no `lit reopen`).
 
 On an `ActionName` that has no entry, `Verb()` panics; it does not fall back to
-the persisted encoding.
+the persisted encoding. Pinned by `TestEveryActionHasAnInvocationVerb`,
+`TestReopenIsInvokedAsOpenAndPersistedAsReopen`,
+`TestOnlyReopenDivergesFromItsPersistedName`,
+`TestVerbRefusesAnActionOutsideTheSealedSet` (`lifecycle_test.go`).
 
 ### `Actions() []ActionName` — `lifecycle.go`
-Returns a **fresh slice each call** in canonical order: the four status verbs
-then the four retention verbs — `start, done, close, reopen, archive,
-unarchive, delete, restore`.
+Returns a **fresh slice each call** in canonical order: the four status verbs,
+the four retention verbs, then the move — `start, done, close, reopen,
+archive, unarchive, delete, restore, move`.
 
 ### `ParseAction(value string) (ActionName, error)` — `lifecycle.go`
 - Normalizes `TrimSpace` + `ToLower` (`lifecycle.go`).
@@ -102,15 +139,15 @@ unarchive, delete, restore`.
 
 ## 1.4 Core interfaces
 
-- `Lifecycle` — `lifecycle.go`: `State() State`, `Progress() Progress`.
+- `Lifecycle` — `lifecycle.go`: `Category() Category`, `Progress() Progress`.
 - `Container` — `lifecycle.go`: `Lifecycle` + `Children() []Lifecycle`.
-- `Actionable` — `lifecycle.go`: `Lifecycle` + `Apply(action StatusAction) Lifecycle`.
-  `Apply` is documented total — no error return, because `StatusAction.Target()`
-  always names a real state and a same-state call returns the receiver
-  (`lifecycle.go`).
-- `StatusPrimitive` — `status_states.go`: `Actionable` +
-  `ClosedAt() *time.Time`, `Resolution() *Resolution`, `RedirectTarget() *string`.
-  `AllOf` is deliberately not a `StatusPrimitive` (`status_states.go`).
+- `Actionable` — `lifecycle.go`: `Lifecycle` +
+  `Apply(action StatusAction, set StatusSet) (Lifecycle, error)`, under the
+  status set in force, which names the status each category's verb enters.
+- `StatusPrimitive` — `status_states.go`: `Actionable` + `Name() StatusName`
+  (empty for a ticket with no status), `ClosedAt() *time.Time`,
+  `Resolution() *Resolution`, `RedirectTarget() *string`. `AllOf` is
+  deliberately not a `StatusPrimitive` (`status_states.go`).
 
 ### `Walk(l Lifecycle, visit func(Lifecycle) bool)` — `lifecycle.go`
 Depth-first. Returns immediately if `l == nil` **or** `visit(l)` returns false
@@ -128,7 +165,8 @@ nothing matches (initialized `out := []Progress{}`, `lifecycle.go`).
 
 - `Action` interface — `action.go`: `Name() ActionName` plus unexported
   `isAction()`, sealing implementations to this package.
-- `StatusAction` — `action.go`: `Action` + `Target() State`.
+- `StatusAction` — `action.go`: `Action` + `Target(set StatusSet) Category`,
+  the category the action moves a ticket into.
 - `RetentionAction` — `action.go`: `Action` + unexported
   `isRetentionAction()`.
 - Retention actions are deliberately NOT `StatusAction`s, so applying one to the
@@ -136,12 +174,13 @@ nothing matches (initialized `out := []Progress{}`, `lifecycle.go`).
 
 Complete variant set:
 
-| Variant | Fields | `Name()` | `Target()` | Subset |
+| Variant | Fields | `Name()` | `Target(set)` | Subset |
 |---|---|---|---|---|
-| `Start` (`action.go`) | `Assignee string` | `start` | `InProgress` | StatusAction |
-| `Done` (`action.go`) | none | `done` | `Closed` | StatusAction |
-| `Close` (`action.go`) | `Outcome Outcome` | `close` | `Closed` | StatusAction |
-| `Reopen` (`action.go`) | none | `reopen` | `Open` | StatusAction |
+| `Start` (`action.go`) | `Assignee string`, `Reclaim bool` | `start` | `Active` | StatusAction |
+| `Done` (`action.go`) | none | `done` | `Finished` | StatusAction |
+| `Close` (`action.go`) | `Outcome Outcome` | `close` | `Finished` | StatusAction |
+| `Reopen` (`action.go`) | none | `reopen` | `NotStarted` | StatusAction |
+| `Move` (`action.go`) | `To StatusName` | `move` | `set.CategoryOf(To)` | StatusAction |
 | `Archive` (`action.go`) | none | `archive` | — | RetentionAction |
 | `Unarchive` (`action.go`) | none | `unarchive` | — | RetentionAction |
 | `Delete` (`action.go`) | none | `delete` | — | RetentionAction |
@@ -194,52 +233,59 @@ Complete value set (`resolution.go`):
 
 ## 1.8 Leaf status primitives — `status_states.go`
 
-Three unexported variants, all `StatusPrimitive`:
+Three unexported variants, one per category, each carrying the status name it
+is in; all `StatusPrimitive`:
 
-| Variant | `State()` | `Progress()` | `ClosedAt()` | `Resolution()` | `RedirectTarget()` |
+| Variant | `Category()` | `Progress()` | `ClosedAt()` | `Resolution()` | `RedirectTarget()` |
 |---|---|---|---|---|---|
-| `openState` | `Open` | `{Open:1, Total:1}` | nil | nil | nil |
-| `inProgressState` | `InProgress` | `{InProgress:1, Total:1}` | nil | nil | nil |
-| `closedState` | `Closed` | `{Closed:1, Total:1}` | clone of `closedAt` | clone of `resolution` | clone of `redirectTarget` |
+| `notStartedState{name}` | `NotStarted` | `{NotStarted:1, Total:1}` | nil | nil | nil |
+| `activeState{name}` | `Active` | `{Active:1, Total:1}` | nil | nil | nil |
+| `finishedState{name, …}` | `Finished` | `{Finished:1, Total:1}` | clone of `closedAt` | clone of `resolution` | clone of `redirectTarget` |
 
-`closedState` fields are all pointers (`status_states.go`): closed
+`finishedState`'s close fields are all pointers (`status_states.go`): finished
 **may** carry a close time, a resolution, and (for a redirecting resolution) a
 target — none is mandatory at the type level (rationale `status_states.go`).
 
-### `NewStatus(state State, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive` — `status_states.go`
-- Dispatches on `DefaultOpen(string(state))`, so blank/unrecognized state →
-  `openState` (`status_states.go`).
-- For `Closed`: if `resolution == nil` **or**
-  `!resolution.RedirectsToCanonical()`, `redirectTarget` is forced to nil
-  (`status_states.go`); the closed leaf stores cloned `closedAt`,
-  cloned `resolution`, and `normalizeRedirectTarget(redirectTarget)`
-  (`status_states.go`).
-- For `InProgress`: returns bare `inProgressState{}` — `closedAt`, `resolution`,
-  `redirectTarget` are all discarded (`status_states.go`).
-- Default (incl. `Open`): bare `openState{}` (`status_states.go`).
-- Pinned by `TestNewStatusStateMirrorsValue` (`lifecycle_test.go`),
-  `TestNewStatusClosedAtBelongsOnlyToClosed`,
-  `TestNewStatusResolutionBelongsOnlyToClosed`,
+### `NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive` — `status_states.go`
+- Dispatches on `set.CategoryOf(name)`, so no status and a name `set` does not
+  define are not started and keep the name they hold (`status_states.go`).
+- `Finished`: if `resolution == nil` **or** `!resolution.RedirectsToCanonical()`,
+  `redirectTarget` is forced to nil; the leaf stores cloned `closedAt`, cloned
+  `resolution`, and `normalizeRedirectTarget(redirectTarget)`.
+- `Active` / `NotStarted`: the name alone — `closedAt`, `resolution`,
+  `redirectTarget` are discarded.
+- Pinned by `TestNewStatusVariantFollowsTheSet` (`lifecycle_test.go`),
+  `TestNewStatusClosedAtBelongsOnlyToFinished`,
+  `TestNewStatusResolutionBelongsOnlyToFinished`,
   `TestNewStatusRedirectTargetRequiresRedirectingResolution`.
 
-### `applyStatusAction(current Lifecycle, action StatusAction) Lifecycle` — `status_states.go`
-The shared transition for all three leaf variants (each `Apply` delegates:
-).
-- `target := action.Target()`; if `current.State() == target`, returns the
-  receiver **unchanged** (`status_states.go`). Consequence: re-closing a
-  closed issue keeps the existing resolution/closedAt rather than rewriting it
-  (`status_states.go`; pinned by `TestApplySameStateReturnsReceiverUnchanged`,
-  `lifecycle_test.go`).
-- Target `Closed`: stamps `closedAt = time.Now().UTC()` and attaches
-  `closeResolution(action)` and `closeRedirectTarget(action)`
-  (`status_states.go`).
-- Target `InProgress`: returns `inProgressState{}`.
-- Target anything else (i.e. `Open`): returns `openState{}` — so a
-  reopen clears closedAt, resolution and redirect target (pinned by
-  `TestApplyReopenClearsResolution`, `lifecycle_test.go`).
-- Cannot fail — no error channel (`status_states.go`).
-- Target matrix pinned by `TestApplyTargetStateMatrix` (`lifecycle_test.go`)
-  and close bookkeeping by `TestApplyClosedAtBookkeeping`.
+### `applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet) (Lifecycle, error)` — `status_states.go`
+The shared transition for all three leaf variants (each `Apply` delegates).
+- A `Move` goes to `applyMove` (below).
+- Otherwise `target := action.Target(set)`; if `current.Category() == target`,
+  returns the receiver **unchanged** — a start on active work reclaims it in
+  the status it reached, a re-close keeps its resolution and closedAt (pinned by
+  `TestApplySameCategoryReturnsReceiverUnchanged`, `lifecycle_test.go`).
+- Else the ticket enters `set.First(target)`. Target `Finished` stamps
+  `closedAt = time.Now().UTC()` and attaches `closeResolution(action)` and
+  `closeRedirectTarget(action)`; `Active` and `NotStarted` carry none of them,
+  so a reopen clears closedAt, resolution and redirect target (pinned by
+  `TestApplyReopenClearsResolution`).
+- Verb matrix pinned by `TestApplyVerbMatrix` and close bookkeeping by
+  `TestApplyClosedAtBookkeeping`.
+
+### `applyMove(current StatusPrimitive, move Move, set StatusSet) (Lifecycle, error)` — `status_states.go`
+- `move.To` not defined by `set` → `UnknownStatusError{Name, Set}`:
+  `%q is not a status of this workspace (statuses: %s)` (the set's names,
+  comma-joined).
+- `move.To` in another category → `CategoryMoveError{From, To, FromCategory, ToCategory}`:
+  ``%s is %s and %s is %s; `move` stays inside a category, and %s moves a ticket to %s``,
+  the categories rendered by `Display()`, an empty `From` as `no status`, and
+  the crossing verb from `crossingVerb`: `` `lit start` `` into active,
+  `` `lit done` (or `lit close`) `` into finished, `` `lit open` `` into not
+  started.
+- Otherwise only the name changes; a finished ticket keeps its close fields.
+  The same name is the no-op. Pinned by `TestApplyMoveStaysInsideTheCategory`.
 
 ### `closeResolution(action StatusAction) *Resolution` — `status_states.go`
 - If the action is a `Close`: `c.Outcome == nil` **panics** with
@@ -266,14 +312,14 @@ Helpers: `cloneTime` (`status_states.go`), `cloneString`
 
 - `type AllOf struct { Members []Lifecycle }` — `all_of.go`.
 - `Children() []Lifecycle` — `all_of.go`: returns a copy of `Members`.
-- `State() State` — `all_of.go`, computed from its own `Progress()`:
-  - `Total > 0 && Closed == Total` → `Closed`
-  - else `InProgress > 0 || Closed > 0` → `InProgress`
-  - else → `Open` (so an **empty** container is `Open`).
-  Pinned by `TestAllOfState`, `lifecycle_test.go`.
+- `Category() Category` — `all_of.go`, computed from its own `Progress()`:
+  - `Total > 0 && Finished == Total` → `Finished`
+  - else `Active > 0 || Finished > 0` → `Active`
+  - else → `NotStarted` (so an **empty** container is not started).
+  Pinned by `TestAllOfCategory`, `lifecycle_test.go`.
 - `Progress() Progress` — `all_of.go`: field-wise sum over
   `Progresses(a)` (i.e. over every non-container descendant). Pinned by
-  `TestAllOfProgressAndActions` (`lifecycle_test.go`) and
+  `TestAllOfProgressCountsLeavesByCategory` (`lifecycle_test.go`) and
   `TestAllOfProgressIncludesNonStatusLeafPrimitives`.
 - `AllOf` does not implement `Actionable` — no `Apply` method exists
   (`all_of.go`; pinned by `TestAllOfIsNotActionable`, `lifecycle_test.go`).
@@ -346,20 +392,59 @@ impostor refusal by `TestRetentionTimestampsRefusesImpostors`.
 
 ## 2.1 Re-exported lifecycle surface — `model.go`
 
-Type aliases (`model.go`): `State`, `Progress`, `ActionName`,
+Type aliases (`model.go`): `Progress`, `ActionName`,
 `Resolution`, `Retention`, `Live`, `Archived`, `Deleted`, `Action`,
-`StatusAction`, `RetentionAction`, `Start`, `Done`, `Close`, `Reopen`,
-`Archive`, `Unarchive`, `Delete`, `Restore`, `Outcome`, `Duplicate`,
+`StatusAction`, `RetentionAction`, `Start`, `Done`, `Close`, `Reopen`, `Move`,
+`UnknownStatusError`, `CategoryMoveError`, `Archive`, `Unarchive`, `Delete`, `Restore`, `Outcome`, `Duplicate`,
 `Superseded`, `Obsolete`, `Wontfix`.
 
-Constant re-exports (`model.go`): `StateOpen`, `StateInProgress`,
-`StateClosed`; `ActionStart/Done/Close/Reopen`;
+Constant re-exports (`model.go`): `ActionStart/Done/Close/Reopen/Move`;
 `ActionArchive/Unarchive/Delete/Restore`;
 `ResolutionDuplicate/Superseded/Obsolete/Wontfix`.
 
-Function re-exports (`model.go`): `ParseState`, `ParseAction`, `Actions`,
-`DefaultOpen`, `ParseResolution`, `RetentionFromTimestamps`,
-`RetentionTimestamps`, `Retain`, `Frozen`.
+Function re-exports (`model.go`): `ParseAction`, `Actions`,
+`ParseResolution`, `RetentionFromTimestamps`, `RetentionTimestamps`, `Retain`,
+`Frozen`, `RetentionName`.
+
+Status re-exports (`statuses.go`): types `Category`, `StatusName`,
+`StatusSet`; constants `CategoryNotStarted`, `CategoryActive`,
+`CategoryFinished`; functions `Categories`, `ParseCategory`,
+`ParseStatusName`, `NewStatusSet`, `DefaultStatuses`.
+
+### `StatusesOf(content []byte) (StatusSet, error)` — `statuses.go`
+The one judge of a project config's `[statuses]` section. Content that is not
+TOML → `statuses: the config is not TOML: %w`. No `[statuses]` →
+`DefaultStatuses()`. A present section replaces the default set whole: a
+non-table → `statuses must be a table, got %T`; a key outside `not_started`,
+`active`, `finished`, `renamed_from` →
+`statuses.%s is not a key lit reads (valid: not_started, active, finished, renamed_from)`;
+a category value that is not an array of strings →
+`statuses.%s: must be an array of status names, got %T` (or `holds %#v` for a
+non-string member); `renamed_from` not a table →
+`statuses.renamed_from must be a table of new name = [old names], got %T`.
+Faults are joined, then the lists go to `NewStatusSet`, which refuses an
+absent category as empty. Pinned by
+`TestStatusesOfAConfigWithNoSectionIsTheDefaultSet`,
+`TestStatusesOfReplacesTheDefaultSetWhole`, `TestStatusesOfNamesEveryFault`
+(`statuses_test.go`). `ConfigInForce.Statuses()` (`config_apply.go`) is
+`DefaultStatuses()` for `ConfigDefaults` and `ConfigPredatesApplies`, and
+`StatusesOf(apply.Content)` for `ConfigApplied`; pinned by
+`TestConfigInForceStatuses`.
+
+### `CarryBetween(applies []ConfigApply, from, to ConfigInForce) (StatusCarrier, error)` — `status_path.go`
+`StatusCarrier` is `func(StatusName) StatusName`. The graph's nodes are the
+defaults (key `""`) and every apply, each with the status set its content
+defines; an apply's parents are its `Over` ids, or the defaults when it has
+none. A config not among the applies →
+`carry statuses: config %s is not among the store's applies`. The path is the
+breadth-first shortest path, neighbors visited defaults first then by
+`ConfigApplyOrdering`; no path →
+`carry statuses: no chain of applies joins config %q to config %q`. Each step
+toward a parent is `CarryBack` onto the parent's set; each step away from one
+is the child's `Carry`. Pinned by `TestCarryBetweenForwardTakesTheRename`,
+`TestCarryBetweenBackwardUndoesTheRename`,
+`TestCarryBetweenConcurrentHeadsJoinThroughTheirCommonAncestor`,
+`TestCarryBetweenRefusesAConfigTheStoreDoesNotHold` (`status_path_test.go`).
 
 ## 2.2 `IssueType` — `issue_type.go`
 
@@ -494,7 +579,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
 - ``type Capabilities struct { Status *StatusView `json:"status,omitempty"` }`` —
   `capabilities.go`.
 - `type StatusView struct` — `capabilities.go`:
-  - `Value State` (`json:"value"`)
+  - `Value StatusName` (`json:"value"`)
   - `ClosedAt *time.Time` (`json:"closed_at,omitempty"`)
   - `Resolution *lifecycle.Resolution` (`json:"resolution,omitempty"`)
   - `RedirectTarget *string` (`json:"redirect_target,omitempty"`)
@@ -502,7 +587,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
     (`capabilities.go`).
 - `capabilitiesFrom(l lifecycle.Lifecycle) Capabilities` — `capabilities.go`:
   root-only, no recursion. If `l` is a `lifecycle.StatusPrimitive`, returns a
-  populated `StatusView` from `State()/ClosedAt()/Resolution()/RedirectTarget()`;
+  populated `StatusView` from `Name()/ClosedAt()/Resolution()/RedirectTarget()`;
   otherwise returns the empty `Capabilities{}`.
 - `cloneTime` / `cloneResolution` / `cloneString` — `capabilities.go`:
   nil-preserving deep copies.
@@ -529,6 +614,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
 | `retention` | `lifecycle.Retention` | unexported | sealed retention axis; wire/storage keep the legacy `archived_at`/`deleted_at` pair |
 | `lifecycle` | `lifecycle.Lifecycle` | unexported | |
 | `pendingHydration` | bool | unexported | |
+| `decodedStatus` | `*StatusView` | unexported | a leaf's status as JSON carried it, waiting for the status set its export puts in force; nil once hydrated |
 
 ### Accessors and mutators
 - `Retention() lifecycle.Retention` — `model.go`: nil field normalizes to
@@ -537,12 +623,14 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
   `Live`, `Archived`, `Deleted` value variants; anything else **panics**
   `issue %q: illegal Retention value %T`. Pinned by
   `TestSetRetentionRefusesImpostors`, `model_test.go`.
-- `State() State` — `model.go`: `mustLifecycle().State()`.
+- `Category() Category` — `model.go`: `mustLifecycle().Category()`.
+- `StatusName() StatusName` — `model.go`: the status capability's value;
+  `""` for an epic and for a ticket with no status.
 - `Progress() Progress` — `model.go`: `mustLifecycle().Progress()`.
   Both fail loud on an unhydrated issue rather than returning a zero value
   (`model.go`).
 - `InPlay() bool` — `model.go`: `!lifecycle.Frozen(Retention()) &&
-  State() != StateClosed` — the single definition of "unfinished". Pinned by
+  Category() != CategoryFinished` — the single definition of "unfinished". Pinned by
   `TestInPlayIsTheOneUnfinishedRule`, `lane_test.go`.
 - `Capabilities() Capabilities` — `model.go`: a container returns the
   empty `Capabilities{}` **without** requiring hydration; a leaf routes through
@@ -550,7 +638,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
   `TestContainerCapabilitiesAreEmptyWithoutHydration` (`model_test.go`) and
   `TestNilLifecycleLeafCapabilitiesPanic`.
 - `StatusValue() string` — `model.go`: `""` when no status capability;
-  otherwise the state string.
+  otherwise the status name.
 - `AssigneeValue() string` — `model.go`: the `Assignee` field.
 - `ClosedAtValue() *time.Time` — `model.go`: nil without a status
   capability; otherwise a clone.
@@ -604,20 +692,20 @@ id, `RetentionName(Retention)`, `Thaw.Name().Verb()`, and the id. Implements
 `Refusal`.
 
 `ContainerActionError` — `model.go`: fields `ID string`,
-`Action ActionName`, `Target State`, `State State`, `Progress Progress`.
-`Target` is the state the action asked for; `State` is the one the children
-establish.
-- `Unfinished() int` — `model.go`: `Progress.Total - Progress.Closed`.
+`Action ActionName`, `Target Category`, `Category Category`, `Progress Progress`.
+`Target` is the category the action asked for; `Category` is the one the
+children establish.
+- `Unfinished() int` — `model.go`: `Progress.Total - Progress.Finished`.
 - `Satisfied() bool` — `model.go`:
-  `Target == State && Progress.Total > 0 && Unfinished() == 0`. The one predicate
+  `Target == Category && Progress.Total > 0 && Unfinished() == 0`. The one predicate
   separating a request the children already meet from a refusal; the CLI's
   reason and exit-code mappings read it rather than re-deriving it from counts.
-  The target match alone is not sufficient: `AllOf.State` returns `InProgress`
-  whenever a child is in progress or closed, so `start` on a part-done epic
-  matches its own target with work left, and it returns `Open` for a childless
-  epic as a fallback, so `open` matches there too. The two count conjuncts admit
-  only the all-children-closed case without naming `Closed`.
-- `Error() string` — `model.go`, two exact wordings (the word rendered inside the backticks in both is the action's invocation verb, `ActionName.Verb()`, not its persisted event encoding; the state is substituted as `State.Display()`, so `in_progress` renders `in progress`):
+  The target match alone is not sufficient: `AllOf.Category` returns `Active`
+  whenever a child is active or finished short of all, so `start` on a part-done
+  epic matches its own target with work left, and it returns `NotStarted` for a
+  childless epic as a fallback, so `open` matches there too. The two count
+  conjuncts admit only the all-children-finished case without naming `Finished`.
+- `Error() string` — `model.go`, two exact wordings (the word rendered inside the backticks in both is the action's invocation verb, `ActionName.Verb()`, not its persisted event encoding; the category is substituted as `Category.Display()`, so `not_started` renders `not started`):
   - `Satisfied()` → ``epic %s is already %s, so `%s` has nothing to do: an epic's state derives from its children (%d of %d done)``
   - else → ``cannot `%s` epic %s: it is %s, and an epic's state derives from its children rather than from this command (%s)``, where the final clause is `childClause()`.
 - `childClause() string` — `model.go`, three exact wordings:
@@ -625,10 +713,10 @@ establish.
   - `Unfinished() == 0` → `all %d are done`
   - else → `%d of %d are not done`
 
-`(Issue).Apply(action lifecycle.StatusAction) (Issue, error)` — `model.go`:
+`(Issue).Apply(action lifecycle.StatusAction, set StatusSet) (Issue, error)` — `model.go`:
 1. `lifecycleOrError()`; on error returns `(Issue{}, err)`.
 2. If the root lifecycle is a `lifecycle.Container` → returns
-   `ContainerActionError{ID, action.Name(), State(action.Target()), State(root.State()), root.Progress()}`
+   `ContainerActionError{ID, action.Name(), action.Target(set), root.Category(), root.Progress()}`
 . Every status action on a container is refused, including one
    whose target the children already establish — the refusal is what keeps a
    `start` that changes nothing from reaching the engines' no-op rule, which
@@ -640,22 +728,35 @@ establish.
    frozen container still refuses as a container. Pinned by
    `TestApplyRefusesFrozenLeafNamingTheThaw` and
    `TestApplyOnFrozenContainerRefusesAsContainer` (`model_test.go`).
-4. If the root is not `lifecycle.Actionable` → error
+4. A `Start` whose assignee `NormalizeAssignee` refuses → error
+   `a start assigns the issue to whoever starts it: %w`. Pinned by
+   `TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect`.
+5. If the root is not `lifecycle.Actionable` → error
    `no %s action available on this issue`.
-5. Otherwise replaces the lifecycle with `actionable.Apply(action)` and returns
-   the modified copy. Root-only; multi-leaf `AllOf` composition is
+6. Otherwise replaces the lifecycle with `actionable.Apply(action, set)`,
+   propagating its error (`UnknownStatusError`, `CategoryMoveError`), and
+   returns the modified copy. Root-only; multi-leaf `AllOf` composition is
    intentionally unsupported (`model.go`). Pinned by
-   `TestApplyTargetStateOnLeafProducesTargetState` (`model_test.go`) and
+   `TestApplyOnLeafLandsInTheVerbsCategory`,
+   `TestApplyMoveOnLeafStaysInItsCategory` (`model_test.go`) and
    `TestApplyCloseOutcomeSurfacesThroughResolutionValue`.
 
 ### Hydration
-- `HydrateStatus(issue Issue, view StatusView) (Issue, error)` — `model.go`:
+- `HydrateStatus(issue Issue, view StatusView, set StatusSet) (Issue, error)` — `model.go`:
   replaces the lifecycle with
-  `lifecycle.NewStatus(view.Value, view.ClosedAt, view.Resolution, view.RedirectTarget)`.
-  Never returns a non-nil error today.
-- `HydrateRow(issue Issue, view StatusView, children []Issue) (Issue, error)` —
+  `lifecycle.NewStatus(view.Value, set, view.ClosedAt, view.Resolution, view.RedirectTarget)`.
+  Never returns a non-nil error.
+- `HydrateRow(issue Issue, view StatusView, children []Issue, set StatusSet) (Issue, error)` —
   `model.go`: dispatches on `issue.IssueType.IsContainer()` →
-  `HydrateAllOf(issue, children)`, else `HydrateStatus(issue, view)`.
+  `HydrateAllOf(issue, children)`, else `HydrateStatus(issue, view, set)`.
+- `PendingStatus(issue Issue, view StatusView) Issue` — `model.go`: a leaf
+  read before its status set was known: `pendingHydration = true`, no
+  lifecycle, `decodedStatus = &view`, until `Export.ResolveStatuses` hydrates
+  it.
+- `(Issue).Carried(carry StatusCarrier, set StatusSet) (Issue, error)` —
+  `model.go`: an epic is returned as it is; a leaf's status name moves where
+  `carry` puts it and is rehydrated under `set`, so its close fields stay only
+  if the status it lands in is finished; no close time is stamped.
 - `HydrateAllOf(issue Issue, children []Issue) (Issue, error)` — `model.go`:
   collects each child's lifecycle via `child.lifecycleOrError()` (propagating the
   first error, returning `Issue{}`), then sets `lifecycle.AllOf{Members: members}`.
@@ -663,7 +764,8 @@ establish.
 ### JSON encoding
 Wire struct `issueJSON` — `model.go`. Keys in declaration order:
 `id`, `title`, `description`, `prompt` (omitempty), `plan` (omitempty),
-`status` (`*State`, omitempty), `priority`, `issue_type`, `topic`, `assignee`
+`status` (`*StatusName`, omitempty), `category` (`*Category`, omitempty),
+`priority`, `issue_type`, `topic`, `assignee`
 (omitempty), `rank`, `lane`, `labels`, `follows_up` (omitempty), `created_at`,
 `updated_at`, `closed_at` (omitempty),
 `resolution` (omitempty), `redirect_target` (omitempty), `archived_at`
@@ -679,9 +781,12 @@ the Go field name when the tag name is empty. Pinned by
 - `pendingHydration` → error `issue %s requires store hydration`.
 - `lifecycle == nil` → error `issue %s has no hydrated lifecycle`.
   Pinned by `TestNilLifecycleIssueMarshalJSONErrors`, `model_test.go`.
+- `category` is always emitted: the root lifecycle's `Category()`, derived for
+  an epic.
 - Status fields (`status`, `closed_at`, `resolution`, `redirect_target`) are
   emitted only when the root exposes a status capability — so a
-  hydrated epic emits none of them.
+  hydrated epic emits none of them; `status` is also omitted for a leaf with
+  no status.
 - `archived_at`/`deleted_at` come from `lifecycle.RetentionTimestamps(i.Retention())`
 .
 
@@ -692,14 +797,14 @@ the Go field name when the tag name is empty. Pinned by
   `lifecycle = nil` (JSON may never synthesize container lifecycle).
   Pinned by `TestIssueJSONRoundTripEpicRequiresStoreHydration`,
   `model_test.go`.
-- Else if `status` is present → `HydrateStatus` with the decoded
-  value/closed_at/resolution/redirect_target (cloned). Pinned by
+- Else → `PendingStatus` with the decoded status (empty when absent) and
+  cloned closed_at/resolution/redirect_target: a leaf's category is the status
+  set's to say, so it waits for its export to resolve it. A leaf with no
+  `status` decodes to no status. Pinned by
+  `TestIssueJSONLeafIsPendingUntilItsExportResolvesIt`,
+  `TestIssueJSONLeafWithoutStatusHoldsNone`,
   `TestIssueJSONRoundTripLeafPreservesStatusFields` (`model_test.go`) and
   `TestIssueJSONRoundTripPreservesPrompt`.
-- Else → error
-  `issue %s: cannot hydrate lifecycle from JSON (missing status field on non-epic)`
-. Pinned by `TestIssueJSONRejectsLeafWithoutStatus`,
-  `model_test.go`.
 
 ## 2.8 Other record types — `model.go`
 
@@ -730,10 +835,12 @@ the Go field name when the tag name is empty. Pinned by
 - `Export` — `model.go`: `Version int` (`version`), `WorkspaceID`
   (`workspace_id`), `ExportedAt` (`exported_at`), `Issues`, `Relations`,
   `Comments`, `Labels`, `Events`, `Purges []Purge` (`purges`),
-  `PlanReviews []PlanReview` (`plan_reviews`).
-  `ExportVersion = 5` — `model.go`: the version every store writes; version 5
-  is the first to carry plan reviews, version 4 the first to carry purge
-  records.
+  `PlanReviews []PlanReview` (`plan_reviews`), `ConfigApplies []ConfigApply`
+  (`config_applies`).
+  `ExportVersion = 7` — `model.go`: the version every store writes; version 7
+  names each ticket's status in the workspace's status set, with no phase in
+  history; version 6 is the first to carry config applies, version 5 plan
+  reviews, version 4 purge records.
 - `Purge` — `purge.go`: `IssueID` (`issue_id`), `IssueCreatedAt time.Time`
   (`issue_created_at`), `PurgedAt time.Time` (`purged_at`), `PurgedBy`
   (`purged_by`). The record of a permanently removed issue: the ticket, named
@@ -828,7 +935,7 @@ may be carried, because the database syncs to shared remotes
   (`attribution_test.go`), `TestAttributionSurvivesARoundTrip`,
   `TestUnattributedEventOmitsAttributionEntirely`.
 
-## 2.10 Export v1/v2 decoding — `model.go`
+## 2.10 Export decoding of older versions — `model.go`, `status_upgrade.go`
 
 - `v1ExportHistory` (legacy v1 "history" row) — `model.go`: `issue_id`,
   `action`, `from_status`, `to_status`, `reason`, `created_by`, `created_at`.
@@ -847,9 +954,30 @@ may be carried, because the database syncs to shared remotes
   `blocks` edge decodes as `blocked-by` (`model.go`). `purges` and `plan_reviews` are
   read at every version; a pre-v4 file has no purges and a pre-v5 file no plan
   reviews (`model.go`). The decoded value's
-  `Version` is `ExportVersion` whatever version was read, since it is now in
-  the current format (`model.go`). Pinned by
-  `TestExportDecodeRenamesLegacyBlocksEdges`, `relation_type_test.go`.
+  `Version` is `ExportVersion` (7) whatever version was read, since it is in
+  the current format (`model.go`). A file newer than `ExportVersion` →
+  `export format version %d is newer than this lit reads (%d): upgrade lit to read it`.
+  A pre-v7 file runs `UpgradeNamedStatuses`; then `ResolveStatuses` hydrates
+  every pending leaf under the status set `InForce(e.ConfigApplies)` puts in
+  force (`model.go`). Pinned by `TestExportDecodeRenamesLegacyBlocksEdges`,
+  `relation_type_test.go`, and `TestExportResolvesLeavesUnderItsOwnConfig`
+  (`model_test.go`).
+- `(*Export).UpgradeNamedStatuses()` — `status_upgrade.go`: carries an export
+  written before statuses were named onto them, as migration 00013 carries a
+  store. The phase in force at an event is set by the newest earlier event (by
+  `EventOrdering`) that set one: a status change to the legacy `in_progress`
+  entered `plan`; a `phase` event's `phase` change entered the phase it names,
+  one outside `plan`, `impl`, `review`, `merge` reading as `plan`; with none,
+  `plan`. A ticket in `in_progress` takes the phase in force at the end of its
+  history. In history, a `phase` event's `phase` change becomes a `status`
+  change and its action `move`; a `status` change from `in_progress` takes the
+  phase in force before that event as its `from` (and `plan` as its `to` if
+  that is also `in_progress`); a `status` change to `in_progress` gets `to`
+  `plan`. Pinned by
+  `TestUpgradeNamedStatusesPlacesInProgressByTheNewestPhaseSetter`,
+  `TestUpgradeNamedStatusesOrdersSettersByInstantThenID`,
+  `TestUpgradeNamedStatusesRewritesHistory`,
+  `TestDecodingAVersion6ExportNamesItsStatuses` (`status_upgrade_test.go`).
 
 ## 2.11 `ValidationError` — `validation.go`
 
@@ -1387,7 +1515,7 @@ Complete registered kind set (`annotation.go`):
 | `OpenDependency` | `open_dependency` | `RoleBlocking` | issue depends on an open ticket |
 | `InheritedDependency` | `inherited_dependency` | `RoleBlocking` | an open ticket blocks an epic this issue sits under |
 | `RankInversion` | `rank_inversion` | `RoleRankInversion` | dependency is ranked below the dependent |
-| `Orphaned` | `orphaned` | `RoleOrphaned` | in_progress with no update past the orphaned threshold |
+| `Orphaned` | `orphaned` | `RoleOrphaned` | active with no update past the orphaned threshold |
 | `NeedsDesign` | `needs_design` | `RoleBlocking` | carries the needs-design label |
 | `External` | `external` | `RoleBlocking` | carries the external label: the issue waits on an event outside this repo |
 | `EarlierSiblingPending` | `earlier_sibling_pending` | `RoleBlocking` | an earlier same-lane sibling under the parent epic is still open |
@@ -1581,7 +1709,7 @@ pre-commit framework runs with the staged text files.
 
 The query grammar produces a `storage.ListIssuesFilter`
 (`internal/storage/issues.go`) whose fields are: `Statuses
-[]model.State`, `Resolutions []model.Resolution`, `IssueTypes
+[]StatusCriterion`, `Resolutions []model.Resolution`, `IssueTypes
 []model.IssueType`, `ExcludeIssueTypes []model.IssueType`, `Assignees
 []string`, `SearchTerms []string`, `IDs []string`, `HasComments *bool`,
 `LabelsAll []string`, `UpdatedAfter *time.Time`, `UpdatedBefore *time.Time`,
@@ -1609,7 +1737,7 @@ A listing that says nothing about retention sees only live issues
 
 | Term prefix | Behavior | Cites |
 |---|---|---|
-| `status:<v>[,<v>...]` | `model.ParseStates` (comma-split, each fragment lowercased with the `in-progress` alias); appended to `Statuses`; parse error propagates | |
+| `status:<v>[,<v>...]` | `storage.ParseStatusCriteria` (comma-split, each fragment trimmed, then a category token or else a status name through `model.ParseStatusName`); appended to `Statuses`; parse error propagates. Whether a name is a status of the workspace is checked at the read (`CheckStatusCriteria`, `internal/storage/status_criteria.go`) | |
 | `resolution:<v>` | `model.ParseResolution` (trim only); appended to `Resolutions` | |
 | `type:<v>[,<v>...]` | `model.ParseIssueTypes`; appended to `IssueTypes`; a typo or blank member is an error, never an empty result | |
 | `assignee:<v>[,<v>...]` | `storage.ParseNames`, as `id:`; appended to `Assignees` (ORed) | |
@@ -1633,8 +1761,7 @@ Pinned by: `TestQueryTokenSupersetOfDiscreteFlags` (`query_test.go`),
 `TestQueryLimitRejectsNonInteger`, `TestQuerySortRejectsBadDirection`
 , `TestQueryLimitRejectsNegative`,
 `TestQueryLimitZeroIsUncappedNotRejected`,
-`TestParseRejectsInvalidStatus`, `TestParseRejectsInvalidType`,
-`TestStatusAliasInProgressNormalizesToBeadsValue`.
+`TestParseRejectsInvalidType`.
 
 ### `updated` sub-grammar
 `applyTimeTerm(filter, expr)` — `query.go`:
@@ -1650,8 +1777,8 @@ Pinned by: `TestQueryTokenSupersetOfDiscreteFlags` (`query_test.go`),
 
 ## 9.4 `Merge(base, incoming storage.ListIssuesFilter) (storage.ListIssuesFilter, error)` — `query.go`
 - `Statuses`: dedup-merged, no re-validation — both sides are already
-  `[]model.State`, minted by `model.ParseStates` at the flag and grammar
-  boundaries.
+  `[]storage.StatusCriterion`, minted by `storage.ParseStatusCriteria` at the
+  flag and grammar boundaries.
 - `Resolutions`: plain append, no dedup (duplicates are absorbed downstream by
   the store's allow-map).
 - `IssueTypes`, `Assignees`: dedup-merged.
@@ -1674,8 +1801,8 @@ Pinned by: `TestQueryTokenSupersetOfDiscreteFlags` (`query_test.go`),
 
 ## 9.5 Helpers
 - Statuses merge through `mergeSlice` like every other filter slice. Both sides
-  are already `[]model.State`, a type only `model.ParseStates` mints at the flag
-  and grammar boundaries, so `Merge` re-parses nothing; nil survives as nil
+  are already `[]storage.StatusCriterion`, which `storage.ParseStatusCriteria`
+  mints at the flag and grammar boundaries, so `Merge` re-parses nothing; nil survives as nil
   because `mergeSlice` returns `base` untouched when `incoming` is empty.
 - `mergeSlice[T comparable](base, incoming []T) []T` — `query.go`: if
   `incoming` is empty, returns `base` unchanged (nil stays nil); otherwise
@@ -1797,10 +1924,10 @@ cancellation.
    rather than an exported slice variable: `model.IssueTypes()`
    (`issue_type.go`), `lifecycle.Actions()` (`lifecycle.go`),
    `annotation.Kinds()` (`annotation.go`).
-2. Parsers differ in normalization: `ParseState` and `ParseIssueType` and
-   `ParseAction` lowercase + trim (`lifecycle.go`, `issue_type.go`,
-   `lifecycle.go`); `ParseResolution` and `ParseRelationType` trim only
-   (`resolution.go`, `relation_type.go`).
+2. Parsers differ in normalization: `ParseIssueType` and `ParseAction`
+   lowercase + trim (`issue_type.go`, `lifecycle.go`); `ParseResolution` and
+   `ParseRelationType` trim only (`resolution.go`, `relation_type.go`);
+   `ParseStatusName` and `ParseCategory` normalize nothing (`status_set.go`).
 3. Illegal sealed-interface values (raw nil / typed-nil pointer variants) panic
    rather than default: `Issue.SetRetention` (`model.go`),
    `lifecycle.Frozen` (`retention.go`), `lifecycle.Retain`
@@ -1812,7 +1939,7 @@ cancellation.
    (`model.go`) and at `Apply` (`model.go`).
 5. Container-ness is decided by `IssueType` alone (`issue_type.go`,
    `model.go`), never by the lifecycle shape.
-6. Two orthogonal axes: activity (`State`, driven by `StatusAction`) and
+6. Two orthogonal axes: activity (a status name in a `Category`, driven by `StatusAction`) and
    retention (`Retention`, driven by `RetentionAction`); the two action subsets
    partition the sealed `Action` sum, so cross-axis application is
    unrepresentable (`action.go`).

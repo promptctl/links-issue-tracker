@@ -34,7 +34,7 @@ always sees a complete file. Reading it needs no lock.
 ## Example
 
 This is the file after `lit next` picked `links-auth-k2p`, `lit start` started
-it, and `lit phase links-auth-k2p --to impl` moved it out of planning, in a lane
+it, and `lit move links-auth-k2p --to impl` moved it out of planning, in a lane
 where one of four tickets was already closed:
 
 ```json
@@ -50,7 +50,8 @@ where one of four tickets was already closed:
       "rollup_completed_count": 1,
       "rollup_total_count": 4
     },
-    "phase": "impl",
+    "status": "impl",
+    "phase": null,
     "recorded_at": "2026-10-15T13:59:25.711166Z"
   },
   "next": {
@@ -81,7 +82,8 @@ lifecycle change clears it, as described under
 | `working_on.rollup_progress` | object | The progress of the ticket's lane, counted when `working_on` is recorded. lit 0.19 to 0.21 write `null` when the command that recorded `working_on` did not count the lane, and a lit older than 0.19 writes no `rollup_progress` key at all. |
 | `working_on.rollup_progress.rollup_completed_count` | integer | How many of the lane's tickets are closed: the `N` of the `N/M done` on that lane's claim line in `lit backlog`. Archived and deleted tickets are not counted. |
 | `working_on.rollup_progress.rollup_total_count` | integer | How many tickets the lane holds, not counting archived or deleted ones: the `M` of that `N/M done`. |
-| `working_on.phase` | string or `null` | Where the work on the ticket stands: `plan`, `impl`, `review` or `merge`, as `lit show` prints it on the ticket's `phase:` line. `null` when the command that recorded `working_on` did not read the phase. A lit older than this field writes no `phase` key at all. |
+| `working_on.status` | string or `null` | The ticket's status, as `lit show` prints it: one of the workspace's statuses, such as `plan`, `impl`, `review` or `merge` in the default set. `null` when the command that recorded `working_on` did not read the status. A lit older than this field writes no `status` key at all. |
+| `working_on.phase` | `null` | Always `null`: a ticket's status says where its work stands. The key stays so that a script reading it finds it; a lit older than `status` writes a phase name here. |
 | `working_on.recorded_at` | string | When lit recorded this ticket as worked on. |
 | `next` | object or `null` | The last plain `lit next` answer. `null` when no answer is recorded. |
 | `next.ticket` | object or `null` | The ticket that `lit next` picked, with `id`, `title` and `description` as above. `null` means `lit next` ran and found nothing to pick. |
@@ -107,25 +109,24 @@ seconds.
   in `--ids` order, so the file names the last one that started.
 - `lit next`, when it hands back a ticket that is already in progress in a lane
   this checkout holds. This happens with or without filter flags, and it also
-  counts `rollup_progress` again, reads `phase` again and updates
+  counts `rollup_progress` again, reads `status` again and updates
   `recorded_at`.
 
-**`working_on.phase`** is the phase the ticket's history puts it in when one of
-those commands records `working_on`, and `lit phase` changes it:
+**`working_on.status`** is the ticket's status when one of those commands
+records `working_on`, and `lit move` changes it:
 
-- `plan` is set by `lit start`, which enters plan when it moves a ticket into
-  progress. Starting a ticket that is already in progress, as a takeover from
-  another checkout does, keeps the phase its work had reached.
-- `impl`, `review` and `merge`, and `plan` again, are set by
-  `lit phase <id> --to <phase>`. Any phase can follow any other, so moving back
-  from `review` to `impl` after review findings is a normal move. A move that
-  names the phase the ticket is already in changes nothing in the file.
+- `lit start` records the status it left the ticket in: the first active status
+  of the workspace's set (`plan` in the default set) for a ticket that was not
+  active, and the status its work had reached for a ticket already active, as a
+  takeover from another checkout is.
+- `lit move <id> --to <status>` records the status it names. Moving back from
+  `review` to `impl` after review findings is a normal move. A move that names
+  the status the ticket is already in changes nothing in the file.
 
-`lit phase` does not change `recorded_at`, which stays the time `working_on`
+`lit move` does not change `recorded_at`, which stays the time `working_on`
 was recorded, and it changes nothing in the file when it moves a ticket other
-than the one `working_on` names. A phase that a newer lit wrote under a name
-this lit does not know is recorded as written, so a script should show a value
-it does not recognise rather than drop it.
+than the one `working_on` names. Statuses are the workspace's to name, so a
+script should show whatever string it finds rather than match a list.
 
 **`next`** is set by a plain `lit next`: one that neither narrows the pick with
 `--assignee`, `--type`, `--status` or `--labels` nor turns on `--all`. A flag
@@ -164,7 +165,7 @@ matters to you.
   holds for `lit purge` too: the purged ticket's title stays in every other
   checkout's file. To remove the title, delete that checkout's file; a missing
   file reads as nothing recorded.
-- **`phase` follows this checkout only.** A `lit phase` run in another
+- **`status` follows this checkout only.** A `lit move` run in another
   checkout, on the ticket this one is working on, does not change this file
   until a command here records `working_on` again.
 - **`rollup_progress` is a snapshot.** `working_on.rollup_progress` is counted when
@@ -219,7 +220,7 @@ library lists one segment, `plugins.lit.ticket`, which shows in one cell:
   0;
 - the lane's `rollup_completed_count/rollup_total_count` when the file
   records them (the `lane progress` setting);
-- `· ` and the `phase` when the file records one (the `phase` setting);
+- `· ` and the `status` when the file records one (the `status` setting);
 - `· next ` and the ticket `lit next` last picked when it differs from the one
   being worked, or `· next: nothing ready` when that `lit next` found nothing
   (the `next pick` setting; with nothing being worked, this part alone shows,
@@ -240,7 +241,7 @@ needs cc-candybar 1.136.0 or later, which admits the session-state variable the
 ## A minimal statusline
 
 This script prints the ticket being worked on, with its rollup progress and
-phase, and the next pick. It prints nothing when the file is missing, has a
+status, and the next pick. It prints nothing when the file is missing, has a
 schema version it does not know, or records nothing:
 
 ```sh
@@ -251,7 +252,7 @@ jq -r '
   select(.schema_version == 1)
   | [ (.working_on | if . then "working: \(.ticket.id) \(.ticket.title)"
                              + (.rollup_progress | if . then " (\(.rollup_completed_count)/\(.rollup_total_count) done)" else "" end)
-                             + (.phase | if . then " [\(.)]" else "" end)
+                             + (.status | if . then " [\(.)]" else "" end)
                    else empty end),
       (.next | if . == null then empty
                elif .ticket == null then "next: nothing ready"

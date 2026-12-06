@@ -128,9 +128,9 @@ func TestRenderEpicContextLabelsFrozenChildrenByRetention(t *testing.T) {
 	out := f.render("")
 
 	wantLines := []string{
-		"    [deleted]     " + deleted.Raw() + "  Dropped one",
-		"    [archived]    " + archived.Raw() + "  Shelved one",
-		"    [ready]       " + live.Raw() + "  Live one",
+		"    [deleted] " + deleted.Raw() + "  Dropped one",
+		"    [archived] " + archived.Raw() + "  Shelved one",
+		"    [ready]  " + live.Raw() + "  Live one",
 	}
 	for _, want := range wantLines {
 		if !strings.Contains(out, want) {
@@ -154,7 +154,7 @@ func TestRenderEpicContextFrozenBlockerStopsBlocking(t *testing.T) {
 
 	out := f.render("")
 
-	want := "    [ready]       " + dependent.Raw() + "  The dependent"
+	want := "    [ready]  " + dependent.Raw() + "  The dependent"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing line %q in:\n%s", want, out)
 	}
@@ -189,7 +189,7 @@ func TestRenderEpicContextAllClosed(t *testing.T) {
 
 	out := f.render("")
 	for _, id := range []model.ID{c1, c2} {
-		want := "    [closed]      " + id.Raw() + "  "
+		want := "    [closed] " + id.Raw() + "  "
 		if !strings.Contains(out, want) {
 			t.Errorf("missing closed line %q in:\n%s", want, out)
 		}
@@ -208,20 +208,20 @@ func TestRenderEpicContextMixedStatesWithFocus(t *testing.T) {
 	t.Parallel()
 	f := newEpicFixture(t, "Mixed epic", "# Mixed\nplan context")
 	closed := f.addChildLane("Closed one", "a")
-	inProgress := f.addChildLane("Working one", "b")
+	active := f.addChildLane("Working one", "b")
 	ready := f.addChildLane("Ready one", "c")
 	blocked := f.addChildLane("Blocked one", "d")
 
 	f.transition(closed, model.Done{})
-	f.transition(inProgress, model.Start{Assignee: "test"})
+	f.transition(active, model.Start{Assignee: "test"})
 	f.blockWithinEpic(blocked, ready) // blocked depends on the still-open ready child
 
 	out := f.render(ready)
 
 	wantLines := []string{
-		"    [closed]      " + closed.Raw() + "  Closed one  [lane: a]",
-		"    [in_progress] " + inProgress.Raw() + "  Working one  [lane: b]",
-		"  ▶ [ready]       " + ready.Raw() + "  Ready one  [lane: c]   (you are here)",
+		"    [closed] " + closed.Raw() + "  Closed one  [lane: a]",
+		"    [plan]   " + active.Raw() + "  Working one  [lane: b]",
+		"  ▶ [ready]  " + ready.Raw() + "  Ready one  [lane: c]   (you are here)",
 		"    [blocked: blocker " + ready.Raw() + " still open] " + blocked.Raw() + "  Blocked one  [lane: d]",
 	}
 	for _, want := range wantLines {
@@ -231,7 +231,7 @@ func TestRenderEpicContextMixedStatesWithFocus(t *testing.T) {
 	}
 
 	// Rank order: children appear in creation order.
-	if idx(out, closed.Raw()) > idx(out, inProgress.Raw()) || idx(out, inProgress.Raw()) > idx(out, ready.Raw()) || idx(out, ready.Raw()) > idx(out, blocked.Raw()) {
+	if idx(out, closed.Raw()) > idx(out, active.Raw()) || idx(out, active.Raw()) > idx(out, ready.Raw()) || idx(out, ready.Raw()) > idx(out, blocked.Raw()) {
 		t.Errorf("children out of rank order:\n%s", out)
 	}
 }
@@ -368,7 +368,7 @@ func TestRenderEpicContextNestedEpicChildIsClassified(t *testing.T) {
 // [LAW:one-source-of-truth] [LAW:verifiable-goals]
 func TestEpicContextMarkerReflectsEveryBlockingKind(t *testing.T) {
 	t.Parallel()
-	child, err := model.HydrateStatus(model.Issue{ID: "test-1", IssueType: model.TypeTask}, model.StatusView{Value: model.StateOpen})
+	child, err := model.HydrateStatus(model.Issue{ID: "test-1", IssueType: model.TypeTask}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus error = %v", err)
 	}
@@ -437,7 +437,7 @@ func TestRenderEpicContextClosedBlockerUnblocks(t *testing.T) {
 	f.transition(blocker, model.Done{})
 
 	out := f.render("")
-	if !strings.Contains(out, "[ready]       "+blocked.Raw()+"  Now ready") {
+	if !strings.Contains(out, "[ready]  "+blocked.Raw()+"  Now ready") {
 		t.Errorf("dependent should be ready once blocker closed:\n%s", out)
 	}
 	if strings.Contains(out, "[blocked:") {
@@ -669,7 +669,7 @@ func TestRenderEpicContextNamesTheCloseReason(t *testing.T) {
 	// overflow it, exactly as a blocked child's reasons do: the rare loud row
 	// gives up alignment so the common rows keep it.
 	wantLines := []string{
-		"    [closed]      " + done.Raw() + "  Finished one",
+		"    [closed] " + done.Raw() + "  Finished one",
 		"    [closed:duplicate] " + duplicate.Raw() + "  Duplicated one",
 		"    [closed:superseded] " + superseded.Raw() + "  Superseded one",
 		"    [closed:obsolete] " + obsolete.Raw() + "  Obsolete one",

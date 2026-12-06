@@ -659,15 +659,15 @@ func TestRunNextRejectsLimitAndColumns(t *testing.T) {
 	}
 }
 
-// `lit next --status in_progress` is a documented flag combination. It is the
+// `lit next --status active` is a documented flag combination. It is the
 // question an agent asks after a crash or a context reset — "what was I already
 // on?" — so these two tests pin both answers it can get, and the wording that
 // separates them.
 //
 // Driven through runNext rather than routeNext: only the real command proves
-// --status reaches the gather that makes the in_progress row available to route
+// --status reaches the gather that makes the active row available to route
 // at all.
-func TestRunNextStatusInProgressResumesOurOwnWorkInFlight(t *testing.T) {
+func TestRunNextStatusActiveResumesOurOwnWorkInFlight(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "sess-mine")
 	h := newReadyTestHarness(t)
@@ -675,20 +675,20 @@ func TestRunNextStatusInProgressResumesOurOwnWorkInFlight(t *testing.T) {
 	mine := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Already started"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 1, ParentID: epic.ID})
 	h.applyAction(mine.ID, model.Start{Assignee: "claude_sess-mine"}, "")
 
-	text := h.runNextText("--status", "in_progress")
+	text := h.runNextText("--status", "active")
 	if !strings.Contains(text, mine.ID.Raw()) {
-		t.Fatalf("next --status in_progress = %q, want it to hand back %q — narrowing to in_progress is how an agent asks what it already holds", text, mine.ID)
+		t.Fatalf("next --status active = %q, want it to hand back %q — narrowing to active is how an agent asks what it already holds", text, mine.ID)
 	}
 	if !strings.Contains(text, mine.ID.Raw()+" is already in progress in a lane you hold") {
-		t.Fatalf("next --status in_progress = %q, want it reported as a resumption of %q and not a fresh start", text, mine.ID)
+		t.Fatalf("next --status active = %q, want it reported as a resumption of %q and not a fresh start", text, mine.ID)
 	}
 }
 
-// When the only in_progress rows are held fresh by other checkouts, every one
+// When the only active rows are held fresh by other checkouts, every one
 // verdicts routeAround and the walk ends at NoWork. That must not print a bare
 // "no ready work" — byte-identical to an empty backlog, telling an agent asking
 // what it was on that its work is gone.
-func TestRunNextStatusInProgressNamesForeignHeldWorkRatherThanReadingEmpty(t *testing.T) {
+func TestRunNextStatusActiveNamesForeignHeldWorkRatherThanReadingEmpty(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home epic"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
@@ -696,18 +696,18 @@ func TestRunNextStatusInProgressNamesForeignHeldWorkRatherThanReadingEmpty(t *te
 	h.asCheckout("otherstream01")
 	h.applyAction(theirs.ID, model.Start{Assignee: "tester"}, "")
 
-	err := h.runNextErr("--status", "in_progress")
+	err := h.runNextErr("--status", "active")
 	if err == nil {
-		t.Fatal("next --status in_progress error = nil, want the loud diagnostic: the row exists and is not ours to take")
+		t.Fatal("next --status active error = nil, want the loud diagnostic: the row exists and is not ours to take")
 	}
 	if err.Error() == "no ready work" {
-		t.Fatal("next --status in_progress = \"no ready work\" — the exact empty-backlog wording, for a backlog holding one live in_progress ticket")
+		t.Fatal("next --status active = \"no ready work\" — the exact empty-backlog wording, for a backlog holding one live active ticket")
 	}
 	if !strings.Contains(err.Error(), theirs.ID.Raw()) {
-		t.Fatalf("next --status in_progress = %q, want it to name %q rather than report the queue empty", err.Error(), theirs.ID)
+		t.Fatalf("next --status active = %q, want it to name %q rather than report the queue empty", err.Error(), theirs.ID)
 	}
 	if !strings.Contains(err.Error(), "another checkout holds right now") {
-		t.Fatalf("next --status in_progress = %q, want it to say why %q is not servable", err.Error(), theirs.ID)
+		t.Fatalf("next --status active = %q, want it to say why %q is not servable", err.Error(), theirs.ID)
 	}
 	// Still an answer and not a fault: naming the row must not have moved this
 	// off the exit code a looping caller reads.
@@ -994,14 +994,14 @@ func TestRunNextClaimsNothingAndStartsNothing(t *testing.T) {
 	if !strings.Contains(text, target.ID.Raw()) {
 		t.Fatalf("next output = %q, want it to serve %q — this test asserts nothing if the row was never picked", text, target.ID)
 	}
-	if after.State() != before.State() {
-		t.Fatalf("status moved %v → %v across `lit next`; only `lit start` may move it", before.State(), after.State())
+	if after.StatusName() != before.StatusName() {
+		t.Fatalf("status moved %v → %v across `lit next`; only `lit start` may move it", before.StatusName(), after.StatusName())
 	}
 	if after.Assignee != before.Assignee {
 		t.Fatalf("assignee moved %q → %q across `lit next`; only `lit start` may set it", before.Assignee, after.Assignee)
 	}
-	if after.State() != model.StateOpen || after.Assignee != "" {
-		t.Fatalf("ticket is %v assigned to %q after `lit next`, want it still open and unassigned", after.State(), after.Assignee)
+	if after.Category() != model.CategoryNotStarted || after.Assignee != "" {
+		t.Fatalf("ticket is %v assigned to %q after `lit next`, want it still open and unassigned", after.StatusName(), after.Assignee)
 	}
 
 	// The output must not claim otherwise either: a reader who believes the

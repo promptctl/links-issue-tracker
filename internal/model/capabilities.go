@@ -18,7 +18,7 @@ type Capabilities struct {
 // ownership is an issue-level field orthogonal to the status state machine, not
 // a status-capability field. [LAW:decomposition]
 type StatusView struct {
-	Value      State                 `json:"value"`
+	Value      StatusName            `json:"value"`
 	ClosedAt   *time.Time            `json:"closed_at,omitempty"`
 	Resolution *lifecycle.Resolution `json:"resolution,omitempty"`
 	// RedirectTarget is the canonical ticket a redirecting resolution points
@@ -34,7 +34,7 @@ type StatusView struct {
 func capabilitiesFrom(l lifecycle.Lifecycle) Capabilities {
 	if status, ok := l.(lifecycle.StatusPrimitive); ok {
 		return Capabilities{Status: &StatusView{
-			Value:          status.State(),
+			Value:          status.Name(),
 			ClosedAt:       status.ClosedAt(),
 			Resolution:     status.Resolution(),
 			RedirectTarget: status.RedirectTarget(),

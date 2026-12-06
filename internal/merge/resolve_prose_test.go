@@ -13,7 +13,7 @@ import (
 func prosePendingFixture(t *testing.T) MergeResult {
 	t.Helper()
 	now := time.Now().UTC()
-	base := model.Export{Issues: []model.Issue{issueWithStatus(t, model.Issue{ID: "i1", Title: "base-title", Description: "base-desc", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen)}}
+	base := model.Export{Issues: []model.Issue{issueWithStatus(t, model.Issue{ID: "i1", Title: "base-title", Description: "base-desc", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open")}}
 	local := model.Export{Issues: append([]model.Issue(nil), base.Issues...)}
 	remote := model.Export{Issues: append([]model.Issue(nil), base.Issues...)}
 	local.Issues[0].Title = "ours-title"
@@ -21,7 +21,7 @@ func prosePendingFixture(t *testing.T) MergeResult {
 	remote.Issues[0].Title = "theirs-title"
 	remote.Issues[0].Description = "theirs-desc"
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 2 {
 		t.Fatalf("fixture expected 2 pending fields, got %#v", result.Pending)
 	}
@@ -109,7 +109,7 @@ func TestMatchProseResolutionsRejectsDuplicateField(t *testing.T) {
 func TestMatchProseResolutionsTellsIdenticalConflictsApart(t *testing.T) {
 	now := time.Now().UTC()
 	issue := func(id model.ID) model.Issue {
-		return issueWithStatus(t, model.Issue{ID: id, Title: "base-title", Description: "desc", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen)
+		return issueWithStatus(t, model.Issue{ID: id, Title: "base-title", Description: "desc", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open")
 	}
 	base := model.Export{Issues: []model.Issue{issue("i1"), issue("i2")}}
 	local := model.Export{Issues: append([]model.Issue(nil), base.Issues...)}
@@ -118,7 +118,7 @@ func TestMatchProseResolutionsTellsIdenticalConflictsApart(t *testing.T) {
 		local.Issues[i].Title = "ours-title"
 		remote.Issues[i].Title = "theirs-title"
 	}
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 2 {
 		t.Fatalf("fixture expected 2 pending fields, got %#v", result.Pending)
 	}
@@ -163,13 +163,13 @@ func proseAndCollisionFixture(t *testing.T) MergeResult {
 	t.Helper()
 	base, local, remote := plantCollision(t)
 	titled := func(title string) model.Issue {
-		return leaf(t, "epic.2", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.Title = model.Text(title) })
+		return leaf(t, "epic.2", model.StatusView{Value: "open"}, func(i *model.Issue) { i.Title = model.Text(title) })
 	}
 	base.Issues = append(base.Issues, titled("base-title"))
 	local.Issues = append(local.Issues, titled("ours-title"))
 	remote.Issues = append(remote.Issues, titled("theirs-title"))
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 || len(result.Collisions) != 1 {
 		t.Fatalf("fixture = %d pending, %d collisions; want exactly one of each", len(result.Pending), len(result.Collisions))
 	}

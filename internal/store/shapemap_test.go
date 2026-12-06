@@ -512,6 +512,33 @@ func TestDeterministicMapPreGoose(t *testing.T) {
 	})
 }
 
+// TestALegacyDumpWithNoIssueRowsIsCarriedOntoNamedStatuses: a dump's age is
+// read from its tables, so an issues table that holds the status column and
+// no rows still carries the dump's history onto named statuses.
+func TestALegacyDumpWithNoIssueRowsIsCarriedOntoNamedStatuses(t *testing.T) {
+	t.Parallel()
+	const at = "2026-01-02T00:00:00Z"
+	dump := RawDump{WorkspaceID: "legacy-ws", Tables: []RawTable{
+		{Name: "issues", Columns: []string{"id", "title", "description", "status", "priority", "issue_type", "created_at", "updated_at", "closed_at"}, Rows: [][]any{}},
+		{Name: "issue_events", Columns: []string{"id", "issue_id", "action", "reason", "actor", "created_at"},
+			Rows: [][]any{{"e1", "gone", "done", "finished", "claude", at}}},
+		{Name: "issue_event_changes", Columns: []string{"event_id", "field", "from_value", "to_value"},
+			Rows: [][]any{{"e1", "status", "in_progress", "closed"}}},
+	}}
+	mapping, ok := DeterministicMap(dump)
+	if !ok {
+		t.Fatal("DeterministicMap declined a legacy dump with no issue rows")
+	}
+	export, err := Apply(dump, mapping)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	want := []model.FieldChange{{Field: "status", From: "plan", To: "closed"}}
+	if len(export.Events) != 1 || !slices.Equal(export.Events[0].Changes, want) {
+		t.Fatalf("events = %+v, want one event with changes %v", export.Events, want)
+	}
+}
+
 // --- The NULL-vs-"" distinction is load-bearing and preserved ---
 
 func TestApplyTransformPreservesNull(t *testing.T) {

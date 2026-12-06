@@ -83,8 +83,8 @@ func TestExitCodeMappings(t *testing.T) {
 			name: "container action already satisfied",
 			err: model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionDone,
-				Target: model.StateClosed, State: model.StateClosed,
-				Progress: model.Progress{Total: 3, Closed: 3},
+				Target: model.CategoryFinished, Category: model.CategoryFinished,
+				Progress: model.Progress{Total: 3, Finished: 3},
 			},
 			want: ExitNoWork,
 		},
@@ -92,8 +92,8 @@ func TestExitCodeMappings(t *testing.T) {
 			name: "container action refused",
 			err: model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionStart,
-				Target: model.StateInProgress, State: model.StateClosed,
-				Progress: model.Progress{Total: 3, Closed: 3},
+				Target: model.CategoryActive, Category: model.CategoryFinished,
+				Progress: model.Progress{Total: 3, Finished: 3},
 			},
 			want: ExitValidation,
 		},

@@ -23,9 +23,9 @@ const (
 	// EventWorkStarted fires when the agent claims a ticket and begins work
 	// (today: `lit start`).
 	EventWorkStarted Event = "work_started"
-	// EventPhaseSet fires when the agent sets where an in-progress ticket's
-	// work stands (today: `lit phase`), whether or not the phase moves.
-	EventPhaseSet Event = "phase_set"
+	// EventStatusMoved fires when the agent moves a ticket to another status
+	// of its category (today: `lit move`), whether or not the status changes.
+	EventStatusMoved Event = "status_moved"
 	// EventWorkFinished fires when claimed work finishes on the success path
 	// (today: `lit done`).
 	EventWorkFinished Event = "work_finished"
@@ -54,7 +54,7 @@ func Catalog() []Event {
 		EventNextPulled,
 		EventShowTicket,
 		EventWorkStarted,
-		EventPhaseSet,
+		EventStatusMoved,
 		EventWorkFinished,
 		EventTicketClosed,
 		EventTicketReopened,

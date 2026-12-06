@@ -1,6 +1,6 @@
 # Data model
 
-lit's unit of work is the **issue**. Epics are not a separate record type: an epic is an issue whose type is `epic`, and its open/closed state is computed from its children at read time, never stored. Around the issue sit eight persisted record kinds — relations, comments, labels, events, event field-changes, plan reviews, purge records, and workspace metadata — plus several derived (never-stored) concepts: epic state, lanes, claims, and readiness annotations.
+lit's unit of work is the **issue**. Epics are not a separate record type: an epic is an issue whose type is `epic`, and its status category is computed from its children at read time, never stored. Around the issue sit eight persisted record kinds — relations, comments, labels, events, event field-changes, plan reviews, purge records, and workspace metadata — plus several derived (never-stored) concepts: epic state, lanes, claims, and readiness annotations.
 
 This document covers the records and the value vocabularies they use. Where a rule has edge cases, the exact behavior is stated; `file:line` citations point at the defining source.
 
@@ -24,7 +24,8 @@ An issue carries these persisted fields (`internal/model/model.go`):
 | `labels` | []string | normalized lowercase; see [Labels](#labels) |
 | `follows_up` | string | id of the ticket this one was filed as a follow-up of (`lit followup --on`); a birth fact, set at creation and not carried by `UpdateIssueInput`; omitted from the wire when empty (`model.go`) |
 | `created_at`, `updated_at` | timestamp | |
-| status fields | | `status`, `closed_at`, `resolution`, `redirect_target` — present on the wire only for non-epics; see [Status lifecycle](#the-status-lifecycle) |
+| status fields | | `status`, `closed_at`, `resolution`, `redirect_target` — present on the wire only for non-epics, `status` omitted for a leaf with no status; see [Status lifecycle](#the-status-lifecycle) |
+| `category` | derived | the status's category (`not_started`, `active`, `finished`) under the status set in force for a leaf, and the derived category for an epic; written on every issue, ignored on decode (`model.go`) |
 | retention fields | | `archived_at`, `deleted_at` — the wire encoding of the retention axis; see [Retention](#the-retention-axis) |
 
 There is no stored `progress` field; an epic's progress counts are computed (`model.go`).
@@ -35,9 +36,9 @@ Five types (`internal/model/issue_type.go`): `task`, `feature`, `bug`, `chore`, 
 
 Containers differ from leaves in three ways:
 
-1. **Derived state.** An epic's state is computed from its children: all children closed (and at least one child) → `closed`; any child in progress or closed → `in_progress`; otherwise → `open`. An epic with no children is `open` (`internal/model/lifecycle/all_of.go`). Progress is the field-wise sum of every non-container descendant's counts (`all_of.go`).
+1. **Derived category.** An epic holds no status; its category is computed from its descendants' progress: every leaf finished (and at least one leaf) → `finished`; any leaf active or finished → `active`; otherwise → `not_started`. An epic with no children is `not_started` (`internal/model/lifecycle/all_of.go`). Progress is the field-wise sum of every non-container descendant's counts, `{not_started, active, finished, total}`, each leaf counting one in its category's bucket (`all_of.go`, `lifecycle.go`).
 2. **No direct transitions.** Applying any status action to an epic returns a typed `ContainerActionError` whose message varies with child progress — no children, all done, or N unfinished (`model.go`).
-3. **No status on the wire.** A serialized epic carries no `status`, `closed_at`, `resolution`, or `redirect_target` keys (`model.go`), and JSON alone cannot reconstruct an epic's lifecycle — a decoded epic is marked pending until the store re-derives its state from children (`model.go`).
+3. **No status on the wire.** A serialized epic carries no `status`, `closed_at`, `resolution`, or `redirect_target` keys, only its derived `category` (`model.go`), and JSON alone cannot reconstruct an epic's lifecycle — a decoded epic is marked pending until the store re-derives its category from children (`model.go`).
 
 ### Priorities
 
@@ -45,30 +46,49 @@ Two values (`internal/model/priority.go`): `0` (normal) and `1` (urgent). Both s
 
 ## The status lifecycle
 
-A leaf issue's status is one of three states (`internal/model/lifecycle/lifecycle.go`):
+A leaf issue's status is one name from the workspace's **status set** (`internal/model/lifecycle/status_set.go`). Every status in the set belongs to one of three **categories**, a sealed set in the order work moves through them (`status_set.go`):
 
-- `open`
-- `in_progress`
-- `closed`
+- `not_started`
+- `active`
+- `finished`
 
-State parsing lowercases, trims, and accepts `in-progress` as an alias for `in_progress` (`lifecycle.go`). Lenient boundaries (import, hydration, storage) default unparseable states to `open`; strict boundaries (CLI flags, query language) reject them (`lifecycle.go`).
+`ParseCategory` admits exactly those three tokens; `Category.Display` renders them as `not started`, `active`, `finished` (`status_set.go`). Start, done, next, backlog, claims, lane holding and epic progress read only a ticket's category, never its status name (`status_set.go`, `model.go`).
+
+### Status sets
+
+A `StatusSet` holds the statuses of each category in declared order and the renames its config declares (each new name with the old names it replaces). Only `NewStatusSet` mints one, naming every fault at once: every category holds at least one status, no name is declared twice, and every rename names a status the set defines, renames from a name the set no longer defines, and renames each old name to one target only (`status_set.go`). `ParseStatusName` is the one judge of a name's spelling: `^[a-z][a-z0-9_-]*$`, at most 32 characters (the width of the column it is stored in), and never a category token, since filters take both (`status_set.go`).
+
+`DefaultStatuses` is the set in force in a workspace that has applied no `[statuses]`, and it is the same in every release: not started `open`; active `plan`, `impl`, `review`, `merge`; finished `closed` (`status_set.go`). `Names` lists not-started first, then active, then finished, each in declared order; `First(c)` is the first status of category `c`, the one a verb that moves a ticket into `c` enters; `Order` is a name's position in `Names`, which sorting reads (`status_set.go`). `CategoryOf` reads no status, and a name the set does not define, as not started (`status_set.go`).
+
+A workspace defines its set with a `[statuses]` section in its project config, judged by `model.StatusesOf` (`internal/model/statuses.go`): keys `not_started`, `active`, `finished` (arrays of status names) and `renamed_from` (a table of new name = array of old names); any other key is a fault naming the valid ones. A config with no `[statuses]` section yields the default set; a present section replaces it whole (`statuses.go`). `config.Check` folds the section's faults into the config's faults, and `config.Load` refuses a global user config that sets `[statuses]`, naming the project config path (`internal/config/config.go`). The set in force is the one the store's config in force puts there (`ConfigInForce.Statuses`): the default set for the defaults and for a store that predates applies, and the applied content's `[statuses]` otherwise (`internal/model/config_apply.go`).
+
+**Carrying a ticket onto another set.** `StatusSet.Carry(name)` is where a ticket stands once this set replaces the one it was written under: a name the set defines is kept, a name it declares renamed moves to its new name, and any other name leaves the ticket with no status (`status_set.go`). `CarryBack(name, older)` is its inverse, toward the set this one replaced (`status_set.go`). `CarryBetween(applies, from, to)` composes those steps along the shortest path between two configs through their common ancestor in the graph of applies — `CarryBack` for a step toward an ancestor, `Carry` for a step away from one — with the defaults as the root, and among equally short paths takes the one reaching the earliest applies by `ConfigApplyOrdering`, so every clone carries a status the same way (`internal/model/status_path.go`). `Issue.Carried` moves a ticket's name where the carrier puts it and keeps its close fields only if the status it lands in is finished; it stamps no close time (`model.go`).
+
+### Leaf variants
+
+The leaf lifecycle is a sum with one variant per category, each carrying its status name; only the finished variant carries `closed_at`, resolution and redirect target (`internal/model/lifecycle/status_states.go`). `NewStatus` builds the variant from a name under the set in force; a name the set does not define is not started and keeps the name it holds, so a reader still shows it (`status_states.go`). A leaf may hold no status, which reads as not started (`status_set.go`).
 
 ### Transition actions
 
-Eight named actions, split across two independent axes (`lifecycle.go`):
+Nine named actions, split across two independent axes (`lifecycle.go`):
 
 | Action | Axis | Effect |
 |---|---|---|
-| `start` | status | → `in_progress`; the only action that carries and rewrites the assignee (`action.go`) |
-| `done` | status | → `closed` with **no** resolution (the neutral success close) |
-| `close` | status | → `closed` with a mandatory outcome (resolution) |
-| `reopen` | status | → `open`; clears `closed_at`, resolution, and redirect target (`status_states.go`) |
+| `start` | status | → the first `active` status; the only action that carries and rewrites the assignee (`action.go`) |
+| `done` | status | → the first `finished` status with **no** resolution (the neutral success close) |
+| `close` | status | → the first `finished` status with a mandatory outcome (resolution) |
+| `reopen` | status | → the first `not_started` status; carries no `closed_at`, resolution, or redirect target (`status_states.go`) |
+| `move` | status | → the status `--to` names, inside the ticket's category (`action.go`, `status_states.go`) |
 | `archive` | retention | live → archived |
 | `unarchive` | retention | archived → live |
 | `delete` | retention | live or archived → deleted |
 | `restore` | retention | deleted → live |
 
-Status transitions are **target-state**, not edge-guarded: an action names the destination state, and applying it from any state succeeds. There is no enforced precondition (e.g. `done` does not require `in_progress` — see the discrepancy note in `06-issue-commands.md`). Applying an action whose target equals the current state returns the issue unchanged — in particular, re-closing a closed issue preserves its existing resolution and `closed_at` rather than rewriting them (`status_states.go`). Transitioning into `closed` stamps `closed_at = now (UTC)` (`status_states.go`).
+The four category actions are **target-category**, not edge-guarded: each names the category it moves a ticket into (`Target`), and applying it from any category succeeds, entering that category's first status in the set in force. There is no enforced precondition (e.g. `done` does not require an active ticket — see the discrepancy note in `06-issue-commands.md`). Applying an action whose target category equals the ticket's current category returns the issue unchanged — a `start` on an active ticket reclaims it in the status it reached, and re-closing a finished issue preserves its existing resolution and `closed_at` rather than rewriting them (`status_states.go`). Entering `finished` stamps `closed_at = now (UTC)` (`status_states.go`).
+
+`move` is the one action that names a status rather than a category. It changes only the name: the category and, for a finished ticket, its close fields are kept. A name the set does not define is refused with `UnknownStatusError` (`%q is not a status of this workspace (statuses: …)`); a name in another category is refused with `CategoryMoveError`, which names the verb that crosses into that category — `lit start`, `lit done` (or `lit close`), or `lit open`; a move to the status the ticket is in is the no-op (`status_states.go`).
+
+The event a `settle` records (`model.ActionSettle`) is not an action: no command drives it. It records a ticket carried onto a changed status set by a config apply or by a sync, and it takes no lane (`model.go`; see `05-sync-merge-compaction.md`).
 
 The type system separates the two axes: retention actions are not status actions, so applying `archive` to the status machine is unrepresentable rather than checked (`action.go`).
 
@@ -83,9 +103,9 @@ The type system separates the two axes: retention actions are not status actions
 | `obsolete` | terminal | none |
 | `wontfix` | terminal | none |
 
-A **redirect target** — the ticket the work went to instead — can exist only on a closed issue whose resolution is `duplicate` or `superseded`; the constructor drops a target supplied beside a terminal or absent resolution (`status_states.go`). Targets are normalized: trimmed, with blank collapsing to absent (`status_states.go`). At the type level a closed issue *may* lack `closed_at`, resolution, or (for redirecting closes) the target — legacy rows and field-wise merges can produce those — but every new `close` via the CLI requires an outcome, and new redirecting closes require a target (`status_states.go`).
+A **redirect target** — the ticket the work went to instead — can exist only on a finished issue whose resolution is `duplicate` or `superseded`; the constructor drops a target supplied beside a terminal or absent resolution (`status_states.go`). Targets are normalized: trimmed, with blank collapsing to absent (`status_states.go`). At the type level a finished issue *may* lack `closed_at`, resolution, or (for redirecting closes) the target — legacy rows and field-wise merges can produce those — but every new `close` via the CLI requires an outcome, and new redirecting closes require a target (`status_states.go`).
 
-Resolution parsing trims but does **not** lowercase (`resolution.go`), unlike state and type parsing.
+Resolution parsing trims but does **not** lowercase (`resolution.go`), unlike type parsing.
 
 ## The retention axis
 
@@ -104,7 +124,7 @@ The complete transition table (`retention.go`):
 
 Deleting an archived issue drops the archive stamp, so a later `restore` always lands on `live`, never back on `archived` (`retention.go`). Permanent removal is not a retention state: a purge deletes the issue's row and leaves a purge record (see [Export format](#export-format)).
 
-An issue that is archived or deleted is **frozen**. The single program-wide definition of "still unfinished work" is `InPlay`: not frozen and not closed (`model.go`). Readiness gating and claim derivation both read this one predicate.
+An issue that is archived or deleted is **frozen**. The single program-wide definition of "still unfinished work" is `InPlay`: not frozen and not finished (`model.go`). Readiness gating and claim derivation both read this one predicate.
 
 ### Containment
 
@@ -187,7 +207,7 @@ Global ordering uses **lexicographic fractional indexing**: a rank is a string o
 
 ## Export format
 
-`Export` is the interchange shape for sync files, backups, and `lit export`: `version`, `workspace_id`, `exported_at`, plus arrays of issues, relations, comments, labels, events, purges, and plan reviews (`model.go`). Current version is 5 (`ExportVersion`, `model.go`); the decoder reads `purges` and `plan_reviews` whatever the file's version, a file written before version 4 has no purges, and one written before version 5 has no plan reviews. Version 1 and 2 files spell the `blocked-by` type `blocks`; the decoder reads every relation type of a version < 3 file through `RelationTypeFromStored`, which maps `blocks` to `blocked-by` and passes every other spelling through (`model.go`, `relation_type.go`). Version 1 files carried a `history` array instead of `events`; the decoder converts each v1 history row into an event with a single `status` field-change and a deterministic content-derived ID (`evt-v1-` + 16 hex chars of SHA-256), so merging two v1 exports cannot mint duplicate IDs for different events (`model.go`). v2+ files' `history` arrays are ignored.
+`Export` is the interchange shape for sync files, backups, and `lit export`: `version`, `workspace_id`, `exported_at`, plus arrays of issues, relations, comments, labels, events, purges, plan reviews, and config applies (`model.go`). Current version is 7 (`ExportVersion`, `model.go`); the decoder refuses a newer version, reads every collection whatever the file's version, and records how far behind the file was, so `Export.Carries` reports that a file written before version 4 carries no purges, one before version 5 no plan reviews, and one before version 6 no config applies. Version 7 names each ticket's status in the workspace's status set, with no phase in history; the decoder carries a file before version 7 onto it with `UpgradeNamedStatuses` (`internal/model/status_upgrade.go`): each leaf whose status is `in_progress` takes the phase its history put it in — the newest event (by `EventOrdering`) that set one, where a status move into `in_progress` set `plan` and a `phase` event set the phase it names (one outside `plan`, `impl`, `review`, `merge` reads as `plan`), and `plan` when none did — and history is rewritten so it holds one status and no phase: a `phase` event becomes a `move` event whose `phase` change is a `status` change, a status change from `in_progress` reads from the phase in force just before the event, and a status change to `in_progress` reads to `plan`. The same rule is stated in SQL for a store by migration 00013 (`status_upgrade.go`). After decoding, `Export.ResolveStatuses` hydrates every leaf under the set the export's own config applies put in force (`model.go`). Version 1 and 2 files spell the `blocked-by` type `blocks`; the decoder reads every relation type of a version < 3 file through `RelationTypeFromStored`, which maps `blocks` to `blocked-by` and passes every other spelling through (`model.go`, `relation_type.go`). Version 1 files carried a `history` array instead of `events`; the decoder converts each v1 history row into an event with a single `status` field-change and a deterministic content-derived ID (`evt-v1-` + 16 hex chars of SHA-256), so merging two v1 exports cannot mint duplicate IDs for different events (`model.go`). v2+ files' `history` arrays are ignored.
 
 A **purge record** (`Purge`, `internal/model/purge.go`) is `issue_id`, `issue_created_at`, `purged_at`, `purged_by` — the ticket, named by its id and its `created_at`, and the act, never the issue's content. A record names an issue (`Purge.Names`) when the id is the same and the creation instants are equal, the same identity the merge's `Classify` uses; a different ticket under a purged id is not named by the record. A record's identity is the purge declaration's key (`model.Purges()`, `record_collections.go`): the id and the creation instant spelled in UTC RFC3339Nano, one spelling per instant, which is also the store's primary key. Two purge sets combine into one record per key, sorted by issue id and then `issue_created_at` ascending; when two sets each hold a record of one ticket, the declaration's tie keeps the earlier `purged_at`, and at an equal instant the lexicographically lesser `purged_by` (`purgeOrder`, `purge.go`). `Registry.ApplyPurges(e, purges)` returns the export with `purges` as its purge set and with no row belonging to an issue a record names: the issue itself, every relation with a purged endpoint, and the purged issue's comments, labels, events, and plan reviews. Rows of other issues are untouched, so a description, `follows_up`, or redirect target that names a purged id keeps naming it (`purge.go`).
 
@@ -197,7 +217,7 @@ A **plan review** (`PlanReview`, `internal/model/plan_review.go`) is `id`, `issu
 
 Behaviors any reimplementation must preserve at the JSON boundary (`model.go`):
 
-- A leaf issue on the wire always carries `status`; a leaf without one fails to decode. An epic never carries status keys, and a decoded epic cannot be used for state reads until the store re-derives its lifecycle from children.
+- A leaf issue on the wire carries `status` when it holds one; a leaf decoded without it holds no status. A decoded leaf waits for the status set its export's config applies put in force before its category is known (`Export.ResolveStatuses`). An epic never carries status keys, and a decoded epic cannot be used for category reads until the store re-derives its lifecycle from children. `category` is written on every issue and never read on decode.
 - `archived_at`/`deleted_at` are projections of the retention axis (deletion wins on decode if both are present).
 - Unattributed events omit the `attribution` key entirely rather than writing an empty object.
 - In-memory, unhydrated lifecycle reads are programmer errors and panic; the JSON boundary and the action-dispatch path convert the same condition to errors instead (`model.go`).

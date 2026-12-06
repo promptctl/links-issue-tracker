@@ -60,8 +60,8 @@ func TestApplyTransitionAndFieldsCommitAsOneUnit(t *testing.T) {
 	}
 
 	// Both halves must be visible on the returned issue and on a fresh read.
-	if updated.Issue.State() != model.StateClosed {
-		t.Fatalf("Apply() state = %q, want %q", updated.Issue.State(), model.StateClosed)
+	if updated.Issue.StatusName() != "closed" {
+		t.Fatalf("Apply() status = %q, want closed", updated.Issue.StatusName())
 	}
 	if updated.Issue.Title != "Renamed" {
 		t.Fatalf("Apply() title = %q, want %q", updated.Issue.Title, "Renamed")
@@ -126,8 +126,8 @@ func TestApplyRejectedFieldWriteLeavesNoTransition(t *testing.T) {
 	}
 
 	// The transition must not have applied: the issue is still open.
-	if after.Issue.State() != model.StateOpen {
-		t.Fatalf("Apply() left state = %q after a rejected field write; want %q (transition must roll back with the field write)", after.Issue.State(), model.StateOpen)
+	if after.Issue.StatusName() != "open" {
+		t.Fatalf("Apply() left status = %q after a rejected field write; want open (transition must roll back with the field write)", after.Issue.StatusName())
 	}
 	if after.Issue.Title != "Original" {
 		t.Fatalf("Apply() title = %q after rejection, want unchanged %q", after.Issue.Title, "Original")

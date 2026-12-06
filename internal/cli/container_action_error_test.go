@@ -88,7 +88,7 @@ func TestDoneOnAClosedEpicIsTerminalAndSaysNoActionIsNeeded(t *testing.T) {
 	// for all sixteen cells. What is left here is the wording only this cell has:
 	// the epic's own state and the action that asked for it.
 	rendered := renderCommandError(t, err)
-	for _, want := range []string{"already closed", "`done`", "nothing to do"} {
+	for _, want := range []string{"already finished", "`done`", "nothing to do"} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered error missing %q:\n%s", want, rendered)
 		}
@@ -156,11 +156,11 @@ var renderedPhrases = map[commandReason]struct{ want, forbidden []string }{
 // [LAW:verifiable-goals] a check that passes under the defect is not a check.
 //
 // Exactly two of the sixteen cells are satisfied requests, and they are the two
-// actions targeting Closed on the one shape that has nothing left to do. The
+// actions targeting finished on the one shape that has nothing left to do. The
 // three near-misses are the defect's shape: a part-done epic already derives
-// in_progress, so `start` matches its own target with every child still to do,
-// and a childless or not-yet-started epic derives open, so `open` matches there
-// too. None of the three may answer "nothing to do" at ExitNoWork — the code
+// active, so `start` matches its own target with every child still to do, and
+// a childless or not-yet-started epic derives not started, so `open` matches
+// there too. None of the three may answer "nothing to do" at ExitNoWork — the code
 // that exists so a caller can stop WITHOUT reading the message.
 func TestEveryContainerRejectionCellHasItsOwnReasonAndExit(t *testing.T) {
 	t.Parallel()
@@ -224,23 +224,23 @@ func TestEveryContainerRejectionCellHasItsOwnReasonAndExit(t *testing.T) {
 	}
 }
 
-// The refusal renders the derived state for a reader. A part-done epic is the
-// only shape whose state has two spellings, and the underscored one belongs to
-// storage and the wire; printing it mid-sentence leaks a wire format into the
-// prose an agent reads.
+// The refusal renders the derived category for a reader. An epic whose children
+// have not started is the only shape whose category has two spellings, and the
+// underscored one belongs to storage and the wire; printing it mid-sentence
+// leaks a wire format into the prose an agent reads.
 func TestContainerRefusalRendersTheDerivedStateForReading(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.epicFixture(2, 1)
+	epic := h.epicFixture(2, 0)
 
 	err := h.runTransitionErr(epic, doneSpec)
 	if err == nil {
-		t.Fatalf("done on a part-done epic error = nil, want a refusal")
+		t.Fatalf("done on a not-started epic error = nil, want a refusal")
 	}
-	if got := err.Error(); !strings.Contains(got, "it is in progress") {
-		t.Errorf("refusal does not say the epic is in progress: %s", got)
+	if got := err.Error(); !strings.Contains(got, "it is not started") {
+		t.Errorf("refusal does not say the epic is not started: %s", got)
 	}
-	if got := err.Error(); strings.Contains(got, "in_progress") {
+	if got := err.Error(); strings.Contains(got, "not_started") {
 		t.Errorf("refusal leaks the wire spelling of the derived state: %s", got)
 	}
 }
@@ -260,29 +260,29 @@ func TestContainerActionErrorSatisfiedRequiresNoWorkLeft(t *testing.T) {
 	}{{
 		name: "done on an epic whose children are all closed",
 		err: model.ContainerActionError{
-			Action: model.ActionDone, Target: model.StateClosed, State: model.StateClosed,
-			Progress: model.Progress{Total: 2, Closed: 2},
+			Action: model.ActionDone, Target: model.CategoryFinished, Category: model.CategoryFinished,
+			Progress: model.Progress{Total: 2, Finished: 2},
 		},
 		want: true,
 	}, {
 		name: "start on a part-done epic matches its own target with every child still to do",
 		err: model.ContainerActionError{
-			Action: model.ActionStart, Target: model.StateInProgress, State: model.StateInProgress,
-			Progress: model.Progress{Total: 2, Closed: 1},
+			Action: model.ActionStart, Target: model.CategoryActive, Category: model.CategoryActive,
+			Progress: model.Progress{Total: 2, Finished: 1},
 		},
 		want: false,
 	}, {
 		name: "open on a childless epic matches a fallback state carrying no information",
 		err: model.ContainerActionError{
-			Action: model.ActionReopen, Target: model.StateOpen, State: model.StateOpen,
+			Action: model.ActionReopen, Target: model.CategoryNotStarted, Category: model.CategoryNotStarted,
 			Progress: model.Progress{},
 		},
 		want: false,
 	}, {
 		name: "start on an epic whose children are all closed",
 		err: model.ContainerActionError{
-			Action: model.ActionStart, Target: model.StateInProgress, State: model.StateClosed,
-			Progress: model.Progress{Total: 2, Closed: 2},
+			Action: model.ActionStart, Target: model.CategoryActive, Category: model.CategoryFinished,
+			Progress: model.Progress{Total: 2, Finished: 2},
 		},
 		want: false,
 	}}
@@ -381,16 +381,16 @@ func TestEveryVerbAMessageCanPrintIsACommandThatExists(t *testing.T) {
 // TestSatisfiedSentenceNamesTheTypedVerbToo pins the OTHER sentence
 // ContainerActionError can produce. No CLI call reaches it with an action whose
 // two names differ: Satisfied() requires the children to already establish the
-// target, and a container whose children are all done derives Closed, never
-// Open, so `lit open` cannot arrive here. That unreachability is exactly why the
+// target, and a container whose children are all done derives finished, never
+// not started, so `lit open` cannot arrive here. That unreachability is exactly why the
 // sentence is pinned as a value rather than driven through a command — nothing
 // in the reachable set would notice the persisted encoding coming back.
 func TestSatisfiedSentenceNamesTheTypedVerbToo(t *testing.T) {
 	t.Parallel()
 	err := model.ContainerActionError{
 		ID: "test-epics-1", Action: model.ActionReopen,
-		Target: model.StateOpen, State: model.StateOpen,
-		Progress: model.Progress{Total: 1, Closed: 1},
+		Target: model.CategoryNotStarted, Category: model.CategoryNotStarted,
+		Progress: model.Progress{Total: 1, Finished: 1},
 	}
 	if !err.Satisfied() {
 		t.Fatalf("fixture does not produce the satisfied sentence, so this test checks nothing: %#v", err)

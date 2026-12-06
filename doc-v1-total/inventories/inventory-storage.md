@@ -175,7 +175,7 @@ Parentage gets its own two verbs rather than riding `AddRelation` because it is 
 - The batch neighborhood read: one call for many issues, counterparts hydrated, avoiding `GetIssueDetail`'s per-issue comment and history cost (`internal/storage/contract.go`).
 
 **`DependencyOrder(ctx) (DependencyOrder, error)`** — `internal/storage/contract.go`
-- The blocked-by edges between live issues (listed open or in progress, archived excluded) read in tree order: the one answer to which are rank inversions (`internal/storage/contract.go`).
+- The blocked-by edges between live issues (listed in the `not_started` or `active` category, archived excluded) read in tree order: the one answer to which are rank inversions (`internal/storage/contract.go`).
 
 **`SetParent(ctx, in SetParentInput) (model.Relation, error)`** — `internal/storage/contract.go`
 - Wires a child under a parent, replacing any existing parent in one act, returning the edge written. Both endpoints must exist and an issue may not be its own parent (`internal/storage/contract.go`).
@@ -344,13 +344,13 @@ The field-axis patch. Only columns the field axis owns are representable, so a s
 #### `SortSpec` (`internal/storage/issues.go`)
 - `Field string`, `Desc bool`.
 
-#### `sortKeys(ancestry RankAncestry)` — the closed set (`internal/storage/ordering.go`)
-Exactly ten keys, each with its comparison. One table in the contract package; both engines order through it by calling `IssueOrdering` with their rank ancestry, and neither orders a listing in SQL. Every comparison reads a hydrated `model.Issue` or the ancestry (`internal/storage/ordering.go`).
+#### `sortKeys(ancestry RankAncestry, set model.StatusSet)` — the closed set (`internal/storage/ordering.go`)
+Exactly ten keys, each with its comparison. One table in the contract package; both engines order through it by calling `IssueOrdering` with their rank ancestry and the status set in force, and neither orders a listing in SQL. Every comparison reads a hydrated `model.Issue` or the ancestry (`internal/storage/ordering.go`).
 | Key | Comparison |
 |---|---|
 | `id` | `strings.Compare(a.ID, b.ID)` |
 | `title` | `strings.Compare(a.Title, b.Title)` |
-| `status` | `strings.Compare(string(a.State()), string(b.State()))` — the **DERIVED** state, as the `Statuses` filter compares |
+| `status` | `compareStatus(set, a, b)`: the **DERIVED** category in the order work moves through them (not started, active, finished), then `set.Order(StatusName())` — the set's declared order, an epic (no status) first within its category |
 | `priority` | `cmp.Compare(a.Priority, b.Priority)` |
 | `rank` | `ancestry.Compare` — tree order (`storage.RankAncestry.Compare`, `internal/storage/rank.go`) |
 | `type` | `strings.Compare(string(a.IssueType), string(b.IssueType))` |
@@ -358,14 +358,14 @@ Exactly ten keys, each with its comparison. One table in the contract package; b
 | `assignee` | `strings.Compare(a.Assignee, b.Assignee)` |
 | `created_at` | `a.CreatedAt.Compare(b.CreatedAt)` |
 | `updated_at` | `a.UpdatedAt.Compare(b.UpdatedAt)` |
-- `"status"` orders the DERIVED lifecycle state — the reading the status FILTER takes — so one listing means one thing by the word. A container holds no stored status; it sorts among the leaves by the state its children give it. There is no stored-status comparator (`internal/storage/ordering.go`).
+- `"status"` orders the DERIVED category — the reading a category criterion of the status FILTER takes — so one listing means one thing by the word. A container holds no stored status; it sorts among the leaves by the category its children give it. There is no stored-status comparator (`internal/storage/ordering.go`).
 
 #### `ListIssuesFilter` (`internal/storage/issues.go`)
 Rule for the whole struct: **every slice is an OR within itself and an AND against the other criteria**; every zero value means "do not constrain on this axis" (`internal/storage/issues.go`).
 
 | Field | Type | Effect |
 |---|---|---|
-| `Statuses` | `[]model.State` | `internal/storage/issues.go` |
+| `Statuses` | `[]StatusCriterion` | each a category or a status name (`internal/storage/status_criteria.go`) |
 | `Resolutions` | `[]model.Resolution` | `internal/storage/issues.go` |
 | `IssueTypes` | `[]model.IssueType` | include-list (`internal/storage/issues.go`) |
 | `ExcludeIssueTypes` | `[]model.IssueType` | exclude-list (`internal/storage/issues.go`) |
@@ -381,6 +381,19 @@ Rule for the whole struct: **every slice is an OR within itself and an AND again
 | `IncludeDeleted` | `bool` | ditto (`internal/storage/issues.go`) |
 | `SortBy` | `[]SortSpec` | `internal/storage/issues.go` |
 | `Limit` | `int` | `internal/storage/issues.go` |
+
+#### `StatusCriterion` (`internal/storage/status_criteria.go`)
+One term of a status filter, a sealed value holding either a category or a status name.
+- `CategoryCriterion(c)` / `CategoryCriteria(cs...)` — match every ticket **and epic** whose derived `Category()` is `c`.
+- `ParseStatusCriteria(inputs ...string)` — the one splitter the `--status` flag and the query grammar's `status:` term share: each input comma-split, each term trimmed, then a category token (`model.ParseCategory`) or else a status name (`model.ParseStatusName`, whose refusal propagates — an empty term included). No inputs → no criteria.
+- A name criterion matches a non-container whose `StatusName()` is that name; an epic holds no status, so a name never matches one.
+- `String()` — the criterion as spelled.
+- `CheckStatusCriteria(set, criteria)` — a name criterion `set` does not define → `model.UnknownStatusError{Name, Set}`; both engines run it at the top of a listing (`internal/storage/memory/list.go`, `internal/store/store.go`), so a filter on a status nothing can be in is a refusal, never an empty answer.
+
+#### `Settle` / `SettleOnto` (`internal/storage/settle.go`)
+- `Settle{Before, After model.Issue}` — one leaf an apply carries onto the statuses it puts in force. `Changes()` is `StatusChanges(Before, After)` (`internal/storage/changes.go`); `Record()` is `model.StatusSettle{IssueID, From, To}` (the two status names).
+- `SettleOnto(leaves, next)` — for every non-container leaf, `leaf.Carried(next.Carry, next)`: kept if `next` defines its status, renamed to the name `next.renamed_from` declares for it, otherwise left with no status (not started), its close fields following the category it lands in. A leaf whose status name and category are unchanged does not appear; the order of `leaves` is kept.
+- `ConfigApplySettleReason(apply)` — `"config apply " + apply.Raw() + " carried the ticket onto the statuses it puts in force"`, the reason of the settle event an apply writes.
 
 #### Edge inputs (`internal/storage/edges.go`)
 - `AddCommentInput{IssueID, Body, CreatedBy string}` — `internal/storage/edges.go`
@@ -711,7 +724,7 @@ These types live in the contract, not in an engine, because a capability interfa
 - **`mustRecord(id)`** — the one place "you named an issue that isn't here" is decided; returns `storage.NotFoundError{Entity: "issue", ID: id}` (`internal/storage/memory/engine.go`).
 - **`positions()`** — derives an id→index map from `order` on every read rather than maintaining a cached index (`internal/storage/memory/engine.go`).
 - **`rankAt(index int) string`** — renders a position as `fmt.Sprintf("%09d", index)`. Any encoding whose ascending string order matches the engine's order satisfies the contract; the width is fixed so the comparison stays lexicographic (`internal/storage/memory/engine.go`).
-- **`hydrate(rec, pos)`** (`internal/storage/memory/engine.go`) — composes `model.Issue` from the record: `ID`, `Title`, `Description`, `Prompt`, `Priority`, `IssueType`, `Topic`, `Assignee`, `Rank: rankAt(pos[rec.id])`, `Lane`, `Labels: e.labelNames(rec.id)`, `CreatedAt`, `UpdatedAt`; then `SetRetention(rec.retention)`; then `model.HydrateRow(issue, rec.status, children)` with `children` = lifecycle children.
+- **`hydrate(rec, pos, set)`** (`internal/storage/memory/engine.go`) — composes `model.Issue` from the record: `ID`, `Title`, `Description`, `Prompt`, `Priority`, `IssueType`, `Topic`, `Assignee`, `Rank: rankAt(pos[rec.id])`, `Lane`, `Labels: e.labelNames(rec.id)`, `CreatedAt`, `UpdatedAt`; then `SetRetention(rec.retention)`; then `model.HydrateRow(issue, rec.status, children, set)` with `children` = lifecycle children and `set` the status set in force.
 - **`lifecycleChildren`** (`internal/storage/memory/engine.go`) — a non-container returns nil; a container returns its rank-ordered children filtered by `visibleUnder`.
 - **`visibleUnder(parent, child model.Retention) bool`** (`internal/storage/memory/engine.go`) — `model.Frozen(parent) || !model.Frozen(child)`. A live container shows only live children, so archiving a child removes it from the epic's progress; a container itself out of the flow keeps its whole child set (`internal/storage/memory/engine.go`).
 - **`childRecords(parentID, pos)`** (`internal/storage/memory/engine.go`) — scans `relations` for `RelParentChild` edges with `DstID == parentID`, collects existing `SrcID` records, then `slices.SortStableFunc` by `pos[a.id] - pos[b.id]` (rank order).
@@ -730,10 +743,10 @@ Order of checks is stated as contract: the parent must be resolved before the co
 5. `parentID = strings.TrimSpace(in.ParentID)`; `storage.RejectLeafWithoutParent(issueType, parentID)` → `ValidationError` for a leaf with none; if non-empty, `mustRecord(parentID)` → `NotFoundError` on miss, then `storage.RejectParentThatIsNotAContainer(parentID, parent.issueType)` → `ValidationError` for a parent that is not an epic.
 6. `issueid.NormalizeConfiguredPrefix(in.Prefix)`; error → `fmt.Errorf("normalize issue prefix: %w", err)`.
 7. `now := e.now()`; `mintID(...)`.
-8. Builds the record with all string fields `strings.TrimSpace`'d (description, prompt, plan, assignee, lane), `status: model.StatusView{Value: model.StateOpen}`, `retention: model.Live{}`.
+8. Builds the record with all string fields `strings.TrimSpace`'d (description, prompt, plan, assignee, lane), `status: model.StatusView{Value: set.First(model.CategoryNotStarted)}` (the status set in force's first not-started status), `retention: model.Live{}`.
 9. `e.place(id, e.filingFrame(parentID), in.Placement)` — error propagates; then `e.issues[id] = rec`; `e.setLabels(id, labels, now, actor)`.
 10. If `parentID != ""`, appends `model.Relation{SrcID: id, DstID: parentID, Type: model.RelParentChild, CreatedAt: now, CreatedBy: actor}`.
-11. Records one `created` event, `reason: "issue created"`, `actor: actor`. Changes: a leaf records one `FieldChange{Field:"status", From:"", To:"open"}`; **a container records none**.
+11. Records one `created` event, `reason: "issue created"`, `actor: actor`. Changes: a leaf records one `FieldChange{Field:"status", From:"", To:<first not-started status>}`; **a container records none**.
 12. Returns `e.hydrate(rec, e.positions())`.
 
 **`place(id, f, placement)`** (`internal/storage/memory/issues.go`) — `RankTop` takes the first slot among the frame `f`'s members; `RankBottom` (the zero value) appends to the whole order; any other value → `fmt.Errorf("unknown rank placement: %d", p)` from `orderEdgeFor`. A population with no members takes neither end: `place` takes the slot from `e.slotInsideContainer(f)`, propagates its error, and otherwise inserts there, so the first member of a frame lands immediately after the issue that frames it — `slices.Index(e.order, string(f))` plus one. `storage.TopLevel` names no such issue and gives slot `0`; a frame absent from the order is refused with `fmt.Errorf("frame %s holds no position in the order; an issue cannot be filed inside one that is not there", f)`.
@@ -783,7 +796,7 @@ Order of checks is stated as contract: the parent must be resolved before the co
 Pipeline is fixed and every stage always runs: **hydrate → select → order → cap** (`internal/storage/memory/list.go`).
 
 1. `e.rankAncestry(pos)` over `e.positions()` — for each edge in `e.relations` that `frames` (a `RelParentChild` edge to a parent that is not deleted — the rule `parentOf` applies), a `storage.ParentLink{ChildID: rel.SrcID, ParentID: rel.DstID, ParentRank: rankAt(pos[rel.DstID])}`, handed to `storage.NewRankAncestry` (`internal/storage/memory/list.go`).
-2. `storage.IssueOrdering(filter.SortBy, ancestry)` — parsed before selection, so an unknown sort field errors before any hydration (`internal/storage/memory/list.go`).
+2. `storage.CheckStatusCriteria(set, filter.Statuses)` under the status set in force (`e.statuses()`), then `storage.IssueOrdering(filter.SortBy, ancestry, set)` — parsed before selection, so an unknown sort field errors before any hydration (`internal/storage/memory/list.go`).
 3. `storage.ParseIssueCriteria(filter)` — canonicalizes the label criteria the same way stored labels are normalized, and is the one step of selection that can fail; everything after it answers yes or no.
 4. `e.mustRecord(id)` for each of `filter.ParentIDs`, in order — the first id with no record returns `NotFoundError`; a deleted record still exists.
 5. Hydrates **all** issues in `e.order` sequence.
@@ -804,7 +817,7 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 | Criterion | Semantics | Cite |
 |---|---|---|
 | Retention | `model.Archived` excluded unless `IncludeArchived`; `model.Deleted` excluded unless `IncludeDeleted`; anything else (Live) always passes | |
-| `Statuses` | `matchesStates`: empty = pass; otherwise matches if any `model.DefaultOpen(string(state)) == issue.State()` — compares the **DERIVED** state | |
+| `Statuses` | `matchesStatuses`: empty = pass; otherwise matches if any criterion matches — a category criterion compares the **DERIVED** `issue.Category()` (so it matches epics), a name criterion matches a non-container whose `StatusName()` is that name (`internal/storage/status_criteria.go`) | |
 | `Resolutions` | `matchesResolutions`: empty = pass; a nil `ResolutionValue()` matches **no** non-empty criteria set; otherwise `slices.Contains(wanted, *resolution)` | |
 | `IssueTypes` | `matchesAny(string(issue.IssueType)...)`: empty = pass; else exact string membership | |
 | `ExcludeIssueTypes` | if non-empty AND the type is in the list → reject | |
@@ -840,15 +853,14 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 7. `writeIssue`, `writeLabels`, `recordEvents(actionEvents)`, `recordEvents(patch.events)` — in that order.
 8. Returns `storage.Applied{Issue: hydrate(rec, e.positions()), Handover: handover}`.
 
-**`planLifecycle`** (`internal/storage/memory/apply.go`) — a type switch on the sealed `model.Action` sum: `nil` → no transition (`current, nil, nil, nil`); `model.StatusAction` → `planStatus`; `model.RetentionAction` → `planRetention` and `model.SetPhase` → `planPhase`, each with a nil handover; `default` → **panics** with `fmt.Sprintf("illegal Action value %T", action)` (only an impostor `Action` reaches here).
+**`planLifecycle`** (`internal/storage/memory/apply.go`) — a type switch on the sealed `model.Action` sum: `nil` → no transition (`current, nil, nil, nil`); `model.StatusAction` → `planStatus`; `model.RetentionAction` → `planRetention`, with a nil handover; `default` → **panics** with `fmt.Sprintf("illegal Action value %T", action)` (only an impostor `Action` reaches here).
 
 **`planStatus`** (`internal/storage/memory/apply.go`)
-- `current.Apply(action)` — the state machine's own rejections propagate, among them `model.FrozenIssueError` for an archived or deleted issue.
-- Claimant rule: `prior := claims.ClaimantOf(current, e.eventsFor(current.ID))`, `post := prior.After(action, e.attribution)`, and `updated.Assignee = post.Assignee`. Start is the one variant that moves the (assignee, checkout) pair.
-- **No-op rule**: if `updated.StatusValue() == current.StatusValue() && post == prior` → return `(current, nil, nil, nil)` with no event. A same-state start that moves the claimant — a new assignee, or a new checkout under the same identity — is the reclaim path and falls through, recording the ownership change.
+- `claims.PlanStatus(current, e.eventsFor(current.ID), action, set, e.attribution)` (`internal/claims/claimant.go`) — runs `current.Apply(action, set)`, whose rejections propagate (among them `model.FrozenIssueError` for an archived or deleted issue, `UnknownStatusError` and `CategoryMoveError` for a move), then the claimant rule: `prior := claims.ClaimantOf(current, events)`, `post := prior.After(action, taker)`, and `updated.Assignee = post.Assignee`. Start is the one variant that moves the (assignee, checkout) pair.
+- **No-op rule**: `!plan.Records()` — the status value, the claimant, and (for a `Start` carrying `Reclaim`) the lane's hold all unchanged → return `(current, nil, nil, nil)` with no event. A same-category start that moves the claimant — a new assignee, or a new checkout under the same identity — is the reclaim path and falls through, recording the ownership change.
 - The no-op is decided BEFORE the redirect target is checked, because the check guards a write and there is no write here to guard.
 - `validateRedirectTarget(updated)`.
-- Sets `updated.UpdatedAt = now`; emits one event with `action: string(action.Name())`, the change's `reason`, the `actor`, and `statusChanges(current, updated)`, and returns `prior.HandoverTo(post)` as the handover.
+- Sets `updated.UpdatedAt = now`; emits one event with `action: string(action.Name())`, the change's `reason`, the `actor`, and `transitionChanges(current, updated)`, and returns `plan.Handover()` as the handover.
 
 **`planRetention`** (`internal/storage/memory/apply.go`)
 - `model.Retain(current.Retention(), action, now)` — the legal moves and every rejection reason are the model's transition table.
@@ -880,7 +892,7 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 
 **`storage.ApplyProseFields(provisional, texts merge.ProseTexts)`** (`internal/storage/fields.go`) — states each merged text on an `UpdateIssueInput` (`ProseTitle` → `Title`, `ProseDescription` → `Description`, `ProsePrompt` → `Prompt`, `ProsePlan` → `Plan`) and returns `ApplyIssueFields(provisional, in)`, so `agent_prompt` is recorded as `prompt`. Any other field → error `issue <id>: no editable field for merged prose field "<field>"`.
 
-**`statusChanges`** (`internal/storage/memory/apply.go`) — rows, in order, for: `status` (when `StatusValue()` moved), `closed_at` (RFC3339Nano, `""` when absent), `resolution` (`""` when absent), `redirect_target` (`""` when absent), `assignee`.
+**`transitionChanges`** (`internal/storage/memory/apply.go`) — `storage.StatusChanges(before, after)` (`internal/storage/changes.go`): rows, in order, for `status` (when `StatusValue()` moved), `closed_at` (RFC3339Nano, `""` when absent), `resolution` (`""` when absent), `redirect_target` (`""` when absent), each only when it moved; then an `assignee` row when the assignee moved. Both engines record a transition and a settle through `StatusChanges`.
 
 **`retentionChanges`** (`internal/storage/memory/apply.go`) — projects both retentions through `model.RetentionTimestamps` and emits `archived_at` and/or `deleted_at` rows (RFC3339Nano) for whichever moved — the same encoding an export carries.
 
@@ -888,7 +900,7 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 
 **`writeLabels`** (`internal/storage/memory/apply.go`) — replaces the label set when and only when `patch.statesLabels`.
 
-**`statusViewOf`** (`internal/storage/memory/apply.go`) — a container projects to the **zero** `model.StatusView` (the same nothing Dolt stores as a NULL column); a leaf projects `{Value: issue.State(), ClosedAt, Resolution, RedirectTarget}`.
+**`statusViewOf`** (`internal/storage/memory/apply.go`) — a container projects to the **zero** `model.StatusView` (the same nothing Dolt stores as a NULL column); a leaf projects `{Value: issue.StatusName(), ClosedAt, Resolution, RedirectTarget}`.
 
 **Optional-value helpers** (`internal/storage/memory/compare.go`) — shared contract: two absent values are equal, absence renders as the empty string, and absence is never conflated with a present zero.
 - `timesEqual`, `resolutionsEqual`, `stringsEqual`.
@@ -951,7 +963,7 @@ The engine has no label method; the label verbs are `Apply` plans (§1.6), and `
 - `nil` input yields an empty (non-nil) map.
 
 **`DependencyOrder`**
-- Under the engine lock: `listIssues` with `Statuses: [open, in_progress]` is the live set; every `RelBlockedBy` relation with both ends live becomes a `storage.DependencyEdge`; returns `storage.NewDependencyOrder(e.rankAncestry(e.positions()), edges)` (`internal/storage/memory/edges.go`).
+- Under the engine lock: `listIssues` with `Statuses` = the categories `not_started` and `active` is the live set; every `RelBlockedBy` relation with both ends live becomes a `storage.DependencyEdge`; returns `storage.NewDependencyOrder(e.rankAncestry(e.positions()), edges)` (`internal/storage/memory/edges.go`).
 
 **`SetParent`**
 - Blank child or parent (after trim) → `model.ValidationError{Message: "child and parent ids are required"}`.
@@ -1087,7 +1099,7 @@ Because the order is a slice, an intent is literally what it says: "above Y" rem
 
 - Locks, then builds issues via `listIssues(ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})` — **the WHOLE store**, out-of-flow work included, because an export honoring the listing default would silently drop exactly the rows a diff exists to notice.
 - Labels: flattened from the `labels` map, then sorted by `(IssueID, Name)` via `cmpThen`.
-- Builds `model.Export{Version: model.ExportVersion (5), WorkspaceID: e.workspaceID, ExportedAt: e.clock.Now(), Issues, Relations: e.relationsWhere(all), Labels}`, then sets every record collection through `e.records.ExportSet(e.rows, &export)` and returns it.
+- Builds `model.Export{Version: model.ExportVersion (7), WorkspaceID: e.workspaceID, ExportedAt: e.clock.Now(), Issues, Relations: e.relationsWhere(all), Labels}`, then sets every record collection through `e.records.ExportSet(e.rows, &export)` and returns it.
 - `Relations` come back sorted by `storage.RelationOrdering` (`relationsWhere` keeping every row); each record collection is a copy in its declaration's order — `Comments` by `model.CommentOrdering`, `Events` in `(created_at, id)` order, `PlanReviews` copied with their `Laws` slices and sorted by `model.PlanReviewOrdering` (`created_at` instant, then id), `Purges` in issue-id, then birth order (`internal/model/record_collections.go`); `Issues` in rank order; `Labels` in `(issue, name)` order.
 - Every collection comes back in a total order so two stores holding the same facts serialize to the same bytes rather than to the same multiset.
 
@@ -1098,6 +1110,13 @@ Because the order is a slice, an intent is literally what it says: "above Y" rem
 - `storage.RejectPurgeOfOccupiedContainer(id, e.detachedChildren(id))` — `detachedChildren` returns one `storage.DetachedChild` per `RelParentChild` relation whose `DstID` is the issue, whatever the child's retention, with the child's type and `parentsLeftWithout(child, id)` — its count of other `RelParentChild` relations (`internal/storage/memory/edges.go`), the same count `RemoveRelation`'s detach check reads.
 - Removes, counting each: the issue's comments, events and plan reviews (each counted by the length of its run in `e.rows`, then every owned record collection's rows of the issue removed by `e.records.CutSet`); relations with `SrcID == id` or `DstID == id` (`dropRelations`, which counts through `removeWhere`, `internal/storage/memory/edges.go`); the issue's label set (counted by its length); its entry in `e.order` (`detach`); its `e.issues` record.
 - Builds `model.Purge{IssueID: id, IssueCreatedAt: <the record's createdAt>, PurgedAt: e.clock.Now(), PurgedBy: in.Actor}` before removing the `e.issues` record, appends it to the purge run (`model.Purges().In(e.rows)`), and returns it in `storage.PurgeResult` with the five counts.
+
+### 2.14b `ApplyConfig` (`internal/storage/memory/config_apply.go`)
+
+- Under the engine lock: the apply `storage.ConfigApplyOf` decides against the config in force (`model.InForce`) and the store's heads; `prior` is the status set in force, `next` is `model.StatusesOf(in.Content.Content())`, whose refusal fails the apply before anything is written.
+- Every issue is hydrated under `prior`, sorted by id, and handed to `storage.SettleOnto(leaves, next)`.
+- The apply is filed; then, for each settle in id order, one event with `action: model.ActionSettle` (`"settle"`), `reason: storage.ConfigApplySettleReason(<apply id>)`, `actor: in.By` and `settle.Changes()`, stamped past the newest instant in the ticket's lane family, and the ticket is written at its new status with that stamp as `UpdatedAt` — all inside the one hold, so no reader sees the apply beside a ticket in a status it renamed or removed.
+- Returns the `model.ConfigApplied` and one `model.StatusSettle` per settle.
 
 ### 2.15 Capabilities offered by the memory engine
 
@@ -1125,23 +1144,23 @@ Stated in `internal/storage/memory/doc.go`:
 - Rule for what may be asserted: only what a caller can observe through the contract; no case may reach past the interface into engine internals (`internal/storage/conformance/conformance.go`).
 - Dolt's behavior is the tiebreak where a behavior was ambiguous; where the second engine answered better, it was moved to match rather than the contract moved to meet it (`internal/storage/conformance/conformance.go`).
 
-### 3.2 The 72 registered cases (`internal/storage/conformance/conformance.go`)
+### 3.2 The 75 registered cases (`internal/storage/conformance/conformance.go`)
 
-`create_read_roundtrip`, `create_defaults`, `create_requires_title`, `create_normalizes_topic`, `create_under_missing_parent_is_not_found`, `get_missing_issue_is_not_found`, `apply_field_patch`, `an_assignee_no_filter_can_select_is_refused`, `apply_status_transition`, `apply_missing_issue_is_not_found`, `apply_to_container_is_refused`, `apply_to_frozen_names_the_thaw`, `container_state_follows_live_children`, `history_records_mutations`, `a_phase_move_records_its_event`, `every_editable_field_records_history`, `a_new_checkout_taking_a_ticket_records`, `a_reported_handover_is_the_one_recorded`, `one_issues_history_matches_the_whole_log`, `list_defaults_to_rank_order`, `list_filters_select`, `list_by_parent`, `list_hides_archived_and_deleted`, `list_sorts_and_limits`, `list_breaks_sort_ties_by_id`, `list_orders_by_each_value_key`, `list_sorts_status_by_derived_state`, `stamps_come_from_the_clock_the_engine_was_given`, `list_orders_timestamps_by_instant_not_spelling`, `events_are_totally_ordered`, `rank_intents_reorder`, `rank_intents_resolve_across_frames`, `rank_to_edge_stays_inside_its_frame`, `rank_to_edge_ignores_a_deleted_frame_mate`, `create_at_top_files_inside_its_frame`, `create_at_top_of_an_empty_frame_takes_a_distinct_key`, `placing_at_a_frame_edge_keeps_the_key_beside_its_frame`, `a_relative_move_keeps_every_rank_distinct`, `rank_set_imposes_order`, `rank_set_stays_inside_its_frame`, `rank_set_over_a_whole_frame_permutes_its_keys`, `rank_verbs_refuse_a_deleted_issue`, `a_container_lists_before_everything_inside_it`, `close_redirects_to_a_canonical`, `follow_ups_link_both_ways`, `a_purge_removes_the_issue_and_everything_it_owns`, `a_purge_refuses_a_container_that_holds_tickets`, `a_purge_of_a_missing_issue_is_not_found`, `a_purged_id_is_never_minted_again`, `comments_roundtrip`, `a_plan_review_judges_one_version`, `labels_roundtrip`, `relations_roundtrip`, `relations_batch_buckets_edges`, `rank_inversions_read_tree_order`, `interleaved_epics_hold_no_rank_inversion`, `parent_wiring`, `every_ticket_lives_inside_a_container`, `an_import_file_that_breaks_a_rule_is_refused_whole`, `an_import_file_refused_at_a_write_writes_nothing`, `the_hierarchy_stays_a_tree`, `blocks_never_runs_along_the_hierarchy`, `blocks_never_orders_two_leaves_of_one_epic`, `topics_derive_from_issues`, `issue_identities_cover_every_row`, `export_carries_whole_store`, `bulk_apply_creates_and_updates`, `bulk_file_orders_its_rank_top_documents`, `bulk_file_ranks_a_create_at_the_top_of_its_epic`, `import_tree_maps_local_ids`, `attribution_stamps_events`, `observers_hear_every_change`, `local_issue_count_tracks_creates`.
+`create_read_roundtrip`, `create_defaults`, `create_requires_title`, `create_normalizes_topic`, `create_under_missing_parent_is_not_found`, `get_missing_issue_is_not_found`, `apply_field_patch`, `an_assignee_no_filter_can_select_is_refused`, `apply_status_transition`, `apply_missing_issue_is_not_found`, `apply_to_container_is_refused`, `apply_to_frozen_names_the_thaw`, `container_state_follows_live_children`, `history_records_mutations`, `a_move_records_its_event`, `verbs_follow_categories_under_a_custom_set`, `an_apply_carries_tickets_onto_its_statuses`, `every_editable_field_records_history`, `a_new_checkout_taking_a_ticket_records`, `a_reported_handover_is_the_one_recorded`, `one_issues_history_matches_the_whole_log`, `list_defaults_to_rank_order`, `list_filters_select`, `list_by_parent`, `list_hides_archived_and_deleted`, `list_sorts_and_limits`, `list_breaks_sort_ties_by_id`, `list_orders_by_each_value_key`, `list_sorts_status_by_derived_state`, `stamps_come_from_the_clock_the_engine_was_given`, `list_orders_timestamps_by_instant_not_spelling`, `events_are_totally_ordered`, `rank_intents_reorder`, `rank_intents_resolve_across_frames`, `rank_to_edge_stays_inside_its_frame`, `rank_to_edge_ignores_a_deleted_frame_mate`, `create_at_top_files_inside_its_frame`, `create_at_top_of_an_empty_frame_takes_a_distinct_key`, `placing_at_a_frame_edge_keeps_the_key_beside_its_frame`, `a_relative_move_keeps_every_rank_distinct`, `rank_set_imposes_order`, `rank_set_stays_inside_its_frame`, `rank_set_over_a_whole_frame_permutes_its_keys`, `rank_verbs_refuse_a_deleted_issue`, `a_container_lists_before_everything_inside_it`, `close_redirects_to_a_canonical`, `follow_ups_link_both_ways`, `a_purge_removes_the_issue_and_everything_it_owns`, `a_purge_refuses_a_container_that_holds_tickets`, `a_purge_of_a_missing_issue_is_not_found`, `a_purged_id_is_never_minted_again`, `comments_roundtrip`, `a_plan_review_judges_one_version`, `labels_roundtrip`, `relations_roundtrip`, `relations_batch_buckets_edges`, `rank_inversions_read_tree_order`, `interleaved_epics_hold_no_rank_inversion`, `parent_wiring`, `every_ticket_lives_inside_a_container`, `an_import_file_that_breaks_a_rule_is_refused_whole`, `an_import_file_refused_at_a_write_writes_nothing`, `the_hierarchy_stays_a_tree`, `blocks_never_runs_along_the_hierarchy`, `blocks_never_orders_two_leaves_of_one_epic`, `topics_derive_from_issues`, `issue_identities_cover_every_row`, `export_carries_whole_store`, `bulk_apply_creates_and_updates`, `bulk_file_orders_its_rank_top_documents`, `bulk_file_ranks_a_create_at_the_top_of_its_epic`, `import_tree_maps_local_ids`, `attribution_stamps_events`, `observers_hear_every_change`, `local_issue_count_tracks_creates`.
 
 ### 3.3 Every enforced invariant, by case
 
 **`create_read_roundtrip`**
 - Surrounding whitespace is stripped on the way in for `Title`, `Description`, `Prompt`, `Plan`.
-- A `GetIssue` read returns the *same* record, field for field: `ID`, `Title`, `Description`, `Prompt`, `Plan`, `Topic`, `Assignee`, `Lane`, `IssueType`, `State()`.
-- A create with `IssueType: model.TypeBug` reads back `bug`, and `State()` is `open`.
+- A `GetIssue` read returns the *same* record, field for field: `ID`, `Title`, `Description`, `Prompt`, `Plan`, `Topic`, `Assignee`, `Lane`, `IssueType`, `StatusName()`.
+- A create with `IssueType: model.TypeBug` reads back `bug`, and `StatusName()` is `open`.
 - `Priority` survives as `PriorityUrgent`.
 - `Labels: []string{"perf"}` reads back as `["perf"]`.
 - `Rank` is non-empty — every issue must land somewhere in the order.
 
 **`create_defaults`**
 - Unspecified `IssueType` → `model.TypeTask`.
-- New issue's `State()` is `open`.
+- New issue's `StatusName()` is `open`, the default set's first not-started status.
 - Unspecified `Priority` → `model.PriorityNormal`.
 - Default placement **appends**: a second create files below the first.
 - `Placement: storage.RankTop` leads the whole order.
@@ -1167,12 +1186,12 @@ Stated in `internal/storage/memory/doc.go`:
 
 **`an_assignee_no_filter_can_select_is_refused`**
 - Fixture: epic `epic` with `issue` (assignee `ada`) under it. Each of these is a `model.ValidationError`: `CreateIssue` with `Assignee: "Doe, J"`; `Apply` of a field update setting `Assignee` to `"Doe, J"`; `Apply` of `Start{Assignee: "Doe, J"}`.
-- Afterwards the issue count (listing with `IncludeDeleted` and `IncludeArchived`) is unchanged, and `issue` still has assignee `ada` and state `open`.
+- Afterwards the issue count (listing with `IncludeDeleted` and `IncludeArchived`) is unchanged, and `issue` still has assignee `ada` and status `open`.
 
 **`apply_status_transition`**
-- `model.Start{Assignee: "ada"}` → `State() == in_progress` and `Assignee == "ada"`; Start is the one action that rewrites ownership.
-- `model.Done{}` → `State() == closed`.
-- `model.Reopen{}` → `State() == open`.
+- `model.Start{Assignee: "ada"}` → `StatusName() == plan` and `Assignee == "ada"`; Start is the one action that rewrites ownership.
+- `model.Done{}` → `StatusName() == closed`.
+- `model.Reopen{}` → `StatusName() == open`.
 
 **`apply_missing_issue_is_not_found`**
 - `Apply` on a missing id returns `NotFoundError{Entity: "issue"}`.
@@ -1185,25 +1204,37 @@ Stated in `internal/storage/memory/doc.go`:
 - Its message is exactly ``issue <id> is archived, so its status cannot change: run `lit unarchive <id>` first`` after `Archive{}`, and ``issue <id> is deleted, so its status cannot change: run `lit restore <id>` first`` after `Delete{}`.
 
 **`container_state_follows_live_children`**
-- Epic with two children, one `Done` → epic derives `in_progress`.
-- Archiving the unfinished child takes it out of the epic's reading → epic derives `closed`.
-- Archiving the epic itself freezes its reading: every child counts again, so the epic reverts to `in_progress` — the state it had when it left.
+- Epic with two children, one `Done` → epic derives `active`.
+- Archiving the unfinished child takes it out of the epic's reading → epic derives `finished`.
+- Archiving the epic itself freezes its reading: every child counts again, so the epic reverts to `active` — the category it had when it left.
 
 **`history_records_mutations`**
 - A pure no-op `Apply` (no action, no fields) writes **no** events.
-- A status action whose target state AND resulting assignee already hold is the same no-op: a repeated `Start{Assignee:"ada"}` writes no event.
-- A same-state start naming a NEW owner (the reclaim path) **does** record, and the assignee becomes the new owner.
+- A status action whose target category AND resulting claimant already hold is the same no-op: a repeated `Start{Assignee:"ada"}` writes no event.
+- A same-category start naming a NEW owner (the reclaim path) **does** record, and the assignee becomes the new owner.
 - Every event's `IssueID` matches the issue mutated.
 - A field write records a change row with `Field == "title"`.
 - Events are oldest-first by `CreatedAt`.
 
-**`a_phase_move_records_its_event`**
-- Fixture: epic `epic` with `issue` under it. `Apply` of `SetPhase{Phase: PhaseImpl}` on the open `issue` is a `model.ValidationError`, and `model.PhaseOf` over its detail reports no phase.
-- After `Start{Assignee: "ada"}`, the phase is `plan`.
-- `SetPhase{PhaseReview}` writes exactly one event; the event with action `phase` carries the one change `{Field: model.PhaseField, From: "plan", To: "review"}`; the returned `UpdatedAt` is the pinned clock's instant; the phase reads `review`.
-- `SetPhase{PhaseReview}` again succeeds and writes no event. `SetPhase{PhaseImpl}` with the clock unmoved, at the row's own `updated_at`, succeeds.
-- `SetPhase{PhaseImpl}` on `epic` is a `model.ValidationError`.
-- After `Reopen`, `SetPhase{PhaseImpl}` is a `model.ValidationError`; after a later `Start`, the phase is `plan`.
+**`a_move_records_its_event`** (default status set)
+- Fixture: epic `epic` with `issue` under it. `Move{To: "impl"}` on the open `issue` is a `model.CategoryMoveError`, and the ticket stays `open`.
+- After `Start{Assignee: "ada"}`, the status is `plan`.
+- `Move{To: "review"}` writes exactly one event; the event with action `move` carries the one change `{Field: "status", From: "plan", To: "review"}`; the returned `UpdatedAt` is the pinned clock's instant; the status reads `review`.
+- `Move{To: "review"}` again succeeds and writes no event. `Move{To: "impl"}` with the clock unmoved succeeds: it is stamped past the move it was planned against.
+- `Move{To: "bogus"}` is a `model.UnknownStatusError`; `Move{To: "impl"}` on `epic` is a `model.ContainerActionError`.
+- After `Reopen`, `Move{To: "impl"}` is a `model.CategoryMoveError`; after a later `Start`, the status is `plan` again, whatever status the earlier run reached.
+
+**`verbs_follow_categories_under_a_custom_set`** (`internal/storage/conformance/statuses.go`)
+- Fixture: the set `not_started = ["todo", "icebox"]`, `active = ["doing", "qa"]`, `finished = ["shipped", "dropped"]`, applied with `configtest.Apply`; epic `epic` with `work` and `idle` under it. A create enters `todo`.
+- `Start` enters `doing`. `Move{To: "doing"}` on `idle` (not started) is a `model.CategoryMoveError`; `Move{To: "icebox"}` on it lands. `Move{To: "qa"}` on `work` lands, and a second `Start` keeps it in `qa`. The epic derives `active`.
+- `Statuses: CategoryCriteria(active)` lists `[epic, work]`; the name criterion `qa` lists `[work]`; the name criterion `review`, which this set does not define, is a `model.UnknownStatusError`.
+- `Done` enters `shipped` with a close time and no resolution; `Move{To: "dropped"}` keeps the close time; `Reopen` enters `todo` with no close time; `Close{Wontfix}` on `idle` enters `shipped` with its resolution.
+
+**`an_apply_carries_tickets_onto_its_statuses`** (`internal/storage/conformance/statuses.go`)
+- Fixture: three children of one epic: `renamed` started and moved to `review`, `removed` started and moved to `merge`, `kept` left `open`. `ApplyConfig` with `active = ["plan", "impl", "qa"]` (the default `open` and `closed` kept) and `[statuses.renamed_from] qa = ["review"]`.
+- `ApplyConfig` returns the settles `{renamed, review → qa}` and `{removed, merge → ""}`, in id order.
+- Afterwards `renamed` is in `qa`, `removed` has no status and stands `not_started`, `kept` is still `open`.
+- Each moved ticket has exactly one `settle` event, carrying the one change `{Field: "status", From: <old>, To: <new>}`; `kept` has none.
 
 **`every_editable_field_records_history`**
 - For each of nine fields, a fresh `TypeTask` child of one epic is created and given a one-field `UpdateIssueInput` patch (`Actor: "ada"`); each `Apply` succeeds.
@@ -1227,7 +1258,7 @@ Stated in `internal/storage/memory/doc.go`:
 **`list_filters_select`** — each filter is asserted to select exactly the listed ids:
 | Filter | Expected |
 |---|---|
-| `Statuses: [in_progress]` | the started task |
+| `Statuses: CategoryCriteria(active)` | the epic and the started task — a category matches the epic its children make active |
 | `IssueTypes: [bug]` | the bug |
 | `ExcludeIssueTypes: [bug]` | the task |
 | `Assignees: ["grace"]` | the task |
@@ -1250,7 +1281,7 @@ Stated in `internal/storage/memory/doc.go`:
 | `ParentIDs: [second]` | the grandchild |
 | `ParentIDs: [cousin]` | nothing |
 | `ParentIDs: [epic, other]` | both children and the cousin — **a slice ORs within itself** |
-| `ParentIDs: [epic]` + `Statuses: [in_progress]` | the started child — criteria AND across axes |
+| `ParentIDs: [epic]` + `Statuses: CategoryCriteria(active)` | the started child — criteria AND across axes |
 
 `ParentIDs: [epic, "no-such-issue"]` → `NotFoundError{Entity: "issue"}`, not an empty listing.
 
@@ -1278,9 +1309,9 @@ Stated in `internal/storage/memory/doc.go`:
 - `SortBy: [{key}, {created_at}]` → first, second; `[{key, Desc: true}, {created_at, Desc: true}]` → second, first.
 
 **`list_sorts_status_by_derived_state`**
-- Fixture: epic `home` with children `closedLeaf` (then `Done{}`) and `openLeaf`; a second epic with one child that is then `Start{Assignee: "ada"}`. The second epic's `State()` is `in_progress`.
-- `ListIssues{IDs: [closedLeaf, openLeaf, epic], SortBy: [{status}]}` → closedLeaf, epic, openLeaf.
-- The same with `{status, Desc: true}` → openLeaf, epic, closedLeaf.
+- Fixture: epic `home` with children `closedLeaf` (then `Done{}`) and `openLeaf`; a second epic with one child that is then `Start{Assignee: "ada"}`. The second epic's `Category()` is `active`.
+- `ListIssues{IDs: [closedLeaf, openLeaf, epic], SortBy: [{status}]}` → openLeaf, epic, closedLeaf — categories in the order work moves through them.
+- The same with `{status, Desc: true}` → closedLeaf, epic, openLeaf.
 
 **`stamps_come_from_the_clock_the_engine_was_given`**
 - With the clock pinned to `2026-01-01T00:00:00.12Z` before an epic and then a child of it are created, the child's returned `CreatedAt` equals the pinned instant (`time.Time.Equal`).
@@ -1376,7 +1407,7 @@ Stated in `internal/storage/memory/doc.go`:
 - After `AddRelation` of `outer` `RelBlockedBy` `grandchild`, `epic`, and `last` (in that order), `GetIssueDetail(outer).BlockedBy` is exactly last, epic, grandchild.
 
 **`close_redirects_to_a_canonical`**
-- `Close{Outcome: Duplicate{Of: canonical}}` → `State() == closed`, `ResolutionValue() == ResolutionDuplicate`, `RedirectTargetValue() == canonical.ID`, `ClosedAtValue() != nil`.
+- `Close{Outcome: Duplicate{Of: canonical}}` → `StatusName() == closed`, `ResolutionValue() == ResolutionDuplicate`, `RedirectTargetValue() == canonical.ID`, `ClosedAtValue() != nil`.
 - `Reopen{}` clears the **whole** close payload together: resolution, redirect target, and closed-at all become nil.
 - Closing as a duplicate of a missing issue → `NotFoundError{Entity: "issue"}`.
 - Closing an issue as a duplicate of **itself** is an error.
@@ -1569,7 +1600,7 @@ Stated in `internal/storage/memory/doc.go`:
 ### 3.4 Assertion helpers and what they imply
 
 - `assertOrder` pins the order of a **default (unsorted) listing**, which is the only surface through which rank is observable across engines — **the `Rank` value itself is an engine's own encoding and is deliberately never asserted**.
-- `assertState` reads an issue back with `GetIssue` and pins its derived `State()`, including out-of-flow issues a default listing would not show.
+- `assertState` reads an issue back with `GetIssue` and pins its derived `Category()`, including out-of-flow issues a default listing would not show.
 - `assertPrecedes` pins a relative position without pinning the whole listing.
 - `assertStrings` compares by content and order joined with `"|"`; **a nil result and an empty one compare equal on purpose** — an engine spelling "nothing here" as nil rather than a zero-length slice has not behaved differently.
 - `assertNotFound` requires `errors.As` to a `storage.NotFoundError` **and** an exact `Entity` match — callers dispatch on the type, and the entity tells a user WHICH thing was missing when an operation touches several.

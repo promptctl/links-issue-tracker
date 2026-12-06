@@ -44,8 +44,9 @@ var establishing = map[model.ActionName]bool{
 	model.ActionUnarchive: false,
 	model.ActionDelete:    false,
 	model.ActionRestore:   false,
-	// A phase move is work on a ticket already held; it takes nothing.
-	model.ActionPhase: false,
+	// A move between statuses of one category is work on a ticket already
+	// held; it takes nothing.
+	model.ActionMove: false,
 }
 
 // establishes reports whether an event takes or transfers a lane. IssueEvent
