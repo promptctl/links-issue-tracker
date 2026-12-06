@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -30,6 +31,21 @@ var writers = map[string]func(t *testing.T, e *Engine, n int){
 		in := storage.AddPlanReviewInput{IssueID: fileIssue(t, e, n, plan), Plan: string(model.DigestPlan(plan)), Verdict: string(model.PlanPass), CreatedBy: "ada"}
 		if _, err := e.AddPlanReview(context.Background(), in); err != nil {
 			t.Fatalf("AddPlanReview: %v", err)
+		}
+	},
+	// Each apply is decided against the config in force the one before it
+	// left.
+	"config_applies": func(t *testing.T, e *Engine, n int) {
+		over, err := e.ConfigInForce(context.Background())
+		if err != nil {
+			t.Fatalf("ConfigInForce: %v", err)
+		}
+		content, err := config.Check([]byte(fmt.Sprintf("[snapshot]\nretention_budget = %d\n", n+1)))
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if _, err := e.ApplyConfig(context.Background(), storage.ApplyConfigInput{Content: content, By: "ada", Over: over}); err != nil {
+			t.Fatalf("ApplyConfig: %v", err)
 		}
 	},
 	"purges": func(t *testing.T, e *Engine, n int) {

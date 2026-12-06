@@ -46,8 +46,15 @@ type PlanDigest string
 // DigestPlan is the one way a plan text becomes its PlanDigest.
 // [LAW:single-enforcer]
 func DigestPlan(text string) PlanDigest {
-	sum := sha256.Sum256([]byte(text))
-	return PlanDigest(hex.EncodeToString(sum[:]))
+	return PlanDigest(sha256Hex([]byte(text)))
+}
+
+// sha256Hex is the digest lit names a text by — a plan's, a config apply's:
+// the lower-case hex SHA-256 of it, all 64 digits, the shape digestShape
+// admits. [LAW:one-source-of-truth]
+func sha256Hex(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
 }
 
 var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)

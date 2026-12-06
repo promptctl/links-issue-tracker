@@ -17,13 +17,15 @@ import (
 // Export's field order.
 func Declared() Registry { return declared }
 
-// Comments, Events, Purges and PlanReviews are the declarations.
-func Comments() OwnedRecords[Comment]       { return comments }
-func Events() OwnedRecords[IssueEvent]      { return events }
-func Purges() StoreWideRecords[Purge]       { return purges }
-func PlanReviews() OwnedRecords[PlanReview] { return planReviews }
+// Comments, Events, Purges, PlanReviews and ConfigApplies are the
+// declarations.
+func Comments() OwnedRecords[Comment]              { return comments }
+func Events() OwnedRecords[IssueEvent]             { return events }
+func Purges() StoreWideRecords[Purge]              { return purges }
+func PlanReviews() OwnedRecords[PlanReview]        { return planReviews }
+func ConfigApplies() StoreWideRecords[ConfigApply] { return configApplies }
 
-var declared = NewRegistry(comments, events, purges, planReviews)
+var declared = NewRegistry(comments, events, purges, planReviews, configApplies)
 
 var comments = OwnedByIssue(RecordSpec[Comment]{
 	Name:   "comments",
@@ -186,6 +188,39 @@ var planReviews = OwnedByIssue(RecordSpec[PlanReview]{
 	},
 }, func(r PlanReview) ID { return r.IssueID })
 
+var configApplies = StoreWide(RecordSpec[ConfigApply]{
+	Name:   "config_applies",
+	Noun:   "config apply",
+	Plural: "config applies",
+	Since:  6,
+	Field:  func(e *Export) *[]ConfigApply { return &e.ConfigApplies },
+	Order:  ConfigApplyOrdering,
+	Table:  "config_applies",
+	Columns: []Column[ConfigApply]{
+		TextCol("id", "id", func(a ConfigApply) string { return a.ID.Raw() }),
+		TextCol("content", "content", func(a ConfigApply) string { return a.Content }),
+		NullableTextCol("over_id", "over", func(a ConfigApply) string { return a.Over.Raw() }),
+		InstantCol("created_at", "created_at", func(a ConfigApply) time.Time { return a.CreatedAt }),
+		TextCol("created_by", "created_by", func(a ConfigApply) string { return a.CreatedBy.Raw() }),
+	},
+	Key: []string{"id"},
+	Decode: func(v Values) (ConfigApply, error) {
+		createdAt, err := v.Instant("created_at")
+		return ConfigApply{
+			ID:        ID(v.Text("id")),
+			Content:   v.Text("content"),
+			Over:      ID(v.Text("over_id")),
+			CreatedAt: createdAt,
+			CreatedBy: Text(v.Text("created_by")),
+		}, err
+	},
+	// An apply's id is minted once, by the store that applied it, so one id
+	// held with two contents is a corrupt store, and neither side's content
+	// may win silently. A restore lands the config that was in force when its
+	// export was written; an export from before applies says nothing about
+	// them, so the store's stay as they are.
+}, Conflicting[ConfigApply](), ReplaceWhenCarried)
+
 // joinLaws and splitLaws are the laws column's encoding: the tokens joined by
 // commas, which ParseLaw keeps out of every token; no laws is the empty text.
 func joinLaws(laws []Law) string {
@@ -226,6 +261,10 @@ var (
 	PlanReviewOrdering = recency(func(r PlanReview) (time.Time, ID) { return r.CreatedAt, r.ID })
 	CommentOrdering    = recency(func(c Comment) (time.Time, ID) { return c.CreatedAt, c.ID })
 )
+
+// ConfigApplyOrdering is the same rule over config applies, and it is what
+// picks the apply in force: the newest. An export carries applies in it.
+var ConfigApplyOrdering = recency(func(a ConfigApply) (time.Time, ID) { return a.CreatedAt, a.ID })
 
 // recency is the order lit means by "newer" over records stamped with an
 // instant and an id: oldest first by the instant, ties by id ascending.

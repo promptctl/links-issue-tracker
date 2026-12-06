@@ -142,11 +142,11 @@ func TestThreeWaySettlesASharedKeyByTheDeclaredRule(t *testing.T) {
 	}
 }
 
-// Under a Conflicting tie, one key held with different content withholds the
-// export and names the key; nothing silently keeps one side's row.
+// Under a Conflicting tie, as the config applies declare, one key held with
+// different content withholds the export and names the key; nothing silently
+// keeps one side's row.
 func TestConflictsWithholdTheExport(t *testing.T) {
-	strict := recordstest.Strict()
-	for _, c := range strict.StoreWide() {
+	for _, c := range []model.Collection{model.ConfigApplies()} {
 		t.Run(c.Name(), func(t *testing.T) {
 			example := recordstest.For(t, c)
 			base, local, remote := recordsSides(t, func(e model.Export, side string) model.Export {
@@ -158,7 +158,7 @@ func TestConflictsWithholdTheExport(t *testing.T) {
 				}
 				return e
 			})
-			result := ThreeWay(strict, base, local, remote)
+			result := ThreeWay(model.Declared(), base, local, remote)
 			want := []model.Conflict{{Collection: c.Name(), Key: storedKeys(t, c, local)[0].Parts()}}
 			if !reflect.DeepEqual(result.Conflicts, want) {
 				t.Fatalf("conflicts = %v, want %v", result.Conflicts, want)

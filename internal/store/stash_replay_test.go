@@ -110,8 +110,9 @@ func TestAWritingOpenReportsAnEmptyReplay(t *testing.T) {
 
 // interruptedAtV11 leaves at dir the store a process left when it died between
 // v11's Up and its stash replay: stepped down to v10 and committed there, then
-// settled and raised by goose with nothing replayed or committed. v11 is the
-// top of the registry, so nothing pending runs it, and its Up creates
+// settled and raised by goose with nothing replayed or committed. v11 is
+// recorded as applied, and a pending step replays only its own stash, so only
+// the check for an interrupted step can replay v11's; its Up creates
 // plan_reviews, which a hard reset alone keeps. It returns the open store, an
 // issue the step stashed, and that issue's plan.
 func interruptedAtV11(t *testing.T, dir string) (*Store, string, string) {

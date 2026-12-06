@@ -1,0 +1,78 @@
+package storage
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/promptctl/links-issue-tracker/internal/config"
+	"github.com/promptctl/links-issue-tracker/internal/model"
+)
+
+// ConfigStore holds the project config applies: the config a store's
+// decisions run on is state of the store, and this is its one owner.
+type ConfigStore interface {
+	// ApplyConfig records content as the newest apply, decided by
+	// ConfigApplyOf against the config in force the store holds inside the
+	// write, and returns it in force.
+	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, error)
+	// ConfigInForce is the config the store's decisions run on now.
+	ConfigInForce(ctx context.Context) (model.ConfigInForce, error)
+}
+
+// ApplyConfigInput is an apply as its command decided it: content only
+// config.Check makes, who applies it, and the config in force the command
+// decided against.
+type ApplyConfigInput struct {
+	Content config.Checked
+	By      string
+	// Over is the config in force the command read and decided against. The
+	// write refuses when the store holds another by then, so an apply never
+	// replaces one it did not see, and `lit init` applies only into a store
+	// with nothing applied by passing the defaults.
+	Over model.ConfigInForce
+}
+
+// ConfigApplyOf decides the apply a request records into a store whose config
+// in force is held: refused with ConfigChangedError when held is not the
+// config the request was decided against, and with ConfigNotHeldError when
+// the store's schema predates applies. Pure, so every engine records the same
+// apply for the same request and stamps it with its own id and time.
+// [LAW:single-enforcer] [LAW:effects-at-boundaries]
+func ConfigApplyOf(held model.ConfigInForce, in ApplyConfigInput) (model.ConfigApply, error) {
+	if !model.SameInForce(held, in.Over) {
+		return model.ConfigApply{}, ConfigChangedError{Decided: in.Over, Held: held}
+	}
+	var over model.ID
+	switch held := held.(type) {
+	case model.ConfigPredatesApplies:
+		return model.ConfigApply{}, ConfigNotHeldError{}
+	case model.ConfigApplied:
+		over = held.Apply.ID
+	}
+	return model.ConfigApply{
+		Content:   string(in.Content.Content()),
+		Over:      over,
+		CreatedBy: model.Text(Actor(in.By)),
+	}, nil
+}
+
+// ConfigChangedError is an apply refused because the config in force changed
+// between the command's decision and its write: another apply, or a sync that
+// landed one. Nothing is written; run the command again to decide against
+// the config in force now.
+type ConfigChangedError struct {
+	Decided model.ConfigInForce
+	Held    model.ConfigInForce
+}
+
+func (e ConfigChangedError) Error() string {
+	return fmt.Sprintf("the config in force changed while this command ran: it decided against %s, and the store now holds %s; nothing was applied", e.Decided.Fact(), e.Held.Fact())
+}
+
+// ConfigNotHeldError is an apply into a store whose schema predates applies,
+// read through an open that does not migrate it.
+type ConfigNotHeldError struct{}
+
+func (ConfigNotHeldError) Error() string {
+	return "this store's schema predates applied config, so it cannot hold an apply; run a lit command that opens it for writing to migrate it first"
+}

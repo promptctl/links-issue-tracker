@@ -71,6 +71,19 @@ var examples = map[string]Example{
 			return e
 		},
 	},
+	"config_applies": {
+		Rows: func(e model.Export, ns string, _ model.ID, n int) model.Export {
+			e.ConfigApplies = nil
+			for i := range n {
+				e.ConfigApplies = append(e.ConfigApplies, configApply(ns, i, "applier"))
+			}
+			return e
+		},
+		Variant: func(e model.Export, ns string, _ model.ID) model.Export {
+			e.ConfigApplies = []model.ConfigApply{configApply(ns, 0, "another-applier")}
+			return e
+		},
+	},
 	"plan_reviews": {
 		Rows: func(e model.Export, ns string, owner model.ID, n int) model.Export {
 			e.PlanReviews = nil
@@ -114,22 +127,6 @@ func Check(t testing.TB) {
 			t.Errorf("record collection %s has no example in recordstest", c.Name())
 		}
 	}
-}
-
-// Strict is the declared registry with its purge collection restated under
-// the rules the project config's applies declare: a key held with different
-// content is a conflict, and a restore from an export that does not carry the
-// collection leaves the store's rows as they are. It proves now the paths that
-// forward those rules, before a production collection declares them.
-func Strict() model.Registry {
-	var collections []model.Collection
-	for _, c := range model.Declared().All() {
-		if c.Name() == model.Purges().Name() {
-			c = model.Purges().Restated(model.Conflicting[model.Purge](), model.ReplaceWhenCarried)
-		}
-		collections = append(collections, c)
-	}
-	return model.NewRegistry(collections...)
 }
 
 func at(i int) time.Time { return At.Add(time.Duration(i) * time.Minute) }
@@ -178,5 +175,15 @@ func review(ns string, owner model.ID, i int, verdict model.PlanVerdict) model.P
 		Laws:       []model.Law{"one-source-of-truth"},
 		CreatedAt:  at(i),
 		CreatedBy:  "reviewer",
+	}
+}
+
+func configApply(ns string, i int, by string) model.ConfigApply {
+	return model.ConfigApply{
+		ID:        model.ID(fmt.Sprintf("cfg-%s-%d", ns, i)),
+		Content:   fmt.Sprintf("[snapshot]\nretention_budget = %d\n", i+1),
+		Over:      model.ID(fmt.Sprintf("cfg-%s-%d", ns, i-1)),
+		CreatedAt: at(i),
+		CreatedBy: model.Text(by),
 	}
 }
