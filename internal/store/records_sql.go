@@ -42,7 +42,7 @@ func insertStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, store
 		return err
 	}
 	for i, nested := range shape.Nested {
-		for _, cells := range stored.Nested[i] {
+		for _, cells := range stored.Nested(i) {
 			if err := insertCells(ctx, tx, nested, cells); err != nil {
 				return err
 			}
@@ -121,7 +121,7 @@ func selectStored(ctx context.Context, q rowQueryer, shape model.TableShape, whe
 	}
 	// A nested row whose main row is gone is orphan history, which Doctor
 	// reports; it belongs to no record, so a read returns it in none.
-	stored, _ := groupStored(shape, main, nested)
+	stored, _ := shape.Group(main, nested)
 	return stored, nil
 }
 
@@ -151,7 +151,7 @@ func selectStoredAt(ctx context.Context, db *sql.DB, shape model.TableShape, com
 			return nil, err
 		}
 	}
-	stored, _ := groupStored(shape, main, nested)
+	stored, _ := shape.Group(main, nested)
 	return stored, nil
 }
 
@@ -183,35 +183,6 @@ func cellsOf(values []sql.NullString) model.Cells {
 		}
 	}
 	return cells
-}
-
-// orphanRow is a nested row whose parent is none of the main rows read
-// beside it, with the table it was read from.
-type orphanRow struct {
-	table model.Shape
-	cells model.Cells
-}
-
-// groupStored is each main row with the nested rows that name it as their
-// parent, and the nested rows whose parent is none of them.
-func groupStored(shape model.TableShape, main []model.Cells, nested [][]model.Cells) (stored []model.Stored, orphans []orphanRow) {
-	stored = make([]model.Stored, len(main))
-	at := make(map[model.RowKey]int, len(main))
-	for i, cells := range main {
-		stored[i] = model.Stored{Cells: cells, Nested: make([][]model.Cells, len(shape.Nested))}
-		at[shape.Main.KeyOf(cells)] = i
-	}
-	for n, rows := range nested {
-		for _, cells := range rows {
-			i, ok := at[shape.Nested[n].ParentOf(cells)]
-			if !ok {
-				orphans = append(orphans, orphanRow{table: shape.Nested[n], cells: cells})
-				continue
-			}
-			stored[i].Nested[n] = append(stored[i].Nested[n], cells)
-		}
-	}
-	return stored, orphans
 }
 
 // putRecords is e with each collection's rows set to what the live tables

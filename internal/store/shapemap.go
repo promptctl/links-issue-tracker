@@ -627,19 +627,27 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 		export.Issues = append(export.Issues, issue)
 	}
 	for _, rec := range records[collRelations] {
+		createdAt, err := cellInstant("relations", "created_at", rec)
+		if err != nil {
+			return model.Export{}, err
+		}
 		export.Relations = append(export.Relations, model.Relation{
 			SrcID:     model.ID(cellString(rec["src_id"])),
 			DstID:     model.ID(cellString(rec["dst_id"])),
 			Type:      model.RelationTypeFromStored(cellString(rec["type"])), // [LAW:single-enforcer] exception: lifeboat salvage conserves bytes, reading a pre-v8 store's spelling as today's; Doctor re-checks
-			CreatedAt: cellTime(rec["created_at"]),
+			CreatedAt: createdAt,
 			CreatedBy: model.Text(cellString(rec["created_by"])),
 		})
 	}
 	for _, rec := range records[collLabels] {
+		createdAt, err := cellInstant("labels", "created_at", rec)
+		if err != nil {
+			return model.Export{}, err
+		}
 		export.Labels = append(export.Labels, model.Label{
 			IssueID:   model.ID(cellString(rec["issue_id"])),
 			Name:      cellString(rec["name"]),
-			CreatedAt: cellTime(rec["created_at"]),
+			CreatedAt: createdAt,
 			CreatedBy: model.Text(cellString(rec["created_by"])),
 		})
 	}
@@ -647,14 +655,20 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 		shape := c.Shape()
 		nested := make([][]model.Cells, len(shape.Nested))
 		for i, table := range shape.Nested {
-			nested[i] = recordCells(table, records[collection(table.Collection)])
+			var err error
+			if nested[i], err = recordCells(table, records[collection(table.Collection)]); err != nil {
+				return model.Export{}, err
+			}
 		}
-		stored, orphans := groupStored(shape, recordCells(shape.Main, records[collection(shape.Main.Collection)]), nested)
+		main, err := recordCells(shape.Main, records[collection(shape.Main.Collection)])
+		if err != nil {
+			return model.Export{}, err
+		}
+		stored, orphans := shape.Group(main, nested)
 		if len(orphans) > 0 {
 			orphan := orphans[0]
-			return model.Export{}, fmt.Errorf("%s row references unknown %s %q", orphan.table.Table, orphan.table.Parent, orphan.table.ParentOf(orphan.cells))
+			return model.Export{}, fmt.Errorf("%s row references unknown %s %q", orphan.Table.Table, orphan.Table.Parent, orphan.Table.ParentOf(orphan.Cells))
 		}
-		var err error
 		if export, err = c.Put(export, stored); err != nil {
 			return model.Export{}, err
 		}
@@ -664,22 +678,26 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 
 // recordCells is each mapped record of one declared table as its stored row:
 // an instant column holds the instant the timestamp fold parsed, every other
-// column the record's text, a missing or NULL field the empty text, as the
-// write path reads them.
-func recordCells(table model.Shape, records []map[string]any) []model.Cells {
+// column the record's text, a missing or NULL text field the empty text, as
+// the write path reads them.
+func recordCells(table model.Shape, records []map[string]any) ([]model.Cells, error) {
 	out := make([]model.Cells, len(records))
 	for i, rec := range records {
 		cells := make(model.Cells, len(table.Columns))
 		for j, column := range table.Columns {
 			if column.Kind == model.InstantColumn {
-				cells[j] = model.InstantCell(cellTime(rec[column.Field]))
+				at, err := cellInstant(table.Table, column.Field, rec)
+				if err != nil {
+					return nil, err
+				}
+				cells[j] = model.InstantCell(at)
 				continue
 			}
 			cells[j] = model.TextCell(cellString(rec[column.Field]))
 		}
 		out[i] = cells
 	}
-	return out
+	return out, nil
 }
 
 // buildIssue assembles one hydrated model.Issue from its mapped record. The
@@ -689,6 +707,14 @@ func recordCells(table model.Shape, records []map[string]any) []model.Cells {
 // is recomputed from restored parent-child relations and never written, so empty
 // members lose nothing durable. [LAW:single-enforcer]
 func buildIssue(rec map[string]any) (model.Issue, error) {
+	createdAt, err := cellInstant("issues", "created_at", rec)
+	if err != nil {
+		return model.Issue{}, err
+	}
+	updatedAt, err := cellInstant("issues", "updated_at", rec)
+	if err != nil {
+		return model.Issue{}, err
+	}
 	issue := model.Issue{
 		ID:          model.ID(cellString(rec["id"])),
 		Title:       model.Text(cellString(rec["title"])),
@@ -704,8 +730,8 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 		Assignee:  model.Text(cellString(rec["assignee"])),
 		Rank:      cellString(rec["rank"]),
 		FollowsUp: model.ID(cellString(rec["follows_up"])),
-		CreatedAt: cellTime(rec["created_at"]),
-		UpdatedAt: cellTime(rec["updated_at"]),
+		CreatedAt: createdAt,
+		UpdatedAt: updatedAt,
 	}
 	issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))
 	view := model.StatusView{}
@@ -850,11 +876,16 @@ func cellInt(cell any) int {
 // parsed into a time.Time (SQL NULL stays nil). The parse — and its failure —
 // happened at the fold where the source table and column are known; here the
 // value is trusted.
-func cellTime(cell any) time.Time {
-	if t, ok := cell.(time.Time); ok {
-		return t
+// cellInstant is a NOT NULL timestamp field of a mapped record. The fold
+// already refused a value that does not parse; a missing or NULL one is a
+// corrupt dump too, and reading it as the zero time would land the row at year
+// 1, first in every recency order. [LAW:no-silent-failure]
+func cellInstant(table, field string, rec map[string]any) (time.Time, error) {
+	t, ok := rec[field].(time.Time)
+	if !ok {
+		return time.Time{}, fmt.Errorf("%s.%s holds no timestamp", table, field)
 	}
-	return time.Time{}
+	return t, nil
 }
 
 func cellTimePtr(cell any) *time.Time {

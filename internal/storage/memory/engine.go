@@ -398,7 +398,7 @@ func (e *Engine) labelNames(issueID model.ID) []string {
 // eventSpec is a mutation's account of itself: what verb was applied, why, by
 // whom, and which fields actually moved. It carries no id, timestamp, or
 // attribution, because those belong to the recording rather than to the
-// mutation — recordEvent stamps them at the single insertion point below.
+// mutation — fileEvents stamps them at the single point below.
 type eventSpec struct {
 	action  string
 	reason  string
@@ -406,31 +406,40 @@ type eventSpec struct {
 	changes []model.FieldChange
 }
 
-// recordEvent is the one place history is written.
+// fileEvents is every event a mutation owes, in the order it owes them, each
+// filed through the events declaration. A mutation files its events before it
+// touches anything, so an event the declaration refuses refuses the mutation
+// whole. A mutation that moved nothing owes none, which is how a pure no-op
+// leaves the history untouched without anybody testing for it.
 //
 // Attribution is read off the engine here rather than passed in, so "every
 // work mutation carries its checkout's attribution pair" is a property of this
 // write path and not an obligation on every call site that could be forgotten
 // at one of them. [LAW:single-enforcer]
-func (e *Engine) recordEvent(issueID model.ID, spec eventSpec, now time.Time) {
-	actor := storage.Actor(spec.actor)
-	model.Events().Add(e.rows, model.IssueEvent{
-		ID:          model.ID("evt-" + uuid.NewString()),
-		IssueID:     issueID,
-		Action:      strings.TrimSpace(spec.action),
-		Reason:      model.Text(strings.TrimSpace(spec.reason)),
-		Actor:       model.Text(actor),
-		CreatedAt:   now,
-		Attribution: e.attribution,
-		Changes:     spec.changes,
-	})
+func (e *Engine) fileEvents(issueID model.ID, specs []eventSpec, now time.Time) ([]model.Filed[model.IssueEvent], error) {
+	filed := make([]model.Filed[model.IssueEvent], 0, len(specs))
+	for _, spec := range specs {
+		event, err := model.Events().File(model.IssueEvent{
+			ID:          model.ID("evt-" + uuid.NewString()),
+			IssueID:     issueID,
+			Action:      strings.TrimSpace(spec.action),
+			Reason:      model.Text(strings.TrimSpace(spec.reason)),
+			Actor:       model.Text(storage.Actor(spec.actor)),
+			CreatedAt:   now,
+			Attribution: e.attribution,
+			Changes:     spec.changes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		filed = append(filed, event)
+	}
+	return filed, nil
 }
 
-// recordEvents writes every event a mutation owed, in the order it owed them.
-// A mutation that moved nothing owes none, which is how a pure no-op leaves
-// the history untouched without anybody testing for it.
-func (e *Engine) recordEvents(issueID model.ID, specs []eventSpec, now time.Time) {
-	for _, spec := range specs {
-		e.recordEvent(issueID, spec, now)
+// recordEvents is the one place history is written.
+func (e *Engine) recordEvents(events []model.Filed[model.IssueEvent]) {
+	for _, event := range events {
+		model.Events().Add(e.rows, event)
 	}
 }

@@ -25,8 +25,12 @@ func (e *Engine) AddPlanReview(ctx context.Context, in storage.AddPlanReviewInpu
 	}
 	review.ID = model.ID("rvw-" + uuid.NewString())
 	review.CreatedAt = e.clock.Now()
-	model.PlanReviews().Add(e.rows, review)
-	return review.Clone(), nil
+	filed, err := model.PlanReviews().File(review)
+	if err != nil {
+		return model.PlanReview{}, err
+	}
+	model.PlanReviews().Add(e.rows, filed)
+	return filed.Row().Clone(), nil
 }
 
 // ListPlanReviews is every review of issueID's plan, in

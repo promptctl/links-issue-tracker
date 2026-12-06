@@ -39,8 +39,12 @@ func (e *Engine) AddComment(ctx context.Context, in storage.AddCommentInput) (mo
 		CreatedAt: e.clock.Now(),
 		CreatedBy: model.Text(storage.Actor(in.CreatedBy)),
 	}
-	model.Comments().Add(e.rows, comment)
-	return comment, issue, nil
+	filed, err := model.Comments().File(comment)
+	if err != nil {
+		return model.Comment{}, model.Issue{}, err
+	}
+	model.Comments().Add(e.rows, filed)
+	return filed.Row(), issue, nil
 }
 
 // DeleteComment reports what it removed, so a deletion is describable without

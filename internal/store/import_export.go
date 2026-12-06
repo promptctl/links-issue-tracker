@@ -36,9 +36,20 @@ func (s *Store) Export(ctx context.Context) (model.Export, error) {
 	return putRecords(ctx, s.db, s.records.All(), export)
 }
 
-// auditLogTables are the tables whose orphan rows Doctor reports as the
-// orphan-history warning and FixIntegrity deletes, not as a constraint error.
-var auditLogTables = []string{"issue_events", "issue_event_changes"}
+// auditLogTables are the issue event log's tables, whose orphan rows Doctor
+// reports as the orphan-history warning and FixIntegrity deletes, not as a
+// constraint error. [LAW:one-source-of-truth] the events declaration names
+// them.
+var auditLogTables = shapeTableNames(model.Events().Shape())
+
+// shapeTableNames are the names of every table of shape, its main table first.
+func shapeTableNames(shape model.TableShape) []string {
+	names := []string{shape.Main.Table}
+	for _, nested := range shape.Nested {
+		names = append(names, nested.Table)
+	}
+	return names
+}
 
 func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	report := storage.HealthReport{

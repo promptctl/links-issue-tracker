@@ -26,10 +26,31 @@ func (o OwnedRecords[R]) In(set RecordSet) map[ID][]R {
 	return heldIn[map[ID][]R](set, o.spec.Name)
 }
 
-// Add files row in set under the issue it belongs to.
-func (o OwnedRecords[R]) Add(set RecordSet, row R) {
+// Filed is a row as its collection stores it: past the declaration's write
+// checkpoint, its nested rows in key order, as a read of the tables returns
+// it. A set holds only filed rows, so an engine keeping rows in memory holds
+// what a store reading its tables would. [LAW:parse-dont-validate]
+type Filed[R any] struct{ row R }
+
+// File is row as its stored form reads back, or the checkpoint's refusal. An
+// engine files before it touches anything, so a refused row refuses the whole
+// write. [LAW:single-enforcer]
+func (o OwnedRecords[R]) File(row R) (Filed[R], error) {
+	stored, err := o.Encode(row)
+	if err != nil {
+		return Filed[R]{}, err
+	}
+	row, err = o.Decode(stored)
+	return Filed[R]{row: row}, err
+}
+
+// Row is the filed row.
+func (f Filed[R]) Row() R { return f.row }
+
+// Add puts a filed row in set under the issue it belongs to.
+func (o OwnedRecords[R]) Add(set RecordSet, f Filed[R]) {
 	runs := o.In(set)
-	runs[o.issue(row)] = append(runs[o.issue(row)], row)
+	runs[o.issue(f.row)] = append(runs[o.issue(f.row)], f.row)
 }
 
 // Of is a copy of one issue's rows in set, in the collection's order.

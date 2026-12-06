@@ -239,7 +239,7 @@ func countFindings(dump RawDump, m ShapeMapping, export model.Export) []VerifyFi
 		actual[collection(shape.Main.Collection)] = len(rows)
 		for _, row := range rows {
 			for i, table := range shape.Nested {
-				actual[collection(table.Collection)] += len(row.Nested[i])
+				actual[collection(table.Collection)] += len(row.Nested(i))
 			}
 		}
 	}

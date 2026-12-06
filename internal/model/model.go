@@ -1059,9 +1059,15 @@ func (e *Export) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
+	// A newer lit's file may carry collections this one does not declare, and
+	// reading it as current would drop them without a word.
+	// [LAW:no-silent-failure]
+	if raw.Version > ExportVersion {
+		return fmt.Errorf("export format version %d is newer than this lit reads (%d): upgrade lit to read it", raw.Version, ExportVersion)
+	}
 	*e = Export(raw.current)
 	e.Version = ExportVersion
-	e.versionsBehind = max(0, ExportVersion-raw.Version)
+	e.versionsBehind = ExportVersion - raw.Version
 	if raw.Version < 3 {
 		for i := range e.Relations {
 			e.Relations[i].Type = RelationTypeFromStored(string(e.Relations[i].Type))

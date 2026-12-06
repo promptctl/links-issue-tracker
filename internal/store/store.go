@@ -2711,7 +2711,7 @@ func (s *Store) queryEvents(ctx context.Context, selection string, args ...any) 
 		return nil, err
 	}
 	// A join reads no change row without its event, so none is an orphan.
-	stored, _ := groupStored(model.Events().Shape(), events, [][]model.Cells{changes})
+	stored, _ := model.Events().Shape().Group(events, [][]model.Cells{changes})
 	return model.Events().DecodeAll(stored)
 }
 

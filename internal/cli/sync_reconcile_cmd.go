@@ -383,11 +383,7 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
 		state := "the local backlog now equals " + ref + " and sync is clean (no push needed)"
 		if carried := describeCarried(result.Carried); carried != "" {
-			less := ""
-			if result.Carried[model.Purges().Name()] > 0 {
-				less = " less what you purged"
-			}
-			state = fmt.Sprintf("the local backlog now equals %s%s, with %s carried onto it; run `lit sync push` (or let auto-sync) to deliver them", ref, less, carried)
+			state = fmt.Sprintf("the local backlog now equals %s, with %s carried onto it; run `lit sync push` (or let auto-sync) to deliver them", ref, carried)
 		}
 		if _, err := fmt.Fprintf(stdout,
 			"took remote: %s.\nDISCARDED the local-only issue(s), by design: %s\nDROPPED the issue(s) a purge on either side names: %s\n",

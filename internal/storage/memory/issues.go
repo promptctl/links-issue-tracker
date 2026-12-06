@@ -106,6 +106,21 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 		status:      model.StatusView{Value: model.StateOpen},
 		retention:   model.Live{},
 	}
+	// The create event records the initial status as one field-change row. A
+	// container has no status of its own to record, so it records none.
+	changes := []model.FieldChange{}
+	if !issueType.IsContainer() {
+		changes = append(changes, model.FieldChange{Field: "status", From: "", To: string(model.StateOpen)})
+	}
+	// A follow-up's origin is a birth fact no later event can record, so the
+	// create event carries it, as the Dolt engine's does. [LAW:nothing-unseen]
+	if rec.followsUp != "" {
+		changes = append(changes, model.FieldChange{Field: "follows_up", From: "", To: rec.followsUp.Raw()})
+	}
+	created, err := e.fileEvents(id, []eventSpec{{action: model.ActionCreated, reason: "issue created", actor: actor, changes: changes}}, now)
+	if err != nil {
+		return model.Issue{}, err
+	}
 	// Placement runs before the record is committed to e.issues. A failure
 	// after the map write would strand the record in e.issues while absent from
 	// e.order — findable by GetIssue, hydrated through a missing pos key, and so
@@ -122,18 +137,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 			SrcID: id, DstID: parentID, Type: model.RelParentChild, CreatedAt: now, CreatedBy: model.Text(actor),
 		})
 	}
-	// The create event records the initial status as one field-change row. A
-	// container has no status of its own to record, so it records none.
-	changes := []model.FieldChange{}
-	if !issueType.IsContainer() {
-		changes = append(changes, model.FieldChange{Field: "status", From: "", To: string(model.StateOpen)})
-	}
-	// A follow-up's origin is a birth fact no later event can record, so the
-	// create event carries it, as the Dolt engine's does. [LAW:nothing-unseen]
-	if rec.followsUp != "" {
-		changes = append(changes, model.FieldChange{Field: "follows_up", From: "", To: rec.followsUp.Raw()})
-	}
-	e.recordEvent(id, eventSpec{action: model.ActionCreated, reason: "issue created", actor: actor, changes: changes}, now)
+	e.recordEvents(created)
 
 	return e.hydrate(rec, e.positions())
 }

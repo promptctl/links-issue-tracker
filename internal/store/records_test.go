@@ -445,11 +445,18 @@ func dropTable(t *testing.T, c model.Collection, e model.Export, nested int) mod
 	t.Helper()
 	var stored []model.Stored
 	if nested >= 0 {
+		shape := c.Shape()
+		var mains []model.Cells
+		runs := make([][]model.Cells, len(shape.Nested))
 		for _, row := range rowsOrFatal(t, c, e) {
-			row.Nested = slices.Clone(row.Nested)
-			row.Nested[nested] = nil
-			stored = append(stored, row.Stored)
+			mains = append(mains, row.Cells)
+			for n := range shape.Nested {
+				if n != nested {
+					runs[n] = append(runs[n], row.Nested(n)...)
+				}
+			}
 		}
+		stored, _ = shape.Group(mains, runs)
 	}
 	out, err := c.Put(e, stored)
 	if err != nil {

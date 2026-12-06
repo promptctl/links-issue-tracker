@@ -66,11 +66,8 @@ func TestRecordsRoundTripThroughTheirColumns(t *testing.T) {
 			stored := make([]model.Stored, len(rows))
 			for i, row := range rows {
 				checkCells(t, shape.Main, row.Cells)
-				if len(row.Nested) != len(shape.Nested) {
-					t.Fatalf("row %s has %d nested tables, want %d", row.Key, len(row.Nested), len(shape.Nested))
-				}
 				for n, nested := range shape.Nested {
-					for _, cells := range row.Nested[n] {
+					for _, cells := range row.Nested(n) {
 						checkCells(t, nested, cells)
 						parent, _ := cells[0].Value()
 						if model.RowKey(parent) != row.Key {
@@ -87,15 +84,18 @@ func TestRecordsRoundTripThroughTheirColumns(t *testing.T) {
 			if again := storedForms(t, c, got); !reflect.DeepEqual(again, stored) {
 				t.Fatalf("decoded rows store as %+v\nwant %+v", again, stored)
 			}
-			reordered := make([]model.Stored, len(stored))
+			mains := make([]model.Cells, len(stored))
+			backward := make([][]model.Cells, len(shape.Nested))
 			for i, s := range stored {
-				reordered[i] = model.Stored{Cells: s.Cells}
-				for _, rows := range s.Nested {
-					backward := slices.Clone(rows)
-					slices.Reverse(backward)
-					reordered[i].Nested = append(reordered[i].Nested, backward)
+				mains[i] = s.Cells
+				for n := range shape.Nested {
+					backward[n] = append(backward[n], s.Nested(n)...)
 				}
 			}
+			for _, rows := range backward {
+				slices.Reverse(rows)
+			}
+			reordered, _ := shape.Group(mains, backward)
 			got, err = c.Put(model.Export{}, reordered)
 			if err != nil {
 				t.Fatalf("Put(reordered) error = %v", err)
@@ -151,6 +151,36 @@ func TestDecodeCarriesWhatTheVersionCarries(t *testing.T) {
 			t.Errorf("an export a store built does not carry %s", c.Name())
 		}
 	}
+}
+
+// A file a newer lit wrote may carry collections this one does not declare, so
+// decoding it is refused, never read as the current format.
+func TestDecodeRefusesANewerFormat(t *testing.T) {
+	var e model.Export
+	doc := fmt.Sprintf(`{"version":%d}`, model.ExportVersion+1)
+	if err := json.Unmarshal([]byte(doc), &e); err == nil || !strings.Contains(err.Error(), "newer than this lit reads") {
+		t.Fatalf("Unmarshal(%s) error = %v, want a refusal naming the newer format", doc, err)
+	}
+}
+
+// A store-wide declaration states its tie and its restore rule, and one
+// missing either fails where it is declared, not in the first merge or
+// restore that reaches the rule.
+func TestStoreWideRefusesAMissingRule(t *testing.T) {
+	for name, declare := range map[string]func(){
+		"no tie":          func() { model.Purges().Restated(model.Tie[model.Purge]{}, model.UnionWithHeld) },
+		"no restore rule": func() { model.Purges().Restated(model.Conflicting[model.Purge](), 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("declared without panicking")
+				}
+			}()
+			declare()
+		})
+	}
+	model.Purges().Restated(model.Conflicting[model.Purge](), model.ReplaceWhenCarried)
 }
 
 // Decoding reads every field an export carries, so a field added to Export is
@@ -245,13 +275,21 @@ func TestStrictRulesConflictKeepAndLeave(t *testing.T) {
 			t.Fatalf("landed %v, kept %v; want the export's records, kept none", landed.Purges, kept)
 		}
 	})
-	t.Run("a take and a count of what it carries refuse one key held with different content", func(t *testing.T) {
+	t.Run("a take and a count of what it carries refuse one key held with different content, and yield nothing else", func(t *testing.T) {
 		var refusal model.RecordConflictError
-		if _, err := strict.Take(variant, held); !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
+		taken, err := strict.Take(variant, held)
+		if !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
 			t.Fatalf("Take() error = %v, want one record conflict", err)
 		}
-		if _, err := strict.Missing(held, variant); !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
+		if !reflect.DeepEqual(taken, model.Export{}) {
+			t.Fatalf("a refused Take() returned %+v beside its error, want nothing", taken)
+		}
+		counts, err := strict.Missing(held, variant)
+		if !errors.As(err, &refusal) || len(refusal.Conflicts) != 1 {
 			t.Fatalf("Missing() error = %v, want one record conflict", err)
+		}
+		if counts != nil {
+			t.Fatalf("a refused Missing() returned %v beside its error, want nothing", counts)
 		}
 	})
 }

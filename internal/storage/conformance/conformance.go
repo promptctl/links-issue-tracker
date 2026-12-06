@@ -175,6 +175,7 @@ var cases = []engineCase{
 	{"every_editable_field_records_history", everyEditableFieldRecordsHistory},
 	{"a_new_checkout_taking_a_ticket_records", takeoverByANewCheckoutRecords},
 	{"a_reported_handover_is_the_one_recorded", aReportedHandoverIsTheOneRecorded},
+	{"an_event_holds_its_changes_in_key_order", anEventHoldsItsChangesInKeyOrder},
 	{"a_write_on_a_slow_clock_sorts_after_the_history_it_saw", aWriteOnASlowClockSortsAfterTheHistoryItSaw},
 	{"a_stamp_is_past_the_newest_instant_not_the_newest_spelling", aStampIsPastTheNewestInstantNotTheNewestSpelling},
 	{"one_issues_history_matches_the_whole_log", oneIssuesHistoryMatchesTheWholeLog},
@@ -893,6 +894,30 @@ func everyEditableFieldRecordsHistory(t *testing.T, ctx context.Context, st stor
 		if row := got[index]; row.To != edit.want {
 			t.Errorf("%s change row To = %q, want %q", edit.field, row.To, edit.want)
 		}
+	}
+}
+
+// anEventHoldsItsChangesInKeyOrder holds every engine to an event's one stored
+// form: its change rows in their key's order, field ascending, whatever order
+// the write produced them in. Two engines holding one history then hold it
+// alike.
+func anEventHoldsItsChangesInKeyOrder(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	issue := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ordered"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeTask, ParentID: epic.ID})
+	title, description, priority := "retitled", "described", model.PriorityUrgent
+	if _, err := st.Apply(ctx, issue.ID, storage.Change{Actor: "ada", Fields: storage.UpdateIssueInput{Title: &title, Priority: &priority, Description: &description}}); err != nil {
+		t.Fatalf("Apply error = %v", err)
+	}
+	events, err := st.ListEvents(ctx, issue.ID)
+	if err != nil {
+		t.Fatalf("ListEvents error = %v", err)
+	}
+	var fields []string
+	for _, change := range events[len(events)-1].Changes {
+		fields = append(fields, change.Field)
+	}
+	if len(fields) != 3 || !slices.IsSorted(fields) {
+		t.Errorf("the edit's change rows name %v, want its three fields in ascending order", fields)
 	}
 }
 

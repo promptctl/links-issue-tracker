@@ -155,11 +155,16 @@ type RowKey string
 func (k RowKey) Parts() []string { return strings.Split(string(k), "\x1f") }
 
 // Stored is everything a collection's tables hold for one record: its main
-// row, and for each nested table, the rows nested under it.
+// row, and for each nested table, the rows nested under it. Only Encode and a
+// shape's Group build one, so it holds a run for every nested table of its
+// shape. [LAW:types-are-the-program]
 type Stored struct {
 	Cells  Cells
-	Nested [][]Cells
+	nested [][]Cells
 }
+
+// Nested is the rows of the shape's i-th nested table under this record.
+func (s Stored) Nested(i int) []Cells { return s.nested[i] }
 
 // Equal reports whether two stored forms hold the same content: the same
 // cells in the main row and in every nested row, in order. Encode puts nested
@@ -167,7 +172,40 @@ type Stored struct {
 // [LAW:one-source-of-truth] "the same record" is the same stored cells.
 func (s Stored) Equal(other Stored) bool {
 	return slices.Equal(s.Cells, other.Cells) &&
-		slices.EqualFunc(s.Nested, other.Nested, func(a, b []Cells) bool { return slices.EqualFunc(a, b, slices.Equal[Cells]) })
+		slices.EqualFunc(s.nested, other.nested, func(a, b []Cells) bool { return slices.EqualFunc(a, b, slices.Equal[Cells]) })
+}
+
+// Orphan is a nested row whose parent is none of the main rows it was grouped
+// with.
+type Orphan struct {
+	Table Shape
+	Cells Cells
+}
+
+// Group is each main row as a stored form holding the nested rows that name it
+// as their parent, in the order given, and the nested rows whose parent is none
+// of them. nested holds one run per nested table of the shape, in its order.
+func (t TableShape) Group(main []Cells, nested [][]Cells) (stored []Stored, orphans []Orphan) {
+	if len(nested) != len(t.Nested) {
+		panic(fmt.Sprintf("table %s: grouped with %d nested runs, its shape has %d", t.Main.Table, len(nested), len(t.Nested)))
+	}
+	stored = make([]Stored, len(main))
+	at := make(map[RowKey]int, len(main))
+	for i, cells := range main {
+		stored[i] = Stored{Cells: cells, nested: make([][]Cells, len(t.Nested))}
+		at[t.Main.KeyOf(cells)] = i
+	}
+	for n, rows := range nested {
+		for _, cells := range rows {
+			i, ok := at[t.Nested[n].ParentOf(cells)]
+			if !ok {
+				orphans = append(orphans, Orphan{Table: t.Nested[n], Cells: cells})
+				continue
+			}
+			stored[i].nested[n] = append(stored[i].nested[n], cells)
+		}
+	}
+	return stored, orphans
 }
 
 // Row is a stored record with its key.

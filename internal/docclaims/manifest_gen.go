@@ -621,7 +621,6 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "join detached workers: %w", Src: "join detached workers: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "just install", Src: "run `just build` (or `just install`) to refresh"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "known sync branch for remote %q: %w", Src: "known sync branch for remote %q: %w"},
-	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "less what you purged", Src: " less what you purged"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "lifeboat dump", Src: "lifeboat dump"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "lifeboat recover", Src: "lifeboat recover"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-ops.md", Text: "links requires running inside a git repository/worktree", Src: "links requires running inside a git repository/worktree"},

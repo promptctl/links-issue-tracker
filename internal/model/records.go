@@ -177,7 +177,7 @@ func (r records[R]) Encode(row R) (Stored, error) {
 		}
 		table := r.shape.Nested[i]
 		slices.SortFunc(rows, func(a, b Cells) int { return slices.Compare(table.KeyOf(a).Parts(), table.KeyOf(b).Parts()) })
-		stored.Nested = append(stored.Nested, rows)
+		stored.nested = append(stored.nested, rows)
 	}
 	return stored, nil
 }
@@ -189,7 +189,7 @@ func (r records[R]) Decode(s Stored) (R, error) {
 		return row, fmt.Errorf("%s: %w", r.spec.Noun, err)
 	}
 	for i, n := range r.nested {
-		if row, err = n.attach(row, &r.shape.Nested[i], s.Nested[i]); err != nil {
+		if row, err = n.attach(row, &r.shape.Nested[i], s.nested[i]); err != nil {
 			return row, fmt.Errorf("%s: %w", r.spec.Noun, err)
 		}
 	}
@@ -333,15 +333,23 @@ type StoreWideRecords[R Record[R]] struct {
 
 // StoreWide declares a store-wide record collection: tie settles one key held
 // with different content, and restore says what a whole-store write from an
-// export does with the store's rows.
+// export does with the store's rows. Both are rules the collection must state,
+// so a declaration missing either fails at init, not in the first merge or
+// restore that reaches it.
 func StoreWide[R Record[R]](spec RecordSpec[R], tie Tie[R], restore RestoreRule) StoreWideRecords[R] {
+	if tie.pick == nil {
+		panic(fmt.Sprintf("record collection %s declares no tie", spec.Name))
+	}
+	if restore != UnionWithHeld && restore != ReplaceWhenCarried {
+		panic(fmt.Sprintf("record collection %s declares no restore rule", spec.Name))
+	}
 	return StoreWideRecords[R]{records: newRecords(spec, nil), tie: tie, restore: restore}
 }
 
 // Restated is this declaration under other rules: the same collection, rows
 // and tables, merged, taken and restored as tie and restore say.
 func (s StoreWideRecords[R]) Restated(tie Tie[R], restore RestoreRule) StoreWideRecords[R] {
-	return StoreWideRecords[R]{records: s.records, tie: tie, restore: restore}
+	return StoreWide(s.spec, tie, restore)
 }
 
 func (s StoreWideRecords[R]) collection() {}
@@ -411,8 +419,9 @@ func (e RecordConflictError) Error() string {
 }
 
 // refusal is the error conflicts refuse a write with, nil for none: the one
-// place a list of conflicts becomes the error every caller must handle before
-// it can use what was computed beside it. [LAW:parse-dont-validate]
+// place a list of conflicts becomes an error. A refused Take, Restore or
+// Missing returns it alone, so no caller can land a result that silently
+// picked one side of a key. [LAW:parse-dont-validate]
 func refusal(conflicts []Conflict) error {
 	if len(conflicts) == 0 {
 		return nil
@@ -626,7 +635,10 @@ func (r Registry) Take(chosen, discarded Export) (Export, error) {
 	for _, c := range r.storeWide {
 		conflicts = append(conflicts, c.take(&out, chosen, discarded)...)
 	}
-	return r.ApplyPurges(out, out.Purges), refusal(conflicts)
+	if err := refusal(conflicts); err != nil {
+		return Export{}, err
+	}
+	return r.ApplyPurges(out, out.Purges), nil
 }
 
 // Restore is what a whole-store write of incoming lands, given the store-wide
@@ -644,7 +656,10 @@ func (r Registry) Restore(incoming, held Export) (landed Export, kept []Collecti
 		}
 		conflicts = append(conflicts, cs...)
 	}
-	return r.ApplyPurges(landed, landed.Purges), kept, refusal(conflicts)
+	if err := refusal(conflicts); err != nil {
+		return Export{}, nil, err
+	}
+	return r.ApplyPurges(landed, landed.Purges), kept, nil
 }
 
 // Missing counts, per store-wide collection, the rows a take adopting there
@@ -657,5 +672,8 @@ func (r Registry) Missing(held, there Export) (map[string]int, error) {
 		counts[c.Name()] = n
 		conflicts = append(conflicts, cs...)
 	}
-	return counts, refusal(conflicts)
+	if err := refusal(conflicts); err != nil {
+		return nil, err
+	}
+	return counts, nil
 }
