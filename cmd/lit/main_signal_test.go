@@ -546,26 +546,13 @@ func TestAPeerPushReachesTheStoreThroughTheReceiveWorker(t *testing.T) {
 		return out
 	}
 
-	runGit(t, base, "init", "--bare", "remote.git")
-	producer := filepath.Join(base, "alpha")
-	runGit(t, base, "clone", filepath.Join(base, "remote.git"), "alpha")
-	runGit(t, producer, "config", "user.email", "a@a.co")
-	runGit(t, producer, "config", "user.name", "alpha")
-	if err := os.WriteFile(filepath.Join(producer, "readme.md"), []byte("hi\n"), 0o644); err != nil {
-		t.Fatalf("write readme: %v", err)
-	}
-	runGit(t, producer, "add", "-A")
-	runGit(t, producer, "commit", "-m", "seed")
-	runGit(t, producer, "push", "origin", "HEAD")
+	remote, producer := seededRemote(t, base)
 	lit(producer, quiet, "init", "--skip-hooks")
 	epic := newEpicViaLit(t, producer, self, quiet, "peer-epic")
 	lit(producer, quiet, "new", "--title", "first-ticket", "--topic", "demo", "--type", "task", "--parent", epic)
 	lit(producer, quiet, "sync", "push", "--set-upstream")
 
-	consumer := filepath.Join(base, "bravo")
-	runGit(t, base, "clone", filepath.Join(base, "remote.git"), "bravo")
-	runGit(t, consumer, "config", "user.email", "b@b.co")
-	runGit(t, consumer, "config", "user.name", "bravo")
+	consumer := gitClone(t, base, remote, "bravo")
 	lit(consumer, quiet, "init", "--skip-hooks")
 	ws := workspacetest.Resolved(t, testEnv(), consumer)
 

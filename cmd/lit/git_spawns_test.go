@@ -73,7 +73,7 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 	measured["PATH"] = shimmedPath
 	measured["XDG_STATE_HOME"] = stateHome
 
-	geometry := "rev-parse --show-toplevel --git-common-dir --git-dir"
+	geometry := []string{"rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir"}
 	// The remote-HEAD question is the repository's, not the checkout's: it
 	// names the git dir explicitly, as git itself reports it (symlinks
 	// resolved, so /tmp's macOS spelling does not leak into the want).
@@ -82,28 +82,28 @@ func TestEachCommandAsksGitEachQuestionOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitDir := filepath.Join(resolvedRoot, ".git")
-	remoteHead := "--git-dir " + gitDir + " --work-tree " + gitDir + " symbolic-ref --quiet refs/remotes/origin/HEAD"
+	remoteHead := []string{"--git-dir", gitDir, "--work-tree", gitDir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"}
 	// The remote list is the repository's too, asked the same way.
-	remoteList := "--git-dir " + gitDir + " --work-tree " + gitDir + " remote -v"
-	freshness := []string{geometry, remoteList, remoteHead, "worktree list --porcelain -z"}
+	remoteList := []string{"--git-dir", gitDir, "--work-tree", gitDir, "remote", "-v"}
+	freshness := [][]string{geometry, remoteList, remoteHead, {"worktree", "list", "--porcelain", "-z"}}
 	// Order matters only for the receive: the first command that wants one
 	// asks whether there is a remote to receive from, and the debounce keeps
 	// the commands after it from scheduling another.
 	for _, tc := range []struct {
 		args []string
-		want []string
+		want [][]string
 	}{
-		{[]string{"quickstart"}, []string{geometry}},
-		{[]string{"workspace"}, []string{geometry}},
-		{[]string{"ls"}, []string{geometry, remoteList}},
+		{[]string{"quickstart"}, [][]string{geometry}},
+		{[]string{"workspace"}, [][]string{geometry}},
+		{[]string{"ls"}, [][]string{geometry, remoteList}},
 		{[]string{"backlog"}, freshness},
 		{[]string{"next"}, freshness},
-		{[]string{"new", "--type", "epic", "--title", "spawns-write", "--topic", "demo"}, []string{geometry, remoteList}},
+		{[]string{"new", "--type", "epic", "--title", "spawns-write", "--topic", "demo"}, [][]string{geometry, remoteList}},
 	} {
 		spawns.reset(t)
 		pid, out := startLit(t, root, self, measured, tc.args...)
-		if got := spawns.startedBy(t, pid); !slices.Equal(got, tc.want) {
-			t.Errorf("lit %s started git:\n  %s\nwant:\n  %s\noutput:\n%s", tc.args[0], strings.Join(got, "\n  "), strings.Join(tc.want, "\n  "), out)
+		if got := spawns.startedBy(t, pid); !slices.EqualFunc(got, tc.want, slices.Equal) {
+			t.Errorf("lit %s started git:\n  %q\nwant:\n  %q\noutput:\n%s", tc.args[0], got, tc.want, out)
 		}
 		if got := eventGitSpawns(t, stateHome, pid); got != len(tc.want) {
 			t.Errorf("lit %s event git.lit_spawns = %d, want %d", tc.args[0], got, len(tc.want))
@@ -242,12 +242,12 @@ func (l gitSpawnLog) spawns(t *testing.T) []gitSpawn {
 
 // startedBy is the arguments, in order, of every git the lit at pid started
 // itself.
-func (l gitSpawnLog) startedBy(t *testing.T, pid int) []string {
+func (l gitSpawnLog) startedBy(t *testing.T, pid int) [][]string {
 	t.Helper()
-	var started []string
+	var started [][]string
 	for _, spawn := range l.spawns(t) {
 		if spawn.parent == pid {
-			started = append(started, strings.Join(spawn.args, " "))
+			started = append(started, spawn.args)
 		}
 	}
 	return started
