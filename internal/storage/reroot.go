@@ -38,15 +38,15 @@ func (r ReRooted) Kept() int {
 // EventRecord is the re-root as event facts and counts.
 func (r ReRooted) EventRecord() (map[string]any, map[string]int) {
 	return map[string]any{
-			"reroot.cut":        r.Cut,
-			"reroot.root":       r.Root,
-			"reroot.head":       r.Head,
-			"reroot.height":     r.Height,
-			"reroot.elapsed_ms": r.Elapsed.Milliseconds(),
-		}, map[string]int{
-			"reroot.kept":    r.Kept(),
-			"reroot.dropped": r.Dropped,
-		}
+		"reroot.cut":        r.Cut,
+		"reroot.root":       r.Root,
+		"reroot.head":       r.Head,
+		"reroot.height":     r.Height,
+		"reroot.elapsed_ms": r.Elapsed.Milliseconds(),
+	}, map[string]int{
+		"reroot.kept":    r.Kept(),
+		"reroot.dropped": r.Dropped,
+	}
 }
 
 // SyncEntry names the sync entry point a step ran under.
