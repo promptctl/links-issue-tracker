@@ -255,7 +255,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 	}
 	// The refs are gone from here on, so what follows can fail without
 	// un-removing them; the count goes out with any error. --prune=now because
-	// nothing else is writing this mirror (sweepOrphanedInstanceRefs says why),
+	// nothing else is writing this mirror (sweepOrphanedRefs says why),
 	// so no object can be in flight toward a ref that does not exist yet.
 	if out, err := mirrorGit(ctx, env, gitDir, nil, "gc", "--prune=now", "--quiet").CombinedOutput(); err != nil {
 		return len(orphans), 0, fmt.Errorf("git gc after removing %d orphaned ref(s): %w: %s", len(orphans), err, strings.TrimSpace(string(out)))
