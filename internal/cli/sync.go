@@ -565,17 +565,18 @@ func syncForgetWriterLeaf() syncLeaf {
 		writer := strings.TrimSpace(positional[0])
 		named := strings.TrimSpace(*remote)
 		command := []string{"sync", "forget-writer", writer}
-		if err := requireLivePushTarget(ctx, inv, scope.ws, scope.session, named, command); err != nil {
+		resolved, err := requireLivePushTarget(ctx, inv, scope.ws, scope.session, named, command)
+		if err != nil {
 			return err
 		}
 		if err := scope.session.syncer.SyncForgetWriter(ctx, writer); err != nil {
 			return err
 		}
 		telemetry.Set(ctx, "writer_record.forgot", writer)
-		if _, err := fmt.Fprintf(inv.Stdout, "forgot writer %s; pushing\n", writer); err != nil {
+		if _, err := fmt.Fprintf(inv.Stdout, "forgot writer %s; pushing to %s\n", writer, resolved); err != nil {
 			return err
 		}
-		return pushLiveStore(ctx, inv, scope.ws, scope.session, named, livePushOptions{command: command})
+		return pushLiveStore(ctx, inv, scope.ws, scope.session, resolved.String(), livePushOptions{command: command})
 	}}
 }
 
@@ -610,26 +611,28 @@ type livePushOptions struct {
 // [LAW:no-ambient-temporal-coupling] the store changes after the target is
 // known, not before. [LAW:single-enforcer] resolveSyncTarget is the one
 // resolution and SyncFreshness the one divergence read; this asks them, it
-// decides nothing itself.
-func requireLivePushTarget(ctx context.Context, inv Invocation, ws workspace.Info, session syncSession, remote string, command []string) error {
+// decides nothing itself. It returns the remote it resolved, which a caller
+// names from then on: remote is "" when the command named none, and the
+// resolution picks the sync remote.
+func requireLivePushTarget(ctx context.Context, inv Invocation, ws workspace.Info, session syncSession, remote string, command []string) (storage.RemoteName, error) {
 	target, err := resolveSyncTarget(ctx, inv.Stderr, inv.Env, session, ws, remote)
 	if err != nil {
-		return err
+		return storage.RemoteName{}, err
 	}
 	if target.skip != syncTargetReady {
-		return model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), remote, target.skip)}
+		return storage.RemoteName{}, model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), target.remote, target.skip)}
 	}
 	if err := session.syncer.SyncFetch(ctx, target.remote); err != nil {
-		return err
+		return storage.RemoteName{}, err
 	}
 	fresh, err := session.syncer.SyncFreshness(ctx, target.remote, target.branch)
 	if err != nil {
-		return err
+		return storage.RemoteName{}, err
 	}
 	if fresh.Behind > 0 {
-		return model.ValidationError{Message: fmt.Sprintf("%s: %s/%s holds %d commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote %s` first, then this command", formatCommand(command), remote, target.branch, fresh.Behind, remote)}
+		return storage.RemoteName{}, model.ValidationError{Message: fmt.Sprintf("%s: %s/%s holds %d commit(s) this backlog lacks, so the push would be refused as diverged; run `lit sync pull --remote %s` first, then this command", formatCommand(command), target.remote, target.branch, fresh.Behind, target.remote)}
 	}
-	return nil
+	return target.remote, nil
 }
 
 // pushLiveStore is the push of the live store's HEAD to remote, as `lit sync
@@ -704,6 +707,9 @@ type syncPushOutcome struct {
 	// contract is what the push did about the contract its lit carries
 	// pending (SyncPushResult.Contract); ContractNone when it carries none.
 	contract storage.ContractStep
+	// remoteNamed is whether the command named its remote (--remote), so a
+	// remote it raised is undone by naming it too.
+	remoteNamed bool
 	// reRoot is how far the push's history bound got its re-root toward the
 	// remote (SyncPushResult.Bound.Publication); ReRootNotPushed when the
 	// bound wrote none.
@@ -789,11 +795,14 @@ func syncPushTraceMetadata(remoteName storage.RemoteName, syncBranch string, res
 // contractLines is what a push prints about the contract its lit carries
 // pending. A raise prints in every mode, as the owner's rules require: the
 // schema it raised the remote to, which lit versions can no longer write to
-// it, and the command that undoes it. A row the gate cannot judge prints on
-// every push, naming the row and the command that clears it, since only its
-// own checkout rewrites it. Every other hold, and a race lost to another
-// push, prints under --verbose. [LAW:effects-at-boundaries] a pure rendering.
-func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, verbose bool) []string {
+// it, and the command that undoes it, which names the remote when the push
+// named one (remoteNamed), since the bare command lowers the sync remote. A
+// row the gate cannot judge prints on every push, naming the row and the
+// command that clears a gone checkout's, since only its own checkout rewrites
+// it. Every other hold, a race lost to another push, and a gate a forced push
+// skipped print under --verbose. Every hold kind is named here, and one that
+// is not prints in every mode. [LAW:effects-at-boundaries] a pure rendering.
+func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, remoteNamed, verbose bool) []string {
 	var lines []string
 	switch step.Outcome {
 	case storage.ContractRaised:
@@ -801,19 +810,33 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 		if step.LockedOutThrough != "" {
 			lines = append(lines, fmt.Sprintf("lit %s and older can no longer write to it", step.LockedOutThrough))
 		}
-		lines = append(lines, fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1))
+		undo := fmt.Sprintf("undo: lit downgrade --schema %d", step.Schema-1)
+		if remoteNamed {
+			undo += " --remote " + remote.String()
+		}
+		lines = append(lines, undo)
 	case storage.ContractHeld:
 		for _, hold := range step.Holds {
-			switch {
-			case hold.Kind == storage.ContractMalformed:
-				lines = append(lines, fmt.Sprintf("contract v%d is held: %s; `lit sync forget-writer %s` clears a row whose checkout is gone", step.Schema, hold.Reason, hold.Writer))
-			case verbose:
-				lines = append(lines, fmt.Sprintf("contract v%d is held: %s", step.Schema, hold.Reason))
+			held := fmt.Sprintf("contract v%d is held: %s", step.Schema, hold.Reason)
+			switch hold.Kind {
+			case storage.ContractMalformed:
+				lines = append(lines, fmt.Sprintf("%s; `lit sync forget-writer %s` clears a row whose checkout is gone", held, hold.Writer))
+			case storage.ContractReleasesShort, storage.ContractTooSoon, storage.ContractWriterBehind, storage.ContractWriterAhead,
+				storage.ContractRemoteNotReady, storage.ContractCeilingBelow, storage.ContractNotRelease:
+				if verbose {
+					lines = append(lines, held)
+				}
+			default:
+				lines = append(lines, held)
 			}
 		}
 	case storage.ContractRaceLost:
 		if verbose {
 			lines = append(lines, fmt.Sprintf("contract v%d: another push moved %s/%s first; the next push gates it again", step.Schema, remote, branch))
+		}
+	case storage.ContractSkipped:
+		if verbose {
+			lines = append(lines, fmt.Sprintf("contract v%d: a forced push runs no gate; the next push gates it", step.Schema))
 		}
 	}
 	return lines
@@ -965,6 +988,7 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 		maintenance: result.Maintenance,
 		head:        result.Head,
 		contract:    result.Contract,
+		remoteNamed: strings.TrimSpace(remote) != "",
 		reRoot:      result.Bound.Publication,
 		proven:      proven,
 		// The workspace's config, not this process's kill switch: the marker
@@ -1261,7 +1285,7 @@ func printSyncPushOutcome(w io.Writer, o syncPushOutcome, verbose bool) error {
 			return err
 		}
 	}
-	for _, line := range contractLines(o.contract, o.remote, o.branch, verbose) {
+	for _, line := range contractLines(o.contract, o.remote, o.branch, o.remoteNamed, verbose) {
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}

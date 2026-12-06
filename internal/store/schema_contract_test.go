@@ -267,8 +267,9 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 		{"the expand shipped six days ago", []version.Release{release("0.30.0", 6, expand), release("0.31.0", 5, expand), release("0.32.0", 4, expand), release("0.33.0", 3, expand), release("0.34.0", 2, expand)}, following, []storage.ContractHoldKind{storage.ContractTooSoon}},
 		{"a writer carries only the expand's parent", waited, writerRecord{entries: []writerEntry{{writer: "b", litVersion: "0.29.0", schemaMax: contract - 2}}}, []storage.ContractHoldKind{storage.ContractWriterBehind}},
 		{"a row the gate cannot judge", waited, writerRecord{malformed: []malformedWriterRow{{writer: "c", err: errors.New("not json")}}}, []storage.ContractHoldKind{storage.ContractMalformed}},
+		{"an entry dated ahead of the reader", waited, writerRecord{ahead: []writerEntry{{writer: "d", litVersion: "0.34.0", schemaMax: contract, seen: dayOf(now).Add(72 * time.Hour)}}}, []storage.ContractHoldKind{storage.ContractWriterAhead}},
 	} {
-		holds := judgeContract(c, tc.releases, tc.record, now)
+		holds := append(judgeReleases(c, tc.releases, now), judgeWriters(c, tc.record)...)
 		var got []storage.ContractHoldKind
 		for _, hold := range holds {
 			got = append(got, hold.Kind)
@@ -290,7 +291,7 @@ func TestAPushDuringTheWaitHoldsWithoutAFetch(t *testing.T) {
 	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
 	openProbe(t, ctx, env, root, "ws-a")
 	result := pushProbe(t, ctx, env, root, "ws-a")
-	if result.Contract.Outcome != storage.ContractHeld || !holdsKind(result.Contract, storage.ContractReleasesShort) || holdsKind(result.Contract, storage.ContractRemoteNotReady) {
+	if result.Contract.Outcome != storage.ContractHeld || !holdsKind(result.Contract, storage.ContractReleasesShort) || holdsKind(result.Contract, storage.ContractRemoteNotReady) || result.Contract.RecordRead {
 		t.Fatalf("a push during the wait = %+v, want held on releases alone, before any read of the remote", result.Contract)
 	}
 }
@@ -563,37 +564,6 @@ func TestADownStepOutOfAContractClearsItsRows(t *testing.T) {
 	}
 }
 
-// A contract adds no column. The check finds one that does, and the shipped
-// set holds none.
-func TestEveryShippedContractAddsNoColumn(t *testing.T) {
-	t.Parallel()
-	adding, err := contractsAddingColumns(migrations.Shipped())
-	if err != nil || len(adding) != 0 {
-		t.Fatalf("shipped contracts that add a column: %v (%v); a contract adds none", adding, err)
-	}
-	expand, contract := probeVersions(t)
-	fsys := fstest.MapFS{}
-	entries, err := migrations.FS.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if data, err := migrations.FS.ReadFile(entry.Name()); err == nil && strings.HasSuffix(entry.Name(), ".sql") {
-			fsys[entry.Name()] = &fstest.MapFile{Data: data}
-		}
-	}
-	fsys[fmt.Sprintf("%05d_expand.sql", expand)] = &fstest.MapFile{Data: []byte("-- +goose Up\n")}
-	bad := fmt.Sprintf("%05d_contract_adds.sql", contract)
-	fsys[bad] = &fstest.MapFile{Data: []byte(fmt.Sprintf("-- lit:contract expand=%d\n-- +goose Up\n-- +goose StatementBegin\nALTER TABLE issues ADD COLUMN probe text NOT NULL DEFAULT '';\n-- +goose StatementEnd\n", expand))}
-	set, err := migrations.NewSet(fsys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if adding, err := contractsAddingColumns(set); err != nil || len(adding) != 1 || adding[0] != bad {
-		t.Fatalf("contractsAddingColumns(a contract adding a column) = %v, %v; want %s", adding, err, bad)
-	}
-}
-
 // A store that has not taken the remote's head never contracts it: a push
 // whose fetch finds the remote moved past this store's own writes holds the
 // contract, and the remote stays uncontracted, never replaced by this store's
@@ -648,5 +618,63 @@ func TestAPushFromBelowTheExpandGatesNothing(t *testing.T) {
 	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
 	if result := pushProbe(t, ctx, full, root, "ws-a"); result.Contract.Outcome != storage.ContractNone {
 		t.Fatalf("a push from a store below the expand = %+v, want no contract gated", result.Contract)
+	}
+}
+
+// A forced push replaces the remote's head and runs no gate: it reports the
+// contract it skipped, which stays pending, never "no contract".
+func TestAForcedPushReportsTheContractItSkipped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	expand, contract := probeVersions(t)
+	full := probeEnv(t, probeSet(t, true), waitedHistory(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	openProbe(t, ctx, full, root, "ws-a")
+	st, err := OpenSync(ctx, full, testStderr(), root, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
+		t.Fatal(err)
+	}
+	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, true)
+	if err != nil {
+		t.Fatalf("SyncCompactAndPush(force) = %v", err)
+	}
+	if result.Contract.Outcome != storage.ContractSkipped || result.Contract.Schema != contract || result.Contract.Expand != expand {
+		t.Fatalf("a forced push with contract v%d due = %+v, want it reported skipped", contract, result.Contract)
+	}
+}
+
+// A lit that may not raise a remote to the contract holds it before reading
+// the remote, each reason on its own: a released-schema ceiling below the
+// contract, and a build that is no release.
+func TestALitThatMayNotRaiseHoldsTheContractBeforeTheFetch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	expand, _ := probeVersions(t)
+	set := probeSet(t, true)
+	env := envWith(func(p *suiteenv.FactParts) {
+		p.ReleasedSchema = ceilingAt(expand)
+		p.RaisePolicy = version.RaisePolicy{Release: false}
+		p.Releases = waitedHistory(t)
+	}).WithSchemaRegistry(set)
+	root := migratedDoltDir(t)
+	if got := openProbe(t, ctx, env, root, "ws-a"); got != expand {
+		t.Fatalf("the open stands at %d, want %d", got, expand)
+	}
+	st, err := OpenSync(ctx, env, testStderr(), root, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	plan, err := st.planContract(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.fetches() || plan.step.RecordRead || !holdsKind(plan.step, storage.ContractCeilingBelow) || !holdsKind(plan.step, storage.ContractNotRelease) {
+		t.Fatalf("the plan of a lit that may not raise = %+v, want held on its ceiling and on being no release, with no fetch", plan.step)
 	}
 }

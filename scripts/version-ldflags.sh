@@ -61,9 +61,20 @@ _lit_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Only this checkout's own tags count: a tree with no .git of its own (a source
 # tarball, even one unpacked inside another repo) has none, and stamps 0@none,
 # as install.sh's guard reads it.
+# The tags are listed once, and a listing that fails stops the build: its
+# empty output would read as "no release", which stamps ceiling 0 and no
+# release history, a build that passes as a normal one. [LAW:no-silent-failure]
+_lit_tags=""
 _lit_newest_tag=""
 if [ -e "$_lit_root/.git" ]; then
-    _lit_newest_tag="$(git -C "$_lit_root" tag --list | newest_release_tag)"
+    if ! _lit_all_tags="$(git -C "$_lit_root" tag --list)"; then
+        echo "version-ldflags: could not list this checkout's tags" >&2
+        unset _lit_root _lit_all_tags
+        return 1
+    fi
+    _lit_tags="$(printf '%s\n' "$_lit_all_tags" | release_tags)"
+    _lit_newest_tag="$(printf '%s\n' "$_lit_tags" | tail -1)"
+    unset _lit_all_tags
 fi
 if ! _lit_released="$(cd "$_lit_root" && GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false" go run ./tools/schema-release-check -released-schema "$_lit_newest_tag")"; then
     echo "version-ldflags: could not read the released schema of tag '${_lit_newest_tag}'" >&2
@@ -76,10 +87,6 @@ LIT_BUILD_RELEASED_SCHEMA="${_lit_released}@${_lit_newest_tag:-none}"
 # The release history, every local release tag's version, day and schema
 # (tools/release-history), which a contract's minimum wait is counted on.
 # With no .git of its own the checkout has no tags, and the history is empty.
-_lit_tags=""
-if [ -e "$_lit_root/.git" ]; then
-    _lit_tags="$(git -C "$_lit_root" tag --list | release_tags)"
-fi
 if ! LIT_BUILD_RELEASE_HISTORY="$(cd "$_lit_root" && printf '%s\n' "$_lit_tags" | GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false" go run ./tools/release-history)"; then
     echo "version-ldflags: could not read the release history of this checkout's tags" >&2
     unset _lit_root _lit_newest_tag _lit_released _lit_tags

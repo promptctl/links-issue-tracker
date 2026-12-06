@@ -10,6 +10,13 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
+// schemaSupport is the schema support of the migration set the store
+// migrates through (environ.Env.SchemaRegistry). [LAW:one-source-of-truth]
+// every reader of this store's support derives it here.
+func (s *Store) schemaSupport() version.SchemaSupport {
+	return version.SupportOf(s.env.SchemaRegistry().Registry())
+}
+
 // contractSchemaKey is the meta row naming the contract a store's write floor
 // (minWriterSchemaKey) comes from: the contract's own version. A lit the floor
 // refuses reads it to name the schema whoever owns the remote steps back below
@@ -30,10 +37,7 @@ const contractSchemaKey = "contract_schema"
 func (s *Store) settleContractRows(ctx context.Context, landed int64) error {
 	governing, governed := s.env.SchemaRegistry().Governing(landed)
 	if !governed {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key IN (?, ?)`, minWriterSchemaKey, contractSchemaKey); err != nil {
-			return fmt.Errorf("clear the contract rows at v%d: %w", landed, err)
-		}
-		return nil
+		return s.clearMetaRows(ctx, nil, minWriterSchemaKey, contractSchemaKey)
 	}
 	return s.setMetaRows(ctx, nil, []metaRow{
 		{key: minWriterSchemaKey, value: strconv.FormatInt(governing.Version-1, 10)},
@@ -42,17 +46,20 @@ func (s *Store) settleContractRows(ctx context.Context, landed int64) error {
 }
 
 // contractSchemaAt is the contract a commit records (contractSchemaKey), 0
-// when it records none. A row that is not a schema version records none a
-// reader can trust, so it reads as none: the remote is then judged by its
-// schema alone, the stricter reading. [LAW:no-silent-failure] the strict side.
+// when it records none. A row that is not a schema version is an error, as it
+// is everywhere a schema-version row is read: a contract that cannot be read
+// tells a reconcile nothing it may act on. [LAW:no-silent-failure]
 func (s *Store) contractSchemaAt(ctx context.Context, commitHash string) (int64, error) {
 	if !isDoltCommitHash(commitHash) {
 		return 0, fmt.Errorf("contract schema at %q: not a Dolt commit hash", commitHash)
 	}
 	query := fmt.Sprintf(`SELECT meta_value FROM meta AS OF '%s' WHERE meta_key = ?`, commitHash)
 	read, err := metaSchemaVersionRow(contractSchemaKey, s.db.QueryRowContext(ctx, query, contractSchemaKey))
-	if err != nil || read.malformed != nil {
+	if err != nil {
 		return 0, err
+	}
+	if read.malformed != nil {
+		return 0, fmt.Errorf("at %s: %w", commitHash, read.malformed)
 	}
 	return read.version, nil
 }
@@ -89,33 +96,64 @@ func (s *Store) contractSendBound(remoteHead remoteSchema, admit contractAdmissi
 	}
 }
 
-// contractDue is the contract this store's next push gates, when the store
-// stands at the version just below it, with the holds the release history
-// alone puts on it: those cost no fetch, so a push during the minimum wait
-// reads nothing from the remote for the contract.
-//
-// A store with no version table yet (one created empty and never migrated)
-// has nothing applied, so no contract is due on it.
-func (s *Store) contractDue(ctx context.Context) (migrations.Contract, bool, []storage.ContractHold, error) {
+// contractPlan is what a push does about the contract its lit carries
+// pending, decided before it reads the remote: the contract, and the step the
+// push reports unless it goes on to the gate's second stage, which it does
+// only when the step is held with no hold yet (fetches).
+type contractPlan struct {
+	contract migrations.Contract
+	step     storage.ContractStep
+}
+
+// fetches reports whether the push goes on to the gate's second stage, which
+// fetches the remote and judges its writer record: the first stage held
+// nothing.
+func (p contractPlan) fetches() bool {
+	return p.step.Outcome == storage.ContractHeld && len(p.step.Holds) == 0
+}
+
+// planContract is the gate's first stage for a push from this store: no
+// contract when the store does not stand at the version just below one (a
+// store with no version table yet has none applied); skipped on a forced push,
+// which replaces the remote's head and runs no gate; otherwise held by every
+// hold that needs no read of the remote: the release history's (the minimum
+// wait), and this lit's own, when its released-schema ceiling is below the
+// contract or it is no release. [LAW:single-enforcer] the one producer of the
+// step a push reports before the remote is read.
+func (s *Store) planContract(ctx context.Context, force bool) (contractPlan, error) {
 	_, applied, err := s.appliedVersions(ctx)
 	if err != nil {
-		return migrations.Contract{}, false, nil, err
+		return contractPlan{}, err
 	}
 	contract, pending := s.env.SchemaRegistry().Pending(applied)
 	if !pending || applied != contract.Version-1 {
-		return migrations.Contract{}, false, nil, nil
+		return contractPlan{}, nil
 	}
-	return contract, true, judgeContract(contract, s.env.Facts().Releases(), writerRecord{}, s.clock.Now()), nil
+	plan := contractPlan{contract: contract, step: storage.ContractStep{Outcome: storage.ContractHeld, Schema: contract.Version, Expand: contract.Expand}}
+	if force {
+		plan.step.Outcome = storage.ContractSkipped
+		return plan, nil
+	}
+	plan.step.Holds = judgeReleases(contract, s.env.Facts().Releases(), s.clock.Now())
+	if released := s.env.ReleasedSchema(); released.Max < contract.Version {
+		plan.step.Holds = append(plan.step.Holds, storage.ContractHold{Kind: storage.ContractCeilingBelow,
+			Reason: fmt.Sprintf("this lit's released-schema ceiling is %d (%s), below contract v%d", released.Max, released.Source, contract.Version)})
+	}
+	if !s.env.RaisePolicy().Release {
+		plan.step.Holds = append(plan.step.Holds, storage.ContractHold{Kind: storage.ContractNotRelease,
+			Reason: fmt.Sprintf("this lit is no release, and only a release raises a remote to contract v%d", contract.Version)})
+	}
+	return plan, nil
 }
 
-// contractWithinLock is the contract step of a push, under the commit lock
-// the push holds, after a fetch moved the tracking ref: it judges contract c
-// at the remote's fresh head and, when the gate passes, applies c on a
-// scratch branch at this store's head, records this checkout in the same
-// commit, and pushes that branch with a lease on the head it judged. Only a
-// held lease moves the data branch onto it. It holds c when the remote is not
-// at the version below c, holds its schema lower, or is not a head this store
-// has taken; when this lit is no release carrying c; or when the gate holds.
+// contractWithinLock is the gate's second stage, under the commit lock the
+// push holds, after a fetch moved the tracking ref: it judges contract c at
+// the remote's fresh head and, when the gate passes, applies c on a scratch
+// branch at this store's head, records this checkout in the same commit, and
+// pushes that branch with a lease on the head it judged. Only a held lease
+// moves the data branch onto it. It holds c when the remote is not at the
+// version below c, holds its schema lower, or is not a head this store has
+// taken, or when the writer record holds it.
 func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteName, branch string, setUpstream bool, c migrations.Contract) (storage.ContractStep, storage.SyncPushResult, error) {
 	step := storage.ContractStep{Outcome: storage.ContractHeld, Schema: c.Version, Expand: c.Expand}
 	none := storage.SyncPushResult{}
@@ -140,9 +178,6 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if remoteHead.hold.Max < c.Version {
 		return notReady("%s/%s holds its schema at %d (%s)", remote, branch, remoteHead.hold.Max, remoteHead.hold.Source)
 	}
-	if released := s.env.ReleasedSchema(); released.Max < c.Version || !s.env.RaisePolicy().Release {
-		return notReady("this lit is no release carrying schema %d (%s)", c.Version, released.Source)
-	}
 	home, err := activeBranch(ctx, s.db)
 	if err != nil {
 		return step, none, err
@@ -166,8 +201,8 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if err != nil {
 		return step, none, err
 	}
-	releases := s.env.Facts().Releases()
-	if holds := judgeContract(c, releases, record, stamp.now); len(holds) > 0 {
+	step.RecordRead = true
+	if holds := judgeWriters(c, record); len(holds) > 0 {
 		step.Holds = holds
 		return step, none, nil
 	}
@@ -206,27 +241,6 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		step.Outcome = storage.ContractRaceLost
 		return step, none, nil
 	}
-	step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, releases)
+	step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, s.env.Facts().Releases())
 	return step, pushed, nil
-}
-
-// contractsAddingColumns names every contract in set whose Up adds a column.
-// A contract adds none: a lit carrying everything below it re-creates every
-// column a contracted head has, which is what lets it reconcile onto that head
-// (contractOnlyGap). TestEveryShippedContractAddsNoColumn holds the shipped
-// set to it.
-func contractsAddingColumns(set migrations.Set) ([]string, error) {
-	var adding []string
-	for _, c := range set.Contracts() {
-		adds, err := columnAddsThroughVersion(set, c.Version)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range adds {
-			if m.version == c.Version && len(m.adds) > 0 {
-				adding = append(adding, m.name)
-			}
-		}
-	}
-	return adding, nil
 }

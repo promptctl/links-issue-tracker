@@ -5,21 +5,27 @@ tools/session-analysis/processed/
 __pycache__/
 .claude/*.lock
 
-# Building any of this module's nine main packages drops its binary here, named
-# after its directory. All nine are listed, not just the ones someone has been
+# Building any of this module's main packages drops its binary here, named
+# after its directory. Every one is listed, not just the ones someone has been
 # bitten by: an agent running `go build ./tools/...` to check something is how a
-# 13.8MB blob reached a commit once already. [LAW:no-silent-failure] The list
-# said "three" while eight existed, so five of them were one careless build away
-# from the commit this rule exists to prevent; keep it complete when a main
-# package is added.
+# 13.8MB blob reached a commit once already, and a 3.2MB release-history binary
+# another time. [LAW:no-silent-failure] keep the list complete when a main
+# package is added: `go list -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...`
+# names them all.
+/actionnames-check
+/candybar-check
 /docclaims-sync
+/fsnames-check
 /lawtokens-check
 /lawtokens-sync
 /licenses
 /lit
 /mkmanifest
 /perfbench
+/release-history
+/schema-release-check
 /testbudget
+/testshape
 
 # tools/licenses output — regenerated at release build time
 # (links-supply-chain-w6m9.1, .2); never hand-edited or committed.

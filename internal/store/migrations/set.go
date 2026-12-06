@@ -30,8 +30,10 @@ type Contract struct {
 // Set is a migration registry with its files and the contracts its files
 // declare: the schema a store migrates through. The shipped set is the one
 // this binary embeds (Shipped); a test hands a store another.
-// [LAW:parse-dont-validate] NewSet is the only constructor, so a Set is proof
-// its declarations held.
+// [LAW:parse-dont-validate] NewSet is the only constructor of a set that
+// holds a migration, so such a Set is proof its declarations held; the zero
+// Set holds none and is refused where a set is handed over
+// (environ.Env.WithSchemaRegistry).
 type Set struct {
 	fsys      fs.FS
 	registry  Registry
@@ -40,7 +42,11 @@ type Set struct {
 
 // NewSet reads the migration registry in fsys and the contract each file
 // declares. A declaration names an expand below the contract that is itself
-// in the registry and is no contract; anything else is refused.
+// in the registry and is no contract, and a contract's Up adds no column;
+// anything else is refused. A contract adds none because a lit carrying
+// everything below it reconciles onto a contracted head by re-creating every
+// column it knows (internal/store's contract-only gap): a column the contract
+// added would be reset by that replay.
 func NewSet(fsys fs.FS) (Set, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
@@ -67,6 +73,11 @@ func NewSet(fsys fs.FS) (Set, error) {
 			return Set{}, err
 		}
 		if declared {
+			// Every ADD COLUMN in an Up is a column add: the store's parser
+			// refuses one it cannot parse, so the literal is the test.
+			if strings.Contains(strings.ToLower(UpSQL(data)), "add column") {
+				return Set{}, fmt.Errorf("contract %q adds a column; a contract holds constraints only", m.Name)
+			}
 			set.contracts = append(set.contracts, contract)
 		}
 	}
@@ -114,6 +125,9 @@ func Shipped() Set {
 	}
 	return set
 }
+
+// IsZero reports whether s is the zero Set, which holds no migration.
+func (s Set) IsZero() bool { return len(s.registry.migrations) == 0 }
 
 // Registry is the set's migration registry.
 func (s Set) Registry() Registry { return s.registry }

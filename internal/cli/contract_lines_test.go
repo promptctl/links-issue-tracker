@@ -20,21 +20,26 @@ func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 		{Kind: storage.ContractMalformed, Writer: "ws-c", Reason: "writer ws-c cannot be judged"},
 	}}
 	raced := storage.ContractStep{Outcome: storage.ContractRaceLost, Schema: 13, Expand: 12}
+	skipped := storage.ContractStep{Outcome: storage.ContractSkipped, Schema: 13, Expand: 12}
 	for _, tc := range []struct {
 		name    string
 		step    storage.ContractStep
+		named   bool
 		verbose bool
 		want    []string
 	}{
-		{"raised", raised, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12"}},
-		{"raised, locking out no release", storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13, Expand: 12}, false, []string{"raised origin/master to schema 13", "undo: lit downgrade --schema 12"}},
-		{"held", held, false, []string{"contract v13 is held: writer ws-c cannot be judged; `lit sync forget-writer ws-c` clears a row whose checkout is gone"}},
-		{"held, verbose", held, true, []string{"contract v13 is held: writer ws-b runs lit 0.29.0", "contract v13 is held: writer ws-c cannot be judged; `lit sync forget-writer ws-c` clears a row whose checkout is gone"}},
-		{"race lost", raced, false, nil},
-		{"race lost, verbose", raced, true, []string{"contract v13: another push moved origin/master first; the next push gates it again"}},
-		{"no contract", storage.ContractStep{}, true, nil},
+		{"raised", raised, false, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12"}},
+		{"raised, locking out no release", storage.ContractStep{Outcome: storage.ContractRaised, Schema: 13, Expand: 12}, false, false, []string{"raised origin/master to schema 13", "undo: lit downgrade --schema 12"}},
+		{"held", held, false, false, []string{"contract v13 is held: writer ws-c cannot be judged; `lit sync forget-writer ws-c` clears a row whose checkout is gone"}},
+		{"held, verbose", held, false, true, []string{"contract v13 is held: writer ws-b runs lit 0.29.0", "contract v13 is held: writer ws-c cannot be judged; `lit sync forget-writer ws-c` clears a row whose checkout is gone"}},
+		{"race lost", raced, false, false, nil},
+		{"race lost, verbose", raced, false, true, []string{"contract v13: another push moved origin/master first; the next push gates it again"}},
+		{"no contract", storage.ContractStep{}, false, true, nil},
+		{"raised on a named remote", raised, true, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12 --remote origin"}},
+		{"skipped", skipped, false, false, nil},
+		{"skipped, verbose", skipped, false, true, []string{"contract v13: a forced push runs no gate; the next push gates it"}},
 	} {
-		if got := contractLines(tc.step, origin, "master", tc.verbose); !slices.Equal(got, tc.want) {
+		if got := contractLines(tc.step, origin, "master", tc.named, tc.verbose); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: contractLines = %q, want %q", tc.name, got, tc.want)
 		}
 	}

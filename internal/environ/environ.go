@@ -173,6 +173,9 @@ func (e Env) WithFacts(facts runfacts.Facts) Env {
 // WithSchemaRegistry is the environment with the migration set its stores
 // migrate through set to schema.
 func (e Env) WithSchemaRegistry(schema migrations.Set) Env {
+	if schema.IsZero() {
+		panic("environ: WithSchemaRegistry given the zero migration set; build one with migrations.NewSet")
+	}
 	e.schema = schema
 	return e
 }

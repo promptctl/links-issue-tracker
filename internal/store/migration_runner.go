@@ -1520,7 +1520,7 @@ func (s *Store) recordQuarantine(ctx context.Context, q *QuarantineBlockError) e
 // the workspace; the runner reacts to them. No flags, no modes, no
 // "what kind of corruption is this" guessing.
 func (s *Store) classifyMigrationState(ctx context.Context) (migrationState, error) {
-	support := version.SupportOf(s.env.SchemaRegistry().Registry())
+	support := s.schemaSupport()
 	// The store's schema hold is read once, here, and rides the state to
 	// every raise the open decides on (migrationState.ceiling).
 	hold, err := s.schemaHold(ctx)

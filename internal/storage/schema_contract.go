@@ -15,6 +15,9 @@ const (
 	// ContractRaceLost: the gate passed, another push moved the remote first,
 	// and the contract was discarded; the push went on below it.
 	ContractRaceLost ContractOutcome = "race_lost"
+	// ContractSkipped: a forced push, which replaces the remote's head and
+	// so runs no gate; the contract stays pending.
+	ContractSkipped ContractOutcome = "skipped"
 )
 
 // ContractHoldKind is why a contract's gate held it.
@@ -30,6 +33,15 @@ const (
 	ContractWriterBehind ContractHoldKind = "writer_behind"
 	// ContractMalformed: a writer record row the gate cannot judge.
 	ContractMalformed ContractHoldKind = "malformed"
+	// ContractWriterAhead: a writer whose entry is dated after the reader's
+	// day by more than a clock's skew; it is judged once that day comes.
+	ContractWriterAhead ContractHoldKind = "writer_ahead"
+	// ContractCeilingBelow: this lit's released-schema ceiling is below the
+	// contract, so it may not raise a remote to it.
+	ContractCeilingBelow ContractHoldKind = "ceiling_below"
+	// ContractNotRelease: this lit is no release, and only a release raises a
+	// remote's schema.
+	ContractNotRelease ContractHoldKind = "not_release"
 	// ContractRemoteNotReady: the remote is not where the contract can land:
 	// not at the schema below it, held lower, or ahead of this store.
 	ContractRemoteNotReady ContractHoldKind = "remote_not_ready"
@@ -46,12 +58,15 @@ type ContractHold struct {
 
 // ContractStep is what a push did about the contract its lit carries
 // pending: the outcome, the contract and its expand, every reason the gate
-// held it, and, once raised, the newest release that can no longer write.
+// held it, whether the gate read the remote's writer record (a gate the
+// release history or this lit already held reads no remote), and, once
+// raised, the newest release that can no longer write.
 type ContractStep struct {
-	Outcome ContractOutcome `json:"outcome"`
-	Schema  int64           `json:"schema,omitempty"`
-	Expand  int64           `json:"expand,omitempty"`
-	Holds   []ContractHold  `json:"holds,omitempty"`
+	Outcome    ContractOutcome `json:"outcome"`
+	Schema     int64           `json:"schema,omitempty"`
+	Expand     int64           `json:"expand,omitempty"`
+	Holds      []ContractHold  `json:"holds,omitempty"`
+	RecordRead bool            `json:"record_read"`
 	// LockedOutThrough is the newest release whose schema is below the
 	// contract's write floor, "" when no release is.
 	LockedOutThrough string `json:"locked_out_through,omitempty"`

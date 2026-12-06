@@ -58,12 +58,13 @@ func TestASetRefusesABadContractDeclaration(t *testing.T) {
 		files map[string]string
 		want  string
 	}{
-		"no expand named":              {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract\n"}, "expand=<version>"},
-		"a malformed expand":           {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=x\n"}, "expand=<version>"},
-		"a misspelled declaration":     {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contracts expand=1\n"}, "expand=<version>"},
-		"an expand not below":          {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=2\n"}, "not below the contract"},
-		"an expand the registry lacks": {map[string]string{"00001_a.sql": "", "00003_c.sql": "-- lit:contract expand=2\n"}, "does not hold"},
-		"an expand that is a contract": {map[string]string{"00001_a.sql": "", "00002_b.sql": "-- lit:contract expand=1\n", "00003_c.sql": "-- lit:contract expand=2\n"}, "itself a contract"},
+		"no expand named":               {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract\n"}, "expand=<version>"},
+		"a malformed expand":            {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=x\n"}, "expand=<version>"},
+		"a misspelled declaration":      {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contracts expand=1\n"}, "expand=<version>"},
+		"an expand not below":           {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=2\n"}, "not below the contract"},
+		"an expand the registry lacks":  {map[string]string{"00001_a.sql": "", "00003_c.sql": "-- lit:contract expand=2\n"}, "does not hold"},
+		"an expand that is a contract":  {map[string]string{"00001_a.sql": "", "00002_b.sql": "-- lit:contract expand=1\n", "00003_c.sql": "-- lit:contract expand=2\n"}, "itself a contract"},
+		"a contract that adds a column": {map[string]string{"00001_a.sql": "", "00002_c.sql": "-- lit:contract expand=1\n-- +goose Up\nALTER TABLE issues ADD COLUMN probe text;\n-- +goose Down\n"}, "adds a column"},
 	} {
 		if _, err := NewSet(set(tc.files)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: NewSet = %v, want refused with %q", name, err, tc.want)

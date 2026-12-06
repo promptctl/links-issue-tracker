@@ -66,30 +66,35 @@ A column that holds new user data needs a stash in its Down; see below.
 
 ## A migration that changes a write rule
 
-A migration can change what may be written: v7 put every ticket inside a
-container, and a lit older than v7 still creates tickets with no parent in a
-store v7 migrated. Such a migration declares itself the store's **minimum
-writer schema**. A lit whose registry stops below that version refuses to
-write to the store, naming `lit upgrade`; it still reads the store
-(`operability`, `internal/store/schema_operability.go`).
-
-The Up section records the migration's own version:
+A migration that would stop an older lit from writing is split in two. The
+**expand** teaches every writer the new shape while still accepting the old
+one. The **contract**, a later migration, tightens what may be written
+(constraints) and holds constraints only: it adds no column. It names its
+expand on its first line:
 
 ```sql
--- +goose StatementBegin
-INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '12')
-ON DUPLICATE KEY UPDATE meta_value = '12';
--- +goose StatementEnd
+-- lit:contract expand=12
+-- +goose Up
+...
 ```
 
-The Down section restores the version the previous declaring migration
-recorded, or, when no earlier migration declared one, deletes the row:
+`migrations.NewSet` reads the declaration, and refuses a malformed one, an
+expand that is not below the contract or not in the registry, an expand that
+is itself a contract, and a contract whose Up adds a column.
 
-```sql
--- +goose StatementBegin
-DELETE FROM meta WHERE meta_key = 'min_writer_schema';
--- +goose StatementEnd
-```
+A contract's SQL writes no meta row. The store sets them after every step, up
+or down (`settleContractRows`, `internal/store/schema_contract.go`): the
+store's **minimum writer schema**, `min_writer_schema`, at the contract's
+version minus one, and `contract_schema` at the contract's version, for the
+highest contract at or below the store's schema, and neither row below every
+contract. A lit whose registry stops below the minimum writer schema refuses
+to write to the store, naming `lit upgrade`, and `lit downgrade --schema
+<contract-1>` as how the remote's owner steps it back; it still reads the
+store (`operability`, `internal/store/schema_operability.go`).
+
+No open applies a contract. A push from a lit that carries it applies it once
+the contract's gate passes, and raises the remote with it
+(`internal/store/schema_contract.go`).
 
 Only a lit that reads the row is held to it. A lit built before the row
 existed writes regardless, whatever its registry: every release through

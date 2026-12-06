@@ -32,6 +32,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/03-store-schema.md", Text: "fix rank inversions", Src: "fix rank inversions"},
 	{Doc: "doc-v1-total/03-store-schema.md", Text: "issue created", Src: "issue created"},
 	{Doc: "doc-v1-total/03-store-schema.md", Text: "issue_type IN", Src: "i.issue_type IN ("},
+	{Doc: "doc-v1-total/03-store-schema.md", Text: "lit sync forget-writer <workspace id>", Src: "usage: lit sync forget-writer <workspace id> [--remote <name>]"},
 	{Doc: "doc-v1-total/03-store-schema.md", Text: "lit upgrade --remote <name>", Src: "usage: lit upgrade [--to <version>] | lit upgrade --remote <name>"},
 	{Doc: "doc-v1-total/03-store-schema.md", Text: "remove relation", Src: "remove relation"},
 	{Doc: "doc-v1-total/04-store-operations.md", Text: "%d issues already had the parent the file states", Src: "%d issues already had the parent the file states"},

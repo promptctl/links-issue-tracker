@@ -121,9 +121,11 @@ func withDowngradeAcquisition(declare func() downgradeDeclaration) wsLeafFn {
 					// The remote is resolved before the store is lowered and
 					// held, so a remote the push would skip leaves the store as
 					// it was.
-					if err := requireLivePushTarget(ctx, inv, ws, session, request.remote, command); err != nil {
+					resolved, err := requireLivePushTarget(ctx, inv, ws, session, request.remote, command)
+					if err != nil {
 						return err
 					}
+					request.remote = resolved.String()
 					return remoteDowngradeWork(ctx, inv, request, remoteDowngradeScope{schema: migrator, current: current, push: func(ctx context.Context, inv Invocation) error {
 						return pushLiveStore(ctx, inv, ws, session, request.remote, livePushOptions{command: command})
 					}})

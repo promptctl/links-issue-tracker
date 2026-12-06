@@ -1,10 +1,11 @@
 // Command release-history prints the release history a lit build stamps into
-// internal/version.ReleaseHistory: one `<version>:<date>:<schema>` entry per
-// release tag, comma-separated, oldest first. The version is the tag without
-// its `v`, the date is the tagged commit's (YYYY-MM-DD, UTC), and the schema
-// is the highest migration the tag's registry holds. It reads the release tags
-// on stdin, as scripts/release-tags.sh's release_tags selects them, so the
-// shape of a release tag has one definition. [LAW:one-source-of-truth]
+// internal/version.ReleaseHistory (version.FormatReleaseHistory): one entry per
+// release tag, oldest first, with the tag's version, the tagged commit's UTC
+// day, and the highest migration the tag's registry holds
+// (tools/internal/releasetag, the reader the install guard uses). It reads the
+// release tags on stdin, as scripts/release-tags.sh's release_tags selects and
+// orders them, so the shape of a release tag has one definition.
+// [LAW:one-source-of-truth]
 package main
 
 import (
@@ -14,12 +15,14 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
-	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"github.com/promptctl/links-issue-tracker/internal/version"
+	"github.com/promptctl/links-issue-tracker/tools/internal/releasetag"
 )
 
 func main() {
-	history, err := releaseHistory(os.Stdin, gitOutput)
+	history, err := releaseHistory(os.Stdin, readRelease)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "release-history: %v\n", err)
 		os.Exit(1)
@@ -27,44 +30,45 @@ func main() {
 	fmt.Println(history)
 }
 
-// gitOutput is git's stdout for args, or why git failed.
-func gitOutput(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	// The dates are UTC days, whatever zone this machine is in.
+// readRelease is the release tag names, read through git.
+func readRelease(tag string) (version.Release, error) {
+	cmd := exec.Command("git", "log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d", tag)
+	// The day is a UTC day, whatever zone this machine is in.
 	cmd.Env = append(os.Environ(), "TZ=UTC")
+	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return version.Release{}, fmt.Errorf("read the day of %s: %w", tag, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	day, err := time.Parse(time.DateOnly, strings.TrimSpace(string(out)))
+	if err != nil {
+		return version.Release{}, fmt.Errorf("the day of %s: %w", tag, err)
+	}
+	schema, err := releasetag.SchemaMax(tag, os.Stderr)
+	if err != nil {
+		return version.Release{}, err
+	}
+	return version.Release{Version: strings.TrimPrefix(tag, "v"), Date: day, Schema: schema}, nil
 }
 
 // releaseHistory is the history of the release tags tags names, one per line,
-// read through git.
-func releaseHistory(tags io.Reader, git func(args ...string) (string, error)) (string, error) {
-	var entries []string
+// each read by read, as the stamp writes it.
+func releaseHistory(tags io.Reader, read func(tag string) (version.Release, error)) (string, error) {
+	var releases []version.Release
 	scanner := bufio.NewScanner(tags)
 	for scanner.Scan() {
 		tag := strings.TrimSpace(scanner.Text())
 		if tag == "" {
 			continue
 		}
-		date, err := git("log", "-1", "--format=%cd", "--date=format-local:%Y-%m-%d", tag)
+		release, err := read(tag)
 		if err != nil {
 			return "", err
 		}
-		files, err := git("ls-tree", "--name-only", tag+":internal/store/migrations")
-		if err != nil {
-			return "", err
-		}
-		registry, err := migrations.ParseRegistry(strings.Split(files, "\n"))
-		if err != nil {
-			return "", fmt.Errorf("the registry of %s: %w", tag, err)
-		}
-		entries = append(entries, fmt.Sprintf("%s:%s:%d", strings.TrimPrefix(tag, "v"), date, registry.MaxVersion()))
+		releases = append(releases, release)
 	}
 	if err := scanner.Err(); err != nil {
 		return "", fmt.Errorf("read the release tags: %w", err)
 	}
-	return strings.Join(entries, ","), nil
+	return version.FormatReleaseHistory(releases), nil
 }

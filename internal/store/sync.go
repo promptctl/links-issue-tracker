@@ -1178,19 +1178,15 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		return storage.SyncPushResult{}, err
 	}
 	// A contract this store's lit carries pending is gated on every push
-	// that is not forced (schema_contract.go). The release history alone can
-	// hold it, at no cost; only a gate that history passes fetches, so the
-	// gate judges the remote's current head and writer record.
-	contract, due, held, err := s.contractDue(ctx)
+	// (schema_contract.go): the first stage reads no remote, and only a plan
+	// it holds nothing on fetches, so the second stage judges the remote's
+	// current head and writer record.
+	plan, err := s.planContract(ctx, force)
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	gate := due && !force && len(held) == 0
-	step := storage.ContractStep{}
-	if due && !force {
-		step = storage.ContractStep{Outcome: storage.ContractHeld, Schema: contract.Version, Expand: contract.Expand, Holds: held}
-	}
-	if gate {
+	step := plan.step
+	if plan.fetches() {
 		if err := s.SyncFetch(ctx, remote); err != nil {
 			return storage.SyncPushResult{}, err
 		}
@@ -1212,10 +1208,10 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		}
 		// The contract's outcome is kept across a retried attempt: an attempt
 		// that raised the remote is not undone by one that finds it raised.
-		if gate && step.Outcome != storage.ContractRaised {
+		if plan.fetches() && step.Outcome != storage.ContractRaised {
 			var contracted storage.SyncPushResult
 			var stepErr error
-			if step, contracted, stepErr = s.contractWithinLock(ctx, remote, branch, setUpstream, contract); stepErr != nil {
+			if step, contracted, stepErr = s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract); stepErr != nil {
 				return stepErr
 			}
 			if step.Outcome == storage.ContractRaised {

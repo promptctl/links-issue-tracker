@@ -229,9 +229,11 @@ func withWorkspaceSchema(declare func() upgradeDeclaration) wsLeafFn {
 					}
 					// The remote is resolved before the hold is lifted, so a
 					// remote the push would skip leaves the store held.
-					if err := requireLivePushTarget(ctx, inv, ws, session, remote, command); err != nil {
+					resolved, err := requireLivePushTarget(ctx, inv, ws, session, remote, command)
+					if err != nil {
 						return err
 					}
+					remote = resolved.String()
 					return liftRemoteHoldWork(ctx, inv, remote, liftScope{holder: migrator, push: func(ctx context.Context, inv Invocation) error {
 						return pushLiveStore(ctx, inv, ws, session, remote, livePushOptions{command: command})
 					}})

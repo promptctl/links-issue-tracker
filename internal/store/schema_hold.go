@@ -172,8 +172,8 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if !read.present {
 			return nil
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, schemaHoldKey); err != nil {
-			return fmt.Errorf("remove meta %s: %w", schemaHoldKey, err)
+		if err := s.clearMetaRows(ctx, nil, schemaHoldKey); err != nil {
+			return err
 		}
 		stamp, err := s.writerStamp()
 		if err != nil {

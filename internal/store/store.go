@@ -2335,6 +2335,26 @@ func (s *Store) setMeta(ctx context.Context, tx *sql.Tx, key, value string) erro
 	return nil
 }
 
+// clearMetaRows deletes the rows keyed keys in tx (the session's working set
+// when tx is nil); a key with no row deletes nothing. [LAW:single-enforcer]
+// with setMeta, the one writer of meta rows.
+func (s *Store) clearMetaRows(ctx context.Context, tx *sql.Tx, keys ...string) error {
+	var execer interface {
+		ExecContext(context.Context, string, ...any) (sql.Result, error)
+	}
+	if tx != nil {
+		execer = tx
+	} else {
+		execer = s.db
+	}
+	for _, key := range keys {
+		if _, err := execer.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, key); err != nil {
+			return fmt.Errorf("delete meta %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
 // metaRow is one meta row a commit sets.
 type metaRow struct {
 	key, value string

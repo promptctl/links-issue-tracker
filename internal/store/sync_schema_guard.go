@@ -10,7 +10,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // RemoteSchemaAheadError reports that the remote head a reconcile would replay
@@ -118,7 +117,7 @@ func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaA
 	if !remoteHead.known {
 		return storage.RemoteSchemaAhead{}, nil
 	}
-	support := version.SupportOf(s.env.SchemaRegistry().Registry())
+	support := s.schemaSupport()
 	// [LAW:dataflow-not-control-flow] The comparison runs every call; the two
 	// versions are the values that decide, not a mode. A head ahead only by
 	// the contract it records is not ahead: a contract adds no column, so a

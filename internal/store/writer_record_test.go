@@ -269,9 +269,10 @@ func pushAs(t *testing.T, ctx context.Context, env environ.Env, root, workspace 
 
 // An entry stays in the record for 5 weeks after its day, since its writer
 // last wrote up to a week after it, and drops out after that: no writer drops
-// out before it has gone 4 weeks without writing. A row that is not an entry,
-// or an entry dated more than a day after the reader's day, stays in, as
-// malformed: nothing true says when its writer last wrote.
+// out before it has gone 4 weeks without writing. A row that is not an entry
+// stays in, as malformed: nothing says when its writer last wrote. An entry
+// dated more than a day after the reader's day stays in apart, as ahead: its
+// writer's clock runs ahead, and the reader judges it once that day comes.
 func TestAWriterUnseenForFourWeeksDropsOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -320,8 +321,11 @@ func TestAWriterUnseenForFourWeeksDropsOut(t *testing.T) {
 		}
 		malformed = append(malformed, row.writer)
 	}
-	if want := []string{"ahead", "garbled", "unnamed", "unparsed"}; !slices.Equal(malformed, want) {
-		t.Errorf("the record's malformed rows = %v, want %v: a row that is not an entry, or one dated more than a day ahead, stays, however old", malformed, want)
+	if want := []string{"garbled", "unnamed", "unparsed"}; !slices.Equal(malformed, want) {
+		t.Errorf("the record's malformed rows = %v, want %v: a row that is not an entry stays, however old", malformed, want)
+	}
+	if len(record.ahead) != 1 || record.ahead[0].writer != "ahead" {
+		t.Errorf("the record's entries dated ahead = %+v, want the one dated two days after the reader's", record.ahead)
 	}
 	if _, ok := writerEntryAt(t, ctx, st, head, "skewed", now); !ok {
 		t.Error("an entry dated the day after the reader's is not in the record, want it in")

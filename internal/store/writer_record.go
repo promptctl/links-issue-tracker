@@ -11,7 +11,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
 // The writer record is who writes a shared history and which lit each one
@@ -89,9 +88,12 @@ type malformedWriterRow struct {
 }
 
 // writerRecord is the writer record at a commit, as of a day: every entry
-// still in use, and every row that is not an entry the day can judge.
+// still in use, every entry dated after that day by more than a clock's skew
+// (writerClockSkew), which the day cannot judge yet, and every row that is not
+// an entry.
 type writerRecord struct {
 	entries   []writerEntry
+	ahead     []writerEntry
 	malformed []malformedWriterRow
 }
 
@@ -130,13 +132,11 @@ func dayOf(now time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// judgedAt is the entry as a reader on the day of now can judge it, or why it
-// cannot: an entry dated more than writerClockSkew after that day.
-func (e writerEntry) judgedAt(key string, now time.Time) (writerEntry, error) {
-	if ahead := e.seen.Sub(dayOf(now)); ahead > writerClockSkew {
-		return writerEntry{}, fmt.Errorf("meta %s is dated %s, %s after %s", key, e.seen.Format(seenLayout), ahead, dayOf(now).Format(seenLayout))
-	}
-	return e, nil
+// aheadOf reports whether the entry is dated after now's day by more than
+// writerClockSkew: a writer's clock ahead of the reader's, whose entry the
+// reader cannot judge until that day comes.
+func (e writerEntry) aheadOf(now time.Time) bool {
+	return e.seen.Sub(dayOf(now)) > writerClockSkew
 }
 
 // inUse reports whether the entry is still part of the record on the day of
@@ -168,12 +168,11 @@ func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time
 			return err
 		}
 		entry, err := parseWriterEntry(key, raw)
-		if err == nil {
-			entry, err = entry.judgedAt(key, now)
-		}
 		switch {
 		case err != nil:
 			record.malformed = append(record.malformed, malformedWriterRow{writer: strings.TrimPrefix(key, writerKeyPrefix), err: err})
+		case entry.aheadOf(now):
+			record.ahead = append(record.ahead, entry)
 		case entry.inUse(now):
 			record.entries = append(record.entries, entry)
 		}
@@ -197,7 +196,7 @@ type writerStamp struct {
 
 // writerStamp is what a write by this run, now, records.
 func (s *Store) writerStamp() (writerStamp, error) {
-	support := version.SupportOf(s.env.SchemaRegistry().Registry())
+	support := s.schemaSupport()
 	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
 }
 
@@ -298,10 +297,7 @@ func (s *Store) SyncForgetWriter(ctx context.Context, writer string) error {
 			if !held.found {
 				return model.ValidationError{Message: fmt.Sprintf("sync forget-writer: the writer record holds no row for %s", writer)}
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, key); err != nil {
-				return fmt.Errorf("delete meta %s: %w", key, err)
-			}
-			return nil
+			return s.clearMetaRows(ctx, tx, key)
 		})
 	})
 }

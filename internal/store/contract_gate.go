@@ -18,42 +18,56 @@ const (
 	contractWait     = 7 * 24 * time.Hour
 )
 
-// judgeContract is the gate on contract c at a remote whose writer record is
-// record, as of now, given the releases this lit knows: every reason it holds
-// c, none when c may take effect. The expand's first release is the oldest
-// release whose schema reaches c's expand; the wait runs from its day. A
-// writer supports c when its lit carries everything below c, since that lit
-// syncs onto the contracted remote (contractOnlyGap). A row the gate cannot
-// judge holds c too. [LAW:effects-at-boundaries] a pure verdict on values.
-func judgeContract(c migrations.Contract, releases []version.Release, record writerRecord, now time.Time) []storage.ContractHold {
+// judgeReleases is the first stage of the gate on contract c, as of now: the
+// holds the releases this lit knows put on it, which cost no read of any
+// remote. The expand's first release is the oldest release whose schema
+// reaches c's expand, and the wait runs from its day; the releases carrying
+// the expand are counted by that predicate, not by position. The history is
+// in version order (version.ReadReleaseHistory refuses any other).
+// [LAW:effects-at-boundaries] a pure verdict on values.
+func judgeReleases(c migrations.Contract, releases []version.Release, now time.Time) []storage.ContractHold {
 	var holds []storage.ContractHold
-	first := -1
-	for i, r := range releases {
-		if r.Schema >= c.Expand {
-			first = i
-			break
-		}
-	}
 	carrying := 0
-	if first >= 0 {
-		carrying = len(releases) - first
+	var first *version.Release
+	for i := range releases {
+		if releases[i].Schema >= c.Expand {
+			carrying++
+			if first == nil {
+				first = &releases[i]
+			}
+		}
 	}
 	if carrying < contractReleases {
 		holds = append(holds, storage.ContractHold{Kind: storage.ContractReleasesShort,
 			Reason: fmt.Sprintf("%d release(s) carry expand v%d, and contract v%d waits for %d", carrying, c.Expand, c.Version, contractReleases)})
 	}
-	if first >= 0 {
-		eligible := releases[first].Date.Add(contractWait)
+	if first != nil {
+		eligible := first.Date.Add(contractWait)
 		if dayOf(now).Before(eligible) {
 			holds = append(holds, storage.ContractHold{Kind: storage.ContractTooSoon,
-				Reason: fmt.Sprintf("expand v%d first shipped in lit %s on %s, and contract v%d waits until %s", c.Expand, releases[first].Version, releases[first].Date.Format(time.DateOnly), c.Version, eligible.Format(time.DateOnly))})
+				Reason: fmt.Sprintf("expand v%d first shipped in lit %s on %s, and contract v%d waits until %s", c.Expand, first.Version, first.Date.Format(time.DateOnly), c.Version, eligible.Format(time.DateOnly))})
 		}
 	}
+	return holds
+}
+
+// judgeWriters is the second stage of the gate on contract c: the holds the
+// writer record read at the remote's head puts on it. A writer supports c
+// when its lit carries everything below c, since that lit syncs onto the
+// contracted remote (contractOnlyGap). A row the gate cannot judge holds c,
+// and so does an entry dated ahead of the reader, until its day comes.
+// [LAW:effects-at-boundaries] a pure verdict on values.
+func judgeWriters(c migrations.Contract, record writerRecord) []storage.ContractHold {
+	var holds []storage.ContractHold
 	for _, entry := range record.entries {
 		if entry.schemaMax < c.Version-1 {
 			holds = append(holds, storage.ContractHold{Kind: storage.ContractWriterBehind, Writer: entry.writer,
 				Reason: fmt.Sprintf("writer %s runs lit %s, which carries schema %d and could not sync onto schema %d", entry.writer, entry.litVersion, entry.schemaMax, c.Version)})
 		}
+	}
+	for _, entry := range record.ahead {
+		holds = append(holds, storage.ContractHold{Kind: storage.ContractWriterAhead, Writer: entry.writer,
+			Reason: fmt.Sprintf("writer %s is dated %s, ahead of this machine's clock; it is judged once that day comes", entry.writer, entry.seen.Format(time.DateOnly))})
 	}
 	for _, row := range record.malformed {
 		holds = append(holds, storage.ContractHold{Kind: storage.ContractMalformed, Writer: row.writer,

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
+	"golang.org/x/mod/semver"
 )
 
 // Build-time identity, stamped at link time via
@@ -102,9 +103,11 @@ const (
 	// BoundCarried is this lit's own schema: the ceiling a store created
 	// empty is made at, which no raise exceeds.
 	BoundCarried SchemaBound = "carried"
-	// BoundContract is the version below a contract the remote has not taken:
-	// a contract reaches a remote only through its gate (internal/store,
-	// schema_contract.go), so no other push sends a commit at or above it.
+	// BoundContract is the version below a contract a remote has not taken:
+	// a contract reaches a remote below it only through its gate
+	// (internal/store, schema_contract.go), so no other push sends it a commit
+	// at or above that contract. A push that creates a remote is not bound by
+	// it: a remote with no history has no writer a contract could lock out.
 	BoundContract SchemaBound = "contract"
 	// BoundNone is the unbounded ceiling, Lower's identity.
 	BoundNone SchemaBound = "none"
@@ -182,8 +185,9 @@ type Release struct {
 // ReadReleaseHistory reads the ReleaseHistory stamp: no releases when it is
 // empty (a bare `go build`, or a checkout with no release tag), so nothing
 // this binary decides on release history passes. Any other stamp that is not
-// `<version>:<YYYY-MM-DD>:<schema>` entries is a broken producer, reported
-// rather than read as some history. [LAW:parse-dont-validate]
+// `<version>:<YYYY-MM-DD>:<schema>` entries, each a release version listed
+// once, oldest first, is a broken producer, reported rather than read as some
+// history. [LAW:parse-dont-validate]
 // [LAW:no-silent-failure] cmd/lit reads it once and hands it down on the
 // run's facts.
 func ReadReleaseHistory() ([]Release, error) {
@@ -205,9 +209,28 @@ func parseReleaseHistory(stamp string) ([]Release, error) {
 		if parts[0] == "" || dateErr != nil || schemaErr != nil || schema < 1 {
 			return nil, fmt.Errorf("this lit was built with release history entry %q, which is not <version>:<YYYY-MM-DD>:<schema>", entry)
 		}
-		releases = append(releases, Release{Version: parts[0], Date: date, Schema: schema})
+		release := Release{Version: parts[0], Date: date, Schema: schema}
+		if !semver.IsValid("v" + release.Version) {
+			return nil, fmt.Errorf("this lit was built with release history entry %q, whose version is not a release version", entry)
+		}
+		if n := len(releases); n > 0 && semver.Compare("v"+releases[n-1].Version, "v"+release.Version) >= 0 {
+			return nil, fmt.Errorf("this lit was built with release history %q, which does not list its releases once each, oldest first", stamp)
+		}
+		releases = append(releases, release)
 	}
 	return releases, nil
+}
+
+// FormatReleaseHistory is releases as the ReleaseHistory stamp, the grammar
+// ReadReleaseHistory reads: `<version>:<YYYY-MM-DD>:<schema>` entries joined
+// by commas. [LAW:one-source-of-truth] the stamp's one writer, beside its
+// one reader.
+func FormatReleaseHistory(releases []Release) string {
+	entries := make([]string, len(releases))
+	for i, r := range releases {
+		entries[i] = fmt.Sprintf("%s:%s:%d", r.Version, r.Date.Format(time.DateOnly), r.Schema)
+	}
+	return strings.Join(entries, ",")
 }
 
 // OriginRelease is the only value meaning "this binary will not be refreshed

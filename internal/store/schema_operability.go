@@ -84,8 +84,14 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 		return op, err
 	}
 	contract, err := metaSchemaVersionRow(contractSchemaKey, s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, contractSchemaKey))
+	if err != nil {
+		return op, err
+	}
+	if contract.malformed != nil {
+		return op, contract.malformed
+	}
 	op.contractSchema = contract.version
-	return op, err
+	return op, nil
 }
 
 // minWriterSchema reads meta.min_writer_schema: the version it declares, 0

@@ -35,4 +35,22 @@ func TestAMalformedReleaseHistoryStampIsRefused(t *testing.T) {
 			t.Errorf("parseReleaseHistory(%q) = %v, want refused", stamp, err)
 		}
 	}
+	for _, stamp := range []string{"x.y:2026-11-23:11", "0.29.0:2026-12-06:11,0.28.0:2026-11-23:11", "0.28.0:2026-11-23:11,0.28.0:2026-11-23:11"} {
+		if _, err := parseReleaseHistory(stamp); err == nil {
+			t.Errorf("parseReleaseHistory(%q) succeeded, want refused: a release version listed once each, oldest first", stamp)
+		}
+	}
+}
+
+// What FormatReleaseHistory writes ReadReleaseHistory reads back.
+func TestAFormattedHistoryReadsBack(t *testing.T) {
+	t.Parallel()
+	releases := []Release{
+		{Version: "0.28.0", Date: time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC), Schema: 11},
+		{Version: "0.29.0", Date: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC), Schema: 12},
+	}
+	got, err := parseReleaseHistory(FormatReleaseHistory(releases))
+	if err != nil || len(got) != 2 || got[0] != releases[0] || got[1] != releases[1] {
+		t.Fatalf("parseReleaseHistory(FormatReleaseHistory) = %+v, %v; want %+v", got, err, releases)
+	}
 }
