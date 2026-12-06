@@ -221,6 +221,13 @@ type Store struct {
 	// own Store can never race on it (and t.Parallel() stays safe).
 	planReadsHookForTest func()
 
+	// statusesReadHookForTest, if non-nil, fires in readUnderStatuses between
+	// reading the statuses in force and the read that hydrates under them,
+	// with no lock held. Production callers leave it nil; a test sets it to
+	// land a config apply there and prove the read is retaken under the
+	// config that apply puts in force.
+	statusesReadHookForTest func()
+
 	// commitWorkingSetHookForTest, if non-nil, fires at the top of every
 	// commitWorkingSetOnce and its error, if any, stands in for DOLT_COMMIT
 	// failing. Production callers leave it nil. Same per-Store seam rationale
@@ -961,6 +968,10 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 }
 
 func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter) ([]model.Issue, error) {
+	return readUnderStatuses(ctx, s, func(set model.StatusSet) ([]model.Issue, error) { return s.listIssues(ctx, filter, set) })
+}
+
+func (s *Store) listIssues(ctx context.Context, filter storage.ListIssuesFilter, set model.StatusSet) ([]model.Issue, error) {
 	var where []string
 	var args []any
 	if !filter.IncludeArchived {
@@ -974,10 +985,6 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 	// The status filter therefore lives entirely past the hydration boundary;
 	// here we only check the requested names against the set in force, so a
 	// status nothing can be in fails before the query runs.
-	set, err := storage.StatusesInForce(ctx, s)
-	if err != nil {
-		return nil, err
-	}
 	if err := storage.CheckStatusCriteria(set, filter.Statuses); err != nil {
 		return nil, err
 	}
@@ -1099,7 +1106,7 @@ func (s *Store) ListIssues(ctx context.Context, filter storage.ListIssuesFilter)
 	if err != nil {
 		return nil, err
 	}
-	hydrated, err := s.hydrateIssues(ctx, rowsOut)
+	hydrated, err := s.hydrateIssues(ctx, rowsOut, set)
 	if err != nil {
 		return nil, err
 	}
@@ -1467,11 +1474,13 @@ func (s *Store) getIssuesByIDs(ctx context.Context, ids []model.ID) (map[model.I
 		return map[model.ID]model.Issue{}, nil
 	}
 	named, arg := newIDSet(ids).rows("named")
-	scanned, err := s.scanIssueRows(ctx, `SELECT `+issueColumnsQualified+` FROM `+named+` JOIN issues i ON i.id = named.id`, []any{arg})
-	if err != nil {
-		return nil, err
-	}
-	hydrated, err := s.hydrateIssues(ctx, scanned)
+	hydrated, err := readUnderStatuses(ctx, s, func(set model.StatusSet) ([]model.Issue, error) {
+		scanned, err := s.scanIssueRows(ctx, `SELECT `+issueColumnsQualified+` FROM `+named+` JOIN issues i ON i.id = named.id`, []any{arg})
+		if err != nil {
+			return nil, err
+		}
+		return s.hydrateIssues(ctx, scanned, set)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1541,19 +1550,21 @@ func (s *Store) scanIssueRows(ctx context.Context, query string, args []any) ([]
 }
 
 func (s *Store) GetIssue(ctx context.Context, id model.ID) (model.Issue, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+issueColumnsBare+` FROM issues WHERE id = ?`, id)
-	scanned, err := scanIssue(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return model.Issue{}, storage.NotFoundError{Entity: "issue", ID: id}
+	return readUnderStatuses(ctx, s, func(set model.StatusSet) (model.Issue, error) {
+		row := s.db.QueryRowContext(ctx, `SELECT `+issueColumnsBare+` FROM issues WHERE id = ?`, id)
+		scanned, err := scanIssue(row)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.Issue{}, storage.NotFoundError{Entity: "issue", ID: id}
+			}
+			return model.Issue{}, err
 		}
-		return model.Issue{}, err
-	}
-	hydrated, err := s.hydrateIssues(ctx, []issueRow{scanned})
-	if err != nil {
-		return model.Issue{}, err
-	}
-	return hydrated[0], nil
+		hydrated, err := s.hydrateIssues(ctx, []issueRow{scanned}, set)
+		if err != nil {
+			return model.Issue{}, err
+		}
+		return hydrated[0], nil
+	})
 }
 
 // fieldWrite is a fully-planned field mutation, ready to execute against a tx.
@@ -2904,12 +2915,48 @@ func statusForStorage(issue model.Issue) sql.NullString {
 	return sql.NullString{}
 }
 
-func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow) ([]model.Issue, error) {
-	set, err := storage.StatusesInForce(ctx, s)
-	if err != nil {
-		return nil, err
-	}
+// hydrateIssues hydrates rows under set, the statuses in force the read that
+// scanned them runs under (readUnderStatuses).
+func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.StatusSet) ([]model.Issue, error) {
 	return s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+}
+
+// readUnderStatuses is what read returns under the statuses in force, taken
+// again whenever a config apply lands while it runs, so the rows it scans and
+// the set they hydrate under are one config's. Each statement reads the latest
+// commit on its own, and an apply carries every ticket it moves in the commit
+// it lands in, so a read that finds one config in force before and after it
+// read rows no apply carried mid-read; a write landing in between plans under
+// that same config. Applies only accumulate, so the same config at both ends
+// means none landed.
+// [LAW:no-ambient-temporal-coupling] the set a read hydrates under is the one
+// in force across the whole read, never whichever one each statement met.
+func readUnderStatuses[T any](ctx context.Context, s *Store, read func(set model.StatusSet) (T, error)) (T, error) {
+	var none T
+	for {
+		before, err := s.ConfigInForce(ctx)
+		if err != nil {
+			return none, err
+		}
+		set, err := before.Statuses()
+		if err != nil {
+			return none, err
+		}
+		if hook := s.statusesReadHookForTest; hook != nil {
+			hook()
+		}
+		got, err := read(set)
+		if err != nil {
+			return none, err
+		}
+		after, err := s.ConfigInForce(ctx)
+		if err != nil {
+			return none, err
+		}
+		if model.SameInForce(before, after) {
+			return got, nil
+		}
+	}
 }
 
 // descent is the chain of containers a hydration descended through to reach a

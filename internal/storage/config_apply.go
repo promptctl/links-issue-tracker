@@ -49,14 +49,6 @@ type ApplyConfigInput struct {
 	Against model.ConfigInForce
 }
 
-// ConfigApplyOf decides the apply a request records into a store whose config
-// in force is held and whose heads (model.ConfigHeads) are heads: decided
-// over every head, so it is in force once written; refused with
-// ConfigChangedError when held is not the config the request was decided
-// against, and with ConfigNotHeldError when the store's schema predates
-// applies. Pure, so every engine records the same apply for the same request
-// and stamps it with its own id and time. [LAW:single-enforcer]
-// [LAW:effects-at-boundaries]
 // ApplyPlan is what an apply writes: the apply ConfigApplyOf decides, and
 // every ticket it carries onto the statuses it puts in force, in id order.
 type ApplyPlan struct {
@@ -89,6 +81,14 @@ func PlanApply(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConf
 	return ApplyPlan{Apply: apply, Settles: settles}, nil
 }
 
+// ConfigApplyOf decides the apply a request records into a store whose config
+// in force is held and whose heads (model.ConfigHeads) are heads: decided
+// over every head, so it is in force once written; refused with
+// ConfigChangedError when held is not the config the request was decided
+// against, and with ConfigNotHeldError when the store's schema predates
+// applies. Pure, so every engine records the same apply for the same request
+// and stamps it with its own id and time. [LAW:single-enforcer]
+// [LAW:effects-at-boundaries]
 func ConfigApplyOf(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput) (model.ConfigApply, error) {
 	if !model.SameInForce(held, in.Against) {
 		return model.ConfigApply{}, ConfigChangedError{Decided: in.Against, Held: held}

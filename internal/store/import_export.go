@@ -149,11 +149,9 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	// carries it onto a status of that category.
 	// A column read, so a looped hierarchy does not stop it, and a warning for
 	// the reason containment's is. [LAW:single-enforcer]
-	set, err := storage.StatusesInForce(ctx, s)
-	if err != nil {
-		return report, fmt.Errorf("status check: %w", err)
-	}
-	undefined, err := undefinedStatusFindings(ctx, s.db, set)
+	undefined, err := readUnderStatuses(ctx, s, func(set model.StatusSet) ([]string, error) {
+		return undefinedStatusFindings(ctx, s.db, set)
+	})
 	if err != nil {
 		return report, fmt.Errorf("status check: %w", err)
 	}
