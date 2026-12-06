@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/promptctl/links-issue-tracker/internal/cli"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
 
@@ -93,8 +92,8 @@ func (r removedWorktreeRepo) litIn(t *testing.T, dir string, env map[string]stri
 func (r removedWorktreeRepo) removeWorktreeThenJoin(t *testing.T) {
 	t.Helper()
 	runGit(t, r.root, "worktree", "remove", "--force", r.worktree)
-	if err := cli.JoinDetachedWorkers(r.storageDir, workerJoinPatience); err != nil {
-		t.Fatalf("%v\n%s\nreceive log:\n%s", err, dumpMirrorLog(r.storageDir), receiveLog(t, r.storageDir))
+	if err := workersJoined(t, r.storageDir); err != nil {
+		t.Fatal(err)
 	}
 }
 

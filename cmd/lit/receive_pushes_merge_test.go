@@ -51,27 +51,13 @@ func TestAReceiveThatMergesARefusedPushPushesTheMerge(t *testing.T) {
 		return out
 	}
 
-	runGit(t, base, "init", "--bare", "remote.git")
-	remote := filepath.Join(base, "remote.git")
-	alpha := filepath.Join(base, "alpha")
-	runGit(t, base, "clone", remote, "alpha")
-	runGit(t, alpha, "config", "user.email", "a@a.co")
-	runGit(t, alpha, "config", "user.name", "alpha")
-	if err := os.WriteFile(filepath.Join(alpha, "readme.md"), []byte("seed\n"), 0o644); err != nil {
-		t.Fatalf("write seed file: %v", err)
-	}
-	runGit(t, alpha, "add", "-A")
-	runGit(t, alpha, "commit", "-m", "seed")
-	runGit(t, alpha, "push", "origin", "HEAD")
+	remote, alpha := seededRemote(t, base)
 	mustLit(alpha, "init", "--skip-hooks")
 	epic := newEpicViaLit(t, alpha, self, quiet, "shared-epic")
 	ticket := issueIDFromLitNew(t, mustLit(alpha, "new", "--title", "shared-ticket", "--topic", "demo", "--type", "task", "--parent", epic), "shared-ticket")
 	mustLit(alpha, "sync", "push", "--set-upstream")
 
-	bravo := filepath.Join(base, "bravo")
-	runGit(t, base, "clone", remote, "bravo")
-	runGit(t, bravo, "config", "user.email", "b@b.co")
-	runGit(t, bravo, "config", "user.name", "bravo")
+	bravo := gitClone(t, base, remote, "bravo")
 	mustLit(bravo, "init", "--skip-hooks")
 	observer := newRemoteObserver(t, base, remote, self, xdgConfigHome)
 

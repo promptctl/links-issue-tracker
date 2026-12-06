@@ -16,10 +16,11 @@ import (
 // with the instance's own UUID — a tracking ref under refs/dolt/remotes/ and a
 // local ref under refs/dolt/blobstore/ (RemoteTrackingRef and OwnedLocalRef in
 // the fork's store/blobstore/git_refs.go) — and deletes both when the instance
-// closes, after publishing its tracking ref to one shared last-known ref (fork
-// patch 7, FORKS.md). Every close publishes, so the last-known ref holds what
-// the last instance to close saw. So between operations a mirror holds exactly
-// its last-known refs, and an instance ref on disk is one whose instance never
+// closes, after publishing the remote head its cache last took, fetched or
+// pushed, to one shared last-known ref (fork patches 7 and 21, FORKS.md). An
+// instance that took no head publishes nothing, and neither does one whose push
+// a concurrent fetch overtook; the last-known ref then keeps what an earlier
+// close left. So between operations a mirror holds exactly its last-known refs, and an instance ref on disk is one whose instance never
 // closed: left by a lit built before patch 7, whose fetches never closed their
 // blobstore, or by a process that died holding one.
 //

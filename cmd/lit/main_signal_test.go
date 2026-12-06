@@ -427,6 +427,33 @@ func litEnv(extra map[string]string) []string {
 	return env
 }
 
+// seededRemote makes a bare git remote under base and a producer clone of it,
+// base/alpha, whose first commit is pushed, so the remote has a branch for lit
+// data to travel beside.
+func seededRemote(t *testing.T, base string) (remote, producer string) {
+	t.Helper()
+	runGit(t, base, "init", "--bare", "remote.git")
+	remote = filepath.Join(base, "remote.git")
+	producer = gitClone(t, base, remote, "alpha")
+	if err := os.WriteFile(filepath.Join(producer, "readme.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatalf("write seed file: %v", err)
+	}
+	runGit(t, producer, "add", "-A")
+	runGit(t, producer, "commit", "-m", "seed")
+	runGit(t, producer, "push", "origin", "HEAD")
+	return remote, producer
+}
+
+// gitClone clones remote into base/name, committing as name.
+func gitClone(t *testing.T, base, remote, name string) string {
+	t.Helper()
+	dir := filepath.Join(base, name)
+	runGit(t, base, "clone", remote, name)
+	runGit(t, dir, "config", "user.email", name+"@example.com")
+	runGit(t, dir, "config", "user.name", name)
+	return dir
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -552,8 +579,8 @@ func TestAPeerPushReachesTheStoreThroughTheReceiveWorker(t *testing.T) {
 	pid := receiveWorkerPID(t, ws)
 	// The join reads the worker's exit from the kernel, so once it returns the
 	// worker has made its last write and its end line is already in the log.
-	if err := cli.JoinDetachedWorkers(ws.StorageDir, 60*time.Second); err != nil {
-		t.Fatalf("%v:\n%s", err, receiveLog(t, ws.StorageDir))
+	if err := workersJoined(t, ws.StorageDir); err != nil {
+		t.Fatal(err)
 	}
 	if !strings.Contains(receiveLog(t, ws.StorageDir), fmt.Sprintf("receive end pid=%d ", pid)) {
 		t.Fatalf("receive worker %d has no end line once the join returned:\n%s", pid, receiveLog(t, ws.StorageDir))

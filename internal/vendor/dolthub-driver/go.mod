@@ -162,8 +162,9 @@ replace github.com/google/flatbuffers => github.com/dolthub/flatbuffers v1.13.0-
 // exist so that this module resolved STANDALONE also builds against the forks,
 // which is what lit actually ships, and so that no copyleft coordinate the
 // forks removed (github.com/hashicorp/golang-lru, both major versions) lingers
-// in this module's own require graph. Keep the pins in step with FORKS.md when
-// the forks move.
+// in this module's own require graph. Each pin follows the top-level go.mod's
+// when the forks move; TestVendoredDriverMirrorsForkReplaces (tools/licenses)
+// checks it.
 replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261206034354-f6e22fbe3a9f
 
 replace github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20260821032251-ab5cb9ec3b69

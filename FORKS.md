@@ -704,17 +704,16 @@ no tree can hold). A chunked key's tree id is computed in process
 pushes, and nothing after a landed push can fail it. The cache takes remote
 heads in the order its syncs looked (`cacheEpoch`), so an older head never
 undoes a newer one, and reads still never wait for a push. Close publishes the
-head the cache last took. Only a key of one path segment waits in the
+head the cache last took, which is none after a push a concurrent take
+overtook. Only a key of one path segment waits in the
 deferred-write queue. Ranged reads of chunked parts come from materialized
 copies, as Patch 1 does for inline blobs.
 
-TestGitBlobstore_GitProcessesBesidesBlobBytesDoNotGrowWithObjects (37 vs 98 → 13
-at both sizes) and
-TestGitBlobstore_RangedReadsOfAChunkedObject_MaterializeEachPartOnce (66 → 3
-part streams) fail without the patch. In lit,
+TestGitBlobstore_GitProcessesBesidesBlobBytesDoNotGrowWithObjects and
+TestGitBlobstore_RangedReadsOfAChunkedObject_MaterializeEachPartOnce fail
+without the patch. In lit,
 `TestAdoptingAGitRemoteStartsGitProcessesThatDoNotGrowWithItsObjectCount` in
-`cmd/lit` fails without it: adopting a remote one push deep starts 4 `cat-file
--s`, four pushes deep 10.
+`cmd/lit` fails without it: the adopt's `cat-file -s` grows with the remote.
 
 **Retire it when** upstream's git blobstore answers sizes and types without a
 git per object, writes a commit's index in one process, and serves ranged reads
