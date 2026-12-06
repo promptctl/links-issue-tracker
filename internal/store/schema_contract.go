@@ -185,6 +185,11 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		if err := s.commitWorkingSetOnce(ctx, s.db, commitStamp{Message: fmt.Sprintf("contract: schema %d (gate at %s)", c.Version, remoteHash)}); err != nil {
 			return fmt.Errorf("commit contract v%d: %w", c.Version, err)
 		}
+		if s.contractLeaseHookForTest != nil {
+			if err := s.contractLeaseHookForTest(); err != nil {
+				return err
+			}
+		}
 		lease, pushed, err = s.pushLeasedWithinLock(ctx, remote, scratch, branch, remoteHash, setUpstream, contractAdmission{contract: c.Version, head: remoteHash})
 		if err != nil || lease != storage.LeaseHeld {
 			return err
@@ -200,4 +205,25 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	}
 	step.Outcome, step.LockedOutThrough = storage.ContractRaised, lockedOutThrough(c, releases)
 	return step, pushed, nil
+}
+
+// contractsAddingColumns names every contract in set whose Up adds a column.
+// A contract adds none: a lit carrying everything below it re-creates every
+// column a contracted head has, which is what lets it reconcile onto that head
+// (contractOnlyGap). TestEveryShippedContractAddsNoColumn holds the shipped
+// set to it.
+func contractsAddingColumns(set migrations.Set) ([]string, error) {
+	var adding []string
+	for _, c := range set.Contracts() {
+		adds, err := columnAddsThroughVersion(set, c.Version)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range adds {
+			if m.version == c.Version && len(m.adds) > 0 {
+				adding = append(adding, m.name)
+			}
+		}
+	}
+	return adding, nil
 }

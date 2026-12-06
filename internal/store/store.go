@@ -237,6 +237,10 @@ type Store struct {
 	// in for that attempt failing. Production callers leave it nil. Same
 	// per-Store seam rationale as above.
 	createScratchHookForTest func() error
+	// contractLeaseHookForTest, if non-nil, fires after a contract's commit
+	// and before its leased push (contractWithinLock), so a test can land
+	// another push between the gate and the lease.
+	contractLeaseHookForTest func() error
 
 	// moveForkPointsHookForTest, if non-nil, fires at the top of every
 	// moveForkPointsAcrossTheCut, and its error, if any, stands in for that

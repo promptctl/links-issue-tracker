@@ -14,7 +14,11 @@ import (
 // migration that tightens what a write may do (constraints) after its expand
 // taught every writer the new shape. The rest of the line names the expand,
 // `expand=<version>`.
-const contractDeclaration = "-- lit:contract "
+//
+// A first line that begins with the marker is a declaration, read or refused:
+// one misspelled after it is never read as an ordinary migration, which every
+// open would apply, a contract with no gate. [LAW:no-silent-failure]
+const contractDeclaration = "-- lit:contract"
 
 // Contract is a contract migration: its own version, and the version of the
 // expand it contracts.
@@ -86,10 +90,10 @@ func declaredContract(m Migration, data []byte) (Contract, bool, error) {
 	if !declared {
 		return Contract{}, false, nil
 	}
-	digits, named := strings.CutPrefix(strings.TrimSpace(rest), "expand=")
+	digits, named := strings.CutPrefix(rest, " expand=")
 	expand, err := strconv.ParseInt(digits, 10, 64)
 	if !named || err != nil || expand < 1 {
-		return Contract{}, false, fmt.Errorf("migration %q declares a contract as %q, which is not %q followed by expand=<version>", m.Name, line, strings.TrimSpace(contractDeclaration))
+		return Contract{}, false, fmt.Errorf("migration %q declares a contract as %q, which is not %q followed by expand=<version>", m.Name, line, contractDeclaration)
 	}
 	if expand >= m.Version {
 		return Contract{}, false, fmt.Errorf("migration %q declares expand v%d, which is not below the contract itself", m.Name, expand)
