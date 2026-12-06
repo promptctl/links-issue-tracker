@@ -664,6 +664,32 @@ func TestARevertWithNothingToRevertRepairsTheFloor(t *testing.T) {
 	}
 }
 
+// A re-run of the undo that steps no contract back still versions the write
+// floor its revert repaired, so the push sends the repaired floor.
+func TestARerunOfTheUndoCommitsTheFloorItRepairs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := probeVersions()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	origin := remoteName(t, "origin")
+	if _, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1); err != nil {
+		t.Fatalf("the undo = %v", err)
+	}
+	if err := st.setMetaRows(ctx, nil, []metaRow{{key: minWriterSchemaKey, value: "99"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.commitWorkingSet(ctx, "a floor a failed step left"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1); err != nil || again.ContractsReverted != 0 {
+		t.Fatalf("the re-run = %+v, %v; want nothing stepped back", again, err)
+	}
+	assertWorkingSetClean(t, ctx, st)
+	if floor, err := st.readWriteFloor(ctx); err != nil || floor != "" {
+		t.Fatalf("after the re-run the write floor = %q (%v), want none, below every contract", floor, err)
+	}
+}
+
 // Over stacked contracts, a refused lit names the lowest contract above its
 // own schema: stepping back below it steps back every contract that can lock
 // it out.

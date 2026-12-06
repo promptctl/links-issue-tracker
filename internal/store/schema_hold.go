@@ -153,16 +153,16 @@ func (s *Store) holdWorkingSet(ctx context.Context, target int64, policy holdPol
 	return target, true, nil
 }
 
-// LiftSchemaHold removes the store's schema hold in one commit and reports the
-// hold it lifted. The lift is this lit's change to the remote it pushes to, so
+// LiftSchemaHold removes the store's schema hold and contract hold in one
+// commit and reports the holds it lifted. The lift is this lit's change to the remote it pushes to, so
 // its commit records this checkout in the writer record (writer_record.go). A
 // store with no hold lifts nothing and commits nothing: the
 // lift's caller pushes the head either way, so a lift whose push failed is run
 // again without inventing a second commit. Writes a failed commit left in the
 // working set are versioned first, as the downgrade does: the sync open runs
 // no standing-writes gate, so a removal a crash left uncommitted would
-// otherwise read as "no hold" while HEAD still carries it. A row that is not
-// a schema version is an error, as it is everywhere the hold is read. Its one
+// otherwise read as "no hold" while HEAD still carries it. A hold row that is
+// not a schema version is lifted as well and reported in Malformed. Its one
 // caller is `lit upgrade --remote`. [LAW:no-silent-failure]
 // [LAW:single-enforcer] commitStrandedWrites is the one place a stranded
 // write lands.

@@ -538,31 +538,24 @@ func contractLevelKept(set migrations.Set, target int64, hold holdPolicy) int64 
 // the contract hold at the target, which keeps those contracts off the store
 // and every head pushed from it until `lit upgrade --remote` lifts it, and
 // lowers no forward migration; a re-run after a failed push finds the store
-// stepped back and the remote not, and holds again, committing nothing when
-// the hold is already there. Once the remote holds none above the target,
-// the same command is the forward step-back.
+// stepped back and the remote not, and holds again. Once the remote holds
+// none above the target, the same command is the forward step-back. The
+// commit always runs: it versions a write floor the revert repaired as well
+// as a revert, and a step that changed nothing commits nothing.
+// [LAW:dataflow-not-control-flow]
 func (s *Store) stepContractsBack(ctx context.Context, plan downgradePlan, done *storage.Downgraded) error {
 	reverted, err := s.revertContractsAbove(ctx, plan.keep)
 	done.ContractsReverted = reverted
 	if err != nil {
 		return err
 	}
-	if !plan.contractsOnly {
-		if reverted == 0 {
-			return nil
+	message := fmt.Sprintf("downgrade: step contracts back to %d", plan.target)
+	if plan.contractsOnly {
+		done.ContractHold = plan.target
+		if err := s.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: strconv.FormatInt(plan.target, 10)}}); err != nil {
+			return err
 		}
-		return s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d", plan.target))
+		message += " and hold them there"
 	}
-	done.ContractHold = plan.target
-	held, err := s.readContractHold(ctx)
-	if err != nil {
-		return err
-	}
-	if reverted == 0 && held.present && held.version == plan.target {
-		return nil
-	}
-	if err := s.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: strconv.FormatInt(plan.target, 10)}}); err != nil {
-		return err
-	}
-	return s.commitWorkingSet(ctx, fmt.Sprintf("downgrade: step contracts back to %d and hold them there", plan.target))
+	return s.commitWorkingSet(ctx, message)
 }
