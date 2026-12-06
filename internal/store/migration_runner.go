@@ -954,6 +954,10 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if err != nil {
 		return nil, probeOutcome{}, err
 	}
+	owned, err := s.readOwnedRows(ctx)
+	if err != nil {
+		return nil, probeOutcome{}, err
+	}
 	var probed probeOutcome
 	if probe, ok := probes[next]; ok {
 		probed.facts, probed.err = probe(ctx, s.db)
@@ -980,7 +984,7 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if probed.replayedStash, err = migrations.ReplayStash(ctx, s.db, result.Source.Version); err != nil {
 		return result, probed, &stashReplayError{err: err}
 	}
-	if err := s.settleContractRows(ctx, result.Source.Version); err != nil {
+	if err := s.settleContractRows(ctx, result.Source.Version, owned); err != nil {
 		return result, probed, err
 	}
 	return result, probed, nil

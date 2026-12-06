@@ -69,8 +69,8 @@ A column that holds new user data needs a stash in its Down; see below.
 A migration that would stop an older lit from writing is split in two. The
 **expand** teaches every writer the new shape while still accepting the old
 one. The **contract**, a later migration, tightens what may be written
-(constraints) and holds constraints only: it adds no column. It is named
-`<version>_contract_<name>.sql` and names its expand on its first line:
+(constraints). It is named `<version>_contract_<name>.sql` and names its
+expand on its first line:
 
 ```sql
 -- lit:contract expand=12
@@ -81,23 +81,26 @@ one. The **contract**, a later migration, tightens what may be written
 `migrations.NewSet` reads the declaration, and refuses a malformed one, a file
 named a contract that declares none or one that declares a contract under
 another name, an expand that is not below the contract or not in the registry,
-and an expand that is itself a contract. A contract's Up holds only these
-statements, and any other is refused: an `UPDATE` backfill of any table but
-`meta`; `CREATE [UNIQUE] INDEX`; and `ALTER TABLE` with exactly one
-specification, an `ADD` of a constraint or an index (`CONSTRAINT`, `CHECK`,
-`INDEX`, `KEY`, `UNIQUE`, `FOREIGN`, `PRIMARY`, `FULLTEXT`, `SPATIAL`). Express
-a NOT NULL as a `CHECK (col IS NOT NULL)` constraint.
+and an expand that is itself a contract.
 
-No migration's SQL names `min_writer_schema` or `contract_schema`; `NewSet`
-refuses one that does. The store sets them after every step, up
-or down (`settleContractRows`, `internal/store/schema_contract.go`): the
-store's **minimum writer schema**, `min_writer_schema`, at the contract's
-version minus one, and `contract_schema` at the contract's version, for the
+A contract changes no column. That is judged by what it does, never by its
+text: the push that applies it compares every table's columns and their types
+before and after (`applyContract`, `internal/store/schema_contract.go`), and a
+contract that added, removed or retyped one is discarded and held on every
+push, naming each change. Express a NOT NULL as a `CHECK (col IS NOT NULL)`
+constraint, which changes no column's type.
+
+The store sets two meta rows after every step, up or down
+(`settleContractRows`, `internal/store/schema_contract.go`): the store's
+**minimum writer schema**, `min_writer_schema`, at the contract's version
+minus one, and `contract_schema` at the contract's version, for the
 highest contract at or below the store's schema, and neither row below every
 contract. A lit whose registry stops below the minimum writer schema refuses
 to write to the store, naming `lit upgrade`, and `lit downgrade --schema
 <contract-1>` as how the remote's owner steps it back; it still reads the
-store (`operability`, `internal/store/schema_operability.go`).
+store (`operability`, `internal/store/schema_operability.go`). No
+migration's SQL writes either row: a step that changed one fails, naming
+them.
 
 No open applies a contract. A push from a lit that carries it applies it once
 the contract's gate passes, and raises the remote with it

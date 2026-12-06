@@ -55,15 +55,20 @@ func judgeReleases(c migrations.Contract, history version.History, now time.Time
 // judgeWriters is the second stage of the gate on contract c: the holds the
 // writer record puts on it, read at the head this push sends, which
 // fast-forwards the remote's head, so it is the remote's record and this
-// checkout's own commits on it. A writer supports c
-// when its lit carries everything below c, since that lit syncs onto the
-// contracted remote (contractOnlyGap). A row the gate cannot judge holds c,
+// checkout's own commits on it. A writer supports c when its row says its lit
+// follows contracts (contractOnlyGap, which a lit has only from the release
+// that writes the field) and its lit carries everything below c: only then
+// does it sync onto the contracted remote. A row the gate cannot judge holds c,
 // and so does an entry dated ahead of the reader, until its day comes.
 // [LAW:effects-at-boundaries] a pure verdict on values.
 func judgeWriters(c migrations.Contract, record writerRecord) []storage.ContractHold {
 	var holds []storage.ContractHold
 	for _, entry := range record.entries {
-		if entry.schemaMax < c.Version-1 {
+		switch {
+		case !entry.followsContracts:
+			holds = append(holds, storage.ContractHold{Kind: storage.ContractWriterBehind, Writer: entry.writer,
+				Reason: fmt.Sprintf("writer %s runs lit %s, which predates contracts and could not sync onto schema %d", entry.writer, entry.litVersion, c.Version)})
+		case entry.schemaMax < c.Version-1:
 			holds = append(holds, storage.ContractHold{Kind: storage.ContractWriterBehind, Writer: entry.writer,
 				Reason: fmt.Sprintf("writer %s runs lit %s, which carries schema %d and could not sync onto schema %d", entry.writer, entry.litVersion, entry.schemaMax, c.Version)})
 		}

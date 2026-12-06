@@ -2,8 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/pressly/goose/v3"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
@@ -25,16 +30,51 @@ func (s *Store) schemaSupport() version.SchemaSupport {
 // ahead only by its contract, which adds no column a replay would reset.
 const contractSchemaKey = "contract_schema"
 
-// settleContractRows sets the store's contract rows to what the version the
-// working set landed at says: the write floor at the governing contract's
-// version - 1 and that contract's version, or neither row when no contract
-// governs it. Every migration step settles them, up and down, so a down step
-// restores the previous contract's rows by construction. A lit that can sync
-// onto a contracted remote carries everything below the contract, so the
-// floor is the version below it. [LAW:single-enforcer] the one writer of both
-// rows. [LAW:dataflow-not-control-flow] every step runs it; the set decides
-// what it writes.
-func (s *Store) settleContractRows(ctx context.Context, landed int64) error {
+// ownedRows is the store-owned meta rows (minWriterSchemaKey,
+// contractSchemaKey) as a store holds them, keyed by meta key.
+type ownedRows map[string]string
+
+// readOwnedRows is the store's owned rows, none before the baseline makes the
+// meta table.
+func (s *Store) readOwnedRows(ctx context.Context) (ownedRows, error) {
+	columns, err := s.tableColumns(ctx, "meta")
+	if err != nil || len(columns) == 0 {
+		return ownedRows{}, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT meta_key, meta_value FROM meta WHERE meta_key IN (?, ?)`, minWriterSchemaKey, contractSchemaKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the store-owned meta rows: %w", err)
+	}
+	defer rows.Close()
+	owned := ownedRows{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("read the store-owned meta rows: %w", err)
+		}
+		owned[key] = value
+	}
+	return owned, rows.Err()
+}
+
+// settleContractRows writes the rows a contract owns for the version a
+// migration step landed at: the minimum writer schema at the governing
+// contract's version minus one, and contract_schema at its version, or
+// neither row below every contract. before is the rows as they stood before
+// the step, read by readOwnedRows: a step whose SQL changed either row is
+// refused, naming it, since this settle would overwrite what it wrote and the
+// floor it meant would vanish unseen. Every migration step, up or down, ends
+// here, so this is the one place a migration is held to the rule.
+// [LAW:single-enforcer] [LAW:no-silent-failure]
+func (s *Store) settleContractRows(ctx context.Context, landed int64, before ownedRows) error {
+	after, err := s.readOwnedRows(ctx)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(before, after) {
+		return fmt.Errorf("the migration step to v%d changed the store-owned meta rows from %v to %v; only the store writes %s and %s, from a contract's declaration (internal/store/migrations/README.md)",
+			landed, before, after, minWriterSchemaKey, contractSchemaKey)
+	}
 	governing, governed := s.env.SchemaRegistry().Governing(landed)
 	if !governed {
 		return s.clearMetaRows(ctx, nil, minWriterSchemaKey, contractSchemaKey)
@@ -252,12 +292,8 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 		if err != nil {
 			return err
 		}
-		result, _, err := s.upByOne(ctx, provider, RaiseContract, s.env.ReleasedSchema(), nil)
-		if err != nil {
-			return fmt.Errorf("apply contract v%d: %w", c.Version, err)
-		}
-		if result.Source.Version != c.Version {
-			return fmt.Errorf("the contract step applied v%d where it judged contract v%d", result.Source.Version, c.Version)
+		if err := s.applyContract(ctx, provider, c); err != nil {
+			return err
 		}
 		if _, err := s.recordOver(ctx, nil, stamp); err != nil {
 			return err
@@ -283,6 +319,11 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	if step.Outcome == storage.ContractRaised {
 		return step, pushed, err
 	}
+	var changed *contractColumnsError
+	if errors.As(err, &changed) {
+		step.Holds = append(step.Holds, storage.ContractHold{Kind: storage.ContractChangesColumns, Reason: changed.Error()})
+		return step, none, nil
+	}
 	if err != nil {
 		return step, none, err
 	}
@@ -305,4 +346,86 @@ func (s *Store) landRaised(ctx context.Context, head string) error {
 		return err
 	}
 	return s.landScratch(ctx, home, head, attemptOnce)
+}
+
+// applyContract applies contract c, the step just above the store, and
+// refuses it when it changed a column. A contract changes no column because a
+// lit at the version below it syncs onto a contracted head by replaying the
+// columns it knows: a column the contract added would be reset by that
+// replay, and one it dropped, renamed or retyped would be written as it was.
+// What a contract changed is read off the store it was applied to, never off
+// its SQL, so no spelling of a column change passes: this is the one place a
+// contract is applied, and the one judgement of it. [LAW:single-enforcer]
+func (s *Store) applyContract(ctx context.Context, provider *goose.Provider, c migrations.Contract) error {
+	before, err := s.columnShape(ctx)
+	if err != nil {
+		return err
+	}
+	result, _, err := s.upByOne(ctx, provider, RaiseContract, s.env.ReleasedSchema(), nil)
+	if err != nil {
+		return fmt.Errorf("apply contract v%d: %w", c.Version, err)
+	}
+	if result.Source.Version != c.Version {
+		return fmt.Errorf("the contract step applied v%d where it judged contract v%d", result.Source.Version, c.Version)
+	}
+	after, err := s.columnShape(ctx)
+	if err != nil {
+		return err
+	}
+	if changed := columnChanges(before, after); len(changed) > 0 {
+		return &contractColumnsError{contract: c.Version, changed: changed}
+	}
+	return nil
+}
+
+// contractColumnsError is a contract that changed columns: each change,
+// named.
+type contractColumnsError struct {
+	contract int64
+	changed  []string
+}
+
+func (e *contractColumnsError) Error() string {
+	return fmt.Sprintf("contract v%d changes columns (%s), and a contract changes none", e.contract, strings.Join(e.changed, "; "))
+}
+
+// columnShape is every column of every table in the store, "table.column"
+// mapped to its type.
+func (s *Store) columnShape(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT table_name, column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE()`)
+	if err != nil {
+		return nil, fmt.Errorf("read the store's columns: %w", err)
+	}
+	defer rows.Close()
+	shape := map[string]string{}
+	for rows.Next() {
+		var table, column, kind string
+		if err := rows.Scan(&table, &column, &kind); err != nil {
+			return nil, fmt.Errorf("read the store's columns: %w", err)
+		}
+		shape[strings.ToLower(table)+"."+strings.ToLower(column)] = strings.ToLower(kind)
+	}
+	return shape, rows.Err()
+}
+
+// columnChanges is every column added, removed or retyped from before to
+// after, sorted. [LAW:effects-at-boundaries] a pure comparison.
+func columnChanges(before, after map[string]string) []string {
+	var changed []string
+	for column, kind := range after {
+		was, ok := before[column]
+		switch {
+		case !ok:
+			changed = append(changed, fmt.Sprintf("adds %s %s", column, kind))
+		case was != kind:
+			changed = append(changed, fmt.Sprintf("retypes %s from %s to %s", column, was, kind))
+		}
+	}
+	for column := range before {
+		if _, ok := after[column]; !ok {
+			changed = append(changed, "removes "+column)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }

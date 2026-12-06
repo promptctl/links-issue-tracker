@@ -22,6 +22,9 @@ func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 	}}
 	raced := storage.ContractStep{Outcome: storage.ContractRaceLost, Schema: 13, Expand: 12}
 	skipped := storage.ContractStep{Outcome: storage.ContractSkipped, Schema: 13, Expand: 12}
+	broken := storage.ContractStep{Outcome: storage.ContractHeld, Schema: 13, Expand: 12, Holds: []storage.ContractHold{
+		{Kind: storage.ContractChangesColumns, Reason: "contract v13 changes columns (adds t.c int)"},
+	}}
 	for _, tc := range []struct {
 		name    string
 		step    storage.ContractStep
@@ -38,6 +41,7 @@ func TestAPushSaysWhatItDidAboutItsContract(t *testing.T) {
 		{"no contract", storage.ContractStep{}, false, true, nil},
 		{"raised on a named remote", raised, true, false, []string{"raised origin/master to schema 13", "lit 0.29.0 and older can no longer write to it", "undo: lit downgrade --schema 12 --remote origin"}},
 		{"skipped", skipped, false, false, nil},
+		{"changes columns", broken, false, false, []string{"contract v13 is held: contract v13 changes columns (adds t.c int)"}},
 		{"skipped, verbose", skipped, false, true, []string{"contract v13: a forced push runs no gate; the next push gates it"}},
 	} {
 		if got := contractLines(tc.step, origin, "master", tc.named, tc.verbose); !slices.Equal(got, tc.want) {

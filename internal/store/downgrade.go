@@ -358,6 +358,10 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 				return hook(ctx, provider)
 			}
 		}
+		owned, err := s.readOwnedRows(ctx)
+		if err != nil {
+			return reversed, held, err
+		}
 		result, err := downOne(ctx)
 		if err != nil {
 			if errors.Is(err, goose.ErrNoNextVersion) {
@@ -376,7 +380,7 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		if err != nil {
 			return reversed, held, err
 		}
-		if err := s.settleContractRows(ctx, landed); err != nil {
+		if err := s.settleContractRows(ctx, landed, owned); err != nil {
 			return reversed, held, err
 		}
 		// A write that fails leaves the hold the step before committed, so

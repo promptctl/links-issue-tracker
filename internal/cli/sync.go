@@ -800,7 +800,8 @@ func syncPushTraceMetadata(remoteName storage.RemoteName, syncBranch string, res
 // row the gate cannot judge, and one dated ahead of this machine, print on
 // every push, naming the row and the command that clears a gone checkout's,
 // since only its own checkout rewrites it and either can hold a contract
-// without end. Every other hold, a race lost to another push, and a gate a forced push
+// without end; so does a contract that changes columns, which this lit never
+// sends. Every other hold, a race lost to another push, and a gate a forced push
 // skipped print under --verbose. Every hold kind is named here, and one that
 // is not prints in every mode. [LAW:effects-at-boundaries] a pure rendering.
 func contractLines(step storage.ContractStep, remote storage.RemoteName, branch string, remoteNamed, verbose bool) []string {
@@ -822,6 +823,8 @@ func contractLines(step storage.ContractStep, remote storage.RemoteName, branch 
 			switch hold.Kind {
 			case storage.ContractMalformed, storage.ContractWriterAhead:
 				lines = append(lines, fmt.Sprintf("%s; `lit sync forget-writer %s` clears a row whose checkout is gone", held, hold.Writer))
+			case storage.ContractChangesColumns:
+				lines = append(lines, held)
 			case storage.ContractReleasesShort, storage.ContractTooSoon, storage.ContractWriterBehind,
 				storage.ContractRemoteNotReady, storage.ContractCeilingBelow, storage.ContractNotRelease:
 				if verbose {

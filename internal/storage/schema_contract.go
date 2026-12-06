@@ -42,6 +42,9 @@ const (
 	// ContractNotRelease: this lit is no release, and only a release raises a
 	// remote's schema.
 	ContractNotRelease ContractHoldKind = "not_release"
+	// ContractChangesColumns: applied, the contract changed a column, which a
+	// contract may not, so this lit never sends it.
+	ContractChangesColumns ContractHoldKind = "changes_columns"
 	// ContractRemoteNotReady: the remote is not where the contract can land:
 	// not at the schema below it, held lower, or ahead of this store.
 	ContractRemoteNotReady ContractHoldKind = "remote_not_ready"

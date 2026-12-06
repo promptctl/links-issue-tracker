@@ -26,10 +26,30 @@ func probeVersions(t *testing.T) (expand, contract int64) {
 	return max + 1, max + 2
 }
 
+// probeContractUp is the probe contract's Up: it backfills the expand's
+// column and checks it is set, changing no column.
+const probeContractUp = `-- +goose StatementBegin
+UPDATE contract_probe SET v = '' WHERE v IS NULL;
+-- +goose StatementEnd
+-- +goose StatementBegin
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT NULL);
+-- +goose StatementEnd`
+
 // probeSet is the shipped registry plus a synthetic expand that adds a table
 // with a nullable column, and, when withContract, the contract that backfills
-// it and checks it is set.
+// it and checks it is set (probeContractUp).
 func probeSet(t *testing.T, withContract bool) migrations.Set {
+	t.Helper()
+	if !withContract {
+		return probeSetOf(t, "", "")
+	}
+	return probeSetOf(t, "", probeContractUp)
+}
+
+// probeSetOf is the shipped registry plus the probe expand, whose Up runs
+// expandExtra after making its table, and, when contractUp is not "", a
+// contract on it whose Up is contractUp.
+func probeSetOf(t *testing.T, expandExtra, contractUp string) migrations.Set {
 	t.Helper()
 	fsys := fstest.MapFS{}
 	entries, err := migrations.FS.ReadDir(".")
@@ -51,25 +71,21 @@ func probeSet(t *testing.T, withContract bool) migrations.Set {
 -- +goose StatementBegin
 CREATE TABLE contract_probe (id INT PRIMARY KEY, v VARCHAR(8) NULL);
 -- +goose StatementEnd
+` + expandExtra + `
 -- +goose Down
 -- +goose StatementBegin
 DROP TABLE contract_probe;
 -- +goose StatementEnd
 `)}
-	if withContract {
+	if contractUp != "" {
 		fsys[fmt.Sprintf("%05d_contract_probe.sql", contract)] = &fstest.MapFile{Data: []byte(fmt.Sprintf(`-- lit:contract expand=%d
 -- +goose Up
--- +goose StatementBegin
-UPDATE contract_probe SET v = '' WHERE v IS NULL;
--- +goose StatementEnd
--- +goose StatementBegin
-ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (v IS NOT NULL);
--- +goose StatementEnd
+%s
 -- +goose Down
 -- +goose StatementBegin
 ALTER TABLE contract_probe DROP CHECK contract_probe_v_set;
 -- +goose StatementEnd
-`, expand))}
+`, expand, contractUp))}
 	}
 	set, err := migrations.NewSet(fsys)
 	if err != nil {
@@ -265,7 +281,7 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 		return version.Release{Version: v, Date: dayOf(now).Add(-time.Duration(daysAgo) * 24 * time.Hour), Schema: schema}
 	}
 	waited := []version.Release{release("0.30.0", 14, expand), release("0.31.0", 12, expand), release("0.32.0", 10, expand), release("0.33.0", 9, expand), release("0.34.0", 8, expand)}
-	following := writerRecord{entries: []writerEntry{{writer: "a", litVersion: "0.34.0", schemaMax: contract - 1}}}
+	following := writerRecord{entries: []writerEntry{{writer: "a", litVersion: "0.34.0", schemaMax: contract - 1, followsContracts: true}}}
 	for _, tc := range []struct {
 		name     string
 		releases []version.Release
@@ -276,7 +292,8 @@ func TestTheContractGateHoldsForEachReason(t *testing.T) {
 		{"four releases carry the expand", waited[1:], following, []storage.ContractHoldKind{storage.ContractReleasesShort}},
 		{"no release carries the expand", []version.Release{release("0.29.0", 30, expand-1)}, following, []storage.ContractHoldKind{storage.ContractReleasesShort}},
 		{"the expand shipped six days ago", []version.Release{release("0.30.0", 6, expand), release("0.31.0", 5, expand), release("0.32.0", 4, expand), release("0.33.0", 3, expand), release("0.34.0", 2, expand)}, following, []storage.ContractHoldKind{storage.ContractTooSoon}},
-		{"a writer carries only the expand's parent", waited, writerRecord{entries: []writerEntry{{writer: "b", litVersion: "0.29.0", schemaMax: contract - 2}}}, []storage.ContractHoldKind{storage.ContractWriterBehind}},
+		{"a writer carries only the expand's parent", waited, writerRecord{entries: []writerEntry{{writer: "b", litVersion: "0.29.0", schemaMax: contract - 2, followsContracts: true}}}, []storage.ContractHoldKind{storage.ContractWriterBehind}},
+		{"a writer at the version below whose lit predates contracts", waited, writerRecord{entries: []writerEntry{{writer: "e", litVersion: "0.29.0", schemaMax: contract - 1}}}, []storage.ContractHoldKind{storage.ContractWriterBehind}},
 		{"a row the gate cannot judge", waited, writerRecord{malformed: []malformedWriterRow{{writer: "c", err: errors.New("not json")}}}, []storage.ContractHoldKind{storage.ContractMalformed}},
 		{"an entry dated ahead of the reader", waited, writerRecord{ahead: []writerEntry{{writer: "d", litVersion: "0.34.0", schemaMax: contract, seen: dayOf(now).Add(72 * time.Hour)}}}, []storage.ContractHoldKind{storage.ContractWriterAhead}},
 	} {
@@ -764,5 +781,68 @@ func TestARaiseWhoseLandingFailsOnceIsStillReported(t *testing.T) {
 	}
 	if got, _ := remoteSchemaOf(t, ctx, full, root); got != contract {
 		t.Fatalf("the remote is at %d, want %d", got, contract)
+	}
+}
+
+// A contract judged by what it does, not by how it is spelled: one that adds a
+// column after a constraint whose comment holds an apostrophe, which a reader
+// of its text would take for an open quote, is held on every push as changing
+// columns, and neither the remote nor this store takes it.
+func TestAContractThatChangesAColumnIsHeldAndNeverSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	expand, contract := probeVersions(t)
+	full := probeEnv(t, probeSetOf(t, "", `-- +goose StatementBegin
+ALTER TABLE contract_probe ADD CONSTRAINT contract_probe_v_set CHECK (
+  v IS NOT NULL -- a probe row can't lack v
+);
+-- +goose StatementEnd
+-- +goose StatementBegin
+ALTER TABLE contract_probe ADD COLUMN w INT;
+-- +goose StatementEnd`), waitedHistory(t))
+	root := migratedDoltDir(t)
+	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(t.TempDir(), "remote"))
+	openProbe(t, ctx, full, root, "ws-a")
+	pushProbe(t, ctx, full, root, "ws-a")
+	st, err := OpenSync(ctx, full, testStderr(), root, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SyncForgetWriter(ctx, templateWorkspace); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	result, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	if err != nil || result.Contract.Outcome != storage.ContractHeld || !holdsKind(result.Contract, storage.ContractChangesColumns) ||
+		!strings.Contains(result.Contract.Holds[0].Reason, "adds contract_probe.w") {
+		_ = st.Close()
+		t.Fatalf("the push of a contract that adds a column = %+v, %v; want held, naming the column it adds", result.Contract, err)
+	}
+	applied, err := st.recordedMigrationVersion(ctx)
+	_ = st.Close()
+	if err != nil || applied != expand {
+		t.Fatalf("after the held contract this store stands at %d (%v), want %d", applied, err, expand)
+	}
+	if got, _ := remoteSchemaOf(t, ctx, full, root); got != contract-1 {
+		t.Fatalf("the remote is at %d, want %d", got, contract-1)
+	}
+}
+
+// Only the store writes the rows a contract owns: a migration whose SQL
+// writes the minimum writer schema fails its step, naming the rows, rather
+// than have the store's settle silently overwrite the floor it meant.
+func TestAMigrationThatWritesTheWriteFloorFailsItsStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	writes := probeEnv(t, probeSetOf(t, `-- +goose StatementBegin
+INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '3');
+-- +goose StatementEnd`, ""), waitedHistory(t))
+	st, err := Open(ctx, writes, testStderr(), migratedDoltDir(t), "ws-a")
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("an open migrating a store through a migration that writes min_writer_schema succeeded")
+	}
+	if !strings.Contains(err.Error(), "only the store writes min_writer_schema") {
+		t.Fatalf("the open's error = %v, want it to name the store-owned rows", err)
 	}
 }

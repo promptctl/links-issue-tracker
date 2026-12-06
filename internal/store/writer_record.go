@@ -63,22 +63,27 @@ const writerRefresh = 7 * 24 * time.Hour
 const seenLayout = time.DateOnly
 
 // writerRow is a writer record row's value as JSON. Fields a later lit adds
-// are ignored on read, so a newer writer's row stays readable here.
+// are ignored on read, so a newer writer's row stays readable here, and every
+// released lit reads this one. FollowsContracts says the writer's lit syncs
+// onto a remote one contract above its schema (contractOnlyGap); a row
+// written before lit could, which has no such field, reads false.
 type writerRow struct {
-	LitVersion string `json:"lit_version"`
-	SchemaMax  int64  `json:"schema_max"`
-	Seen       string `json:"seen"`
+	LitVersion       string `json:"lit_version"`
+	SchemaMax        int64  `json:"schema_max"`
+	FollowsContracts bool   `json:"follows_contracts"`
+	Seen             string `json:"seen"`
 }
 
 // writerEntry is one writer's entry in the record: its workspace id, the lit
-// it last wrote with, the highest schema that lit carries, and the day of the
-// entry. Only parseWriterEntry builds one, from a row that is an entry.
-// [LAW:parse-dont-validate]
+// it last wrote with, the highest schema that lit carries, whether that lit
+// follows a contract, and the day of the entry. Only parseWriterEntry builds
+// one, from a row that is an entry. [LAW:parse-dont-validate]
 type writerEntry struct {
-	writer     string
-	litVersion string
-	schemaMax  int64
-	seen       time.Time
+	writer           string
+	litVersion       string
+	schemaMax        int64
+	followsContracts bool
+	seen             time.Time
 }
 
 // malformedWriterRow is a writer record row that is not an entry, and why.
@@ -120,7 +125,7 @@ func parseWriterEntry(key, raw string) (writerEntry, error) {
 	if len(problems) > 0 {
 		return writerEntry{}, fmt.Errorf("meta %s = %q is not a writer record entry: %w", key, raw, errors.Join(problems...))
 	}
-	return writerEntry{writer: strings.TrimPrefix(key, writerKeyPrefix), litVersion: row.LitVersion, schemaMax: row.SchemaMax, seen: seen}, nil
+	return writerEntry{writer: strings.TrimPrefix(key, writerKeyPrefix), litVersion: row.LitVersion, schemaMax: row.SchemaMax, followsContracts: row.FollowsContracts, seen: seen}, nil
 }
 
 // writerClockSkew is how far after a reader's day an entry's day may be and
@@ -148,12 +153,12 @@ func (e writerEntry) inUse(now time.Time) bool {
 }
 
 // current reports whether the entry already says what stamp records: the same
-// lit and schema, on a day at most writerRefresh-1 days before stamp's. An
+// lit, schema and ability, on a day at most writerRefresh-1 days before stamp's. An
 // entry dated after stamp's day is not current, so a checkout whose clock ran
 // ahead dates its entry again once its clock is right.
 func (e writerEntry) current(stamp writerStamp) bool {
 	age := dayOf(stamp.now).Sub(e.seen)
-	return e.litVersion == stamp.lit && e.schemaMax == stamp.schemaMax && age >= 0 && age < writerRefresh
+	return e.litVersion == stamp.lit && e.schemaMax == stamp.schemaMax && e.followsContracts == stamp.followsContracts && age >= 0 && age < writerRefresh
 }
 
 // writerRecordAt is the writer record at commit, as of now, in workspace id
@@ -188,18 +193,21 @@ func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time
 
 // writerStamp is what a write by this run records as this checkout's entry:
 // the checkout's workspace id, the run's lit, the highest schema that lit
-// carries, and the time of the write.
+// carries, that it follows contracts, and the time of the write.
 type writerStamp struct {
-	writer    string
-	lit       string
-	schemaMax int64
-	now       time.Time
+	writer           string
+	lit              string
+	schemaMax        int64
+	followsContracts bool
+	now              time.Time
 }
 
 // writerStamp is what a write by this run, now, records.
 func (s *Store) writerStamp() (writerStamp, error) {
 	support := s.schemaSupport()
-	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, now: s.clock.Now()}, nil
+	// This lit reconciles onto a remote one contract above its schema
+	// (contractOnlyGap), so every row it writes says so.
+	return writerStamp{writer: s.workspaceID, lit: s.env.Facts().Lit(), schemaMax: support.Max, followsContracts: true, now: s.clock.Now()}, nil
 }
 
 // key is the meta key of the checkout's entry.
@@ -228,7 +236,7 @@ func (w writerStamp) over(held heldMeta) (writerWrite, error) {
 			return writerWrite{outcome: storage.WriterRecordCurrent}, nil
 		}
 	}
-	value, err := json.Marshal(writerRow{LitVersion: w.lit, SchemaMax: w.schemaMax, Seen: w.now.UTC().Format(seenLayout)})
+	value, err := json.Marshal(writerRow{LitVersion: w.lit, SchemaMax: w.schemaMax, FollowsContracts: w.followsContracts, Seen: w.now.UTC().Format(seenLayout)})
 	if err != nil {
 		return writerWrite{}, fmt.Errorf("encode this checkout's writer record entry: %w", err)
 	}
