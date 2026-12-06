@@ -5,6 +5,13 @@ All notable changes to `links-issue-tracker` (the `lit` CLI) are documented in t
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-05
+
+### Changed
+
+- A `lit sync` against a git remote, and a `lit init` that adopts one, take object sizes and types from the one tree listing the remote's cache already holds and write a commit's index in one git process, so the git processes they start do not grow with the remote's object count. The Dolt fork is pinned at Patch 21 (FORKS.md).
+- `lit workflows` prints definitions least specific first: the built-in defaults, then the user's global ones, then the project's, with warnings in the same order.
+
 ## [0.28.0] - 2026-11-23
 
 ### Added
