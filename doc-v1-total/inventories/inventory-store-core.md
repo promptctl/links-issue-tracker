@@ -151,7 +151,7 @@ Test evidence: a foreign holder of `<doltRoot>/links/.dolt/noms/LOCK` makes `Ope
 5. `ensureDoltDatabase(ctx, doltRootDir, workspaceID)` (`store.go`).
 6. `openStoreConnection(ctx, doltRootDir, workspaceID, engineWrite)` (`store.go`).
 7. `s.releaseWorkspaceLock = release` (`store.go`).
-8. Under `s.withCommitLock` (`store.go`): `ensureMasterDefaultBranch(ctx, s.db)` wrapped by `wrapEngineOpenContention`, then `s.migrate(ctx)` (`internal/store/migration_runner.go`), then, when the migrate succeeded, `s.recordWriter(context.WithoutCancel(ctx))` (`writer_record.go`), whose answer is `Migrated.WriterRecorded`: the migration run has settled the open's outcome, so the caller's cancel does not stop it.
+8. Under `s.withCommitLock` (`store.go`): `ensureMasterDefaultBranch(ctx, s.db)` wrapped by `wrapEngineOpenContention`, then `s.migrate(ctx)` (`internal/store/migration_runner.go`), then, when the migrate succeeded, `s.recordWriter(context.WithoutCancel(ctx))` (`writer_record.go`), which first lands writes standing in the working set in a commit of their own (`commitStandingWrites`, `migration_runner.go`) and whose answer is `Migrated.WriterRecord`: the migration run has settled the open's outcome, so the caller's cancel does not stop it.
 9. On failure of step 8: `s.db.Close()` — a `context.Canceled` close error is dropped, any other is `errors.Join`ed (`store.go`); `s.releaseWorkspaceLock = nil` (`store.go`) so the deferred release still fires; returns `(nil, err)`.
 10. `success = true`; return the store.
 

@@ -869,7 +869,7 @@ func performInlineReconcile(ctx context.Context, stderr io.Writer, env environ.E
 		// The remote head's schema when ahead of this binary, 0 otherwise.
 		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10),
 	}
-	settleMetadata(traceMetadata, result.Landing, result.WriterRecorded)
+	settleMetadata(traceMetadata, result.Landing, result.WriterRecord)
 	// The receive settles silently on success, so its moves go to the worker's
 	// own log as well as the trace: a ticket moved out of sight is still named.
 	if err := writeLanding(stderr, "the merged backlog", result.Landing); err != nil {

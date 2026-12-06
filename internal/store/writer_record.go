@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/version"
 )
 
@@ -23,12 +24,14 @@ import (
 // checkout writes it, so two checkouts never write one row, and no row is ever
 // deleted.
 //
-// Every head a checkout pushes is made by its write opens or by a reconcile,
-// so both record: the write open as a commit of its own (recordWriter), a
-// reconcile in the marker commit it settles on (spineWriter.settle), since
-// its replay projects only backlog content and would carry no meta change. The
-// push itself records nothing: the mirror pushes a file-copied clone with no
-// engine on it, where a commit would diverge the live store.
+// Every commit that carries this lit's own change records it: a write open, as
+// a commit of its own before any write (recordWriter); a reconcile, in the
+// marker commit it settles on (spineWriter.settle), since its replay projects
+// only backlog content and carries no meta change; and the hold lift of `lit
+// upgrade --remote`, in the lift's commit (LiftSchemaHold). A commit of
+// stranded writes versions writes another process made, so it records
+// nothing. The push itself records nothing: the mirror pushes a file-copied
+// clone with no engine on it, where a commit would diverge the live store.
 
 // writerKeyPrefix begins every writer record row's meta key; the rest is the
 // writer's workspace id.
@@ -80,7 +83,7 @@ type malformedWriterRow struct {
 }
 
 // writerRecord is the writer record at a commit, as of a day: every entry
-// still in use, and every row that is not an entry.
+// still in use, and every row that is not an entry the day can judge.
 type writerRecord struct {
 	entries   []writerEntry
 	malformed []malformedWriterRow
@@ -110,15 +113,28 @@ func parseWriterEntry(key, raw string) (writerEntry, error) {
 	return writerEntry{writer: strings.TrimPrefix(key, writerKeyPrefix), litVersion: row.LitVersion, schemaMax: row.SchemaMax, seen: seen}, nil
 }
 
+// writerClockSkew is how far after a reader's day an entry's day may be and
+// still be judged: a writer's clock a little ahead, across UTC midnight. An
+// entry dated further ahead says nothing true about when its writer wrote.
+const writerClockSkew = 24 * time.Hour
+
 // dayOf is now's UTC date, the day an entry written now holds.
 func dayOf(now time.Time) time.Time {
 	y, m, d := now.UTC().Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
+// judgedAt is the entry as a reader on the day of now can judge it, or why it
+// cannot: an entry dated more than writerClockSkew after that day.
+func (e writerEntry) judgedAt(key string, now time.Time) (writerEntry, error) {
+	if ahead := e.seen.Sub(dayOf(now)); ahead > writerClockSkew {
+		return writerEntry{}, fmt.Errorf("meta %s is dated %s, %s after %s", key, e.seen.Format(seenLayout), ahead, dayOf(now).Format(seenLayout))
+	}
+	return e, nil
+}
+
 // inUse reports whether the entry is still part of the record on the day of
-// now: its day is within writerAbsence+writerRefresh of it. An entry dated
-// after now (its writer's clock ran ahead) is recent, so in use.
+// now: its day is within writerAbsence+writerRefresh of it.
 func (e writerEntry) inUse(now time.Time) bool {
 	return dayOf(now).Sub(e.seen) <= writerAbsence+writerRefresh
 }
@@ -146,6 +162,9 @@ func (s *Store) writerRecordAt(ctx context.Context, commit string, now time.Time
 			return err
 		}
 		entry, err := parseWriterEntry(key, raw)
+		if err == nil {
+			entry, err = entry.judgedAt(key, now)
+		}
 		switch {
 		case err != nil:
 			record.malformed = append(record.malformed, malformedWriterRow{writer: strings.TrimPrefix(key, writerKeyPrefix), err: err})
@@ -182,47 +201,72 @@ func (s *Store) writerStamp() (writerStamp, error) {
 // key is the meta key of the checkout's entry.
 func (w writerStamp) key() string { return writerKeyPrefix + w.writer }
 
-// rows is the meta rows a write sets to record w over held, the checkout's
-// row as a read found it: none when held is an entry that is already current,
-// else the one row that says w. A held row that is not an entry is replaced.
-// [LAW:single-enforcer] the one decision of what a writer record row holds.
-func (w writerStamp) rows(held heldMeta) ([]metaRow, error) {
+// writerWrite is what a commit sets to record a writer stamp, and what that
+// does with the entry.
+type writerWrite struct {
+	rows    []metaRow
+	outcome storage.WriterRecordOutcome
+}
+
+// over is what a commit sets to record w over held, the checkout's row as a
+// read found it: nothing when held is an entry that is already current, else
+// the one row that says w, set over no row, an entry that is not current, or
+// a row that is not an entry. [LAW:single-enforcer] the one decision of what
+// a writer record row holds.
+func (w writerStamp) over(held heldMeta) (writerWrite, error) {
+	outcome := storage.WriterRecordWritten
 	if held.found {
-		if entry, err := parseWriterEntry(w.key(), held.value); err == nil && entry.current(w) {
-			return nil, nil
+		entry, err := parseWriterEntry(w.key(), held.value)
+		switch {
+		case err != nil:
+			outcome = storage.WriterRecordReplaced
+		case entry.current(w):
+			return writerWrite{outcome: storage.WriterRecordCurrent}, nil
 		}
 	}
 	value, err := json.Marshal(writerRow{LitVersion: w.lit, SchemaMax: w.schemaMax, Seen: w.now.UTC().Format(seenLayout)})
 	if err != nil {
-		return nil, fmt.Errorf("encode this checkout's writer record entry: %w", err)
+		return writerWrite{}, fmt.Errorf("encode this checkout's writer record entry: %w", err)
 	}
-	return []metaRow{{key: w.key(), value: string(value)}}, nil
+	return writerWrite{rows: []metaRow{{key: w.key(), value: string(value)}}, outcome: outcome}, nil
+}
+
+// recordOver sets, in the session's working set, what recording w over the
+// checkout's row there takes, for the caller to commit, and says what that
+// did with the entry.
+func (s *Store) recordOver(ctx context.Context, tx *sql.Tx, w writerStamp) (storage.WriterRecordOutcome, error) {
+	held, err := s.getMeta(ctx, tx, w.key())
+	if err != nil {
+		return storage.WriterRecordNotReached, err
+	}
+	write, err := w.over(held)
+	if err != nil {
+		return storage.WriterRecordNotReached, err
+	}
+	return write.outcome, s.setMetaRows(ctx, tx, write.rows)
 }
 
 // recordWriter commits this checkout's entry as a commit of its own when it
-// is not current, and reports whether it did; a current entry leaves nothing
-// to commit. Its caller has committed the working set before it, so the
-// commit holds the entry alone.
-func (s *Store) recordWriter(ctx context.Context) (bool, error) {
+// is not current, and says what it did with it; a current entry leaves
+// nothing to commit. Writes standing in the working set are versioned first,
+// by the one place that commits them (commitStandingWrites), so the record's
+// commit holds the entry alone. [LAW:single-enforcer]
+func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, error) {
+	if err := s.commitStandingWrites(ctx); err != nil {
+		return storage.WriterRecordNotReached, err
+	}
 	stamp, err := s.writerStamp()
 	if err != nil {
-		return false, err
+		return storage.WriterRecordNotReached, err
 	}
-	var recorded bool
+	var outcome storage.WriterRecordOutcome
 	err = s.withStampedMutation(ctx, commitStamp{Message: fmt.Sprintf("writer record: %s writes with lit %s", stamp.writer, stamp.lit)}, func(ctx context.Context, tx *sql.Tx) error {
-		held, err := s.getMeta(ctx, tx, stamp.key())
-		if err != nil {
-			return err
-		}
-		rows, err := stamp.rows(held)
-		if err != nil {
-			return err
-		}
-		recorded = len(rows) > 0
-		return s.setMetaRows(ctx, tx, rows)
+		var err error
+		outcome, err = s.recordOver(ctx, tx, stamp)
+		return err
 	})
 	if err != nil {
-		return false, fmt.Errorf("commit this checkout's writer record entry: %w", err)
+		return storage.WriterRecordNotReached, fmt.Errorf("commit this checkout's writer record entry: %w", err)
 	}
-	return recorded, nil
+	return outcome, nil
 }

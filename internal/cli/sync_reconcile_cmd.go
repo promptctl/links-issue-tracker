@@ -337,7 +337,7 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
 		"carried_purges": strconv.Itoa(result.CarriedPurges), "purged": strconv.Itoa(len(purgedIDs(result.Unrelated))),
 		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10)}
-	settleMetadata(metadata, result.Landing, result.WriterRecorded)
+	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	decision := string(result.State)
 	status := "ok"
 	// [LAW:one-source-of-truth] a dedicated mapping, not reconcileReasonForState:
@@ -449,7 +449,7 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
 		// The remote head's schema when ahead of this binary, 0 otherwise.
 		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10)}
-	settleMetadata(metadata, result.Landing, result.WriterRecorded)
+	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	metadata["prose_recorded"] = strconv.Itoa(result.ProseRecorded)
 	switch result.State {
 	case storage.SyncReconcileIDCollision:

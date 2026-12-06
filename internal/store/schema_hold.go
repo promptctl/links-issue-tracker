@@ -144,7 +144,9 @@ func (s *Store) holdWorkingSet(ctx context.Context, target int64, policy holdPol
 }
 
 // LiftSchemaHold removes the store's schema hold in one commit and reports the
-// hold it lifted. A store with no hold lifts nothing and commits nothing: the
+// hold it lifted. The lift is this lit's change to the remote it pushes to, so
+// its commit records this checkout in the writer record (writer_record.go). A
+// store with no hold lifts nothing and commits nothing: the
 // lift's caller pushes the head either way, so a lift whose push failed is run
 // again without inventing a second commit. Writes a failed commit left in the
 // working set are versioned first, as the downgrade does: the sync open runs
@@ -173,10 +175,18 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM meta WHERE meta_key = ?`, schemaHoldKey); err != nil {
 			return fmt.Errorf("remove meta %s: %w", schemaHoldKey, err)
 		}
+		stamp, err := s.writerStamp()
+		if err != nil {
+			return err
+		}
+		recorded, err := s.recordOver(ctx, nil, stamp)
+		if err != nil {
+			return err
+		}
 		if err := s.commitWorkingSet(ctx, fmt.Sprintf("upgrade: lift the schema hold at %d", read.version)); err != nil {
 			return fmt.Errorf("commit the lift of the schema hold at %d: %w", read.version, err)
 		}
-		lifted.Lifted = read.version
+		lifted.Lifted, lifted.WriterRecord = read.version, recorded
 		return nil
 	})
 	return lifted, err

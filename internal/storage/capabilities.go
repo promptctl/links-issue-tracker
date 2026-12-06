@@ -333,12 +333,54 @@ type SchemaMigrator interface {
 // when the store carried none and nothing was committed.
 type SchemaHoldLifted struct {
 	Lifted int64
+	// WriterRecord is what the lift's commit did with this checkout's writer
+	// record entry; not reached when it lifted nothing.
+	WriterRecord WriterRecordOutcome
 }
 
-// EventRecord is the lift as event facts: the hold lifted, 0 for none.
+// EventRecord is the lift as event facts: the hold lifted, 0 for none, and
+// what its commit did with the writer record.
 func (l SchemaHoldLifted) EventRecord() (map[string]any, map[string]int) {
-	return map[string]any{"schema_hold.lifted": l.Lifted}, nil
+	return map[string]any{"schema_hold.lifted": l.Lifted, "writer_record": l.WriterRecord.String()}, nil
 }
+
+// WriterRecordOutcome is what a commit that carries this checkout's writer
+// record entry did with it. The zero value is that nothing which records ran,
+// so an outcome nobody set reads as not reached, never as current.
+// [LAW:nothing-unseen] not reached, current and written are three facts.
+type WriterRecordOutcome int
+
+const (
+	// WriterRecordNotReached: nothing that records ran (a read or sync open,
+	// a pull that fast-forwarded, a lift that lifted nothing).
+	WriterRecordNotReached WriterRecordOutcome = iota
+	// WriterRecordCurrent: the entry held already said this run's lit and
+	// schema, dated within the week, so nothing was set.
+	WriterRecordCurrent
+	// WriterRecordWritten: the entry was set over no row or over an entry
+	// that was not current.
+	WriterRecordWritten
+	// WriterRecordReplaced: the entry was set over a row that was not an
+	// entry; the row it replaced stays in the history before the commit.
+	WriterRecordReplaced
+)
+
+// String is the outcome as events and traces spell it.
+func (o WriterRecordOutcome) String() string {
+	switch o {
+	case WriterRecordCurrent:
+		return "current"
+	case WriterRecordWritten:
+		return "written"
+	case WriterRecordReplaced:
+		return "replaced_malformed"
+	default:
+		return "not_reached"
+	}
+}
+
+// MarshalText is the outcome as JSON spells it: its String.
+func (o WriterRecordOutcome) MarshalText() ([]byte, error) { return []byte(o.String()), nil }
 
 // Migrated is what an open did to the store on disk: whether it had to build
 // the database first; the recovery snapshot it took before migrating, nil
@@ -365,10 +407,9 @@ type Migrated struct {
 	// Probed is what the migrations the open committed read before they ran,
 	// as event facts under their own keys; empty when none had a probe.
 	Probed map[string]any
-	// WriterRecorded is whether the open wrote this checkout's entry in the
-	// writer record: a write open whose entry named another lit or another
-	// schema, or was a week old. A read or sync open records nothing.
-	WriterRecorded bool
+	// WriterRecord is what the open did with this checkout's writer record
+	// entry; a read or sync open does not reach it.
+	WriterRecord WriterRecordOutcome
 }
 
 // Failures is every failure the open survived, each saying what the open
@@ -522,7 +563,7 @@ func (m Migrated) EventRecord() map[string]any {
 	maps.Copy(facts, MigrationRecoveryFacts(m.Snapshot, m.PruneErr))
 	maps.Copy(facts, m.SchemaAhead.EventRecord())
 	facts["migration.schema_hold"] = m.SchemaHold
-	facts["writer_record.written"] = m.WriterRecorded
+	facts["writer_record"] = m.WriterRecord.String()
 	maps.Copy(facts, m.TempTableFiles.EventRecord())
 	maps.Copy(facts, m.Probed)
 	return facts

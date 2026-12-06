@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -503,9 +504,11 @@ func TestARemoteDowngradeAtTheTargetHoldsInACommitOfItsOwn(t *testing.T) {
 	}
 }
 
-// The lift removes the hold in one commit and reports it; a store with no
-// hold lifts nothing and commits nothing; and once lifted, the store rises
-// to the registry again.
+// The lift removes the hold in one commit and reports it, and that commit
+// records this checkout in the writer record, as the lift is this lit's change
+// to the remote it pushes; a store with no hold lifts nothing, commits
+// nothing and records nothing; and once lifted, the store rises to the
+// registry again.
 func TestLiftSchemaHoldRemovesTheHoldInOneCommitAndTheStoreRisesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -515,6 +518,8 @@ func TestLiftSchemaHoldRemovesTheHoldInOneCommitAndTheStoreRisesAgain(t *testing
 		t.Fatalf("DowngradeAndHold(%d) = %v", max-1, err)
 	}
 	logHeld := commitMessages(t, ctx, st)
+	liftDay := time.Now().Add(8 * 24 * time.Hour)
+	st.clock = func() time.Time { return liftDay }
 
 	lifted, err := st.LiftSchemaHold(ctx)
 	if err != nil {
@@ -523,8 +528,11 @@ func TestLiftSchemaHoldRemovesTheHoldInOneCommitAndTheStoreRisesAgain(t *testing
 	if lifted.Lifted != max-1 {
 		t.Fatalf("Lifted = %d, want %d", lifted.Lifted, max-1)
 	}
-	if facts, _ := lifted.EventRecord(); facts["schema_hold.lifted"] != max-1 {
-		t.Errorf("schema_hold.lifted = %v, want %d", facts["schema_hold.lifted"], max-1)
+	if facts, _ := lifted.EventRecord(); facts["schema_hold.lifted"] != max-1 || facts["writer_record"] != "written" {
+		t.Errorf("schema_hold.lifted = %v, writer_record = %v; want %d, written", facts["schema_hold.lifted"], facts["writer_record"], max-1)
+	}
+	if entry, ok := writerEntryAt(t, ctx, st, headCommit(t, ctx, st), st.workspaceID, liftDay); !ok || !entry.seen.Equal(today(liftDay)) {
+		t.Errorf("the lift's commit holds this checkout's entry %+v (held %v), want it dated %s", entry, ok, today(liftDay).Format(seenLayout))
 	}
 	logLifted := commitMessages(t, ctx, st)
 	if want := append([]string{fmt.Sprintf("upgrade: lift the schema hold at %d", max-1)}, logHeld...); !slices.Equal(logLifted, want) {
@@ -535,8 +543,11 @@ func TestLiftSchemaHoldRemovesTheHoldInOneCommitAndTheStoreRisesAgain(t *testing
 	}
 
 	none, err := st.LiftSchemaHold(ctx)
-	if err != nil || none.Lifted != 0 {
-		t.Fatalf("LiftSchemaHold() of an unheld store = %+v, %v; want Lifted 0", none, err)
+	if err != nil || none.Lifted != 0 || none.WriterRecord != storage.WriterRecordNotReached {
+		t.Fatalf("LiftSchemaHold() of an unheld store = %+v, %v; want Lifted 0, the writer record not reached", none, err)
+	}
+	if facts, _ := none.EventRecord(); facts["writer_record"] != "not_reached" {
+		t.Errorf("an unheld store's lift records writer_record = %v, want not_reached", facts["writer_record"])
 	}
 	if logAgain := commitMessages(t, ctx, st); !slices.Equal(logAgain, logLifted) {
 		t.Fatalf("a lift of an unheld store committed:\nbefore %q\nafter  %q", logLifted, logAgain)

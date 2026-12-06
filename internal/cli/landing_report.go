@@ -92,11 +92,11 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 
 // settleMetadata records what a reconcile's marker commit wrote on a trace
 // record: what the settled backlog changed on the way in, and whether the
-// marker set this checkout's writer record entry. [LAW:single-enforcer] every
-// reconcile trace records its settle through here.
-func settleMetadata(metadata map[string]string, landing storage.Landing, writerRecorded bool) {
+// marker did with this checkout's writer record entry. [LAW:single-enforcer]
+// every reconcile trace records its settle through here.
+func settleMetadata(metadata map[string]string, landing storage.Landing, writerRecord storage.WriterRecordOutcome) {
 	landingMetadata(metadata, landing)
-	metadata["writer_record_written"] = strconv.FormatBool(writerRecorded)
+	metadata["writer_record"] = writerRecord.String()
 }
 
 // rekeyedIDs renders the id of each ticket a landing gave a key of its own.
