@@ -61,9 +61,9 @@ func TestPeekConfigInForceNeitherMigratesNorWaits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		content, err := config.Check([]byte("[snapshot]\nretention_budget = 2\n"))
-		if err != nil {
-			t.Fatal(err)
+		content, faults := config.Check([]byte("[snapshot]\nretention_budget = 2\n"))
+		if faults != nil {
+			t.Fatal(faults)
 		}
 		applied, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: "ada", Against: model.ConfigDefaults{}})
 		if err != nil {

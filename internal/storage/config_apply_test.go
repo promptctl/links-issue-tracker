@@ -16,9 +16,9 @@ import (
 // they share a content; a store whose schema predates applies takes none even
 // when the request read that.
 func TestConfigApplyOfRefusesWhatItWasNotDecidedAgainst(t *testing.T) {
-	content, err := config.Check([]byte("[sync]\ncadence = \"on-push\"\n"))
-	if err != nil {
-		t.Fatal(err)
+	content, faults := config.Check([]byte("[sync]\ncadence = \"on-push\"\n"))
+	if faults != nil {
+		t.Fatal(faults)
 	}
 	older := model.ConfigApply{ID: "cfg-a", Content: "x"}
 	applied := model.ConfigApplied{Apply: older}

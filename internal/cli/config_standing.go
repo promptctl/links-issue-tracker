@@ -178,10 +178,9 @@ func checkFile(file configFile) (config.Checked, []string) {
 	if !ok {
 		return config.Checked{}, faults
 	}
-	checked, err := config.Check(committed.content)
+	checked, refused := config.Check(committed.content)
 	unknown := checked.UnknownKeys()
-	var refused config.Faults
-	if errors.As(err, &refused) {
+	if refused != nil {
 		for _, fault := range refused.Faults {
 			faults = append(faults, fault.Error())
 		}

@@ -27,9 +27,9 @@ func aConfigApplyIsDecidedAgainstTheConfigInForce(t *testing.T, ctx context.Cont
 	}
 	apply := func(content string, over model.ConfigInForce) (model.ConfigApplied, error) {
 		t.Helper()
-		checked, err := config.Check([]byte(content))
-		if err != nil {
-			t.Fatalf("Check(%q) error = %v", content, err)
+		checked, faults := config.Check([]byte(content))
+		if faults != nil {
+			t.Fatalf("Check(%q) faults = %v", content, faults)
 		}
 		return st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: checked, By: "ada", Against: over})
 	}

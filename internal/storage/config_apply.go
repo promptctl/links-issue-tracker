@@ -27,8 +27,10 @@ type ApplyConfigInput struct {
 	By      string
 	// Against is the config in force the command read and decided against.
 	// The write refuses when the store holds another by then, so an apply
-	// never replaces one it did not see, and `lit init` applies only into a
-	// store with nothing applied by passing the defaults.
+	// never replaces a config in force its command did not read, and
+	// `lit init` applies only into a store with nothing applied by passing
+	// the defaults. The other heads are applies the store does not run on,
+	// and the apply replaces them whether or not its command read them.
 	Against model.ConfigInForce
 }
 

@@ -40,9 +40,9 @@ var writers = map[string]func(t *testing.T, e *Engine, n int){
 		if err != nil {
 			t.Fatalf("ConfigInForce: %v", err)
 		}
-		content, err := config.Check([]byte(fmt.Sprintf("[snapshot]\nretention_budget = %d\n", n+1)))
-		if err != nil {
-			t.Fatalf("Check: %v", err)
+		content, faults := config.Check([]byte(fmt.Sprintf("[snapshot]\nretention_budget = %d\n", n+1)))
+		if faults != nil {
+			t.Fatalf("Check: %v", faults)
 		}
 		if _, err := e.ApplyConfig(context.Background(), storage.ApplyConfigInput{Content: content, By: "ada", Against: over}); err != nil {
 			t.Fatalf("ApplyConfig: %v", err)

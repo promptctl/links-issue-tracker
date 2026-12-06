@@ -18,10 +18,10 @@ type ConfigApply struct {
 	ID      ID     `json:"id"`
 	Content string `json:"content"`
 	// Over is the applies this one was decided over: the store's heads when
-	// it was made (ConfigHeads), the config in force and every apply made
+	// it was written (ConfigHeads), the config in force and every apply made
 	// concurrently with it. None, the defaults were in force. Like a merge
-	// commit's parents, it records what each applier saw, which no clock can
-	// reorder (InForce).
+	// commit's parents, it records which applies each apply replaced, which
+	// no clock can reorder (InForce).
 	Over      []ID      `json:"over,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	CreatedBy Text      `json:"created_by"`
@@ -99,7 +99,7 @@ func ConfigHeads(applies []ConfigApply) []ConfigApply {
 // decided over by another holds a loop no apply can make, and has no config
 // in force. [LAW:single-enforcer] the one place an apply list becomes the
 // config in force. [LAW:no-ambient-temporal-coupling] a clock breaks ties
-// and orders nothing an applier saw.
+// and orders nothing an apply replaced.
 func InForce(applies []ConfigApply) (ConfigInForce, error) {
 	if len(applies) == 0 {
 		return ConfigDefaults{}, nil

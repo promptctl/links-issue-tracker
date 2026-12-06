@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -660,10 +659,9 @@ func TestCheckNamesEveryFault(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Check([]byte(tc.body))
-			var faults Faults
-			if !errors.As(err, &faults) {
-				t.Fatalf("Check() error = %v, want Faults", err)
+			_, faults := Check([]byte(tc.body))
+			if faults == nil {
+				t.Fatal("Check() refused nothing, want Faults")
 			}
 			if len(faults.Faults) != len(tc.want) {
 				t.Fatalf("Check() faults = %v, want %d naming %q", faults.Faults, len(tc.want), tc.want)

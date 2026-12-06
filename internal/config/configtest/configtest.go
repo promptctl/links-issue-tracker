@@ -25,9 +25,9 @@ import (
 // applies the checkout's file through the CLI's end-to-end helper instead.
 func Project(t testing.TB, toml string) config.Checked {
 	t.Helper()
-	checked, err := config.Check([]byte(toml))
-	if err != nil {
-		t.Fatalf("project config %q: %v", toml, err)
+	checked, faults := config.Check([]byte(toml))
+	if faults != nil {
+		t.Fatalf("project config %q: %v", toml, faults)
 	}
 	return checked
 }

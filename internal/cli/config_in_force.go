@@ -113,11 +113,9 @@ func peekConfig(ctx context.Context, inv Invocation, ws workspace.Info) configRe
 func configOf(env environ.Env, held model.ConfigInForce) configRead {
 	switch arm := held.(type) {
 	case model.ConfigApplied:
-		project, err := config.Check([]byte(arm.Apply.Content))
-		if err != nil {
-			var faults config.Faults
-			errors.As(err, &faults)
-			return configRefused{held: held, unknown: faults.Unknown, err: CannotRunError{Apply: arm.Apply, Faults: err}}
+		project, faults := config.Check([]byte(arm.Apply.Content))
+		if faults != nil {
+			return configRefused{held: held, unknown: faults.Unknown, err: CannotRunError{Apply: arm.Apply, Faults: *faults}}
 		}
 		return loaded(env, held, project, "")
 	case model.ConfigDefaults:
@@ -145,7 +143,7 @@ func loaded(env environ.Env, held model.ConfigInForce, project config.Checked, n
 // rather than run on a config the store's other clones are not running.
 type CannotRunError struct {
 	Apply  model.ConfigApply
-	Faults error
+	Faults config.Faults
 }
 
 func (e CannotRunError) Error() string {

@@ -336,13 +336,15 @@ func (c Checked) UnknownKeys() []string { return slices.Clone(c.unknown) }
 // Faults is a config layer this lit cannot run on: every fault in it, a TOML
 // decode fault included, and beside them the keys it sets that this lit does
 // not read, which a refused layer would otherwise hide from a caller that
-// judges them. [LAW:no-silent-failure]
+// judges them. [LAW:no-silent-failure] It is Check's verdict, not an error:
+// the error a refusal raises carries it (CannotRunError), so no *Faults can
+// stand in an error interface, where a nil one would read as a failure.
 type Faults struct {
 	Faults  []error
 	Unknown []string
 }
 
-func (f Faults) Error() string {
+func (f Faults) String() string {
 	return errors.Join(f.Faults...).Error()
 }
 
@@ -351,18 +353,20 @@ func (f Faults) Error() string {
 // and every setting it sets with an illegal value is one more. It is the one
 // judge of whether content is a config this lit can run on, for a file being
 // applied and for an apply read back from a store alike. [LAW:single-enforcer]
-func Check(content []byte) (Checked, error) {
+// [LAW:types-are-the-program] its one failure is Faults, nil for a layer this
+// lit runs on, so no caller judges an error of another kind.
+func Check(content []byte) (Checked, *Faults) {
 	file, err := parseLayer(content)
 	if err != nil {
-		return Checked{}, Faults{Faults: []error{err}}
+		return Checked{}, &Faults{Faults: []error{err}}
 	}
 	v := withDefaults()
 	if err := v.MergeConfigMap(file.AllSettings()); err != nil {
-		return Checked{}, Faults{Faults: []error{err}}
+		return Checked{}, &Faults{Faults: []error{err}}
 	}
 	unknown := unknownIn(file)
 	if _, faults := settle(v, layerRequiredFields(file)); len(faults) > 0 {
-		return Checked{}, Faults{Faults: faults, Unknown: unknown}
+		return Checked{}, &Faults{Faults: faults, Unknown: unknown}
 	}
 	return Checked{content: slices.Clone(content), unknown: unknown}, nil
 }

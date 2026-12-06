@@ -285,8 +285,7 @@ func PlanReviewOrdering(a, b PlanReview) int {
 func CommentOrdering(a, b Comment) int { return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID) }
 
 // ConfigApplyOrdering is the same rule over config applies: the order an
-// export carries them in, and the one InForce breaks a tie between applies of
-// one generation by.
+// export carries them in, and the one InForce picks the newest head by.
 func ConfigApplyOrdering(a, b ConfigApply) int {
 	return byRecency(a.CreatedAt, a.ID, b.CreatedAt, b.ID)
 }
