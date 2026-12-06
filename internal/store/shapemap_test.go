@@ -560,7 +560,8 @@ func TestStatusVocabularyOfReadsTheDumpsAge(t *testing.T) {
 		{"both", []RawTable{issues("status", "status_name")}, "", "both status and status_name"},
 		{"neither", []RawTable{issues()}, "", "neither status nor status_name"},
 		{"status_name beside issue_history", []RawTable{issues("status_name"), history}, "", "status_name beside issue_history"},
-		{"no issues table", []RawTable{history}, "", "no issues table"},
+		{"history and no issues table", []RawTable{history}, legacyStatuses, ""},
+		{"no issues table", nil, namedStatuses, ""},
 	} {
 		got, err := statusVocabularyOf(RawDump{Tables: tc.tables})
 		switch {

@@ -578,7 +578,8 @@ const (
 // holds, is of the first age. It is read from the dump's tables, not its rows,
 // so a dump with no issue rows is placed by its age all the same. A dump whose
 // issues hold both columns or neither, or a status_name beside issue_history,
-// is no shape any store had, and is refused. [LAW:parse-dont-validate]
+// is no shape any store had, and is refused; a dump with no issues table is
+// placed by its history alone. [LAW:parse-dont-validate]
 func statusVocabularyOf(dump RawDump) (statusVocabulary, error) {
 	var issues *RawTable
 	history := false
@@ -591,7 +592,11 @@ func statusVocabularyOf(dump RawDump) (statusVocabulary, error) {
 		}
 	}
 	if issues == nil {
-		return "", fmt.Errorf("the dump holds no issues table")
+		// No issue rows to read a status from: the age is history's to say.
+		if history {
+			return legacyStatuses, nil
+		}
+		return namedStatuses, nil
 	}
 	legacy, named := slices.Contains(issues.Columns, string(legacyStatuses)), slices.Contains(issues.Columns, string(namedStatuses))
 	switch {

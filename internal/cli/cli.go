@@ -858,6 +858,11 @@ func parseStatusFlag(ctx context.Context, st storage.Store, values []string, che
 	if err != nil {
 		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
 	}
+	if len(statuses) == 0 {
+		// No criterion to judge, so no set to read: an absent flag reaches the
+		// command's own read of the config in force, which names its refusal.
+		return nil, nil
+	}
 	set, err := statusesInForce(ctx, st)
 	if err != nil {
 		return nil, err

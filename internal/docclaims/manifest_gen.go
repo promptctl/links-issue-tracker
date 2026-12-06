@@ -1671,7 +1671,6 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "table %q: mapping references a table the dump does not have", Src: "table %q: mapping references a table the dump does not have"},
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "task, feature, bug, chore, epic", Src: "internal/cli/helptext/import.txt"},
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "the adopt of %s/%s started %s", Src: "the adopt of %s/%s started %s"},
-	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "the dump holds no issues table", Src: "the dump holds no issues table"},
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "the dump's issues hold both status and status_name; a store holds one", Src: "the dump's issues hold both status and status_name; a store holds one"},
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "the dump's issues hold neither status nor status_name", Src: "the dump's issues hold neither status nor status_name"},
 	{Doc: "doc-v1-total/inventories/inventory-store-core.md", Text: "the dump's issues hold status_name beside issue_history, a table only a store from before statuses were named holds", Src: "the dump's issues hold status_name beside issue_history, a table only a store from before statuses were named holds"},
