@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -150,7 +149,7 @@ func (s *Store) sweepOrphanedInstanceRefs(ctx context.Context) refSweepOutcome {
 	// that cannot be swept does not keep the rest from being collected.
 	// [LAW:dataflow-not-control-flow]
 	for _, key := range configured {
-		removed, reclaimed, err := sweepMirror(ctx, s.env, filepath.Join(base, key, "repo.git"))
+		removed, reclaimed, err := sweepMirror(ctx, s.env, mirrorRepo(base, key))
 		outcome.Removed += removed
 		outcome.Reclaimed += reclaimed
 		if err != nil {

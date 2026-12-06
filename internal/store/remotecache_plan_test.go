@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
-	"github.com/dolthub/dolt/go/libraries/utils/earl"
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
 )
 
@@ -124,17 +123,15 @@ func TestSplitMirrorsAbandonsEveryMirrorWhenNoRemoteIsConfigured(t *testing.T) {
 // a key that moved would leave every existing mirror behind.
 func TestGitRemoteCacheKeyPreservesHomeRelativePath(t *testing.T) {
 	t.Parallel()
-	u, err := earl.Parse("git+ssh://git@github.com/./promptctl/links-issue-tracker.git")
-	if err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	const remoteURL = "git+ssh://git@github.com/./promptctl/links-issue-tracker.git"
+	if _, err := st.db.ExecContext(ctx, "CALL DOLT_REMOTE('add', 'origin', ?)", remoteURL); err != nil {
+		t.Fatalf("add remote %s: %v", remoteURL, err)
 	}
-	base := t.TempDir()
-	repo, err := dbfactory.GitRemoteCacheKey(u, gitRemoteParams(map[string]any{}, base))
-	if err != nil {
-		t.Fatalf("GitRemoteCacheKey() error = %v", err)
-	}
-	if key, err := mirrorKeyOf(base, repo); err != nil || key != liveKey {
-		t.Fatalf("mirrorKeyOf(%s) = (%q, %v), want %q", repo, key, err, liveKey)
+	keys, err := st.remoteMirrorKeys(ctx)
+	if err != nil || keys["origin"] != liveKey {
+		t.Fatalf("remoteMirrorKeys() = (%v, %v), want origin at %q", keys, err, liveKey)
 	}
 }
 

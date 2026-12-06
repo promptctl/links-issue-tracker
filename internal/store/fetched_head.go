@@ -647,8 +647,8 @@ func planRemoteCacheLanding(ctx context.Context, env environ.Env, live mirrorBas
 	var plan remoteCacheLanding
 	var errs []error
 	for _, key := range keys {
-		cloneRepo := filepath.Join(cloneBase, key, "repo.git")
-		liveRepo := filepath.Join(liveBase, key, "repo.git")
+		cloneRepo := mirrorRepo(cloneBase, key)
+		liveRepo := mirrorRepo(liveBase, key)
 		if _, err := os.Stat(liveRepo); errors.Is(err, fs.ErrNotExist) {
 			plan.moves = append(plan.moves, mirrorMove{from: filepath.Join(cloneBase, key), to: filepath.Join(liveBase, key), liveBase: live})
 			continue

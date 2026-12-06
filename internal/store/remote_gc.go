@@ -324,7 +324,7 @@ func storeBytesOf(ctx context.Context, cs chunks.TableFileStore) (int64, error) 
 // openRemoteDB opens remote's database the way Dolt's SQL provider opens it
 // for a push (env.Remote.GetRemoteDB, dolt libraries/doltcore/env/remotes.go):
 // the URL and params dolt_remotes holds, the remote's name as the git
-// remote's, and gitRemoteParams, so the open reads through the mirror every
+// remote's, and addGitRemoteParams, so the open reads through the mirror every
 // push and fetch keeps. A git remote's store is one per process: the open is
 // a hold on it, shared with the engine's own opens of the remote, and the
 // caller's Close releases that hold, never the store under another holder.
@@ -343,7 +343,7 @@ func (s *Store) openRemoteDB(ctx context.Context, remote storage.RemoteName) (*d
 	if err != nil {
 		return nil, err
 	}
-	params = gitRemoteParams(params, base)
+	addGitRemoteParams(params, base)
 	params[dbfactory.DisableSingletonCacheParam] = struct{}{}
 	remoteDB, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, remoteURL, filesys.LocalFS, params)
 	if err != nil {

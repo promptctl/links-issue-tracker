@@ -3491,7 +3491,7 @@ func newDoltConnector(env environ.Env, doltRootDir, workspaceID, database string
 		CommitEmail: fmt.Sprintf("%s@links.local", author),
 		Database:    database,
 		// Every git remote is the user's own repository, so no store the
-		// engine opens pushes an info branch there (gitRemoteParams says the
+		// engine opens pushes an info branch there (addGitRemoteParams says the
 		// same for the opens this package makes itself).
 		DisableGitRemoteInfoBranch: true,
 		// The engine serves the one database at doltRootDir, so every git

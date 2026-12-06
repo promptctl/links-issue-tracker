@@ -248,24 +248,31 @@ func bytesUnder(root string) (int64, error) {
 	return total, err
 }
 
-// gitRemoteParams adds to params, the ones dolt_remotes holds for a remote,
+// addGitRemoteParams adds to params, the ones dolt_remotes holds for a remote,
 // what every git remote this store opens itself carries. The mirror base is
 // the cache root, as the engine's GitCacheBaseFor names it, so an open here
 // and the engine's reach the one store the process keeps for that mirror
 // (Dolt keys it by the cache repository's path). And the store pushes no
 // info branch, since the remote is the user's own repository.
-func gitRemoteParams(params map[string]any, base string) map[string]any {
+func addGitRemoteParams(params map[string]any, base string) {
 	params[dbfactory.GitCacheRootParam] = base
 	params[dbfactory.DisableGitRemoteInfoBranchParam] = struct{}{}
-	return params
+}
+
+// mirrorRepo is the cache repository Dolt opens for the mirror named key in
+// base: `<base>/<key>/repo.git`. [LAW:one-source-of-truth] every path to a
+// mirror's repository is this one, and mirrorKeyOf holds it to the path Dolt
+// returns for each configured remote.
+func mirrorRepo(base, key string) string {
+	return filepath.Join(base, key, "repo.git")
 }
 
 // mirrorKeyOf is the mirror key naming repo, the cache repository Dolt opens
-// for a remote under base: `<base>/<key>/repo.git`. A repository anywhere
-// else is not a mirror of this base.
+// for a remote under base. A repository anywhere but mirrorRepo of its key is
+// not a mirror of this base.
 func mirrorKeyOf(base, repo string) (string, error) {
 	key := filepath.Base(filepath.Dir(repo))
-	if filepath.Join(base, key, "repo.git") != filepath.Clean(repo) {
+	if mirrorRepo(base, key) != filepath.Clean(repo) {
 		return "", fmt.Errorf("dolt keeps a remote's cache repository at %s, which is not a mirror under %s", repo, base)
 	}
 	return key, nil
@@ -302,7 +309,8 @@ func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error)
 		if err != nil {
 			return nil, fmt.Errorf("parse the url of remote %q (%s): %w", name, remoteURL, err)
 		}
-		repo, err := dbfactory.GitRemoteCacheKey(u, gitRemoteParams(params, s.mirrorBase))
+		addGitRemoteParams(params, s.mirrorBase)
+		repo, err := dbfactory.GitRemoteCacheKey(u, params)
 		if errors.Is(err, dbfactory.ErrNotGitRemote) {
 			continue
 		}
@@ -529,7 +537,7 @@ func removeTreeCounting(path string) (freed int64, removed bool, err error) {
 }
 
 // SyncRemoteMirrorHolds reports whether this store's git mirror of remote —
-// the bare repo dbfactory keeps at `<remoteCacheBase>/<key>/repo.git` — holds
+// the bare repo dbfactory keeps at mirrorRepo of its key — holds
 // every one of commits as a git commit object. See the storage.Syncer
 // contract for what the answer proves. It contacts no network: the mirror is
 // a local directory, asked with one `git cat-file --batch-check`.
@@ -561,7 +569,7 @@ func (s *Store) SyncRemoteMirrorHolds(ctx context.Context, remote storage.Remote
 	if !gitBacked {
 		return false, nil
 	}
-	gitDir := filepath.Join(s.remoteCacheBase(), key, "repo.git")
+	gitDir := mirrorRepo(s.remoteCacheBase(), key)
 	if _, err := os.Stat(gitDir); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
