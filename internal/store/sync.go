@@ -1321,8 +1321,18 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	if err != nil {
 		return storage.SyncPushResult{}, err
 	}
-	if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head, noContractRaise); err != nil {
+	// A head that does not hold R replaces nothing: Dolt's fast-forward
+	// check refuses it, and the behind or diverged path takes R, a raise
+	// included. Only a head that holds R is judged on what it sends over R;
+	// judged, a checkout merely behind a raise would read as stepping it back.
+	holds, err := s.headHoldsRemote(ctx, head, remoteHead)
+	if err != nil {
 		return storage.SyncPushResult{}, err
+	}
+	if holds {
+		if err := s.refuseSchemaSend(ctx, remote, trimmedBranch, remoteHead, head, noContractRaise); err != nil {
+			return storage.SyncPushResult{}, err
+		}
 	}
 	args := []string{}
 	if setUpstream {
@@ -1345,6 +1355,21 @@ func (s *Store) pushWithinLock(ctx context.Context, remote storage.RemoteName, b
 	result.Message = nullStringValue(message)
 	result.Head = head
 	return result, nil
+}
+
+// headHoldsRemote reports whether head holds remoteHead's commit, so that a
+// plain push of it replaces that commit: a remote this store holds no head of
+// is replaced by any head, since the push creates it.
+func (s *Store) headHoldsRemote(ctx context.Context, head string, remoteHead remoteSchema) (bool, error) {
+	if !remoteHead.known {
+		return true, nil
+	}
+	base, err := mergeBase(ctx, s.db, head, remoteHead.head)
+	if err != nil {
+		return false, err
+	}
+	shared, ok := base.shared()
+	return ok && shared == remoteHead.head, nil
 }
 
 // pushForcedWithinLock is a forced push: it replaces only the head it judged.

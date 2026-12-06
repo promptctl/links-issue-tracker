@@ -714,7 +714,8 @@ func peerOf(t *testing.T, ctx context.Context, env environ.Env, remoteURL, works
 
 // A checkout whose last fetch predates another's raise plans the contract,
 // and its fresh fetch finds the remote already took it: it reports the
-// contract taken, never as nothing pending.
+// contract taken, its push is refused only as behind, never as a step-back,
+// and once it pulls it holds the contract and pushes.
 func TestAGateThatFindsTheRemoteAlreadyRaisedReportsItTaken(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -725,9 +726,20 @@ func TestAGateThatFindsTheRemoteAlreadyRaisedReportsItTaken(t *testing.T) {
 	seedReconcileRemote(t, ctx, root, remoteURL)
 	peer := peerOf(t, ctx, env, remoteURL, "ws-p")
 	raiseOn(t, ctx, env, root)
-	taken, _ := peer.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
-	if taken.Contract.Outcome != storage.ContractTaken || taken.Contract.Schema != p.contract {
-		t.Fatalf("the late checkout's push = %+v, want contract v%d taken", taken.Contract, p.contract)
+	origin := remoteName(t, "origin")
+	taken, err := peer.SyncCompactAndPush(ctx, ctx, origin, "master", unfiredBound(t), false, false)
+	var refused *ContractSendRefusedError
+	if taken.Contract.Outcome != storage.ContractTaken || taken.Contract.Schema != p.contract || errors.As(err, &refused) {
+		t.Fatalf("the late checkout's push = %+v, %v; want contract v%d taken and the push refused only as behind", taken.Contract, err, p.contract)
+	}
+	if _, err := peer.SyncPull(ctx, origin, "master"); err != nil {
+		t.Fatalf("the late checkout's pull = %v", err)
+	}
+	if _, err := peer.SyncCompactAndPush(ctx, ctx, origin, "master", unfiredBound(t), false, false); err != nil {
+		t.Fatalf("the late checkout's push after its pull = %v", err)
+	}
+	if level, err := peer.contractLevel(ctx); err != nil || level != p.contract {
+		t.Fatalf("the late checkout holds contract level %d (%v), want %d", level, err, p.contract)
 	}
 }
 
