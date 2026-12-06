@@ -354,6 +354,11 @@ func TestRunDowngradeOnAWorkspacePastRunningSupportIsSchemaAhead(t *testing.T) {
 	if err := raw.ExecRawForTest(ctx, "INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)", ahead); err != nil {
 		t.Fatalf("stamp ahead version: %v", err)
 	}
+	// Committed, as a newer lit's finished step is: an uncommitted one is a
+	// dead step, which the downgrade undoes before it plans.
+	if err := raw.ExecRawForTest(ctx, "CALL DOLT_COMMIT('-Am', 'a newer lit migrated past this binary')"); err != nil {
+		t.Fatalf("commit ahead version: %v", err)
+	}
 	migrator, err := storage.SchemaMigration.Of(st)
 	if err != nil {
 		t.Fatalf("schema migration: %v", err)
