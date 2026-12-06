@@ -37,6 +37,11 @@ import (
 // writer's workspace id.
 const writerKeyPrefix = "writer:"
 
+// isWriterRecordKey reports whether a meta key is a writer record row's. Such
+// a row says who writes the history, not what a write did to the backlog, so
+// `lit undo` reads its change as no write and a revert leaves it as it is.
+func isWriterRecordKey(key string) bool { return strings.HasPrefix(key, writerKeyPrefix) }
+
 // writerAbsence is how long a writer must go without writing before it drops
 // out of the record: 4 weeks. A writer away longer than a month (a clone on a
 // laptop left behind, a CI runner deleted) is no longer in use, and one that

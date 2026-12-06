@@ -997,8 +997,10 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 // history must be named IN the history even when the folded side's last state already
 // equals the settled result — and its diff, when there is one, is exactly what the
 // merge policy decided beyond the folded side's own content (the discard of a take,
-// the agent's prose resolutions). The steps before it carry the folded side's
-// provenance; the marker carries the reconcile's.
+// the agent's prose resolutions), plus this checkout's writer record entry when the
+// remote head held it not current (writer_record.go), which undo reads as no write.
+// The steps before it carry the folded side's provenance; the marker carries the
+// reconcile's.
 //
 // localCut is the parent edges the lift of the local head cut, when the local
 // head's content is what the replay settles on; the remote head's lift happens
