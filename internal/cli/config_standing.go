@@ -87,9 +87,6 @@ const (
 	standingNoFile
 )
 
-// standingOf is how file stands against held.
-func standingOf(file configFile, held model.ConfigInForce) standing { return file.standing(held) }
-
 func (fileAbsent) standing(held model.ConfigInForce) standing {
 	if _, applied := held.(model.ConfigApplied); applied {
 		return standingNoFile
@@ -216,7 +213,7 @@ func decideApply(file configFile, held model.ConfigInForce) applyDecision {
 	switch {
 	case len(faults) > 0:
 		return applyRefused{faults: faults}
-	case standingOf(file, held) == standingAgrees:
+	case file.standing(held) == standingAgrees:
 		return applyAlreadyInForce{}
 	}
 	return applyContent{content: checked}

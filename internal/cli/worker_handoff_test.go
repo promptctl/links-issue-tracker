@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -155,6 +156,30 @@ func TestAHandedWorkspaceIsTheLaunchersAndReHandsItself(t *testing.T) {
 	}
 	if !reflect.DeepEqual(reHanded, handed) {
 		t.Fatalf("re-handed %+v; want what was handed, %+v", reHanded, handed)
+	}
+}
+
+// A worker's event records the keys the config it was handed sets that this
+// lit does not read, as a command's event does for the config it ran on.
+func TestAWorkerRecordsTheUnknownKeysOfTheConfigItWasHanded(t *testing.T) {
+	t.Parallel()
+	root := twoRemoteCheckout(t)
+	ws := workspacetest.Resolved(t, runEnv(t), root)
+	recorder := telemetry.Begin(telemetry.Event{})
+	ctx := telemetry.With(context.Background(), recorder)
+	handed, err := handoffOf(ctx, ws, runEnv(t), launcherOf(t, "[snapshot]\nretention_budgt = 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(handed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildWorkerWorkspace(ctx, testStderr(t), runEnv(t), ws.Location, strings.NewReader(string(payload)))
+	ev := recorder.Finish(invocationEnd(time.Now(), nil, nil))
+	want := []config.UnknownKey{{Key: "snapshot.retention_budgt", File: config.ProjectInForce}}
+	if got := ev.Facts["config.unknown_keys"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the worker's event records unknown keys %#v; want %#v", got, want)
 	}
 }
 

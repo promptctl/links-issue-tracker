@@ -356,8 +356,11 @@ func backgroundMirrorLeaf() bareLeaf {
 		// pre-attempt deaths, once the parent has exited, so no push outcome is
 		// written while the spawning command may still be writing its own.
 		// [LAW:no-ambient-temporal-coupling]
+		// Its page reads the config in force of its own store, peeked, since
+		// nothing was handed; before the spawner exited that store was the
+		// spawner's to hold.
 		if failed, ok := built.(failedWorker); ok {
-			completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, ownerOn(failed.ownStore(ctx, inv.Stderr, inv.Env)), failed.err, stopAnswering)
+			completeMirrorWithoutAttempt(ctx, inv.Stderr, inv.Env, ws, ownerOn(peekConfig(ctx, inv, ws)), failed.err, stopAnswering)
 			return nil
 		}
 

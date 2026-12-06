@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/runfacts"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -165,18 +164,6 @@ func (f failedWorker) configFact() string { return unreadableConfig }
 
 func (f failedWorker) launcher() configRead { return configUnreadable{err: f.err} }
 
-// ownStore is the config in force of the failed worker's own store, read the
-// way the guidance reads it, without migrating or waiting: what its
-// completion pages on once the spawning command has exited, since nothing was
-// handed. Before that exit its store is the spawner's to hold.
-func (f failedWorker) ownStore(ctx context.Context, stderr io.Writer, env environ.Env) configRead {
-	held, err := engine.PeekConfigInForce(ctx, env, stderr, f.ws.DatabasePath, f.ws.WorkspaceID)
-	if err != nil {
-		return configUnreadable{err: fmt.Errorf("the worker's handoff and its own store's config in force could not be read: %w", err)}
-	}
-	return configOf(env, held)
-}
-
 func (f failedWorker) runOf(inv Invocation) Invocation { return inv }
 
 func (f failedWorker) ranUnder(own runfacts.Facts) (runfacts.Facts, string) {
@@ -188,9 +175,9 @@ func (f failedWorker) ranUnder(own runfacts.Facts) (runfacts.Facts, string) {
 func buildWorkerWorkspace(ctx context.Context, stderr io.Writer, env environ.Env, loc workspace.Location, stdin io.Reader) workerWorkspace {
 	built := handedWorkerWorkspace(env, loc, stdin)
 	// Every worker's event says the config it was handed — the launcher's —
-	// and the run facts it ran under, a failed build's included.
-	// [LAW:nothing-unseen]
-	telemetry.Set(ctx, "config.project", built.configFact())
+	// with the keys it sets that this lit does not read, and the run facts it
+	// ran under, a failed build's included. [LAW:nothing-unseen]
+	recordConfigAs(ctx, stderr, env, built.configFact(), built.launcher())
 	facts, source := built.ranUnder(env.Facts())
 	telemetry.Set(ctx, "run_facts", facts)
 	telemetry.Set(ctx, "run_facts.source", source)

@@ -36,9 +36,9 @@ func TestStandingOfEveryCombination(t *testing.T) {
 		{"committed and edited or deleted, an apply in force", fileCommitted{content: []byte(content), differs: true}, appliedContent(content), standingUncommitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := standingOf(tc.file, tc.held)
+			got := tc.file.standing(tc.held)
 			if got != tc.want {
-				t.Fatalf("standingOf() = %s, want %s", got.name(), tc.want.name())
+				t.Fatalf("standing() = %s, want %s", got.name(), tc.want.name())
 			}
 			if owes := got.sentence() != ""; owes != (tc.want != standingAgrees) {
 				t.Fatalf("%s owes a line = %v, want %v", got.name(), owes, tc.want != standingAgrees)

@@ -191,8 +191,15 @@ func fallbackConfig(stderr io.Writer, env environ.Env, read configRead, what str
 // runs either way, because a key that changes nothing is a reason to look,
 // not to stop. [LAW:nothing-unseen]
 func recordConfig(ctx context.Context, stderr io.Writer, env environ.Env, read configRead) {
+	recordConfigAs(ctx, stderr, env, read.fact(), read)
+}
+
+// recordConfigAs is recordConfig with config.project set to fact: a worker
+// names the read it was handed by its provenance (workerWorkspace.configFact).
+// [LAW:single-enforcer] the one recorder of a command's config.
+func recordConfigAs(ctx context.Context, stderr io.Writer, env environ.Env, fact string, read configRead) {
 	_, err := read.run()
-	telemetry.Set(ctx, "config.project", read.fact())
+	telemetry.Set(ctx, "config.project", fact)
 	telemetry.Set(ctx, "config.project_error", telemetry.ErrorText(err))
 	if note := read.notice(); note != "" {
 		fmt.Fprintf(stderr, "lit: %s\n", note)

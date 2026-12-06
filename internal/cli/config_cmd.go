@@ -81,7 +81,7 @@ func configStatusLeaf() appLeaf {
 		if err != nil {
 			return fmt.Errorf("read the config in force: %w", err)
 		}
-		standing := standingOf(file, held)
+		standing := file.standing(held)
 		telemetry.Set(ctx, "config.standing", standing.name())
 		return writeConfigStatus(inv.Stdout, file, held, configOf(inv.Env, held), standing)
 	}}
@@ -122,7 +122,7 @@ func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) ([]st
 	if err != nil {
 		return []string{"config: could not tell how " + config.ProjectPath + " stands against the config in force: " + err.Error()}, nil
 	}
-	standing := standingOf(file, held)
+	standing := file.standing(held)
 	telemetry.Set(ctx, "config.standing", standing.name())
 	if sentence := standing.sentence(); sentence != "" {
 		return []string{"config: " + sentence}, nil

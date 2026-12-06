@@ -306,7 +306,7 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file co
 	if _, err := read.run(); err != nil {
 		lines = append(lines, err.Error())
 	}
-	if sentence := standingOf(file, held).sentence(); sentence != "" {
+	if sentence := file.standing(held).sentence(); sentence != "" {
 		lines = append(lines, sentence)
 	}
 	return lines, nil
