@@ -522,18 +522,3 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	step.Outcome = storage.ContractRaceLost
 	return step, none, nil
 }
-
-// landRaised moves the data branch onto head, the contract a push raised the
-// remote to, when a landing that failed left it below: a retry after a raise
-// lands it, and never judges the remote again.
-func (s *Store) landRaised(ctx context.Context, head string) error {
-	local, err := s.headCommitWithinLock(ctx)
-	if err != nil || local == head {
-		return err
-	}
-	home, err := activeBranch(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	return s.landScratch(ctx, home, head, attemptOnce)
-}

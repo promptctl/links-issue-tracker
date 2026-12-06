@@ -861,6 +861,55 @@ func TestARaiseWhoseLandingFailsIsStillReported(t *testing.T) {
 	}
 }
 
+// A forget whose landing fails after the remote took it is reported: once
+// retried, with the store landed on it rather than refused as behind the
+// remote it moved; and for a landing that fails for good, beside the error.
+func TestAForgetWhoseLandingFailsIsStillReported(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	env := probeEnv(probeSet(t, "", probeContractUp, false), waited(t))
+	origin := remoteName(t, "origin")
+	for _, tc := range []struct {
+		name   string
+		land   func() error
+		landed bool
+	}{
+		{"once, retried", failOnFire(1, gcContention()), true},
+		{"for good", func() error { return errors.New("injected: the landing cannot run") }, false},
+	} {
+		root := contractRemote(t, ctx)
+		openAs(t, ctx, env, root, "ws-a")
+		st := syncAs(t, ctx, env, root, "ws-a")
+		syncPush(t, ctx, st)
+		st.landHookForTest = tc.land
+		forgot, err := st.SyncForgetWriter(ctx, origin, "master", templateWorkspace)
+		st.landHookForTest = nil
+		if forgot.Head == "" || (err == nil) != tc.landed {
+			t.Errorf("%s: SyncForgetWriter = %+v, %v; want the forget reported, an error only when the landing failed for good", tc.name, forgot, err)
+			continue
+		}
+		if err := st.SyncFetch(ctx, origin); err != nil {
+			t.Fatal(err)
+		}
+		remoteHead, _, err := st.trackingHeadHash(ctx, origin, "master")
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := st.writerRecordAt(ctx, remoteHead, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range record.entries {
+			if entry.writer == templateWorkspace {
+				t.Errorf("%s: origin's writer record still holds %s", tc.name, templateWorkspace)
+			}
+		}
+		if local, err := st.headCommitWithinLock(ctx); tc.landed && (err != nil || local != forgot.Head) {
+			t.Errorf("%s: this store's head = %s (%v) after the retried landing, want the forget %s", tc.name, local, err, forgot.Head)
+		}
+	}
+}
+
 // A contract that does not apply is held on every push, naming why, and
 // neither the remote nor this store takes it; the push sends as usual. It is
 // judged by what it did, so a column added after a comment holding an

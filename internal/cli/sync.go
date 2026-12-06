@@ -267,12 +267,15 @@ func syncForgetWriterLeaf() syncLeaf {
 		if err != nil {
 			return err
 		}
-		if _, err := scope.session.syncer.SyncForgetWriter(ctx, target.remote, target.branch, writer); err != nil {
+		// A forget the remote took is reported whatever failed after it.
+		// [LAW:no-silent-failure]
+		forgot, err := scope.session.syncer.SyncForgetWriter(ctx, target.remote, target.branch, writer)
+		if forgot.Head == "" {
 			return err
 		}
 		telemetry.Set(ctx, "writer_record.forgot", writer)
-		_, err = fmt.Fprintf(inv.Stdout, "forgot writer %s on %s/%s\n", writer, target.remote, target.branch)
-		return err
+		_, printErr := fmt.Fprintf(inv.Stdout, "forgot writer %s on %s/%s\n", writer, target.remote, target.branch)
+		return errors.Join(err, printErr)
 	}}
 }
 

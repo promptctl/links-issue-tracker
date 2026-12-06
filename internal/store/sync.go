@@ -1281,7 +1281,7 @@ func (s *Store) contractGate(ctx context.Context, remote storage.RemoteName, bra
 	var raised storage.SyncPushResult
 	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
 		if step.Outcome == storage.ContractRaised {
-			return s.landRaised(ctx, raised.Head)
+			return s.landLeased(ctx, raised.Head)
 		}
 		judged, contracted, err := s.contractWithinLock(ctx, remote, branch, setUpstream, plan.contract)
 		if err == nil || judged.Outcome.Announced() {

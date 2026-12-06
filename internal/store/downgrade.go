@@ -335,9 +335,6 @@ type downgradePlan struct {
 	// forward chain and its hold stay where they are, so every lit that wrote
 	// before the undo still writes.
 	contractsOnly bool
-	// forwardTo is the forward schema the downgrade lands at: from under
-	// contractsOnly, else target.
-	forwardTo int64
 }
 
 // planDowngrade is the plan of a downgrade to target of a store at forward
@@ -346,12 +343,17 @@ type downgradePlan struct {
 // form, which judges no remote).
 func planDowngrade(set migrations.Set, from, level, target int64, hold holdPolicy, remoteContracts int64) downgradePlan {
 	keep := contractLevelKept(set, target, hold)
-	plan := downgradePlan{target: target, from: from, level: level, keep: keep, forwardTo: target,
+	return downgradePlan{target: target, from: from, level: level, keep: keep,
 		contractsOnly: hold == holdAtTarget && (level > keep || remoteContracts > target)}
-	if plan.contractsOnly {
-		plan.forwardTo = from
+}
+
+// forwardTo is the forward schema the plan lands at: the store's own under
+// contractsOnly, else the target.
+func (p downgradePlan) forwardTo() int64 {
+	if p.contractsOnly {
+		return p.from
 	}
-	return plan
+	return p.target
 }
 
 // refusal is why this binary does not run the plan, nil when it does: a
@@ -361,13 +363,14 @@ func planDowngrade(set migrations.Set, from, level, target int64, hold holdPolic
 // wrong whichever binary runs it, and what can still fail Covers is the top
 // of the span, a workspace a newer lit migrated.
 func (p downgradePlan) refusal(support version.SchemaSupport) error {
+	to := p.forwardTo()
 	switch {
-	case p.forwardTo > p.from:
-		return &DowngradeTargetAheadError{Current: p.from, Target: p.forwardTo}
-	case p.forwardTo < baselineVersion:
-		return &DowngradeBelowBaselineError{Target: p.forwardTo}
-	case p.forwardTo < p.from && !support.Covers(p.forwardTo, p.from):
-		return &DowngradeSpanUnsupportedError{Current: p.from, Target: p.forwardTo, Support: support}
+	case to > p.from:
+		return &DowngradeTargetAheadError{Current: p.from, Target: to}
+	case to < baselineVersion:
+		return &DowngradeBelowBaselineError{Target: to}
+	case to < p.from && !support.Covers(to, p.from):
+		return &DowngradeSpanUnsupportedError{Current: p.from, Target: to, Support: support}
 	}
 	return nil
 }
@@ -375,7 +378,7 @@ func (p downgradePlan) refusal(support version.SchemaSupport) error {
 // reverses reports whether the plan reverts anything: a contract above the
 // level it keeps, or a forward migration.
 func (p downgradePlan) reverses() bool {
-	return p.level > p.keep || p.forwardTo < p.from
+	return p.level > p.keep || p.forwardTo() < p.from
 }
 
 // reverseTo runs the plan: contracts step back first, ahead of any forward
@@ -388,17 +391,18 @@ func (s *Store) reverseTo(ctx context.Context, plan downgradePlan, hold holdPoli
 	if err := s.stepContractsBack(ctx, plan, done); err != nil || plan.contractsOnly {
 		return err
 	}
-	if plan.forwardTo == plan.from {
+	to := plan.forwardTo()
+	if to == plan.from {
 		var written bool
 		var err error
-		done.Hold, written, err = s.holdWorkingSet(ctx, plan.forwardTo, hold)
+		done.Hold, written, err = s.holdWorkingSet(ctx, to, hold)
 		if err != nil || !written {
 			return err
 		}
-		return s.commitWorkingSet(ctx, schemaHoldCommitMessage(plan.forwardTo))
+		return s.commitWorkingSet(ctx, schemaHoldCommitMessage(to))
 	}
 	var err error
-	done.Reversed, done.Hold, err = s.applyDownMigrations(ctx, plan.forwardTo, hold)
+	done.Reversed, done.Hold, err = s.applyDownMigrations(ctx, to, hold)
 	return err
 }
 

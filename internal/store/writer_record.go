@@ -279,7 +279,9 @@ func (s *Store) recordWriter(ctx context.Context) (storage.WriterRecordOutcome, 
 // so a delete made locally would be dropped the first time this checkout's
 // push reconciled. A lost lease is an error naming the race. This checkout's
 // own row is refused (its next write writes it again), and so is a row the
-// head does not hold. [LAW:no-silent-failure]
+// head does not hold. A forget the remote took is reported beside any error
+// after it, and a retry of the lock after it lands it and judges nothing
+// again. [LAW:no-silent-failure]
 func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName, branch string, writer string) (storage.SyncPushResult, error) {
 	branch, err := requireSyncArg("branch", branch)
 	if err != nil {
@@ -292,6 +294,9 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 	key := writerKeyPrefix + writer
 	var pushed storage.SyncPushResult
 	err = s.runSyncMutation(ctx, func(ctx context.Context) error {
+		if pushed.Head != "" {
+			return s.landLeased(ctx, pushed.Head)
+		}
 		if err := s.commitStrandedWrites(ctx, strandedWritesCommitMessage); err != nil {
 			return err
 		}
@@ -313,13 +318,13 @@ func (s *Store) SyncForgetWriter(ctx context.Context, remote storage.RemoteName,
 		lease, result, err := s.leasedEdit(ctx, head, false, noContractRaise, "writer record: forget "+writer, func() error {
 			return s.clearMetaRows(ctx, nil, key)
 		})
+		pushed = result
 		switch {
 		case err != nil:
 			return err
 		case lease != storage.LeaseHeld:
 			return fmt.Errorf("forget writer %s: another push moved %s/%s first (%s); run it again", writer, remote, branch, lease)
 		}
-		pushed = result
 		return nil
 	})
 	return pushed, err

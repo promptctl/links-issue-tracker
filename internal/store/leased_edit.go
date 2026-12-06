@@ -117,3 +117,19 @@ func (s *Store) leasedEdit(ctx context.Context, head takenHead, setUpstream bool
 	})
 	return lease, pushed, err
 }
+
+// landLeased moves the data branch onto head, the edit a held lease landed on
+// the remote, when a landing that failed left it below: a retry after a held
+// lease lands it, and never judges the remote again, whose tracking ref
+// already names head.
+func (s *Store) landLeased(ctx context.Context, head string) error {
+	local, err := s.headCommitWithinLock(ctx)
+	if err != nil || local == head {
+		return err
+	}
+	home, err := activeBranch(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	return s.landScratch(ctx, home, head, attemptOnce)
+}
