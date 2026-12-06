@@ -17,16 +17,16 @@ import (
 const contractDeclaration = "-- lit:contract"
 
 // Contract is a contract migration: its own version, the version of the
-// expand it contracts, the write floor a store holding it stands at (the
+// expand it contracts, the minimum writer schema of a store holding it (the
 // highest expand any contract at or below it declares), and its file's name. Its version is its identity in
 // the forward chain's version space ("schema N"), though no open applies it:
 // a contract reaches a store apart from the forward chain (internal/store,
 // schema_contract.go).
 type Contract struct {
-	Version int64
-	Expand  int64
-	Floor   int64
-	Name    string
+	Version         int64
+	Expand          int64
+	MinWriterSchema int64
+	Name            string
 }
 
 // Set is a migration directory read whole: its registry (the forward chain
@@ -65,7 +65,7 @@ func NewSet(fsys fs.FS) (Set, error) {
 	}
 	set := Set{fsys: fsys, registry: registry}
 	contracted := map[int64]string{}
-	var floor int64
+	var minWriter int64
 	for _, m := range append(registry.Migrations(), registry.Contracts()...) {
 		data, err := fs.ReadFile(fsys, m.Name)
 		if err != nil {
@@ -88,8 +88,8 @@ func NewSet(fsys fs.FS) (Set, error) {
 			return Set{}, fmt.Errorf("contracts %q and %q both declare expand %d, and an expand has one contract", other, m.Name, expand)
 		}
 		contracted[expand] = m.Name
-		floor = max(floor, expand)
-		set.contracts = append(set.contracts, Contract{Version: m.Version, Expand: expand, Floor: floor, Name: m.Name})
+		minWriter = max(minWriter, expand)
+		set.contracts = append(set.contracts, Contract{Version: m.Version, Expand: expand, MinWriterSchema: minWriter, Name: m.Name})
 	}
 	return set, nil
 }
@@ -163,17 +163,17 @@ func (s Set) Between(lo, hi int64) []Contract {
 	return out
 }
 
-// FloorAt is the write floor of a store at contract level: the floor of the
-// highest contract at or below level, which every writer must carry to write
+// MinWriterSchemaAt is the minimum writer schema of a store at contract level:
+// that of the highest contract at or below level, which every writer must carry to write
 // the shape those contracts enforce, and false below every contract.
-func (s Set) FloorAt(level int64) (int64, bool) {
+func (s Set) MinWriterSchemaAt(level int64) (int64, bool) {
 	var at Contract
 	for _, c := range s.contracts {
 		if c.Version <= level {
 			at = c
 		}
 	}
-	return at.Floor, at.Floor > 0
+	return at.MinWriterSchema, at.MinWriterSchema > 0
 }
 
 // Contract is the set's contract at version, and whether the set carries one
@@ -188,13 +188,13 @@ func (s Set) Contract(version int64) (Contract, bool) {
 }
 
 // LevelCarried is the highest contract level a store at forward schema can
-// hold: the highest contract whose write floor schema carries, 0 for none.
-// Contracts apply in order and floors only rise, so every contract at or
-// below it is carried too.
+// hold: the highest contract whose minimum writer schema the schema carries,
+// 0 for none. Contracts apply in order and minimum writer schemas only rise,
+// so every contract at or below it is carried too.
 func (s Set) LevelCarried(schema int64) int64 {
 	var level int64
 	for _, c := range s.contracts {
-		if c.Floor <= schema {
+		if c.MinWriterSchema <= schema {
 			level = c.Version
 		}
 	}

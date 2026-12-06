@@ -93,10 +93,10 @@ func openSync(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDi
 	}
 	s.releaseWorkspaceLock = release
 	// The sync engine writes — merges, replays, resolutions, compactions — so
-	// it meets the floor a write rule sets, as the migrating open does. It
+	// it meets the minimum writer schema, as the migrating open does. It
 	// applies no migration: a workspace behind this binary is the migrating
 	// open's to bring forward. [LAW:single-enforcer] both write opens apply
-	// the one floor through checkWritable, so a failure of either step is
+	// the one minimum writer schema through checkWritable, so a failure of either step is
 	// the same SchemaConvergenceError in both.
 	state, op, fail := s.checkWritable(ctx)
 	if fail != nil {

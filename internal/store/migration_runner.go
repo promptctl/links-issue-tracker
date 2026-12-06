@@ -259,7 +259,7 @@ type UnsupportedSchemaVersionError struct {
 	// workspace but does not write to it.
 	MinWriterSchemaErr error
 	// LockingContract is the lowest contract the workspace holds above
-	// MaxSupported, 0 for none: when the write floor refuses this binary, the
+	// MaxSupported, 0 for none: when the minimum writer schema refuses this binary, the
 	// refusal names the command that steps the shared remote back below it,
 	// which steps back every contract that can lock this binary out.
 	LockingContract int64
@@ -647,12 +647,12 @@ func (s *Store) classify(ctx context.Context) (migrationState, operability, *Sch
 	return state, op, fail
 }
 
-// checkWritable classifies the workspace and applies the floor a write rule
-// sets, for every open whose engine writes: the migrating open and the sync
+// checkWritable classifies the workspace and applies the minimum writer
+// schema, for every open whose engine writes: the migrating open and the sync
 // open. [LAW:single-enforcer] one function, so both opens report a failure of
 // either step as the same step.
 //
-// An interrupted step is undone here, past the floor, so a binary refused
+// An interrupted step is undone here, past the minimum writer schema, so a binary refused
 // writes nothing, and before either open's first write, so neither versions
 // the half step: the sync open's stranded-write commit would make it HEAD's.
 // Undone, the workspace is classified again, and the step runs again through
@@ -701,7 +701,7 @@ func (s *Store) undoInterruptedLocked(ctx context.Context, state migrationState)
 	return nil
 }
 
-// classifyWritable is checkWritable's classify and floor, run once before an
+// classifyWritable is checkWritable's classify and minimum writer schema, run once before an
 // undo and once after it.
 func (s *Store) classifyWritable(ctx context.Context) (migrationState, operability, *SchemaConvergenceError) {
 	state, op, fail := s.classify(ctx)
@@ -930,7 +930,7 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if err != nil {
 		return nil, probeOutcome{}, err
 	}
-	floor, err := s.readWriteFloor(ctx)
+	minWriter, err := s.readMinWriterSchemaRow(ctx)
 	if err != nil {
 		return nil, probeOutcome{}, err
 	}
@@ -960,7 +960,7 @@ func (s *Store) upByOne(ctx context.Context, provider *goose.Provider, raise Sch
 	if probed.replayedStash, err = migrations.ReplayStash(ctx, s.db, result.Source.Version); err != nil {
 		return result, probed, &stashReplayError{err: err}
 	}
-	return result, probed, s.refuseFloorWrite(ctx, result.Source.Version, floor)
+	return result, probed, s.refuseMinWriterSchemaWrite(ctx, result.Source.Version, minWriter)
 }
 
 // stashReplayError is a forward step whose stash settle failed before its Up,

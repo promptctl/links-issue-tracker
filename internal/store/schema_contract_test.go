@@ -253,8 +253,8 @@ func TestAContractReachesTheRemoteByItselfOnceItsGatePasses(t *testing.T) {
 	if level, err := st.contractLevel(ctx); err != nil || level != p.contract {
 		t.Fatalf("this store holds contract level %d (%v), want %d", level, err, p.contract)
 	}
-	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
-		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	if minWriter, err := st.readMinWriterSchemaRow(ctx); err != nil || minWriter != fmt.Sprint(p.expand) {
+		t.Fatalf("the minimum writer schema = %q (%v), want the expand %d", minWriter, err, p.expand)
 	}
 }
 
@@ -663,9 +663,9 @@ func TestAForwardMigrationAboveAPendingContractAppliesAndSyncs(t *testing.T) {
 	}
 }
 
-// A lit below a contracted store's write floor reads it and refuses to
+// A lit below a contracted store's minimum writer schema reads it and refuses to
 // write, naming `lit upgrade` and the command that steps the remote back.
-func TestALitBelowTheFloorIsRefusedWithBothRemedies(t *testing.T) {
+func TestALitBelowTheMinimumWriterSchemaIsRefusedWithBothRemedies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
@@ -704,9 +704,9 @@ func TestTheLockingContractIsTheLowestAboveTheLitsSchema(t *testing.T) {
 	}
 }
 
-// A revert settles the write floor at the level the store stands at, even
-// with nothing to revert, so a re-run repairs a floor a failed step left.
-func TestARevertWithNothingToRevertRepairsTheFloor(t *testing.T) {
+// A revert settles the minimum writer schema at the level the store stands
+// at, even with nothing to revert, so a re-run repairs one a failed step left.
+func TestARevertWithNothingToRevertRepairsTheMinimumWriterSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
@@ -717,14 +717,14 @@ func TestARevertWithNothingToRevertRepairsTheFloor(t *testing.T) {
 	if reverted, err := st.revertContractsAbove(ctx, p.contract); err != nil || reverted != 0 {
 		t.Fatalf("revertContractsAbove(%d) = %d, %v; want nothing reverted", p.contract, reverted, err)
 	}
-	if floor, err := st.readWriteFloor(ctx); err != nil || floor != fmt.Sprint(p.expand) {
-		t.Fatalf("the write floor = %q (%v), want the expand %d", floor, err, p.expand)
+	if minWriter, err := st.readMinWriterSchemaRow(ctx); err != nil || minWriter != fmt.Sprint(p.expand) {
+		t.Fatalf("the minimum writer schema = %q (%v), want the expand %d", minWriter, err, p.expand)
 	}
 }
 
 // A re-run of the undo that steps no contract back still versions the write
-// floor its revert repaired, so the push sends the repaired floor.
-func TestARerunOfTheUndoCommitsTheFloorItRepairs(t *testing.T) {
+// minimum writer schema its revert repaired, so the push sends the repaired one.
+func TestARerunOfTheUndoCommitsTheMinimumWriterSchemaItRepairs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
@@ -736,15 +736,15 @@ func TestARerunOfTheUndoCommitsTheFloorItRepairs(t *testing.T) {
 	if err := st.setMetaRows(ctx, nil, []metaRow{{key: minWriterSchemaKey, value: "99"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.commitWorkingSet(ctx, "a floor a failed step left"); err != nil {
+	if err := st.commitWorkingSet(ctx, "a minimum writer schema a failed step left"); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := st.DowngradeAndHold(ctx, origin, "master", p.contract-1); err != nil || again.ContractsReverted != 0 {
 		t.Fatalf("the re-run = %+v, %v; want nothing stepped back", again, err)
 	}
 	assertWorkingSetClean(t, ctx, st)
-	if floor, err := st.readWriteFloor(ctx); err != nil || floor != "" {
-		t.Fatalf("after the re-run the write floor = %q (%v), want none, below every contract", floor, err)
+	if minWriter, err := st.readMinWriterSchemaRow(ctx); err != nil || minWriter != "" {
+		t.Fatalf("after the re-run the minimum writer schema = %q (%v), want none, below every contract", minWriter, err)
 	}
 }
 
@@ -770,7 +770,7 @@ func TestARefusalOverStackedContractsNamesTheLowestAboveTheLit(t *testing.T) {
 
 // The undo steps the contract back alone: the remote's forward schema stays,
 // the contract hold keeps the gate from raising it again until `lit upgrade
-// --remote` lifts it, and a lit below the floor writes again.
+// --remote` lifts it, and a lit below the minimum writer schema writes again.
 func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -787,8 +787,8 @@ func TestTheUndoStepsTheContractBackAlone(t *testing.T) {
 	if applied, err := st.recordedMigrationVersion(ctx); err != nil || applied != p.expand {
 		t.Fatalf("after the undo the store stands at %d (%v), want %d", applied, err, p.expand)
 	}
-	if floor, err := st.readWriteFloor(ctx); err != nil || floor != "" {
-		t.Fatalf("after the undo the write floor = %q (%v), want none", floor, err)
+	if minWriter, err := st.readMinWriterSchemaRow(ctx); err != nil || minWriter != "" {
+		t.Fatalf("after the undo the minimum writer schema = %q (%v), want none", minWriter, err)
 	}
 	pushed := syncPush(t, ctx, st)
 	if schema, level := remoteAt(t, ctx, st, "origin"); schema != p.expand || level != 0 {
@@ -893,7 +893,7 @@ func TestAReleaseDowngradeKeepsTheContractsItsSchemaCarries(t *testing.T) {
 }
 
 // A revert refuses a store holding a contract this lit does not carry,
-// before it writes the floor from a set that does not know that contract.
+// before it writes the minimum writer schema from a set that does not know that contract.
 func TestARevertRefusesAContractThisLitDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -902,15 +902,15 @@ func TestARevertRefusesAContractThisLitDoesNotCarry(t *testing.T) {
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO `+contractVersionTable+` (version_id, is_applied) VALUES (?, 1)`, p.contract+5); err != nil {
 		t.Fatal(err)
 	}
-	before, err := st.readWriteFloor(ctx)
+	before, err := st.readMinWriterSchemaRow(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.revertContractsAbove(ctx, 0); err == nil || !strings.Contains(err.Error(), "does not carry") {
 		t.Fatalf("revertContractsAbove over contract v%d = %v, want refused", p.contract+5, err)
 	}
-	if after, err := st.readWriteFloor(ctx); err != nil || after != before {
-		t.Fatalf("the refused revert moved the write floor from %q to %q (%v)", before, after, err)
+	if after, err := st.readMinWriterSchemaRow(ctx); err != nil || after != before {
+		t.Fatalf("the refused revert moved the minimum writer schema from %q to %q (%v)", before, after, err)
 	}
 }
 
@@ -1591,10 +1591,10 @@ func TestForgetWriterRefusesItsOwnRowAndAnAbsentOne(t *testing.T) {
 	}
 }
 
-// Only the store writes the write floor: a forward migration whose SQL writes
+// Only the store writes the minimum writer schema: a forward migration whose SQL writes
 // it fails its step, naming it, rather than have the next contract step
-// overwrite the floor it meant unseen.
-func TestAMigrationThatWritesTheWriteFloorFailsItsStep(t *testing.T) {
+// overwrite the value it meant unseen.
+func TestAMigrationThatWritesTheMinimumWriterSchemaFailsItsStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	env := probeEnv(probeSet(t, `-- +goose StatementBegin
@@ -1606,7 +1606,7 @@ INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '3');
 		t.Fatal("an open through a migration that writes min_writer_schema succeeded")
 	}
 	if !strings.Contains(err.Error(), "only the store writes it") {
-		t.Fatalf("the open's error = %v, want it to name the write floor", err)
+		t.Fatalf("the open's error = %v, want it to name the minimum writer schema", err)
 	}
 }
 

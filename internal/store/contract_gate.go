@@ -63,12 +63,12 @@ func judgeWriters(c migrations.Contract, record writerRecord) []storage.Contract
 	return holds
 }
 
-// lockedOutThrough is the newest release a write floor of floor refuses: the
+// lockedOutThrough is the newest release a minimum writer schema of minWriter refuses: the
 // newest whose forward schema is below it, "" when none is.
-func lockedOutThrough(floor int64, history version.History) string {
+func lockedOutThrough(minWriter int64, history version.History) string {
 	var through string
 	for _, r := range history.Releases() {
-		if r.Schema < floor {
+		if r.Schema < minWriter {
 			through = r.Version
 		}
 	}

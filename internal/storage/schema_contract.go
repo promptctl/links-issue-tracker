@@ -80,7 +80,7 @@ type ContractHold struct {
 // ContractStep is what a push did about a pending contract: the outcome, the
 // version of the contract its raise reaches (its "schema N"), every hold when
 // held, and, raised, the lowest contract the raise carried the remote to and
-// the newest release the reached contract's write floor locks out ("" when
+// the newest release the reached contract's minimum writer schema locks out ("" when
 // none is). A raise carries a remote through several contracts when the
 // backlog already holds them, so the undo steps back from the lowest.
 type ContractStep struct {

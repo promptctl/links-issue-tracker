@@ -451,7 +451,7 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		return reversed, held, err
 	}
 	for current > target {
-		floor, err := s.readWriteFloor(ctx)
+		minWriter, err := s.readMinWriterSchemaRow(ctx)
 		if err != nil {
 			return reversed, held, err
 		}
@@ -475,7 +475,7 @@ func (s *Store) applyDownMigrations(ctx context.Context, target int64, hold hold
 		if result.Source == nil {
 			return reversed, held, fmt.Errorf("down-migrate v%d: goose result has nil Source", current)
 		}
-		if err := s.refuseFloorWrite(ctx, result.Source.Version, floor); err != nil {
+		if err := s.refuseMinWriterSchemaWrite(ctx, result.Source.Version, minWriter); err != nil {
 			return reversed, held, err
 		}
 		landed, err := s.recordedMigrationVersion(ctx)
@@ -524,9 +524,9 @@ func formatDowngradeSnapshotLabel(t time.Time) string {
 // remote undo (holdAtTarget) is `lit downgrade --schema <N-1>`, which steps
 // contract N back by its number, so it keeps every contract numbered at or
 // below target. A release's downgrade (holdNone, `--to`) keeps every
-// contract whose write floor target carries: the release writes the store
-// as the remote holds it, and a released lit, which judges no contract on
-// its pushes, never sends a step-back nobody asked for.
+// contract whose minimum writer schema the target carries: the release
+// writes the store as the remote holds it, and a released lit, which judges
+// no contract on its pushes, never sends a step-back nobody asked for.
 func contractLevelKept(set migrations.Set, target int64, hold holdPolicy) int64 {
 	if hold == holdAtTarget {
 		return target
@@ -541,7 +541,7 @@ func contractLevelKept(set migrations.Set, target int64, hold holdPolicy) int64 
 // lowers no forward migration; a re-run after a failed push finds the store
 // stepped back and the remote not, and holds again. Once the remote holds
 // none above the target, the same command is the forward step-back. The
-// commit always runs: it versions a write floor the revert repaired as well
+// commit always runs: it versions a minimum writer schema the revert repaired as well
 // as a revert, and a step that changed nothing commits nothing.
 // [LAW:dataflow-not-control-flow]
 func (s *Store) stepContractsBack(ctx context.Context, plan downgradePlan, done *storage.Downgraded) error {

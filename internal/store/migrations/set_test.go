@@ -45,7 +45,7 @@ func TestASetReadsItsContractsApartFromTheForwardChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Contracts(); len(got) != 1 || got[0] != (Contract{Version: 3, Expand: 2, Floor: 2, Name: "00003_contract_b.sql"}) {
+	if got := s.Contracts(); len(got) != 1 || got[0] != (Contract{Version: 3, Expand: 2, MinWriterSchema: 2, Name: "00003_contract_b.sql"}) {
 		t.Fatalf("Contracts = %+v", got)
 	}
 	if got := s.Registry().MaxVersion(); got != 4 {
@@ -92,10 +92,10 @@ func TestASetRefusesABadContract(t *testing.T) {
 	}
 }
 
-// A store's next contract is the lowest above its level, and its write floor
+// A store's next contract is the lowest above its level, and its minimum writer schema
 // is the highest expand any contract at or below its level declares, whatever
 // order the expands come in.
-func TestASetsPendingContractAndFloorFollowTheLevel(t *testing.T) {
+func TestASetsPendingContractAndMinWriterSchemaFollowTheLevel(t *testing.T) {
 	t.Parallel()
 	s, err := NewSet(dir(map[string]string{
 		"00001_a.sql": "", "00002_b.sql": "", "00003_c.sql": "",
@@ -106,7 +106,7 @@ func TestASetsPendingContractAndFloorFollowTheLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		level, pending, floor int64
+		level, pending, minWriter int64
 	}{
 		{0, 4, 0},
 		{3, 4, 0},
@@ -114,9 +114,9 @@ func TestASetsPendingContractAndFloorFollowTheLevel(t *testing.T) {
 		{5, 0, 3},
 	} {
 		c, ok := s.PendingAbove(tc.level)
-		floor, governed := s.FloorAt(tc.level)
-		if c.Version != tc.pending || ok != (tc.pending != 0) || floor != tc.floor || governed != (tc.floor != 0) {
-			t.Errorf("at level %d: PendingAbove = %+v, %v; FloorAt = %d, %v; want %d and %d", tc.level, c, ok, floor, governed, tc.pending, tc.floor)
+		minWriter, governed := s.MinWriterSchemaAt(tc.level)
+		if c.Version != tc.pending || ok != (tc.pending != 0) || minWriter != tc.minWriter || governed != (tc.minWriter != 0) {
+			t.Errorf("at level %d: PendingAbove = %+v, %v; MinWriterSchemaAt = %d, %v; want %d and %d", tc.level, c, ok, minWriter, governed, tc.pending, tc.minWriter)
 		}
 	}
 }

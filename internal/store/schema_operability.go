@@ -133,7 +133,7 @@ func (s *Store) assessOperability(ctx context.Context) (migrationState, operabil
 	return state, op, nil
 }
 
-// refuseUnwritable is the floor a write rule sets, applied by every open whose
+// refuseUnwritable is the minimum writer schema, applied by every open whose
 // engine writes: the migrating open and the sync open. A read open serves the
 // same workspace, since reading obeys no write rule. [LAW:single-enforcer]
 func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {

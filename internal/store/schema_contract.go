@@ -100,9 +100,9 @@ func (s *Store) newContractProvider() (*goose.Provider, error) {
 	return goose.NewProvider(goose.DialectMySQL, s.db, s.env.Migrations().ContractFiles(), goose.WithTableName(contractVersionTable))
 }
 
-// readWriteFloor is the working set's write floor row as stored: "" for no
+// readMinWriterSchemaRow is the working set's minimum writer schema row as stored: "" for no
 // row, and for a store the baseline has not made a meta table in yet.
-func (s *Store) readWriteFloor(ctx context.Context) (string, error) {
+func (s *Store) readMinWriterSchemaRow(ctx context.Context) (string, error) {
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, minWriterSchemaKey).Scan(&raw)
 	switch {
@@ -114,27 +114,27 @@ func (s *Store) readWriteFloor(ctx context.Context) (string, error) {
 	return raw, nil
 }
 
-// settleWriteFloor writes the write floor of a store at contract level: the
+// settleMinWriterSchema writes the minimum writer schema of a store at contract level: the
 // highest expand any contract at or below it declares, or no row below every
 // contract. [LAW:single-enforcer] the one writer of minWriterSchemaKey; a
-// forward migration's SQL that changes it fails its step (refuseFloorWrite).
+// forward migration's SQL that changes it fails its step (refuseMinWriterSchemaWrite).
 // The row is what a lit reads to refuse a write, this one (operability) and
 // every released one; what the store holds is the contract table, and the
 // row follows it.
-func (s *Store) settleWriteFloor(ctx context.Context, level int64) error {
-	floor, governed := s.env.Migrations().FloorAt(level)
+func (s *Store) settleMinWriterSchema(ctx context.Context, level int64) error {
+	minWriter, governed := s.env.Migrations().MinWriterSchemaAt(level)
 	if !governed {
 		return s.clearMetaRows(ctx, nil, minWriterSchemaKey)
 	}
-	return s.setMetaRows(ctx, nil, []metaRow{{key: minWriterSchemaKey, value: strconv.FormatInt(floor, 10)}})
+	return s.setMetaRows(ctx, nil, []metaRow{{key: minWriterSchemaKey, value: strconv.FormatInt(minWriter, 10)}})
 }
 
-// refuseFloorWrite refuses a forward migration step to version whose SQL
-// changed the write floor from before: only a contract's declaration sets
-// it, and a floor a forward migration wrote would be overwritten unseen at
+// refuseMinWriterSchemaWrite refuses a forward migration step to version whose SQL
+// changed the minimum writer schema from before: only a contract's declaration sets
+// it, and a value a forward migration wrote would be overwritten unseen at
 // the next contract step. [LAW:no-silent-failure]
-func (s *Store) refuseFloorWrite(ctx context.Context, version int64, before string) error {
-	after, err := s.readWriteFloor(ctx)
+func (s *Store) refuseMinWriterSchemaWrite(ctx context.Context, version int64, before string) error {
+	after, err := s.readMinWriterSchemaRow(ctx)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (e *contractApplyError) Error() string {
 func (e *contractApplyError) Unwrap() error { return e.cause }
 
 // applyContract applies contract c, the next the store holds, and settles the
-// write floor. A contract changes no column, because a lit that carries its
+// minimum writer schema. A contract changes no column, because a lit that carries its
 // expand syncs onto the contracted store by replaying the columns it knows:
 // what c changed is read off the store it was applied to, every table's
 // columns and their types before and after, never off its SQL, so no
@@ -187,29 +187,30 @@ func (s *Store) applyContract(ctx context.Context, c migrations.Contract) error 
 	if changed := columnChanges(before, after); len(changed) > 0 {
 		return &contractApplyError{contract: c.Version, cause: fmt.Errorf("it changes columns (%s), and a contract changes none", strings.Join(changed, "; "))}
 	}
-	return s.settleWriteFloor(ctx, c.Version)
+	return s.settleMinWriterSchema(ctx, c.Version)
 }
 
 // revertContractsAbove reverts every contract the store holds above v,
 // newest first, and says how many it reverted. A store holding a contract
-// this lit does not carry is refused. The write floor is settled at
+// this lit does not carry is refused. The minimum writer schema is settled at
 // every level the store passes through, the one it starts at included, so a
-// step that fails leaves the floor of the level it stopped at, and a re-run
-// repairs a floor an earlier failure left. [LAW:one-source-of-truth] the
-// contract table is the fact; the floor row follows it at every step.
+// step that fails leaves the minimum writer schema of the level it stopped
+// at, and a re-run repairs one an earlier failure left. [LAW:one-source-of-truth] the
+// contract table is the fact; the minimum writer schema row follows it at
+// every step.
 func (s *Store) revertContractsAbove(ctx context.Context, v int64) (int, error) {
 	level, err := s.contractLevel(ctx)
 	if err != nil {
 		return 0, err
 	}
-	// The floor and the Downs come from this lit's set, so a store holding a
+	// The minimum writer schema and the Downs come from this lit's set, so a store holding a
 	// contract it does not carry is refused before anything is written.
 	if _, carried := s.env.Migrations().Contract(level); level > 0 && !carried {
 		return 0, fmt.Errorf("this store holds contract v%d, which this lit does not carry; a lit that carries it steps it back", level)
 	}
 	// goose builds no provider over a set with no contracts, which has none
 	// to revert.
-	if err := s.settleWriteFloor(ctx, level); err != nil || level <= v {
+	if err := s.settleMinWriterSchema(ctx, level); err != nil || level <= v {
 		return 0, err
 	}
 	provider, err := s.newContractProvider()
@@ -229,7 +230,7 @@ func (s *Store) revertContractsAbove(ctx context.Context, v int64) (int, error) 
 		if level >= result.Source.Version {
 			return reverted, fmt.Errorf("reverting contract v%d left the store at contract level %d", result.Source.Version, level)
 		}
-		if err := s.settleWriteFloor(ctx, level); err != nil {
+		if err := s.settleMinWriterSchema(ctx, level); err != nil {
 			return reverted, err
 		}
 	}
@@ -505,7 +506,7 @@ func (s *Store) contractWithinLock(ctx context.Context, remote storage.RemoteNam
 	// [LAW:no-silent-failure]
 	announced := func(outcome storage.ContractOutcome) storage.ContractStep {
 		return storage.ContractStep{Outcome: outcome, Schema: span.to.Version, Lowest: span.judged[0].Version,
-			LockedOutThrough: lockedOutThrough(span.to.Floor, s.env.Facts().Releases())}
+			LockedOutThrough: lockedOutThrough(span.to.MinWriterSchema, s.env.Facts().Releases())}
 	}
 	switch lease {
 	case storage.LeaseHeld:

@@ -171,11 +171,11 @@ func minWriterSchemaThatIsNotAVersionRefusesWritesOnly(t *testing.T, raw string)
 	}
 }
 
-// TestSyncOpenMeetsTheWriteFloor pins that the sync engine, which writes,
+// TestSyncOpenMeetsTheMinimumWriterSchema pins that the sync engine, which writes,
 // refuses a workspace whose write rules this binary predates as the migrating
 // open does, and opens one ahead whose write rules it keeps, reporting the
 // newer schema it served.
-func TestSyncOpenMeetsTheWriteFloor(t *testing.T) {
+func TestSyncOpenMeetsTheMinimumWriterSchema(t *testing.T) {
 	t.Parallel()
 	registryMax, err := migrations.MaxVersion()
 	if err != nil {
