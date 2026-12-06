@@ -258,24 +258,157 @@ func TestAContractReachesTheRemoteByItselfOnceItsGatePasses(t *testing.T) {
 	}
 }
 
-// A backlog that holds a contract reaches a remote with nothing on it: the
-// gate judges the contract against the record the backlog carries and
-// raises the remote as its push creates it, applying nothing, and the undo
-// names the contract.
+// stackedSet is the probe set with a second expand above the probe contract,
+// making a second table with a nullable column, and a second contract on it:
+// expands at the shipped maximum + 1 and + 3, contracts at + 2 and + 4.
+func stackedSet(t *testing.T) migrations.Set {
+	t.Helper()
+	p := probeVersions()
+	set := replacing(t, probeSet(t, "", probeContractUp, false), fmt.Sprintf("%05d_expand_probe_two.sql", p.contract+1), `-- +goose Up
+-- +goose StatementBegin
+CREATE TABLE contract_probe_two (id INT PRIMARY KEY, v VARCHAR(8) NULL);
+-- +goose StatementEnd
+-- +goose Down
+-- +goose StatementBegin
+DROP TABLE contract_probe_two;
+-- +goose StatementEnd
+`)
+	return replacing(t, set, fmt.Sprintf("%05d_contract_probe_two.sql", p.contract+2), fmt.Sprintf(`-- lit:contract expand=%d
+-- +goose Up
+-- +goose StatementBegin
+UPDATE contract_probe_two SET v = '' WHERE v IS NULL;
+-- +goose StatementEnd
+-- +goose StatementBegin
+ALTER TABLE contract_probe_two ADD CONSTRAINT contract_probe_two_v_set CHECK (v IS NOT NULL);
+-- +goose StatementEnd
+-- +goose Down
+-- +goose StatementBegin
+ALTER TABLE contract_probe_two DROP CHECK contract_probe_two_v_set;
+-- +goose StatementEnd
+`, p.contract+1))
+}
+
+// stackedWaited is a history whose five releases carry both of stackedSet's
+// expands, the first two weeks old.
+func stackedWaited(t *testing.T) version.History {
+	p := probeVersions()
+	var releases []version.Release
+	for i, r := range waited(t).Releases() {
+		r.Schema = max(r.Schema, p.contract+1)
+		if i == 0 {
+			r.Schema = p.expand - 1
+		}
+		releases = append(releases, r)
+	}
+	return history(t, releases...)
+}
+
+// The raise a push makes, from the remote's contract level and the
+// backlog's: a remote at the backlog's level takes the next contract, applied
+// on the way; a remote below the backlog, or one with no head, is raised to
+// the backlog's own level through every contract between, applying none; and
+// a backlog below its remote, at the top, or at a level this lit does not
+// carry raises nothing.
+func TestARaiseSpansEveryContractFromTheRemoteToItsTarget(t *testing.T) {
+	t.Parallel()
+	p := probeVersions()
+	set := stackedSet(t)
+	lower, upper := p.contract, p.contract+2
+	for _, tc := range []struct {
+		name            string
+		from, local     int64
+		raises          bool
+		to              int64
+		judged, applied []int64
+	}{
+		{"both at none", 0, 0, true, lower, []int64{lower}, []int64{lower}},
+		{"both at the lower contract", lower, lower, true, upper, []int64{upper}, []int64{upper}},
+		{"the remote at none, the backlog at the lower", 0, lower, true, lower, []int64{lower}, nil},
+		{"the remote at none, the backlog at the upper", 0, upper, true, upper, []int64{lower, upper}, nil},
+		{"the remote at the lower, the backlog at the upper", lower, upper, true, upper, []int64{upper}, nil},
+		{"both at the top", upper, upper, false, 0, nil, nil},
+		{"the backlog below the remote", upper, lower, false, 0, nil, nil},
+		{"the backlog at a contract this lit does not carry", 0, upper + 5, false, 0, nil, nil},
+	} {
+		span, raises := raiseSpan(set, tc.from, tc.local)
+		versions := func(cs []migrations.Contract) []int64 {
+			var out []int64
+			for _, c := range cs {
+				out = append(out, c.Version)
+			}
+			return out
+		}
+		if raises != tc.raises || span.to.Version != tc.to || fmt.Sprint(versions(span.judged)) != fmt.Sprint(tc.judged) || fmt.Sprint(versions(span.applied)) != fmt.Sprint(tc.applied) {
+			t.Errorf("%s: raiseSpan(%d, %d) = to %d, judged %v, applied %v, raises %v; want to %d, judged %v, applied %v, raises %v",
+				tc.name, tc.from, tc.local, span.to.Version, versions(span.judged), versions(span.applied), raises, tc.to, tc.judged, tc.applied, tc.raises)
+		}
+	}
+}
+
+// A raise through several contracts holds a writer behind any expand they
+// rely on, the highest included even when a lower contract declares it.
+func TestARaiseHoldsAWriterBehindAnyExpandItCarries(t *testing.T) {
+	t.Parallel()
+	high := migrations.Contract{Version: 20, Expand: 18}
+	low := migrations.Contract{Version: 21, Expand: 15}
+	span := contractSpan{to: low, judged: []migrations.Contract{high, low}}
+	record := writerRecord{entries: []writerEntry{{writer: "b", litVersion: "0.40.0", schemaMax: 16}}}
+	if holds := judgeWriters(span.binding(), record); len(holds) != 1 || holds[0].Kind != storage.ContractWriterBehind {
+		t.Fatalf("the writer record's verdict on a raise through v20 (expand 18) and v21 (expand 15) for a writer at schema 16 = %+v, want it held", holds)
+	}
+}
+
+// A backlog that holds contracts reaches a remote with nothing on it: the
+// gate judges every contract against the record the backlog carries and
+// raises the remote through them as its push creates it, applying nothing,
+// and the undo steps back from the lowest.
 func TestAContractedBacklogRaisesARemoteItsPushCreates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := probeVersions()
-	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	upper := p.contract + 2
+	st := raiseOn(t, ctx, probeEnv(stackedSet(t), stackedWaited(t)), contractRemote(t, ctx))
+	if second := syncPush(t, ctx, st); second.Contract.Outcome != storage.ContractRaised || second.Contract.Schema != upper {
+		t.Fatalf("the push after the first raise = %+v, want raised to contract v%d", second.Contract, upper)
+	}
 	if err := st.SyncAddRemote(ctx, remoteName(t, "fresh"), "file://"+filepath.Join(t.TempDir(), "fresh")); err != nil {
 		t.Fatal(err)
 	}
 	created := syncPushTo(t, ctx, st, "fresh")
-	if created.Contract.Outcome != storage.ContractRaised || created.Contract.Schema != p.contract || created.Contract.Lowest != p.contract {
-		t.Fatalf("the push creating fresh = %+v, want raised to contract v%d from v%d", created.Contract, p.contract, p.contract)
+	if created.Contract.Outcome != storage.ContractRaised || created.Contract.Schema != upper || created.Contract.Lowest != p.contract {
+		t.Fatalf("the push creating fresh = %+v, want raised to contract v%d from v%d", created.Contract, upper, p.contract)
 	}
-	if schema, level := remoteAt(t, ctx, st, "fresh"); schema != p.expand || level != p.contract {
-		t.Fatalf("fresh is at schema %d, contract level %d; want %d, %d", schema, level, p.expand, p.contract)
+	if schema, level := remoteAt(t, ctx, st, "fresh"); schema != p.contract+1 || level != upper {
+		t.Fatalf("fresh is at schema %d, contract level %d; want %d, %d", schema, level, p.contract+1, upper)
+	}
+}
+
+// The push that creates a remote with a raise loses the race to a store that
+// created the branch first: its lease on the branch's absence is stale, it
+// raises nothing, and its push is refused.
+func TestARaiseOnARemoteCreatedFirstLosesTheRace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	freshURL := "file://" + filepath.Join(t.TempDir(), "fresh")
+	if err := st.SyncAddRemote(ctx, remoteName(t, "fresh"), freshURL); err != nil {
+		t.Fatal(err)
+	}
+	fired := false
+	st.commitWorkingSetHookForTest = func() error {
+		if !fired {
+			fired = true
+			seedReconcileRemote(t, ctx, migratedDoltDir(t), freshURL)
+		}
+		return nil
+	}
+	lost, err := st.SyncCompactAndPush(ctx, ctx, remoteName(t, "fresh"), "master", unfiredBound(t), false, false)
+	st.commitWorkingSetHookForTest = nil
+	if !fired || err == nil || lost.Contract.Outcome != storage.ContractRaceLost {
+		t.Fatalf("the push creating fresh after another created it = %+v, %v; want the race lost and the push refused", lost.Contract, err)
+	}
+	if _, level := remoteAt(t, ctx, st, "fresh"); level != 0 {
+		t.Fatalf("fresh's contract level = %d, want 0: a lost race raises nothing", level)
 	}
 }
 
