@@ -845,6 +845,27 @@ func TestARaiseWhoseAnswerIsLostIsAnnouncedAsPossiblyTaken(t *testing.T) {
 	}
 }
 
+// A contract hold that is no schema version refuses every push, so the lift
+// clears it whatever it holds and says what it cleared.
+func TestTheLiftClearsAMalformedContractHold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, st := raisedRemote(t, ctx, probeEnv(probeSet(t, "", probeContractUp, false), waited(t)))
+	if err := st.setMetaRows(ctx, nil, []metaRow{{key: contractHoldKey, value: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.commitWorkingSet(ctx, "a contract hold that is no schema version"); err != nil {
+		t.Fatal(err)
+	}
+	lifted, err := st.LiftSchemaHold(ctx)
+	if err != nil || len(lifted.Malformed) != 1 || !strings.Contains(lifted.Malformed[0], contractHoldKey) {
+		t.Fatalf("LiftSchemaHold over a malformed contract hold = %+v, %v; want it cleared and named", lifted, err)
+	}
+	if held, err := st.readContractHold(ctx); err != nil || held.present {
+		t.Fatalf("after the lift the contract hold reads %+v (%v), want none", held, err)
+	}
+}
+
 // forget-writer refuses this checkout's own row and a row the remote holds
 // none of.
 func TestForgetWriterRefusesItsOwnRowAndAnAbsentOne(t *testing.T) {
@@ -882,10 +903,12 @@ INSERT INTO meta (meta_key, meta_value) VALUES ('min_writer_schema', '3');
 }
 
 // contractsCommute applies every contract set carries to a store at the top
-// of its forward chain, and again to one that stops at each contract's own
-// number before the forward chain above it is applied over it: what CI runs
-// on the shipped set, so a contract that changes a column, or one a later
-// forward migration conflicts with, fails before it ships.
+// of its forward chain, undoes it and applies it again (undoAndRedo), and
+// applies it to one that stops at each contract's own number before the
+// forward chain above it is applied over it: what CI runs on the shipped set,
+// so a contract that changes a column, one whose undo fails or leaves it
+// behind, or one a later forward migration conflicts with, fails before it
+// ships.
 func contractsCommute(t *testing.T, set migrations.Set) error {
 	t.Helper()
 	ctx := context.Background()
@@ -898,6 +921,9 @@ func contractsCommute(t *testing.T, set migrations.Set) error {
 			return err
 		}
 		err = applyContracts(ctx, st, c.Version)
+		if err == nil {
+			err = undoAndRedo(ctx, st, c)
+		}
 		_ = st.Close()
 		if err != nil {
 			return fmt.Errorf("contract v%d over the forward chain's top: %w", c.Version, err)
@@ -923,6 +949,54 @@ func contractsCommute(t *testing.T, set migrations.Set) error {
 		_ = st.Close()
 	}
 	return nil
+}
+
+// undoAndRedo runs c's Down on st, which holds c at its top, as the undo a
+// raise prints runs it, then applies c again: the Down must leave every
+// column as it found it and the store one contract lower, and it must remove
+// what the Up made, or the Up fails the second time.
+func undoAndRedo(ctx context.Context, st *Store, c migrations.Contract) error {
+	return st.withCommitLock(ctx, func(ctx context.Context) error {
+		before, err := st.columnShape(ctx)
+		if err != nil {
+			return err
+		}
+		if reverted, err := st.revertContractsAbove(ctx, c.Version-1); err != nil || reverted != 1 {
+			return fmt.Errorf("its undo reverted %d contract(s): %v", reverted, err)
+		}
+		after, err := st.columnShape(ctx)
+		if err != nil {
+			return err
+		}
+		if changed := columnChanges(before, after); len(changed) > 0 {
+			return fmt.Errorf("its undo changes columns (%s)", strings.Join(changed, "; "))
+		}
+		if err := st.applyContract(ctx, c); err != nil {
+			return fmt.Errorf("it does not apply again after its undo: %w", err)
+		}
+		return st.commitWorkingSet(ctx, fmt.Sprintf("contract: undo and redo v%d", c.Version))
+	})
+}
+
+// replacing is set with the file name holding data.
+func replacing(t *testing.T, set migrations.Set, name string, data string) migrations.Set {
+	t.Helper()
+	fsys := fstest.MapFS{name: &fstest.MapFile{Data: []byte(data)}}
+	for _, m := range set.Registry().Files() {
+		if m.Name == name {
+			continue
+		}
+		file, err := set.ReadFile(m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fsys[m.Name] = &fstest.MapFile{Data: file}
+	}
+	replaced, err := migrations.NewSet(fsys)
+	if err != nil {
+		t.Fatalf("NewSet(replacing %s) = %v", name, err)
+	}
+	return replaced
 }
 
 // setThrough is set's files below through, and through itself.
@@ -966,8 +1040,8 @@ func applyContracts(ctx context.Context, st *Store, through int64) error {
 	})
 }
 
-// Every shipped contract changes no column and commutes with the forward
-// chain; the check catches a contract that does not.
+// Every shipped contract changes no column, undoes cleanly and commutes with
+// the forward chain; the check catches a contract that does not.
 func TestEveryShippedContractChangesNoColumnAndCommutes(t *testing.T) {
 	t.Parallel()
 	if err := contractsCommute(t, migrations.Shipped()); err != nil {
@@ -981,5 +1055,18 @@ ALTER TABLE contract_probe ADD `+"`w`"+` INT;
 -- +goose StatementEnd`, true)
 	if err := contractsCommute(t, bad); err == nil || !strings.Contains(err.Error(), "adds contract_probe.w") {
 		t.Fatalf("the check on a contract that adds a column = %v, want it caught", err)
+	}
+	p := probeVersions()
+	name := fmt.Sprintf("%05d_contract_probe.sql", p.contract)
+	undoesNothing := replacing(t, probeSet(t, "", probeContractUp, true), name, fmt.Sprintf(`-- lit:contract expand=%d
+-- +goose Up
+%s
+-- +goose Down
+-- +goose StatementBegin
+SELECT 1;
+-- +goose StatementEnd
+`, p.expand, probeContractUp))
+	if err := contractsCommute(t, undoesNothing); err == nil || !strings.Contains(err.Error(), "does not apply again after its undo") {
+		t.Fatalf("the check on a contract whose undo leaves it behind = %v, want it caught", err)
 	}
 }

@@ -59,6 +59,15 @@ func metaSchemaVersionRow(key string, row *sql.Row) (metaSchemaVersion, error) {
 	return metaSchemaVersion{version: v, present: true}, nil
 }
 
+// String is a present row as a commit message names it: "at <version>", or
+// that it was no schema version.
+func (m metaSchemaVersion) String() string {
+	if m.malformed != nil {
+		return "that was no schema version"
+	}
+	return fmt.Sprintf("at %d", m.version)
+}
+
 // ceiling is the row as the ceiling it sets on a raise: the declared version,
 // held by holder, or the unbounded ceiling when no row declares one. A
 // malformed row is an error: a hold that cannot be read holds nothing
@@ -171,9 +180,12 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		if err != nil {
 			return err
 		}
+		// A row that is no schema version is lifted too: every push refuses
+		// it, so the lift is the one command that can clear it, and it says
+		// what it cleared. [LAW:no-silent-failure]
 		for _, malformed := range []error{read.malformed, contracts.malformed} {
 			if malformed != nil {
-				return malformed
+				lifted.Malformed = append(lifted.Malformed, malformed.Error())
 			}
 		}
 		if !read.present && !contracts.present {
@@ -189,10 +201,10 @@ func (s *Store) LiftSchemaHold(ctx context.Context) (storage.SchemaHoldLifted, e
 		}
 		var holds []string
 		if read.present {
-			holds = append(holds, fmt.Sprintf("the schema hold at %d", read.version))
+			holds = append(holds, "the schema hold "+read.String())
 		}
 		if contracts.present {
-			holds = append(holds, fmt.Sprintf("the contract hold at %d", contracts.version))
+			holds = append(holds, "the contract hold "+contracts.String())
 		}
 		message := "upgrade: lift " + strings.Join(holds, " and ")
 		if err := s.commitWorkingSet(ctx, message); err != nil {

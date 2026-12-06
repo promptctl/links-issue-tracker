@@ -971,15 +971,21 @@ upstream remote, then to the single configured remote. A merge conflict exits 5.
 remote that moved since, or a branch never fetched here, refuses it. Fetch, then
 force again; a plain push creates a branch the remote lacks.
 
-A `lit sync push` (or the pre-push hook) from a release lit that carries a
-schema contract the remote has not taken raises the remote to it by itself,
-once the contract's expand has shipped in 5 releases and the first of them is
-a week old, and every writer in the remote's writer record runs a lit that
-carries the expand. It prints the schema it raised the remote to, which lit
-versions can no longer write to it, and the undo, `lit downgrade --schema
-<N-1>`. A writer record row the gate cannot judge, and a contract that does
-not apply, print on every push; `--verbose` prints every other hold. The
-background mirror never raises a remote to a contract. `lit sync
+A push of the live backlog (`lit sync push`, the pre-push hook, and the push
+`lit downgrade --schema` and `lit upgrade --remote` end with) from a release
+lit that carries a schema contract the remote has not taken raises the remote
+to it by itself, once the contract's expand has shipped in 5 releases and the
+first of them is a week old, and every writer in the remote's writer record
+runs a lit that carries the expand. A head below the contract's expand, or one
+whose schema is held (`meta.schema_hold`), holds the contract. The push prints
+the schema it raised the remote to, which lit versions can no longer write to
+it, and the undo, `lit downgrade --schema <N-1>`; a raise whose answer was
+lost prints the same, as one that may have landed. A writer record row the
+gate cannot judge, and a contract that does not apply, print on every push;
+`--verbose` prints every other hold. Every other push sends the remote's own
+contract level: a head that holds a contract the remote lacks, or that steps
+one back without the contract hold the remote downgrade writes, is refused.
+The background mirror never raises a remote to a contract. `lit sync
 forget-writer <workspace id>` drops a checkout that is gone from the record.
 
 `compact` reclaims local storage and contacts no remote, so a solo workspace can
@@ -1259,10 +1265,12 @@ release tag (`vX.Y.Z`) — the rollback path for a bad upgrade. Unlike `lit upgr
 target is always explicit: a backward move stays deliberate, so there is no "latest"
 to resolve. Both forms open the backlog without migrating it, so `--to` runs on a
 backlog held below this lit's schema, which is the remedy a hold's refusal names.
+`--to` keeps every schema contract whose expand the release carries, and steps
+back the rest first.
 
-When the backlog holds schema contracts above `v`, `lit downgrade --schema <v>
-[--remote <name>]` steps back only those, holds them off (`meta.contract_hold =
-v`), and pushes: the backlog's schema is untouched, so every lit that wrote to
+When the remote's fetched head, or the backlog, holds schema contracts above
+`v`, `lit downgrade --schema <v> [--remote <name>]` steps back only those,
+holds them off (`meta.contract_hold = v`), and pushes: the backlog's schema is untouched, so every lit that wrote to
 the remote before still writes. Otherwise it lowers a shared remote (the sync
 remote when `--remote` is left out) to schema `v` and
 makes it stay lowered: it steps this backlog down to `v`, writes the schema hold

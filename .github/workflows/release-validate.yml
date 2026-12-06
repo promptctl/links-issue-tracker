@@ -133,6 +133,7 @@ jobs:
     outputs:
       release: ${{ steps.kind.outputs.release }}
       version: ${{ steps.kind.outputs.version }}
+      tagged_at: ${{ steps.kind.outputs.tagged_at }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -201,6 +202,10 @@ jobs:
               echo "v$VER has no tag yet — a release is PENDING on this commit; building the real artifact."
               echo "release=true" >> "$GITHUB_OUTPUT"
               echo "version=$VER" >> "$GITHUB_OUTPUT"
+              # The release's one date: the build's tag and the published tag
+              # both carry it, so the history this release stamps and every
+              # later build's agree on its day (tools/release-history).
+              echo "tagged_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "::error::unrecognized verdict from scripts/release-kind.sh: '$verdict'" >&2
@@ -325,9 +330,9 @@ jobs:
           mkdir -p "$SMOKE_GOCACHE"
           ARGS="release --snapshot --clean"
           if [ "${{ steps.kind.outputs.release }}" = "true" ]; then
-            # Annotated, so the release's day in the history below is the
-            # day it is built, as the published tag's is (tools/release-history).
-            git -c user.name=lit-release -c user.email=lit-release@users.noreply.github.com tag -a -m "v${{ steps.kind.outputs.version }}" "v${{ steps.kind.outputs.version }}"
+            # Annotated and dated with the release's one date, which the
+            # published tag carries too (tools/release-history).
+            GIT_COMMITTER_DATE="${{ steps.kind.outputs.tagged_at }}" git -c user.name=lit-release -c user.email=lit-release@users.noreply.github.com tag -a -m "v${{ steps.kind.outputs.version }}" "v${{ steps.kind.outputs.version }}"
             ARGS="release --clean"
           fi
           # The release history every lit build stamps (scripts/version-ldflags.sh
@@ -335,6 +340,15 @@ jobs:
           # ephemeral tag so a release lists itself. goreleaser refuses a release
           # built without it.
           LIT_RELEASE_HISTORY="$(git tag --list | (. scripts/release-tags.sh && release_tags) | go run ./tools/release-history)"
+          # A release's history lists the release itself; one that does not
+          # came from a broken producer, and would hold every contract the
+          # release carries on "0 releases". [LAW:no-silent-failure]
+          if [ "${{ steps.kind.outputs.release }}" = "true" ]; then
+            case ",$LIT_RELEASE_HISTORY," in
+              *",${{ steps.kind.outputs.version }}:"*) ;;
+              *) echo "::error::the release history '$LIT_RELEASE_HISTORY' does not list v${{ steps.kind.outputs.version }}" >&2; exit 1 ;;
+            esac
+          fi
           docker run --rm \
             -v "$PWD":/go/src/app -w /go/src/app \
             -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
@@ -822,16 +836,17 @@ jobs:
             echo "::error::no release assets found under $DIST — refusing to publish an empty release" >&2
             exit 1
           fi
-          # The tag is annotated and dated now: a contract's minimum wait counts
-          # from the day a release was published (tools/release-history), and
-          # a run re-triggered on an older commit is published today, not on
-          # that commit's day. A failure from here on is the partial release
-          # the message below recovers from.
+          # The tag is annotated and dated with the release's one date, set when
+          # validate found the release pending and carried by the tag the build
+          # stamped: a contract's minimum wait counts from the day a release
+          # was made (tools/release-history), and a run re-triggered on an older
+          # commit is dated that day, not the commit's. A failure from here on
+          # is the partial release the message below recovers from.
           if ! TAG_OBJECT=$(gh api "repos/${{ github.repository }}/git/tags" \
               -f tag="$TAG" -f message="$TAG" -f object="${{ github.sha }}" -f type=commit \
               -f "tagger[name]=github-actions[bot]" \
               -f "tagger[email]=41898282+github-actions[bot]@users.noreply.github.com" \
-              -f "tagger[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --jq .sha) ||
+              -f "tagger[date]=${{ needs.validate.outputs.tagged_at }}" --jq .sha) ||
             ! gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/$TAG" -f sha="$TAG_OBJECT" >/dev/null ||
             ! gh release create "$TAG" \
             --repo "${{ github.repository }}" \

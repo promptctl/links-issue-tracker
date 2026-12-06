@@ -113,17 +113,14 @@ func (s *Store) freshnessHeadSchema(ctx context.Context, fresh storage.SyncFresh
 // (refuseSchemaAhead), so the owner channel ends the episode on the same
 // judgement the guard raised it from. [LAW:single-enforcer] the one judgement
 // of "remote schema ahead".
-func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaAhead, error) {
-	if !remoteHead.known {
-		return storage.RemoteSchemaAhead{}, nil
-	}
+func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) storage.RemoteSchemaAhead {
 	support := s.schemaSupport()
 	// [LAW:dataflow-not-control-flow] The comparison runs every call; the two
 	// versions are the values that decide, not a mode.
-	if remoteHead.version <= support.Max {
-		return storage.RemoteSchemaAhead{}, nil
+	if !remoteHead.known || remoteHead.version <= support.Max {
+		return storage.RemoteSchemaAhead{}
 	}
-	return storage.RemoteSchemaAhead{RemoteSchema: remoteHead.version, BinarySupportedMax: support.Max}, nil
+	return storage.RemoteSchemaAhead{RemoteSchema: remoteHead.version, BinarySupportedMax: support.Max}
 }
 
 // refuseSchemaAhead refuses a reconcile's replay onto remote/branch whose
@@ -138,9 +135,9 @@ func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) (storage.RemoteSchemaA
 // decides what this binary may do with the store it finds. remote and branch
 // are carried only to name the failure for the sync-failure contract.
 func (s *Store) refuseSchemaAhead(remote storage.RemoteName, branch string, remoteHead remoteSchema) error {
-	ahead, err := s.judgeSchemaAhead(remoteHead)
-	if err != nil || !ahead.Ahead() {
-		return err
+	ahead := s.judgeSchemaAhead(remoteHead)
+	if !ahead.Ahead() {
+		return nil
 	}
 	return &RemoteSchemaAheadError{
 		Remote:             remote.String(),

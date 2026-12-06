@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -624,7 +625,10 @@ func requireLivePushTarget(ctx context.Context, inv Invocation, ws workspace.Inf
 		return syncTarget{}, err
 	}
 	if target.skip != syncTargetReady {
-		return syncTarget{}, model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), target.remote, target.skip)}
+		// The remote the command named, else the one resolution picked, else
+		// the sync remote it found none for.
+		named := cmp.Or(remote, target.remote.String(), "the sync remote")
+		return syncTarget{}, model.ValidationError{Message: fmt.Sprintf("%s: %s has no backlog to push to (%s); this backlog is changed only for a push that lands", formatCommand(command), named, target.skip)}
 	}
 	if err := session.syncer.SyncFetch(ctx, target.remote); err != nil {
 		return syncTarget{}, err
@@ -679,9 +683,7 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 		// A raise the remote took prints before the failure after it: the
 		// contracting push announces itself whatever failed after it.
 		// [LAW:no-silent-failure]
-		if err := printContractLines(inv.Stdout, outcome, options.verbose); err != nil {
-			return err
-		}
+		printErr := printContractLines(inv.Stdout, outcome, options.verbose)
 		// A push's schema refusals (ceiling, raise, lowering) and a push
 		// refused over a peer's commits surface as the one sync-failure
 		// contract rather than the raw non-fast-forward/refusal string; the
@@ -689,7 +691,9 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 		// remote schema ahead of this binary is no push refusal: a push at
 		// the remote's own schema lands, and the reconcile that pull runs is
 		// what refuses it. [LAW:single-enforcer]
-		return asSyncFailure(outcome.pushErr)
+		// A contract line that failed to print joins the push's failure and
+		// never replaces it: the exit code is the push's.
+		return errors.Join(asSyncFailure(outcome.pushErr), printErr)
 	}
 	return printSyncPushOutcome(inv.Stdout, outcome, options.verbose)
 }

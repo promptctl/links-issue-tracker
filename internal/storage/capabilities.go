@@ -343,6 +343,9 @@ type SchemaHoldLifted struct {
 	Lifted int64
 	// ContractHoldLifted is the contract hold the lift removed, 0 for none.
 	ContractHoldLifted int64
+	// Malformed is why each hold row the lift removed was no schema version,
+	// for a row no push could read.
+	Malformed []string
 	// WriterRecord is what the lift's commit did with this checkout's writer
 	// record entry; not reached when it lifted nothing.
 	WriterRecord WriterRecordOutcome
@@ -351,7 +354,7 @@ type SchemaHoldLifted struct {
 // EventRecord is the lift as event facts: the hold lifted, 0 for none, and
 // what its commit did with the writer record.
 func (l SchemaHoldLifted) EventRecord() (map[string]any, map[string]int) {
-	return map[string]any{"schema_hold.lifted": l.Lifted, "contract_hold.lifted": l.ContractHoldLifted, "writer_record": l.WriterRecord.String()}, nil
+	return map[string]any{"schema_hold.lifted": l.Lifted, "contract_hold.lifted": l.ContractHoldLifted, "writer_record": l.WriterRecord.String()}, map[string]int{"hold.malformed_lifted": len(l.Malformed)}
 }
 
 // WriterRecordOutcome is what a commit that carries this checkout's writer

@@ -188,6 +188,9 @@ func liftedLine(lifted storage.SchemaHoldLifted) string {
 	if lifted.ContractHoldLifted != 0 {
 		parts = append(parts, fmt.Sprintf("lifted its contract hold at v%d, so the contracts above it gate again", lifted.ContractHoldLifted))
 	}
+	for _, malformed := range lifted.Malformed {
+		parts = append(parts, fmt.Sprintf("lifted a hold no push could read (%s)", malformed))
+	}
 	if len(parts) == 0 {
 		return "this backlog holds no schema hold"
 	}
