@@ -1,10 +1,13 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 )
@@ -38,25 +41,63 @@ func (w WorkTree) git(ctx context.Context, env environ.Env, args ...string) (str
 
 // Committed is the content HEAD holds at rel, a path relative to the root,
 // and whether HEAD holds it at all: a checkout with no commit yet holds none.
-// The content is git's clean form, after its eol conversion and filters.
+// The content is the blob git stores, its clean form after eol conversion and
+// filters. One git answers it: a batch read of HEAD's commit and of rel in it.
 func (w WorkTree) Committed(ctx context.Context, env environ.Env, rel string) ([]byte, bool, error) {
-	if _, err := w.git(ctx, env, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); exitCode(err) == 1 {
-		return nil, false, nil
-	} else if err != nil {
-		return nil, false, fmt.Errorf("read HEAD in %s: %w", w.root, err)
-	}
-	listed, err := w.git(ctx, env, "ls-tree", "-z", "--name-only", "HEAD", "--", rel)
+	out, err := gitStdoutIn(ctx, env.Without(localRepoEnv...), w.root, strings.NewReader("HEAD^{commit}\nHEAD:"+rel+"\n"),
+		"--git-dir", w.gitDir, "--work-tree", w.root, "cat-file", "--batch")
 	if err != nil {
-		return nil, false, fmt.Errorf("look for %s in HEAD: %w", rel, err)
+		return nil, false, fmt.Errorf("read %s at HEAD in %s: %w", rel, w.root, err)
 	}
-	if listed == "" {
-		return nil, false, nil
-	}
-	content, err := w.git(ctx, env, "cat-file", "blob", "HEAD:"+rel)
+	objects, err := parseCatFileBatch([]byte(out), 2)
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s at HEAD: %w", rel, err)
+		return nil, false, fmt.Errorf("read %s at HEAD in %s: %w", rel, w.root, err)
 	}
-	return []byte(content), true, nil
+	head, file := objects[0], objects[1]
+	switch {
+	case !head.found || !file.found:
+		return nil, false, nil
+	case file.kind != "blob":
+		return nil, false, fmt.Errorf("HEAD in %s holds a %s at %s, not a file", w.root, file.kind, rel)
+	}
+	return file.content, true, nil
+}
+
+// catFileObject is one answer of `git cat-file --batch`: an object it found,
+// with its type and content, or one it did not.
+type catFileObject struct {
+	found   bool
+	kind    string
+	content []byte
+}
+
+// parseCatFileBatch is the n answers `git cat-file --batch` wrote to out, one
+// per line of its input: "<oid> <type> <size>", a newline, size bytes and a
+// newline for an object it found, "<input> missing" for one it did not. Each
+// object's size says where its content ends, so content holding newlines or
+// any byte reads whole. [LAW:parse-dont-validate]
+func parseCatFileBatch(out []byte, n int) ([]catFileObject, error) {
+	objects := make([]catFileObject, 0, n)
+	for range n {
+		header, rest, ok := bytes.Cut(out, []byte("\n"))
+		if !ok {
+			return nil, fmt.Errorf("git cat-file wrote %d of %d answers", len(objects), n)
+		}
+		fields := strings.Fields(string(header))
+		if len(fields) >= 2 && fields[len(fields)-1] == "missing" {
+			objects, out = append(objects, catFileObject{}), rest
+			continue
+		}
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("git cat-file wrote %q, which is no answer", header)
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || len(rest) < size+1 || rest[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file's answer %q is not followed by its content", header)
+		}
+		objects, out = append(objects, catFileObject{found: true, kind: fields[1], content: rest[:size]}), rest[size+1:]
+	}
+	return objects, nil
 }
 
 // DiffersFromHead reports whether the working file at rel differs from what

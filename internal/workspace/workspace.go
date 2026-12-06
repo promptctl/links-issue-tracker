@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -675,10 +676,15 @@ func gitOutput(ctx context.Context, env environ.Env, cwd string, args ...string)
 // gitStdout is gitOutput's stdout byte for byte, for an answer whose edges
 // are data: a path can begin or end with whitespace, which trimming would cut.
 func gitStdout(ctx context.Context, env environ.Env, cwd string, args ...string) (string, error) {
+	return gitStdoutIn(ctx, env, cwd, nil, args...)
+}
+
+// gitStdoutIn is gitStdout with stdin (nil is none) as git's input.
+func gitStdoutIn(ctx context.Context, env environ.Env, cwd string, stdin io.Reader, args ...string) (string, error) {
 	if !filepath.IsAbs(cwd) {
 		return "", fmt.Errorf("run git in %q: the directory is not absolute", cwd)
 	}
-	out, err := env.Git(ctx, cwd, nil, args...).Output()
+	out, err := env.Git(ctx, cwd, stdin, args...).Output()
 	if err != nil {
 		return "", gitFailure(err)
 	}
