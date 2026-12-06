@@ -114,16 +114,19 @@ func writeConfigStatus(w io.Writer, file configFile, held model.ConfigInForce, s
 
 // configStandingLines is `lit backlog`'s one line when the working file, the
 // committed file and the config in force are not all the same, and none when
-// they agree. [LAW:dataflow-not-control-flow] the standing decides the
-// lines; the caller prints them whatever they are.
+// they agree. A file git cannot answer for is that line too, naming why, and
+// config.standing_error on the event: the line is beside the backlog, which
+// still prints. [LAW:no-silent-failure] [LAW:dataflow-not-control-flow] the
+// standing decides the lines; the caller prints them whatever they are.
 func configStandingLines(ctx context.Context, inv Invocation, ap *app.App) ([]string, error) {
-	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
-	if err != nil {
-		return nil, err
-	}
 	held, err := ap.Store.ConfigInForce(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the config in force: %w", err)
+	}
+	file, err := readConfigFile(ctx, inv.Env, ap.Workspace)
+	telemetry.Set(ctx, "config.standing_error", telemetry.ErrorText(err))
+	if err != nil {
+		return []string{"config: could not tell how " + projectFileRel + " stands against the config in force: " + err.Error()}, nil
 	}
 	standing := standingOf(file, held)
 	telemetry.Set(ctx, "config.standing", standing.name())
