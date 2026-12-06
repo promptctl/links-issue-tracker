@@ -27,17 +27,24 @@ import (
 // The larger remote must also start more processes carrying blob bytes: that
 // is the proof its extra objects were read, through the shim, by the adopt
 // being measured. [LAW:verifiable-goals]
+//
+// One producer feeds both depths: a consumer adopts the remote one push deep,
+// the producer pushes again, and a second consumer adopts it two pushes deep,
+// so the test pays for one remote and three pushes.
 func TestAdoptingAGitRemoteStartsGitProcessesThatDoNotGrowWithItsObjectCount(t *testing.T) {
 	t.Parallel()
-	few := adoptGitProcesses(t, 1)
-	many := adoptGitProcesses(t, 4)
-	if many.blobBytes <= few.blobBytes {
-		t.Fatalf("adopting a remote 4 pushes deep started %d git processes carrying blob bytes, 1 push deep %d; want more for the larger remote, whose extra objects the adopt reads", many.blobBytes, few.blobBytes)
+	rig := newAdoptRig(t)
+	rig.push(t)
+	shallow := rig.adoptGitProcesses(t, "bravo")
+	rig.push(t)
+	deep := rig.adoptGitProcesses(t, "charlie")
+	if deep.blobBytes <= shallow.blobBytes {
+		t.Fatalf("adopting a remote 2 pushes deep started %d git processes carrying blob bytes, 1 push deep %d; want more for the deeper remote, whose extra objects the adopt reads", deep.blobBytes, shallow.blobBytes)
 	}
-	if !maps.Equal(few.besides, many.besides) {
-		t.Fatalf("git processes an adopt started, besides the ones carrying blob bytes, by subcommand:\n  remote 1 push deep: %v\n  remote 4 pushes deep: %v", few.besides, many.besides)
+	if !maps.Equal(shallow.besides, deep.besides) {
+		t.Fatalf("git processes an adopt started, besides the ones carrying blob bytes, by subcommand:\n  remote 1 push deep: %v\n  remote 2 pushes deep: %v", shallow.besides, deep.besides)
 	}
-	t.Logf("an adopt started %d and %d git processes carrying blob bytes, and besides them, by subcommand: %v", few.blobBytes, many.blobBytes, many.besides)
+	t.Logf("an adopt started %d and %d git processes carrying blob bytes, and besides them, by subcommand: %v", shallow.blobBytes, deep.blobBytes, deep.besides)
 }
 
 // gitProcesses counts the git processes a run started: the ones carrying a
@@ -47,61 +54,78 @@ type gitProcesses struct {
 	besides   map[string]int
 }
 
-// adoptGitProcesses builds a git remote a producer has pushed to |pushes|
-// times, each push adding table files, has a consumer adopt it, and counts the
-// git processes the consumer's adopt started.
-func adoptGitProcesses(t *testing.T, pushes int) gitProcesses {
+// adoptRig is a git remote, seeded and lit-initialized by a producer, that
+// consumers adopt.
+type adoptRig struct {
+	self, base, xdgConfigHome string
+	remote, producer, epic    string
+	pushes                    int
+	last                      string
+}
+
+func newAdoptRig(t *testing.T) *adoptRig {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable() = %v", err)
 	}
 	base := t.TempDir()
-	xdgConfigHome := filepath.Join(base, "xdg-config")
-	if err := os.Mkdir(xdgConfigHome, 0o755); err != nil {
+	rig := &adoptRig{self: self, base: base, xdgConfigHome: filepath.Join(base, "xdg-config")}
+	if err := os.Mkdir(rig.xdgConfigHome, 0o755); err != nil {
 		t.Fatalf("mkdir xdg config home: %v", err)
 	}
-	quiet := isolatedEnv(xdgConfigHome, "1")
-	mustLit := func(dir string, env map[string]string, args ...string) string {
-		t.Helper()
-		out, err := runLit(t, dir, self, env, args...)
-		if err != nil {
-			t.Fatalf("lit %s in %s: %v\n%s", strings.Join(args, " "), filepath.Base(dir), err, out)
-		}
-		return out
-	}
+	rig.remote, rig.producer = seededRemote(t, base)
+	rig.lit(t, rig.producer, rig.quiet(), "init", "--skip-hooks")
+	rig.epic = newEpicViaLit(t, rig.producer, self, rig.quiet(), "shared-epic")
+	return rig
+}
 
-	remote, producer := seededRemote(t, base)
-	mustLit(producer, quiet, "init", "--skip-hooks")
-	epic := newEpicViaLit(t, producer, self, quiet, "shared-epic")
-	last := ""
-	for i := range pushes {
-		last = fmt.Sprintf("pushed-ticket-%d", i)
-		mustLit(producer, quiet, "new", "--title", last, "--topic", "demo", "--type", "task", "--parent", epic)
-		mustLit(producer, quiet, "sync", "push", "--set-upstream")
-	}
+func (r *adoptRig) quiet() map[string]string { return isolatedEnv(r.xdgConfigHome, "1") }
 
-	spawnLog, shimmedPath := newGitSpawnLog(t, base)
-	adopting := isolatedEnv(xdgConfigHome, "1")
+func (r *adoptRig) lit(t *testing.T, dir string, env map[string]string, args ...string) string {
+	t.Helper()
+	out, err := runLit(t, dir, r.self, env, args...)
+	if err != nil {
+		t.Fatalf("lit %s in %s: %v\n%s", strings.Join(args, " "), filepath.Base(dir), err, out)
+	}
+	return out
+}
+
+// push has the producer push one more ticket, adding table files to the
+// remote.
+func (r *adoptRig) push(t *testing.T) {
+	t.Helper()
+	r.pushes++
+	r.last = fmt.Sprintf("pushed-ticket-%d", r.pushes)
+	r.lit(t, r.producer, r.quiet(), "new", "--title", r.last, "--topic", "demo", "--type", "task", "--parent", r.epic)
+	r.lit(t, r.producer, r.quiet(), "sync", "push", "--set-upstream")
+}
+
+// adoptGitProcesses has a new consumer, base/|name|, adopt the remote as it
+// stands, and counts the git processes its adopt started.
+func (r *adoptRig) adoptGitProcesses(t *testing.T, name string) gitProcesses {
+	t.Helper()
+	spawnLog, shimmedPath := newGitSpawnLog(t, t.TempDir())
+	adopting := r.quiet()
 	adopting["PATH"] = shimmedPath
-	consumer := gitClone(t, base, remote, "bravo")
-	mustLit(consumer, adopting, "init", "--skip-hooks")
+	consumer := gitClone(t, r.base, r.remote, name)
+	r.lit(t, consumer, adopting, "init", "--skip-hooks")
 	// A worker the adopt detached runs git through the same shim; the log is
 	// complete only once every one of them has ended.
 	loc, err := workspace.Locate(testEnv(), consumer)
 	if err != nil {
-		t.Fatalf("locate the consumer's store: %v", err)
+		t.Fatalf("locate %s's store: %v", name, err)
 	}
 	if err := workersJoined(t, loc.StorageDir); err != nil {
-		t.Fatalf("the adopt's detached workers did not end: %v", err)
+		t.Fatalf("%s's adopt's detached workers did not end: %v", name, err)
 	}
 	spawns := spawnLog.spawns(t)
 
-	if backlog := mustLit(consumer, quiet, "backlog"); !strings.Contains(backlog, last) {
-		t.Fatalf("the consumer's backlog after the adopt lacks %q, so it adopted no remote history:\n%s", last, backlog)
+	if backlog := r.lit(t, consumer, r.quiet(), "backlog"); !strings.Contains(backlog, r.last) {
+		t.Fatalf("%s's backlog after the adopt lacks %q, so it adopted no remote history:\n%s", name, r.last, backlog)
 	}
 	if len(spawns) == 0 {
-		t.Fatal("the adopt started no git through the shim ahead of its PATH")
+		t.Fatalf("%s's adopt started no git through the shim ahead of its PATH", name)
 	}
 	counted := gitProcesses{besides: map[string]int{}}
 	for _, spawn := range spawns {
