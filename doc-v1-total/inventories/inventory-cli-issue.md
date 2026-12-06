@@ -1284,8 +1284,8 @@ transition row runs per id — §2.21):
 `startSpec`, `moveSpec` and `doneSpec` are built with `withHoldGate`, which
 runs `authorizeHold(ctx, inv, ap, issueID, prior, action, *take)`
 (`claims_takeover.go`) ahead of the verb's own hook:
-1. `landable(prior, action, self, set)` — `claims.PlanStatus` under the status
-   set in force — so a transition that cannot land is refused first; one that
+1. `landable(prior, action, self, set, at)` — `claims.PlanStatus` under the
+   status set in force, at the gate's instant `at` — so a transition that cannot land is refused first; one that
    records nothing is not gated, except a `start`.
 2. `LaneFamily(issueID)`, parsed by `claims.NewLane(issueID, family)`, then
    `gatherCheckouts(env, stdout, ap)`.
@@ -1383,8 +1383,9 @@ line for `done` and `close`, each group omitted when empty:
 - Refusal: any positional argument → `UsageError{view.usage()}` (`workable.go`).
   `usage()` builds `"usage: lit backlog [--type ...] [--status ...] [--labels ...] [--assignee <user>] [--all] [--limit N] [--columns ...]"`
   (`workable.go`).
-- `--status` takes the grammar `lit ls --status` takes (`parseStatusFlag`,
-  `cli.go`): a status name the workspace does not define → the
+- `--status` takes the grammar `lit ls --status` takes, parsed by
+  `parseUnfinishedStatusFlag` (`cli.go`), which parses with `parseStatusFlag`
+  and checks the criteria against the status set in force: a status name the workspace does not define → the
   `UnknownStatusError` refusal; `finished`, or a status the set puts in
   finished → `"<x> matches only finished tickets, and this lists unfinished
   work: name not_started, active, or a status in one"`; both

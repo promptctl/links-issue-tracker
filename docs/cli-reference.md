@@ -162,9 +162,13 @@ duplicate / superseded). The distinction is recorded in history.
 
 `lit move <id> --to <status>` moves a ticket between the statuses of the
 category it is in: `review` back to `impl` after review findings is one move.
-A move to another category is refused, naming the verb that crosses it. A leaf
-can also have no status, which reads as not started; an epic has no status of
-its own and shows the category its children give it.
+A move to another category is refused, naming the verb that crosses it. Every
+leaf holds a status. A leaf in a status the statuses in force do not define
+reads as not started, keeps the close its row holds, and is named by `lit
+doctor`. `lit move` takes it to any defined status, whatever that status's
+category, keeping the close only where that status is finished; a verb enters
+the first status of its category. An epic has no status of its own and shows the category its
+children give it.
 
 As the work enters each active status of the default set, `lit start` or
 `lit move` prints the command that records the next move, `lit move <id> --to
@@ -201,7 +205,10 @@ name, and a status the new set drops moves its tickets to the new set's first
 status of the same category, so a ticket never changes category without a
 verb: a closed ticket stays closed, with its close time and resolution. A
 rename whose old status the config in force puts in another category than its
-new one is refused. Each move is a `settle` event in that ticket's history. A
+new one is refused. A ticket in a status the config in force does not define
+stays where it stands, and an apply that defines that status restores it in the
+category the apply gives it. Each move is a `settle` event in that ticket's
+history. A
 sync that lands a ticket another clone wrote under an older config carries it
 onto the statuses in force the same way, recording a `settle` event by
 `lit sync` and printing one line per ticket it carried. Settle events never
@@ -825,7 +832,7 @@ Status lifecycle (Agent Operations):
 | `lit done` | any unfinished status → the first finished status | | Success path; prints post-close capture guidance. Transitions are target-state: the verb names the destination category, whatever the current status. Reads no plan review: a ticket finishes the same way whatever reviews its plan has. An epic is answered by its children. |
 | `lit close` | any unfinished status → the first finished status | `--resolution <duplicate\|superseded\|obsolete\|wontfix> [--of <canonical-id>]` | Closing without finishing; `--of` names the canonical ticket for the redirecting resolutions (required for those, unrepresentable otherwise). |
 | `lit open` | any started or finished status → the first not-started status | | Returns the issue to the backlog; ownership (assignee) is untouched — only `start` rewrites it. |
-| `lit move` | a status → another status of the same category | `--to <status> [--take]` | Records where the work stands inside its category, such as `review` back to `impl` after review findings. A move to the status the issue is already in records nothing. Prints `status: impl → review`, or `status: review (unchanged)`, before the issue's summary. A status the workspace does not define is refused, naming the workspace's statuses; a status in another category is refused, naming the verb that crosses into it (`lit start`, `lit done` or `lit close`, `lit open`). Refused for an epic. |
+| `lit move` | a status → another status of the same category | `--to <status> [--take]` | Records where the work stands inside its category, such as `review` back to `impl` after review findings. A move to the status the issue is already in records nothing. Prints `status: impl → review`, or `status: review (unchanged)`, before the issue's summary. A status the workspace does not define is refused, naming the workspace's statuses; a status in another category is refused, naming the verb that crosses into it (`lit start`, `lit done` or `lit close`, `lit open`). A ticket in a status the workspace does not define moves to any status it defines. Refused for an epic. |
 
 Retention (Issue Retention):
 

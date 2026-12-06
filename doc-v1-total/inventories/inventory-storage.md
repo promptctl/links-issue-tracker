@@ -389,10 +389,11 @@ One term of a status filter, a sealed value holding either a category or a statu
 - A name criterion matches a non-container whose `StatusName()` is that name; an epic holds no status, so a name never matches one.
 - `String()` — the criterion as spelled.
 - `CheckStatusCriteria(set, criteria)` — a name criterion `set` does not define → `model.UnknownStatusError{Name, Set}`; both engines run it at the top of a listing (`internal/storage/memory/list.go`, `internal/store/store.go`), so a filter on a status nothing can be in is a refusal, never an empty answer.
+- `CheckUnfinishedCriteria(set, criteria)` — `CheckStatusCriteria`, then a criterion only a finished ticket meets under `set` (the finished category, or a status `set` puts there) → `%s matches only finished tickets, and this lists unfinished work: name not_started, active, or a status in one`; the backlog and next run it on their `--status`.
+- `StatusesInForce(ctx, st ConfigStore)` (`internal/storage/config_apply.go`) — the status set `st`'s config in force puts in force; every reader of the statuses in force reads them here.
 
-#### `Settle` / `SettleOnto` (`internal/storage/settle.go`)
-- `Settle{Before, After model.Issue}` — one leaf an apply carries onto the statuses it puts in force. `Changes()` is `StatusChanges(Before, After)` (`internal/storage/changes.go`); `Record()` is `model.StatusSettle{IssueID, From, To}` (the two status names).
-- `SettleOnto(leaves, next)` — for every non-container leaf, `leaf.Carried(next.Carry, next)`: kept if `next` defines its status, renamed to the name `next.renamed_from` declares for it, otherwise left with no status (not started), its close fields following the category it lands in. A leaf whose status name and category are unchanged does not appear; the order of `leaves` is kept.
+#### `SettleOnto` (`internal/storage/settle.go`)
+- `SettleOnto(leaves, prior, next) ([]model.Settle, error)` — a rename `next` declares across categories against `prior` is refused (`next.CheckRenamesOver(prior)`). For every non-container leaf, `leaf.Carried(next.Carry, next)`: the leaf keeps its category and close fields, and keeps its status if `next` holds it in that category, takes the status `next` renames it to, or enters `next`'s first status of its category; a leaf in a status `prior` does not define stays where it stands. Each leaf whose status name moved is one `model.Settle{Before, After}` (`internal/model/status_path.go`); the order of `leaves` is kept. Each engine records a settle's changes as `StatusChanges(settle.Before, settle.After)` (`internal/storage/changes.go`) and reports it as `settle.Record()`, `model.StatusSettle{IssueID, From, To}`.
 - `ConfigApplySettleReason(apply)` — `"config apply " + apply.Raw() + " carried the ticket onto the statuses it puts in force"`, the reason of the settle event an apply writes.
 
 #### Edge inputs (`internal/storage/edges.go`)
@@ -1114,9 +1115,9 @@ Because the order is a slice, an intent is literally what it says: "above Y" rem
 ### 2.14b `ApplyConfig` (`internal/storage/memory/config_apply.go`)
 
 - Under the engine lock: the apply `storage.ConfigApplyOf` decides against the config in force (`model.InForce`) and the store's heads; `prior` is the status set in force, `next` is `model.StatusesOf(in.Content.Content())`, whose refusal fails the apply before anything is written.
-- Every issue is hydrated under `prior`, sorted by id, and handed to `storage.SettleOnto(leaves, next)`.
-- The apply is filed; then, for each settle in id order, one event with `action: model.ActionSettle` (`"settle"`), `reason: storage.ConfigApplySettleReason(<apply id>)`, `actor: in.By` and `settle.Changes()`, stamped past the newest instant in the ticket's lane family, and the ticket is written at its new status with that stamp as `UpdatedAt` — all inside the one hold, so no reader sees the apply beside a ticket in a status it renamed or removed.
-- Returns the `model.ConfigApplied` and one `model.StatusSettle` per settle.
+- Every issue is hydrated under `prior`, sorted by id, and handed to `storage.SettleOnto(leaves, prior, next)`.
+- The apply is filed; then, for each settle in id order, one event with `action: model.ActionSettle` (`"settle"`), `reason: storage.ConfigApplySettleReason(<apply id>)`, `actor: in.By` and `storage.StatusChanges(settle.Before, settle.After)`, stamped past the newest instant in the ticket's lane family, and the ticket is written at its new status with that stamp as `UpdatedAt` — all inside the one hold, so no reader sees the apply beside a ticket in a status it renamed or removed.
+- Returns the `model.ConfigApplied` and `model.SettleRecords(settles)`, one `model.StatusSettle` per settle.
 
 ### 2.15 Capabilities offered by the memory engine
 

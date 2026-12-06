@@ -479,7 +479,7 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 `parsedIssueRow(...)` (`store.go`):
 - parses `created_at`/`updated_at` via `scanTime` (errors propagate);
-- `statusView := model.StatusView{Value: model.StatusName(status.String)}` — NULL only for an epic, which the issues CHECK requires and `HydrateRow` never reads as a status;
+- for a leaf, `statusView.Value` is `model.ParseStatusName(status.String)`; a name it refuses → `issue <id>: <parse error>`. An epic's status (NULL, which the issues CHECK requires) is not read, and `HydrateRow` never reads it as a status;
 - valid `closed_at` → parsed into `statusView.ClosedAt`;
 - valid `resolution` → `model.Resolution(resolution.String)` raw-converted (no re-parse) into `statusView.Resolution` (`store.go`);
 - valid `redirect_target` → `statusView.RedirectTarget` (`store.go`);
@@ -580,7 +580,7 @@ WHERE clauses, appended in this exact order:
 
 Clauses are joined with `" AND "` (`store.go`).
 
-**Status and resolution are NOT filtered in SQL.** Before the query, `storage.CheckStatusCriteria(set, filter.Statuses)` under the status set in force (`statusesInForce`) refuses a status name the set does not define (`model.UnknownStatusError`); the actual filtering happens post-hydration (`store.go`).
+**Status and resolution are NOT filtered in SQL.** Before the query, `storage.CheckStatusCriteria(set, filter.Statuses)` under the status set in force (`storage.StatusesInForce`) refuses a status name the set does not define (`model.UnknownStatusError`); the actual filtering happens post-hydration (`store.go`).
 
 Ordering is not SQL. `listingOrdering(ctx, filter.SortBy, selected, restricted)` (`ranking.go`) runs after `requireIssues` and `selectedIssueIDs`. A listing restricted to known rows reads the framing edges above them through `loadRankAncestryAbove`, one query a level; any other reads them all through `loadRankAncestry`: `SELECT r.src_id, r.dst_id, p.item_rank FROM relations r JOIN issues p ON p.id = r.dst_id WHERE r.type = 'parent-child' AND p.deleted_at IS NULL` — `frameColumn`'s rule for every issue at once. Either way the rows are scanned into `storage.ParentLink`s and handed to `storage.NewRankAncestry`; a query or scan error is returned. Then `storage.IssueOrdering(filter.SortBy, ancestry, set)` (`internal/storage/ordering.go`, called from `ranking.go`) is parsed before the listing query, so an unsupported sort field (`model.ValidationError{Message: fmt.Sprintf("unsupported sort field %q", spec.Field)}`) costs those reads and not the listing query; it yields a comparator over hydrated issues:
 - no specs → `rank`;
@@ -1862,7 +1862,7 @@ takes the phase in force strictly before its event (else `plan`) as
 and `idx_issues_status_name_priority`. It sets no `meta.min_writer_schema`: a
 released lit checks every baseline column is present before it touches a
 store, and `issues.status` is gone, so it refuses the store.
-`model.Export.UpgradeNamedStatuses` (`internal/model/status_upgrade.go`)
+`(*model.Export).upgradeNamedStatuses` (`internal/model/status_upgrade.go`)
 states the same carry for an export decoded in Go.
 
 v4 Up also performs data mutations that change `relations` content: a backfill
@@ -2287,7 +2287,7 @@ This runs after the totality and problem phases, so a shape fault masks an arity
 
 `cellInt(cell any) int` (shapemap.go): `nil`→0; `int`/`int32`/`int64`/`uint64`/`float64` → converted via `int(v)` (float truncates); `string` → `strconv.Atoi(strings.TrimSpace(v))` with the error discarded (so unparseable → 0); any other type → 0.
 
-`cellTime(cell any) time.Time` (shapemap.go): `time.Time` → itself; anything else (including `nil` and a string) → `time.Time{}` zero value.
+`cellInstant(table, field string, rec map[string]any) (time.Time, error)` (shapemap.go): a NOT NULL timestamp field; `rec[field]` holding a `time.Time` → itself; anything else (missing, `nil`, a string) → `%s.%s holds no timestamp`.
 
 `cellTimePtr(cell any) *time.Time` (shapemap.go): `time.Time` → pointer to it; anything else → `nil`.
 
@@ -2296,14 +2296,14 @@ This runs after the totality and problem phases, so a shape fault masks an arity
 shapemap.go. Starts from:
 ```go
 model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
-  Issues: []model.Issue{}, Relations: []model.Relation{}, Labels: []model.Label{}}
+  Relations: []model.Relation{}, Labels: []model.Label{}}
 ```
 (shapemap.go) — `Version` is `model.ExportVersion` (7); the record collections are set by their declarations' `Put` below, so all slices are non-nil.
 
-- **Issues** (596-602): `buildIssue(rec)` per record; error propagated as `model.Export{}, err`.
-- **Relations** (603-611): `model.Relation{SrcID: cellString(rec["src_id"]), DstID: cellString(rec["dst_id"]), Type: model.RelationTypeFromStored(cellString(rec["type"])), CreatedAt: cellTime(rec["created_at"]), CreatedBy: cellString(rec["created_by"])}` — the `type` value is read through `RelationTypeFromStored` (a pre-v8 `blocks` becomes `blocked-by`) and otherwise not validated.
-- **Labels** (621-628): `model.Label{IssueID, Name: cellString(rec["name"]), CreatedAt: cellTime, CreatedBy}`.
-- **Record collections** — comments, events with their event changes, purges, plan reviews, in declaration order (`lifeboatRecords.All()`, shapemap.go): each table's records become stored rows through `recordCells(table, records)`, an instant column holding `model.InstantCell(cellTime(rec[field]))` and every other column `model.TextCell(cellString(rec[field]))`, so a missing or NULL field is the empty text (shapemap.go). `groupStored` grafts each nested record onto the main record its parent field names — **the last main record with a duplicate key receives them** (`records_sql.go`). If any nested record names no main record, `assembleExport` returns
+- **Issues** (596-602): `buildIssue(rec, vocabulary)` per record into a row list (non-nil, possibly empty) that `SetIssues` turns into `Issues` at the end; error propagated as `model.Export{}, err`.
+- **Relations** (603-611): `model.Relation{SrcID: cellString(rec["src_id"]), DstID: cellString(rec["dst_id"]), Type: model.RelationTypeFromStored(cellString(rec["type"])), CreatedAt: cellInstant("relations", "created_at", rec), CreatedBy: cellString(rec["created_by"])}` — the `type` value is read through `RelationTypeFromStored` (a pre-v8 `blocks` becomes `blocked-by`) and otherwise not validated.
+- **Labels** (621-628): `model.Label{IssueID, Name: cellString(rec["name"]), CreatedAt: cellInstant("labels", "created_at", rec), CreatedBy}`.
+- **Record collections** — comments, events with their event changes, purges, plan reviews, in declaration order (`lifeboatRecords.All()`, shapemap.go): each table's records become stored rows through `recordCells(table, records)`, an instant column holding `model.InstantCell(cellInstant(table, field, rec))`, a missing or NULL one refused, and every other column `model.TextCell(cellString(rec[field]))`, so a missing or NULL text field is the empty text (shapemap.go). `groupStored` grafts each nested record onto the main record its parent field names — **the last main record with a duplicate key receives them** (`records_sql.go`). If any nested record names no main record, `assembleExport` returns
   ```
   %s row references unknown %s %q
   ```
@@ -2314,17 +2314,16 @@ model.Export{Version: model.ExportVersion, WorkspaceID: workspaceID,
   - **Purges**: `model.Purge{IssueID, IssueCreatedAt, PurgedAt, PurgedBy}` from `issue_id`, `issue_created_at`, `purged_at`, `purged_by`. Pinned by `TestDeterministicMapCleanAhead` (`shapemap_test.go`): a purge record survives dump → map → apply → rebuilt store, with no count-conservation finding.
   - **Plan reviews**: `model.PlanReview{ID, IssueID, PlanDigest, Verdict, Laws, CreatedAt, CreatedBy}`, `Laws` through `splitLaws(laws)`; the verdict is raw-converted, not re-parsed.
 
-`buildIssue(rec)` — shapemap.go:
-- `model.Issue{ID: cellString(rec["id"]), Title, Description, Prompt: cellString(rec["prompt"]), Plan: cellString(rec["plan"]), Lane: cellString(rec["lane"]), Priority: model.Priority(cellInt(rec["priority"])), IssueType: model.IssueType(cellString(rec["issue_type"])), Topic, Assignee, Rank: cellString(rec["rank"]), FollowsUp: cellString(rec["follows_up"]), CreatedAt: cellTime(rec["created_at"]), UpdatedAt: cellTime(rec["updated_at"])}` (shapemap.go).
+`buildIssue(rec, vocabulary) (model.IssueRow, error)` — shapemap.go:
+- `model.Issue{ID: cellString(rec["id"]), Title, Description, Prompt: cellString(rec["prompt"]), Plan: cellString(rec["plan"]), Lane: cellString(rec["lane"]), Priority: model.Priority(cellInt(rec["priority"])), IssueType: model.IssueType(cellString(rec["issue_type"])), Topic, Assignee, Rank: cellString(rec["rank"]), FollowsUp: cellString(rec["follows_up"]), CreatedAt: cellInstant("issues", "created_at", rec), UpdatedAt: cellInstant("issues", "updated_at", rec)}` (shapemap.go).
 - `issue.SetRetention(model.RetentionFromTimestamps(cellTimePtr(rec["archived_at"]), cellTimePtr(rec["deleted_at"])))` (shapemap.go).
-- `view := model.StatusView{}`; only if `!issue.IssueType.IsContainer()` (shapemap.go) is it populated:
-  - `view.Value = model.StatusName(cellString(rec[vocabulary]))`, the cell of the dump's one status column (`statusVocabularyOf`, below); an empty cell on a leaf → `issue %s holds no %s`
-  - `view.ClosedAt = cellTimePtr(rec["closed_at"])`
+- A container returns `model.EpicRow(model.HydrateAllOf(issue, nil))` (shapemap.go).
+- A leaf: `model.ParseStatusName(cellString(rec[vocabulary]))`, the cell of the dump's one status column (`statusVocabularyOf`, below); an empty or malformed cell → `issue %s: <vocabulary>: <parse error>`. Then `view := model.StatusView{Value: name, ClosedAt: cellTimePtr(rec["closed_at"])}`, and:
   - if `cellString(rec["resolution"]) != ""`, `view.Resolution = &model.Resolution(raw)`
   - if `cellString(rec["redirect_target"]) != ""`, `view.RedirectTarget = &raw`
-- A container returns `model.HydrateAllOf(issue, nil)`; a leaf returns `model.PendingStatus(issue, view)`, whose category the assembled export resolves (shapemap.go).
+- The leaf returns `model.LeafRow(issue, view)`, whose category the assembled export decides (shapemap.go).
 - `statusVocabularyOf(dump)` parses which status column the dump's `issues` table holds: `status` (a store before statuses were named, as is every dump holding `issue_history`) or `status_name`. With no `issues` table the dump is placed by its history alone: `status` with `issue_history`, `status_name` without. Refused: both columns (`the dump's issues hold both status and status_name; a store holds one`), neither (`the dump's issues hold neither status nor status_name`), or `status_name` beside `issue_history` (`the dump's issues hold status_name beside issue_history, a table only a store from before statuses were named holds`). Pinned by `TestStatusVocabularyOfReadsTheDumpsAge`.
-- `assembleExport`, after every collection is set: for a `status` dump, `export.UpgradeNamedStatuses()` (`internal/model/status_upgrade.go`) carries the dump onto named statuses as an export of that age is; then `export.ResolveStatuses()` hydrates every leaf under the status set the dump's own config applies put in force, its error propagated (shapemap.go). The shape mapping reads both `status` (`TransformLegacyStatus`) and `status_name` (`TransformIdentity`), each optional (`shapemap.go`).
+- `assembleExport`, after every collection is set: `export.SetIssues(rows, vocabulary == legacyStatuses)` — for a `status` dump it first carries the dump onto named statuses as an export of that age is (`upgradeNamedStatuses`, `internal/model/status_upgrade.go`); then it hydrates every leaf under the status set the dump's own config applies put in force, its error propagated (shapemap.go, `internal/model/model.go`). The shape mapping reads both `status` (`TransformLegacyStatus`) and `status_name` (`TransformIdentity`), each optional (`shapemap.go`).
 
 ### 7. Fan-out: `issue_history` → events + conditional event_changes
 
@@ -2562,7 +2561,7 @@ Panics in `shapemap_known.go`:
 - `event_changes.from`/`.to` are `optional` targets (shapemap.go), so an `event_changes` emitter may omit them; `cellString(nil)` then yields `""` in the `model.FieldChange` (shapemap.go).
 - `emits` returns `true` for a `nil` `When` (shapemap.go), and `Validate` never requires `When` to be non-nil; only `MarshalJSON` rejects it (shapemap_json.go).
 - `Constant` is accepted by `Validate` on any field whose `canonical` is `identity` (shapemap.go) — including optional ones — but `MarshalJSON`/decode restrict the value to `string`.
-- A `Constant` value passes through `buildRecord` untransformed (shapemap.go), then through `cellString`/`cellInt`/`cellTime` at assembly; a constant on a `timestamp`-canonical field is rejected by `Validate` (shapemap.go).
+- A `Constant` value passes through `buildRecord` untransformed (shapemap.go), then through `cellString`/`cellInt`/`cellInstant` at assembly; a constant on a `timestamp`-canonical field is rejected by `Validate` (shapemap.go).
 - `simpleEmitter` reassigns `coll` on every column (shapemap_known.go); an empty-column table would produce an emitter with `Collection: ""`, which `Validate` rejects as an unknown collection.
 - `Apply` re-runs `Validate` internally (shapemap.go), so callers that already validated pay the cost twice; `DeterministicMap` also validates (shapemap_known.go).
 
@@ -3365,11 +3364,11 @@ These are **appended** to any already-present `events`.
 
 If `raw.Version < 3` (`model.go`), every relation's `Type` is replaced by `RelationTypeFromStored(string(Type))`, so a v1/v2 `"blocks"` edge decodes as `"blocked-by"` with its endpoints unchanged.
 
-If `raw.Version < 7`, `UpgradeNamedStatuses` (`internal/model/status_upgrade.go`) carries the file onto named statuses: each `in_progress` ticket takes the phase its history puts it in, and history is rewritten to hold one status and no phase (a `phase` event becomes a `move`). Then `ResolveStatuses` hydrates every leaf under the status set the export's own `config_applies` put in force (`model.go`).
+Each issue is read as a row (`issueJSON.row`), and the rows go to `SetIssues(rows, raw.Version < 7)` (`model.go`). If `raw.Version < 7`, `upgradeNamedStatuses` (`internal/model/status_upgrade.go`) carries the file onto named statuses: each `in_progress` ticket takes the phase its history puts it in, and history is rewritten to hold one status and no phase (a `phase` event becomes a `move`). Then `SetIssues` hydrates every leaf under the status set the export's own `config_applies` put in force (`model.go`).
 
-Issue decode (`Issue.UnmarshalJSON`, `model.go`): fields copied straight through; `retention` from `lifecycle.RetentionFromTimestamps(archived_at, deleted_at)` (`model.go`); then a two-way dispatch (`model.go`):
-- container type → `pendingHydration = true`, `lifecycle = nil` (so it cannot be re-marshaled until the store hydrates it),
-- non-container → `PendingStatus` with the decoded `status` (empty, so no status, when absent) and `closed_at`/`resolution`/`redirect_target`, until the export resolves it.
+Issue decode (`issueJSON.row`, `model.go`; `Issue.UnmarshalJSON` alone always refuses, since an issue decodes only inside an export): fields copied straight through; `retention` from `lifecycle.RetentionFromTimestamps(archived_at, deleted_at)` (`model.go`); then a two-way dispatch (`model.go`):
+- container type → an epic row with `pendingHydration = true`, `lifecycle = nil` (so it cannot be re-marshaled until the store hydrates it),
+- non-container → a leaf row with the `status` parsed by `ParseStatusName` and `closed_at`/`resolution`/`redirect_target`; no `status` field → `issue <id>: a leaf without a status field`, an empty or malformed one → `issue <id>: <parse error>`.
 
 Attribution decode collapses a half pair to the zero value via `NewAttribution` (`model.go`): stream-without-workspace or workspace-without-stream becomes "unattributed", silently.
 
