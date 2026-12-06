@@ -1884,6 +1884,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "journal %s -> %s, old-generation archives %d -> %d", Src: "journal %s -> %s, old-generation archives %d -> %d"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "label VARCHAR(191) NOT NULL", Src: "CREATE TABLE labels (\n\t\t\tissue_id VARCHAR(191) NOT NULL,\n\t\t\tlabel VARCHAR(191) NOT NULL,\n\t\t\tcreated_at VARCHAR(64) NOT NULL,\n\t\t\tcreated_by TEXT NOT NULL,\n\t\t\tPRIMARY KEY (issue_id, label),\n\t\t\tFOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE\n\t\t);"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "land the prune of %s: %w", Src: "land the prune of %s: %w"},
+	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "leased push to %s/%s: %q is not a Dolt commit hash", Src: "leased push to %s/%s: %q is not a Dolt commit hash"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "lift %v to current schema: %w", Src: "lift %v to current schema: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "lift working set to registry schema: %w", Src: "lift working set to registry schema: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "lift working set to registry schema: goose returned no result and no error", Src: "lift working set to registry schema: goose returned no result and no error"},

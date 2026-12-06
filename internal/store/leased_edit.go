@@ -63,27 +63,23 @@ func (s *Store) readTakenHead(ctx context.Context, remote storage.RemoteName, br
 }
 
 // takenHeadAt is remote/branch's fetched head hash, which the caller read, as
-// a taken head: refused unless this store's head is a fast-forward of it. A
-// caller that judged the remote at hash takes it here, so the lease names
-// the head it judged. "" is a branch with no head, which every head
-// fast-forwards. [LAW:one-source-of-truth]
+// a taken head: refused unless this store's head is a fast-forward of it
+// (headHolds, the one test the plain push runs too). A caller that judged
+// the remote at hash takes it here, so the lease names the head it judged.
+// [LAW:one-source-of-truth]
 func (s *Store) takenHeadAt(ctx context.Context, remote storage.RemoteName, branch, hash string) (takenHead, error) {
 	local, err := s.headCommitWithinLock(ctx)
 	if err != nil {
 		return takenHead{}, err
 	}
-	head := takenHead{remote: remote, branch: branch, hash: hash, local: local}
-	if hash == "" {
-		return head, nil
-	}
-	base, err := mergeBase(ctx, s.db, local, hash)
+	holds, err := s.headHolds(ctx, local, hash)
 	if err != nil {
 		return takenHead{}, err
 	}
-	if shared, ok := base.shared(); !ok || shared != hash {
+	if !holds {
 		return takenHead{}, &RemoteHeadNotTakenError{Remote: remote, Branch: branch}
 	}
-	return head, nil
+	return takenHead{remote: remote, branch: branch, hash: hash, local: local}, nil
 }
 
 // leasedEdit runs edit on a scratch branch off head.local, commits it as

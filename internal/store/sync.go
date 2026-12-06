@@ -1028,7 +1028,9 @@ const (
 // Only a refusal can be a re-root of the remote's history or a remote that
 // moved since the last fetch, so it is the one push failure
 // retryPushAfterFollow acts on. [LAW:parse-dont-validate] the refusal is
-// classified once, from the leased push's outcome.
+// classified once, where the plain push decides it
+// (pushFastForwardWithinLock): refusedBehind before anything is sent, and
+// refusedLeaseStale from the leased push's outcome.
 type pushRefusedError struct {
 	remote  string
 	refusal pushRefusal
@@ -1204,7 +1206,7 @@ func (s *Store) compactAndPush(ctx context.Context, remote storage.RemoteName, b
 		result, pushErr = s.pushWithinLock(ctx, remote, branch, setUpstream, force)
 		return pushErr
 	})
-	// A push refused over a re-root it follows runs again without
+	// A refused push runs again after its fetch and follow, without
 	// compacting.
 	result, err, followErr := s.retryPushAfterFollow(ctx, remote, branch, setUpstream, result, err)
 	err = joinFollowFailure(err, followErr)
