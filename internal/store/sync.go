@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +17,7 @@ import (
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"golang.org/x/mod/semver"
 )
-
-const minEmbeddedDoltVersion = "v0.40.5-0.20261206014549-92f19680c734"
-const minEmbeddedDriverVersion = "v2.4.2-0.20261202085344-278c39ebc005"
 
 // OpenSync opens the store for a sync session: a long hold (engineWrite) that
 // applies no migration.
@@ -47,9 +42,6 @@ func openSync(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDi
 	// the rest of the store's exported entry points on what an acceptable path or
 	// workspace id is.
 	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
-		return nil, err
-	}
-	if err := requireEmbeddedSyncSupport(); err != nil {
 		return nil, err
 	}
 	// [LAW:single-enforcer] Workspace shared lock is acquired BEFORE
@@ -1769,44 +1761,4 @@ func requireSyncArg(field string, value string) (string, error) {
 		return "", fmt.Errorf("%s is required", field)
 	}
 	return trimmed, nil
-}
-
-// requireEmbeddedSyncSupport checks the Dolt modules this binary embeds
-// against the floors sync relies on, read off the binary's build info.
-func requireEmbeddedSyncSupport() error {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return errors.New("embedded sync checks the versions of the Dolt modules it embeds, and this binary carries no build info to read them from")
-	}
-	versions := map[string]string{}
-	for _, dep := range info.Deps {
-		versions[dep.Path] = dep.Version
-	}
-	return validateEmbeddedSyncSupport(versions)
-}
-
-// validateEmbeddedSyncSupport checks each embedded module sync relies on is at
-// least the oldest version whose behavior it needs, keyed by module path as
-// the build info names it. [LAW:no-silent-failure] a module versions does not
-// name is refused: a floor nothing compares is no floor, as one keyed by a
-// module path the binary no longer links would be.
-func validateEmbeddedSyncSupport(versions map[string]string) error {
-	for _, floor := range []struct{ modulePath, minimumVersion string }{
-		{"github.com/dolthub/dolt/go", minEmbeddedDoltVersion},
-		{"github.com/dolthub/driver/v2", minEmbeddedDriverVersion},
-	} {
-		actualVersion := strings.TrimSpace(versions[floor.modulePath])
-		if actualVersion == "" {
-			return fmt.Errorf("embedded sync requires %s %s or newer, and this binary does not link it", floor.modulePath, floor.minimumVersion)
-		}
-		if semver.Compare(actualVersion, floor.minimumVersion) < 0 {
-			return fmt.Errorf(
-				"embedded sync requires %s %s or newer (found %s)",
-				floor.modulePath,
-				floor.minimumVersion,
-				actualVersion,
-			)
-		}
-	}
-	return nil
 }

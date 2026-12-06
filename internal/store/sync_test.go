@@ -590,44 +590,6 @@ func TestMeasureCompactionSignalsMatchesDoltsRealOldGenLayout(t *testing.T) {
 	}
 }
 
-func TestValidateEmbeddedSyncSupportAcceptsRequiredVersions(t *testing.T) {
-	t.Parallel()
-	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go":   minEmbeddedDoltVersion,
-		"github.com/dolthub/driver/v2": minEmbeddedDriverVersion,
-	})
-	if err != nil {
-		t.Fatalf("validateEmbeddedSyncSupport() error = %v", err)
-	}
-}
-
-// A floored module the build info does not name is refused, not skipped: a
-// floor keyed by a module path the binary no longer links compares nothing.
-func TestValidateEmbeddedSyncSupportRefusesAModuleItDoesNotLink(t *testing.T) {
-	t.Parallel()
-	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
-		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
-	})
-	if err == nil || !strings.Contains(err.Error(), "github.com/dolthub/driver/v2") {
-		t.Fatalf("validateEmbeddedSyncSupport() without driver/v2 = %v, want it refused by name", err)
-	}
-}
-
-func TestValidateEmbeddedSyncSupportRejectsOlderVersions(t *testing.T) {
-	t.Parallel()
-	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go":   "v0.40.5-0.20240702155756-bcf4dd5f5cc1",
-		"github.com/dolthub/driver/v2": "v2.0.0",
-	})
-	if err == nil {
-		t.Fatal("validateEmbeddedSyncSupport() error = nil, want version failure")
-	}
-	if !strings.Contains(err.Error(), "embedded sync requires") {
-		t.Fatalf("validateEmbeddedSyncSupport() error = %v, want embedded sync guidance", err)
-	}
-}
-
 func TestSyncFreshnessStateClassification(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
