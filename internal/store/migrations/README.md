@@ -81,11 +81,15 @@ one. The **contract**, a later migration, tightens what may be written
 `migrations.NewSet` reads the declaration, and refuses a malformed one, a file
 named a contract that declares none or one that declares a contract under
 another name, an expand that is not below the contract or not in the registry,
-an expand that is itself a contract, and a contract whose Up has an `ADD`
-clause that names no constraint form (`CONSTRAINT`, `CHECK`, `INDEX`, `KEY`,
-`UNIQUE`, `FOREIGN`, `PRIMARY`, `FULLTEXT`, `SPATIAL`).
+and an expand that is itself a contract. A contract's Up holds only these
+statements, and any other is refused: an `UPDATE` backfill of any table but
+`meta`; `CREATE [UNIQUE] INDEX`; and `ALTER TABLE` with exactly one
+specification, an `ADD` of a constraint or an index (`CONSTRAINT`, `CHECK`,
+`INDEX`, `KEY`, `UNIQUE`, `FOREIGN`, `PRIMARY`, `FULLTEXT`, `SPATIAL`). Express
+a NOT NULL as a `CHECK (col IS NOT NULL)` constraint.
 
-A contract's SQL writes no meta row. The store sets them after every step, up
+No migration's SQL names `min_writer_schema` or `contract_schema`; `NewSet`
+refuses one that does. The store sets them after every step, up
 or down (`settleContractRows`, `internal/store/schema_contract.go`): the
 store's **minimum writer schema**, `min_writer_schema`, at the contract's
 version minus one, and `contract_schema` at the contract's version, for the
