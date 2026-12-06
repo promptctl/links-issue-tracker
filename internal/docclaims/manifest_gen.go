@@ -1032,6 +1032,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "related-to cannot target itself", Src: "related-to cannot target itself"},
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "relation src=%s dst=%s type=%s already exists, so there is nothing to add", Src: "relation src=%s dst=%s type=%s already exists, so there is nothing to add"},
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "src=%s dst=%s type=%s", Src: "src=%s dst=%s type=%s"},
+	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "statuses.renamed_from.%s: %s stands in %q, which reads %s, and %q is %s; a rename keeps a ticket's category, and only a verb (start, done, close, open) moves a ticket across one", Src: "statuses.renamed_from.%s: %s stands in %q, which reads %s, and %q is %s; a rename keeps a ticket's category, and only a verb (start, done, close, open) moves a ticket across one"},
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "title cannot hold a line break", Src: "title cannot hold a line break"},
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "title is required", Src: "title is required"},
 	{Doc: "doc-v1-total/inventories/inventory-storage.md", Text: "unknown rank placement: %d", Src: "unknown rank placement: %d"},

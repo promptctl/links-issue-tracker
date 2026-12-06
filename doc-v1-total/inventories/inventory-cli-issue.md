@@ -1272,8 +1272,9 @@ transition row runs per id — §2.21):
   (`internal/model/lifecycle/retention.go`).
 - **There is no from-state precondition on `done`.** `Store.Apply` performs no
   status-precondition check (`internal/store/store.go`), and
-  `applyStatusAction` refuses only a `move` (to an undefined status or across
-  categories) (`internal/model/lifecycle/status_states.go`). A transition into
+  `applyStatusAction` refuses only a `move` (to an undefined status, by
+  `Move.Target` in `internal/model/lifecycle/action.go`, or across categories)
+  (`internal/model/lifecycle/status_states.go`). A transition into
   the category the ticket is already in, or a move to its own status, leaves
   the status unchanged, and one that also leaves the claimant unchanged records nothing
   (`status_states.go`, `internal/store/store.go`).

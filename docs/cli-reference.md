@@ -164,10 +164,9 @@ duplicate / superseded). The distinction is recorded in history.
 category it is in: `review` back to `impl` after review findings is one move.
 A move to another category is refused, naming the verb that crosses it. Every
 leaf holds a status. A leaf in a status the statuses in force do not define
-reads as not started, keeps the close its row holds, and is named by `lit
-doctor`. `lit move` takes it to any defined status, whatever that status's
-category, keeping the close only where that status is finished; a verb enters
-the first status of its category. An epic has no status of its own and shows the category its
+reads as finished, with its close, if its row records a close, and as not
+started otherwise; `lit doctor` names it. `lit move` takes it to a status of
+that category, and a verb moves it as it moves any ticket. An epic has no status of its own and shows the category its
 children give it.
 
 As the work enters each active status of the default set, `lit start` or
@@ -206,8 +205,9 @@ status of the same category, so a ticket never changes category without a
 verb: a closed ticket stays closed, with its close time and resolution. A
 rename whose old status the config in force puts in another category than its
 new one is refused. A ticket in a status the config in force does not define
-stays where it stands, and an apply that defines that status restores it in the
-category the apply gives it. Each move is a `settle` event in that ticket's
+is carried in the category its row reads in, to the status `renamed_from`
+names for it or that category's first; an apply whose `renamed_from` would take
+it into another category is refused, naming the ticket. Each move is a `settle` event in that ticket's
 history. A
 sync that lands a ticket another clone wrote under an older config carries it
 onto the statuses in force the same way, recording a `settle` event by

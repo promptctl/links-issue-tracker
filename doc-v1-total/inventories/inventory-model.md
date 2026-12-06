@@ -87,6 +87,8 @@ renames its config declares (new name → old names). Unexported fields; only
   another category than its target, joined:
   ``statuses.renamed_from.%s: %q is %s and %q is %s; a rename keeps a ticket's category, and only a verb (start, done, close, open) moves a ticket across one``.
   Pinned by `TestCheckRenamesOverRefusesARenameAcrossCategories`.
+- `RenamedTo(old) (StatusName, bool)` — the status this set declares renamed
+  from `old`, if any.
 
 ## 1.2 `Progress` — `lifecycle.go`
 
@@ -156,10 +158,9 @@ archive, unarchive, delete, restore, move`.
   `ClosedAt() *time.Time`,
   `Resolution() *Resolution`, `RedirectTarget() *string`,
   `CarriedBy(carry StatusCarrier) StatusName` (the status the ticket stands in
-  once `carry` carries it: `carry(name, category)` for a defined variant, its
-  own name for an undefined one). `AllOf` is deliberately not a
-  `StatusPrimitive` (`status_states.go`). Pinned by
-  `TestCarriedByLeavesAnUndefinedStatus`.
+  once `carry` carries it: `carry(name, category)`). `AllOf` is deliberately
+  not a `StatusPrimitive` (`status_states.go`). Pinned by
+  `TestCarriedByCarriesAnUndefinedStatusInItsRowsCategory`.
 
 ### `Walk(l Lifecycle, visit func(Lifecycle) bool)` — `lifecycle.go`
 Depth-first. Returns immediately if `l == nil` **or** `visit(l)` returns false
@@ -177,8 +178,8 @@ nothing matches (initialized `out := []Progress{}`, `lifecycle.go`).
 
 - `Action` interface — `action.go`: `Name() ActionName` plus unexported
   `isAction()`, sealing implementations to this package.
-- `StatusAction` — `action.go`: `Action` + `Target(set StatusSet) Category`,
-  the category the action moves a ticket into.
+- `StatusAction` — `action.go`: `Action` + `Target(set StatusSet) (Category, error)`,
+  the category the action moves a ticket into, or why `set` gives it none.
 - `RetentionAction` — `action.go`: `Action` + unexported
   `isRetentionAction()`.
 - Retention actions are deliberately NOT `StatusAction`s, so applying one to the
@@ -192,7 +193,7 @@ Complete variant set:
 | `Done` (`action.go`) | none | `done` | `Finished` | StatusAction |
 | `Close` (`action.go`) | `Outcome Outcome` | `close` | `Finished` | StatusAction |
 | `Reopen` (`action.go`) | none | `reopen` | `NotStarted` | StatusAction |
-| `Move` (`action.go`) | `To StatusName` | `move` | the category `set.CategoryOf(To)` gives; the zero category for a name `set` does not define | StatusAction |
+| `Move` (`action.go`) | `To StatusName` | `move` | the category `set.CategoryOf(To)` gives; `UnknownStatusError{Name, Set}` for a name `set` does not define | StatusAction |
 | `Archive` (`action.go`) | none | `archive` | — | RetentionAction |
 | `Unarchive` (`action.go`) | none | `unarchive` | — | RetentionAction |
 | `Delete` (`action.go`) | none | `delete` | — | RetentionAction |
@@ -254,19 +255,19 @@ force does not define, each carrying the status name it is in; all
 | `notStartedState{name}` | `NotStarted` | `{NotStarted:1, Total:1}` | nil | nil | nil |
 | `activeState{name}` | `Active` | `{Active:1, Total:1}` | nil | nil | nil |
 | `finishedState{name, …}` | `Finished` | `{Finished:1, Total:1}` | clone of `closedAt` | clone of `resolution` | clone of `redirectTarget` |
-| `undefinedState{name, …}` | `NotStarted` | `{NotStarted:1, Total:1}` | clone of `closedAt` | clone of `resolution` | clone of `redirectTarget` |
 
-`finishedState` and `undefinedState` embed the same `closeFields`, all
-pointers (`status_states.go`): finished **may** carry a close time, a resolution, and (for a redirecting resolution) a
+`finishedState` embeds `closeFields`, all pointers (`status_states.go`): finished **may** carry a close time, a resolution, and (for a redirecting resolution) a
 target — none is mandatory at the type level (rationale `status_states.go`).
 
 ### `NewStatus(name StatusName, set StatusSet, closedAt *time.Time, resolution *Resolution, redirectTarget *string) StatusPrimitive` — `status_states.go`
-- Dispatches on `set.CategoryOf(name)`.
-- Undefined and `Finished`: `closeFieldsOf` — if `resolution == nil` **or**
+- Dispatches on `rowCategory(name, set, fields)`: `set.CategoryOf(name)` for
+  a name `set` defines; for one it does not, `Finished` if the row records a
+  `closedAt` or a `resolution`, else `NotStarted`. The leaf keeps `name`
+  either way.
+- `Finished`: `closeFieldsOf` — if `resolution == nil` **or**
   `!resolution.RedirectsToCanonical()`, `redirectTarget` is forced to nil; the
   leaf stores cloned `closedAt`, cloned `resolution`, and
-  `normalizeRedirectTarget(redirectTarget)`. An undefined leaf keeps the name
-  it holds and the close its row holds, and lit doctor names it.
+  `normalizeRedirectTarget(redirectTarget)`.
 - `Active` / `NotStarted`: the name alone — `closedAt`, `resolution`,
   `redirectTarget` are discarded.
 - Pinned by `TestNewStatusVariantFollowsTheSet` (`lifecycle_test.go`),
@@ -275,10 +276,11 @@ target — none is mandatory at the type level (rationale `status_states.go`).
   `TestNewStatusRedirectTargetRequiresRedirectingResolution`.
 
 ### `applyStatusAction(current StatusPrimitive, action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)` — `status_states.go`
-The shared transition for the three defined leaf variants (each `Apply`
-delegates).
-- A `Move` goes to `applyMove` (below).
-- Otherwise `target := action.Target(set)`; if `current.Category() == target`,
+The shared transition for the three leaf variants (each `Apply` delegates).
+- `target, err := action.Target(set)`; an error (a `Move` to a name `set` does
+  not define) is returned.
+- A `Move` goes to `applyMove` (below) with `target`.
+- Otherwise, if `current.Category() == target`,
   returns the receiver **unchanged** — a start on active work reclaims it in
   the status it reached, a re-close keeps its resolution and closedAt (pinned by
   `TestApplySameCategoryReturnsReceiverUnchanged`, `lifecycle_test.go`).
@@ -291,8 +293,9 @@ delegates).
 - Verb matrix pinned by `TestApplyVerbMatrix` and close bookkeeping by
   `TestApplyClosedAtBookkeeping`.
 
-### `applyMove(current StatusPrimitive, move Move, set StatusSet) (Lifecycle, error)` — `status_states.go`
-- `move.To` not defined by `set` → `UnknownStatusError{Name, Set}`:
+### `applyMove(current StatusPrimitive, move Move, to Category) (Lifecycle, error)` — `status_states.go`
+- `to` is `move.To`'s category, from `Move.Target`, which refuses a name the
+  set does not define with `UnknownStatusError{Name, Set}`:
   `%q is not a status of this workspace (statuses: %s)` (the set's names,
   comma-joined).
 - `move.To` in another category → `CategoryMoveError{From, To, FromCategory, ToCategory}`:
@@ -302,15 +305,9 @@ delegates).
   `` `lit done` (or `lit close`) `` into finished, `` `lit open` `` into not
   started.
 - Otherwise only the name changes; a finished ticket keeps its close fields.
-  The same name is the no-op. Pinned by `TestApplyMoveStaysInsideTheCategory`.
-
-### `(undefinedState).Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)` — `status_states.go`
-- A `Move` to a name `set` does not define → `UnknownStatusError{Name, Set}`.
-- A `Move` to any status `set` defines → `NewStatus(move.To, set, …)` with the
-  row's close, so it enters whatever category `set` gives that status and keeps
-  the close only where that category is finished.
-- Any verb → `enter`: the first status of the verb's target category.
-- Pinned by `TestApplyMoveRepairsAnUndefinedStatus`.
+  The same name is the no-op. Pinned by `TestApplyMoveStaysInsideTheCategory`
+  and, from a status the set does not define,
+  `TestApplyMoveFromAnUndefinedStatusStaysInItsCategory`.
 
 ### `closeResolution(action StatusAction) *Resolution` — `status_states.go`
 - If the action is a `Close`: `c.Outcome == nil` **panics** with
@@ -755,26 +752,28 @@ children establish.
 
 `(Issue).Apply(action lifecycle.StatusAction, set StatusSet) (Issue, error)` — `model.go`:
 1. `lifecycleOrError()`; on error returns `(Issue{}, err)`.
-2. If the root lifecycle is a `lifecycle.Container` → returns
-   `ContainerActionError{ID, action.Name(), action.Target(set), root.Category(), root.Progress()}`
+2. `target, err := action.Target(set)`; an error (a `Move` to a name `set`
+   does not define) is returned, for an epic as for a ticket.
+3. If the root lifecycle is a `lifecycle.Container` → returns
+   `ContainerActionError{ID, action.Name(), target, root.Category(), root.Progress()}`
 . Every status action on a container is refused, including one
    whose target the children already establish — the refusal is what keeps a
    `start` that changes nothing from reaching the engines' no-op rule, which
    compares `StatusValue` (vacuously `""` for a container) and would decide on
    the claimant alone. Pinned by `TestApplyRefusesContainerForEveryAction`,
    `model_test.go`.
-3. If `lifecycle.Thaw(Retention())` reports frozen → returns
+4. If `lifecycle.Thaw(Retention())` reports frozen → returns
    `FrozenIssueError{ID, Retention(), thaw}`. After the container check, so a
    frozen container still refuses as a container. Pinned by
    `TestApplyRefusesFrozenLeafNamingTheThaw` and
    `TestApplyOnFrozenContainerRefusesAsContainer` (`model_test.go`).
-4. A `Start` whose assignee `NormalizeAssignee` refuses → error
+5. A `Start` whose assignee `NormalizeAssignee` refuses → error
    `a start assigns the issue to whoever starts it: %w`. Pinned by
    `TestApplyRefusesAStartWhoseAssigneeNoFilterCanSelect`.
-5. If the root is not `lifecycle.Actionable` → error
+6. If the root is not `lifecycle.Actionable` → error
    `no %s action available on this issue`.
-6. Otherwise replaces the lifecycle with `actionable.Apply(action, set, at)`,
-   propagating its error (`UnknownStatusError`, `CategoryMoveError`), and
+7. Otherwise replaces the lifecycle with `actionable.Apply(action, set, at)`,
+   propagating its error (`CategoryMoveError`), and
    returns the modified copy. Root-only; multi-leaf `AllOf` composition is
    intentionally unsupported (`model.go`). Pinned by
    `TestApplyOnLeafLandsInTheVerbsCategory`,
@@ -798,8 +797,8 @@ children establish.
 - `(Issue).Carried(carry StatusCarrier, set StatusSet) (Issue, error)` —
   `model.go`: an epic is returned as it is; a leaf's status name moves where
   `carry` puts it (`StatusPrimitive.CarriedBy`) and is rehydrated under `set`,
-  so its close fields stay only if the status it lands in is finished or
-  undefined; no close time is stamped.
+  so its close fields stay only if the status it lands in is finished; no
+  close time is stamped.
 - `HydrateAllOf(issue Issue, children []Issue) (Issue, error)` — `model.go`:
   collects each child's lifecycle via `child.lifecycleOrError()` (propagating the
   first error, returning `Issue{}`), then sets `lifecycle.AllOf{Members: members}`.
