@@ -353,8 +353,8 @@ func TestIssueJSONRejectsLeafWithoutAStatusName(t *testing.T) {
 
 // The status set a leaf resolves under is the one its export's applies put in
 // force: `qa` is active under a config that defines it, and a name the set
-// lacks reads as not started while keeping its name and the close its row
-// holds.
+// lacks keeps its name and reads in the category its row's close gives it:
+// finished, with that close.
 func TestExportResolvesLeavesUnderItsOwnConfig(t *testing.T) {
 	content := "[statuses]\nnot_started = [\"todo\"]\nactive = [\"doing\", \"qa\"]\nfinished = [\"shipped\"]\n"
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -371,8 +371,8 @@ func TestExportResolvesLeavesUnderItsOwnConfig(t *testing.T) {
 		t.Errorf("qa under its config = %q (%s), want qa (active)", got.StatusName(), got.Category())
 	}
 	got := export.Issues[1]
-	if got.StatusName() != "review" || got.Category() != CategoryNotStarted {
-		t.Errorf("review under a config without it = %q (%s), want review (not_started)", got.StatusName(), got.Category())
+	if got.StatusName() != "review" || got.Category() != CategoryFinished {
+		t.Errorf("review under a config without it = %q (%s), want review (finished)", got.StatusName(), got.Category())
 	}
 	if got.ClosedAtValue() == nil || !got.ClosedAtValue().Equal(closedAt) || got.ResolutionValue() == nil || *got.ResolutionValue() != resolution {
 		t.Errorf("review's close = %v %v, want the row's %s %s", got.ClosedAtValue(), got.ResolutionValue(), closedAt, resolution)

@@ -183,7 +183,10 @@ func TestApplyIssueTypeFlagMatrix(t *testing.T) {
 					if !ok {
 						t.Fatalf("combo %s carries non-status action %T: this matrix covers the status axis only — retention combos need their own expected-outcome model", combo.name, in.Action)
 					}
-					target = statusAction.Target(model.DefaultStatuses())
+					var err error
+					if target, err = statusAction.Target(model.DefaultStatuses()); err != nil {
+						t.Fatalf("combo %s: %T.Target() error = %v", combo.name, in.Action, err)
+					}
 				}
 				if carriesTransition && updated.Issue.Category() != target {
 					t.Fatalf("Apply(%s, %s) category = %q, want %q", issueType, combo.name, updated.Issue.Category(), target)

@@ -1514,17 +1514,17 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 	cases := []struct {
 		from   model.Category
 		action model.StatusAction
+		to     model.Category
 	}{
-		{from: model.CategoryNotStarted, action: model.Start{Assignee: "tester"}},
-		{from: model.CategoryNotStarted, action: model.Done{}},
-		{from: model.CategoryActive, action: model.Reopen{}},
-		{from: model.CategoryActive, action: model.Done{}},
-		{from: model.CategoryFinished, action: model.Reopen{}},
-		{from: model.CategoryFinished, action: model.Start{Assignee: "tester"}},
+		{from: model.CategoryNotStarted, action: model.Start{Assignee: "tester"}, to: model.CategoryActive},
+		{from: model.CategoryNotStarted, action: model.Done{}, to: model.CategoryFinished},
+		{from: model.CategoryActive, action: model.Reopen{}, to: model.CategoryNotStarted},
+		{from: model.CategoryActive, action: model.Done{}, to: model.CategoryFinished},
+		{from: model.CategoryFinished, action: model.Reopen{}, to: model.CategoryNotStarted},
+		{from: model.CategoryFinished, action: model.Start{Assignee: "tester"}, to: model.CategoryActive},
 	}
-	set := model.DefaultStatuses()
 	for _, tc := range cases {
-		t.Run(string(tc.from)+"_to_"+string(tc.action.Target(set)), func(t *testing.T) {
+		t.Run(string(tc.from)+"_to_"+string(tc.to), func(t *testing.T) {
 			ctx := context.Background()
 			st := openIssueStore(t, ctx)
 			epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home epic"), Lane: storage.SharedLane, Topic: "lifecycle", IssueType: "epic", Priority: 1})
@@ -1559,10 +1559,10 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 
 			updated, err := st.Apply(ctx, issue.ID, storage.Change{Action: tc.action, Actor: "tester"})
 			if err != nil {
-				t.Fatalf("Apply(%s -> %s) error = %v", tc.from, tc.action.Target(set), err)
+				t.Fatalf("Apply(%s -> %s) error = %v", tc.from, tc.to, err)
 			}
-			if updated.Issue.Category() != tc.action.Target(set) {
-				t.Fatalf("updated.Category() = %q, want %q", updated.Issue.Category(), tc.action.Target(set))
+			if updated.Issue.Category() != tc.to {
+				t.Fatalf("updated.Category() = %q, want %q", updated.Issue.Category(), tc.to)
 			}
 
 			after, err := st.GetIssueDetail(ctx, issue.ID)
@@ -1572,11 +1572,11 @@ func TestApplyEveryTargetStateRecordsOneEvent(t *testing.T) {
 			added := after.Events[eventsBefore:]
 			if len(added) != 1 {
 				t.Fatalf("Apply(%s -> %s) recorded %d events, want exactly 1: %#v",
-					tc.from, tc.action.Target(set), len(added), added)
+					tc.from, tc.to, len(added), added)
 			}
 			if added[0].Action != string(tc.action.Name()) {
 				t.Fatalf("Apply(%s -> %s) action = %q, want %q",
-					tc.from, tc.action.Target(set), added[0].Action, tc.action.Name())
+					tc.from, tc.to, added[0].Action, tc.action.Name())
 			}
 		})
 	}

@@ -47,13 +47,13 @@ func TestUpgradeNamedStatusesPlacesInProgressByTheNewestPhaseSetter(t *testing.T
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return t0.Add(time.Duration(minutes) * time.Minute) }
 	rows := []model.IssueRow{
-			pendingLeaf("phased", "in_progress"),
-			pendingLeaf("restarted", "in_progress"),
-			pendingLeaf("started", "in_progress"),
-			pendingLeaf("unknown-phase", "in_progress"),
-			pendingLeaf("waiting", "open"),
-			pendingLeaf("finished", "closed"),
-		}
+		pendingLeaf("phased", "in_progress"),
+		pendingLeaf("restarted", "in_progress"),
+		pendingLeaf("started", "in_progress"),
+		pendingLeaf("unknown-phase", "in_progress"),
+		pendingLeaf("waiting", "open"),
+		pendingLeaf("finished", "closed"),
+	}
 	export := model.Export{
 		Events: []model.IssueEvent{
 			// phased: start, then two phase moves; review is newest.
