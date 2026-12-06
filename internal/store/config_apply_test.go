@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
@@ -27,4 +30,65 @@ func TestAStoreBelowTheAppliesMigrationPredatesApplies(t *testing.T) {
 	if held != (model.ConfigPredatesApplies{}) {
 		t.Fatalf("ConfigInForce() = %#v, want the schema to predate applies", held)
 	}
+}
+
+// The peek reads the config in force of a store it neither migrates nor
+// waits for: applies where the schema holds them, a schema that predates
+// them left where it is, and a directory being rebuilt refused at once.
+func TestPeekConfigInForceNeitherMigratesNorWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("a store that holds applies", func(t *testing.T) {
+		dir := migratedDoltDir(t)
+		st, err := Open(ctx, testEnv(), testStderr(), dir, "test-workspace-id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := config.Check([]byte("[snapshot]\nretention_budget = 2\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied, err := st.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: "ada", Over: model.ConfigDefaults{}})
+		if err != nil {
+			t.Fatalf("ApplyConfig() error = %v", err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		held, err := PeekConfigInForce(ctx, testEnv(), testStderr(), dir, "test-workspace-id")
+		if err != nil || !model.SameInForce(held, applied) {
+			t.Fatalf("PeekConfigInForce() = %#v, %v; want the apply", held, err)
+		}
+	})
+
+	t.Run("a schema that predates applies stays where it is", func(t *testing.T) {
+		dir := migratedDoltDir(t)
+		st, _, err := openAtVersion(ctx, dir, migrations.FS, configAppliesSchema-1)
+		if err == nil {
+			err = st.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := PeekConfigInForce(ctx, testEnv(), testStderr(), dir, "test-workspace-id")
+		if err != nil || held != (model.ConfigPredatesApplies{}) {
+			t.Fatalf("PeekConfigInForce() = %#v, %v; want the schema to predate applies", held, err)
+		}
+		if held, err = PeekConfigInForce(ctx, testEnv(), testStderr(), dir, "test-workspace-id"); err != nil || held != (model.ConfigPredatesApplies{}) {
+			t.Fatalf("a second PeekConfigInForce() = %#v, %v; want the peek to have migrated nothing", held, err)
+		}
+	})
+
+	t.Run("a directory being rebuilt", func(t *testing.T) {
+		dir := migratedDoltDir(t)
+		release, err := LockWorkspaceExclusive(ctx, testStderr(), testEnv().Deadlines(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = release() })
+		if _, err := PeekConfigInForce(ctx, testEnv(), testStderr(), dir, "test-workspace-id"); !errors.Is(err, ErrWorkspaceBusy) {
+			t.Fatalf("PeekConfigInForce() error = %v, want ErrWorkspaceBusy at once", err)
+		}
+	})
 }

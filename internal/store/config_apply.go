@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"io"
 
 	"github.com/google/uuid"
 
+	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -78,4 +81,27 @@ func appliesInForce(ctx context.Context, q rowQueryer, holds bool) (model.Config
 		return nil, err
 	}
 	return model.InForce(applies), nil
+}
+
+// PeekConfigInForce reads the config in force of the workspace at doltRootDir
+// without migrating it and without waiting: a holder rebuilding the directory
+// refuses it at once (ErrWorkspaceBusy). It is for the readers that must
+// answer whatever state the store is in — the quickstart guidance, the
+// snapshot prune — and a store behind the applies migration reads as
+// predating them.
+func PeekConfigInForce(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir string, workspaceID string) (_ model.ConfigInForce, err error) {
+	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
+		return nil, err
+	}
+	release, err := holdLiveStore(ctx, stderr, env.Deadlines(), doltRootDir, refuseHeld)
+	if err != nil {
+		return nil, err
+	}
+	s, err := openStoreConnection(ctx, env, stderr, doltRootDir, workspaceID, engineRead)
+	if err != nil {
+		return nil, errors.Join(err, release())
+	}
+	s.releaseWorkspaceLock = release
+	defer func() { err = errors.Join(err, s.Close()) }()
+	return s.ConfigInForce(ctx)
 }

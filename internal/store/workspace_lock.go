@@ -86,7 +86,12 @@ func workspaceStorageDir(databasePath string) string {
 // lit snapshots restore — a rename — does not paper-cut every reader, and
 // surfaces a "workspace busy" error naming the rotator that outlasts it.
 func acquireWorkspaceShared(ctx context.Context, stderr io.Writer, d deadline.Deadlines, doltRootDir string) (func() error, error) {
-	release, err := acquireWorkspaceLock(ctx, stderr, d, doltRootDir, false, judgedByCoResidentHolder())
+	return holdWorkspaceShared(ctx, stderr, d, doltRootDir, judgedByCoResidentHolder())
+}
+
+// holdWorkspaceShared is acquireWorkspaceShared with its patience stated.
+func holdWorkspaceShared(ctx context.Context, stderr io.Writer, d deadline.Deadlines, doltRootDir string, patience lockPatience) (func() error, error) {
+	release, err := acquireWorkspaceLock(ctx, stderr, d, doltRootDir, false, patience)
 	if errors.Is(err, ErrWorkspaceBusy) {
 		// Wrap the sentinel so errors.Is(err, ErrWorkspaceBusy) detects
 		// contention while the operator sees which holders to suspect.
