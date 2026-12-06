@@ -8,7 +8,7 @@ Day-to-day reads and writes are only half of what the store does; the other half
 
 | # | Data | Query semantics | Order |
 |---|---|---|---|
-| 1 | issues | `ListIssues` over a `Selection` with no selector and `IncludeArchived` and `IncludeDeleted` both true, uncapped — every row, so **archived and soft-deleted issues are exported** | tree order, then `id` — `ListIssues`'s default (`storage.IssueOrdering`) |
+| 1 | issues | `ListIssues` with `Limit: 0` (uncapped), `IncludeArchived` and `IncludeDeleted` both true — no WHERE clause at all, so **archived and soft-deleted issues are exported** | tree order, then `id` — `ListIssues`'s default (`storage.IssueOrdering`) |
 | 2 | relations | `queryRelations(ctx, s.db, "relations")` | none in SQL; `storage.RelationOrdering` in Go: the `created_at` instant, then `src_id`, `dst_id`, `type` |
 | 3 | comments | `queryComments(ctx, s.db, "comments")` | none in SQL; `storage.CommentOrdering` in Go: the `created_at` instant, then `id` |
 | 4 | labels | `SELECT ... FROM labels` | `issue_id ASC, label ASC` |
@@ -59,7 +59,7 @@ Input normalization on the issue insert (`import_export.go`), values worth pinni
 | `priority` | `CanonicalPriority` — any int ≠ 1 coerces to 0, **never rejects**, so a legacy out-of-range priority cannot fail a restore |
 | `topic` | slug-normalized, then `COALESCE(NULLIF(?, ''), 'misc')` — an empty result becomes the literal `misc` |
 | `issue_type` | verbatim — no parse gate on this path |
-| timestamps | fixed-width UTC strings (`model.StampText`) |
+| timestamps | RFC3339Nano strings |
 | `archived_at`/`deleted_at` | projected from sealed retention; both-set is unrepresentable |
 
 Events replay attribution **verbatim from the dump** — the restoring checkout never substitutes its own; `Attribution.UnmarshalJSON` has already collapsed half pairs (`import_export.go`). Unknown top-level keys in the export JSON are silently ignored (`syncfile.go`).

@@ -695,7 +695,7 @@ func assembleExport(workspaceID string, records map[collection][]map[string]any)
 // buildIssue assembles one hydrated model.Issue from its mapped record. The
 // status/assignee/closed_at fields fold into the lifecycle through the same
 // model.HydrateRow boundary every write path uses: a leaf carries its status
-// value, a container (status NULL) hydrates with no leaves tallied — its derived state
+// value, a container (status NULL) hydrates as an empty AllOf — its derived state
 // is recomputed from restored parent-child relations and never written, so empty
 // members lose nothing durable. [LAW:single-enforcer]
 func buildIssue(rec map[string]any) (model.Issue, error) {
@@ -733,7 +733,7 @@ func buildIssue(rec map[string]any) (model.Issue, error) {
 			view.RedirectTarget = &raw
 		}
 	}
-	return model.HydrateRow(issue, view, model.Progress{})
+	return model.HydrateRow(issue, view, nil)
 }
 
 // applyTransform converts one source cell. [LAW:types-are-the-program] Each
@@ -808,17 +808,16 @@ func cellNullString(cell any) (sql.NullString, error) {
 	}
 }
 
-// parseTimestamp parses a stored timestamp cell through scanTime, the one
-// reader of a stored instant, so the shape map reads the column the way every
-// other read does: model.ParseStamp, which reads every spelling a store has
-// held, the second-precision values legacy (pre-goose) workspaces carry
-// included. [LAW:single-enforcer]
+// parseTimestamp parses a stored timestamp string. The store writes RFC3339Nano;
+// the looser RFC3339 covers the second-precision values legacy (pre-goose)
+// workspaces carry.
 func parseTimestamp(s string) (time.Time, error) {
-	t, err := scanTime(s)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("invalid timestamp %q: %w", s, err)
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, nil
+		}
 	}
-	return t, nil
+	return time.Time{}, fmt.Errorf("invalid timestamp %q", s)
 }
 
 // cellString renders a source cell as a domain string: SQL NULL and missing

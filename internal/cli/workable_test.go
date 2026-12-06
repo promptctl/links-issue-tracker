@@ -11,7 +11,7 @@ import (
 )
 
 // --status is validated once, at the shared flag seam
-// (workableStatus), so one table over every workable command is the
+// (parseWorkableStatus), so one table over every workable command is the
 // whole contract: each rejects the same inputs with the same validation
 // refusal, exit 3 as `lit ls --status` gives, whether it runs through the
 // workableView preset (backlog) or its own runner (next).
@@ -33,9 +33,8 @@ func (h readyTestHarness) runViewErr(view workableView, args ...string) error {
 	return runWorkable(h.t, h.ctx, &stdout, h.ap, args, view)
 }
 
-// An unrecognized status, a blank one included, is rejected rather than read as
-// open or as no narrowing, either of which would answer a different question
-// than asked; closed is rejected too because a
+// An unrecognized status is rejected rather than coerced to open, which would
+// answer a different question than asked; closed is rejected too because a
 // workable row is never closed — the result would be empty by construction.
 func TestWorkableStatusRejectsInvalidValues(t *testing.T) {
 	t.Parallel()
@@ -44,7 +43,7 @@ func TestWorkableStatusRejectsInvalidValues(t *testing.T) {
 	h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Open leaf"), Lane: storage.SharedLane, Topic: "status", IssueType: "task", Priority: 1, ParentID: epic.ID})
 
 	for _, cmd := range workableCmds {
-		for _, value := range []string{"weird", "closed", "CLOSED", "done", "", "  "} {
+		for _, value := range []string{"weird", "closed", "CLOSED", "done"} {
 			err := cmd.run(h, "--status", value)
 			var validationErr model.ValidationError
 			if !errors.As(err, &validationErr) {

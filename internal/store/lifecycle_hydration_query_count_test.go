@@ -65,7 +65,7 @@ func listingQueryCount(t *testing.T, ctx context.Context, epicCount int) int64 {
 
 	counter := swapInCountingDB(t, st)
 	atomic.StoreInt64(counter, 0)
-	issues, err := st.ListIssues(ctx, storage.Listing{})
+	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -83,34 +83,17 @@ func listingQueryCount(t *testing.T, ctx context.Context, epicCount int) int64 {
 }
 
 // swapInCountingDB replaces the store's live Dolt connection with one whose
-// driver counts every prepared statement, returning the counter.
+// driver counts every prepared statement, returning the counter. It mirrors
+// reconnect()'s open-new-then-close-old rotation against the same Dolt root, so
+// the replacement sees the data the original committed.
 func swapInCountingDB(t *testing.T, st *Store) *int64 {
 	t.Helper()
-	n, _ := swapInWatchedDB(t, st)
-	return n
-}
-
-// swapInRecordingDB replaces the store's live Dolt connection with one whose
-// driver records every query it runs, with the values bound to it.
-func swapInRecordingDB(t *testing.T, st *Store) *[]issued {
-	t.Helper()
-	_, ran := swapInWatchedDB(t, st)
-	return ran
-}
-
-// swapInWatchedDB replaces the store's live Dolt connection with one whose
-// driver counts every prepared statement and records every query it runs. It
-// mirrors reconnect()'s open-new-then-close-old rotation against the same Dolt
-// root, so the replacement sees the data the original committed.
-func swapInWatchedDB(t *testing.T, st *Store) (*int64, *[]issued) {
-	t.Helper()
 	var n int64
-	var ran []issued
 	inner, err := newDoltConnector(testEnv(), st.doltRootDir, st.workspaceID, doltDatabaseName, newLockHold(context.Background(), testStderr(), suiteenv.Deadlines(), st.doltRootDir, st.access, &longPhase{}))
 	if err != nil {
 		t.Fatalf("newDoltConnector error = %v", err)
 	}
-	next := sql.OpenDB(&countingConnector{inner: inner, n: &n, ran: &ran})
+	next := sql.OpenDB(&countingConnector{inner: inner, n: &n})
 	next.SetMaxOpenConns(1)
 	next.SetMaxIdleConns(1)
 	next.SetConnMaxLifetime(0)
@@ -122,7 +105,7 @@ func swapInWatchedDB(t *testing.T, st *Store) (*int64, *[]issued) {
 		t.Fatalf("close prior connection error = %v", err)
 	}
 	t.Cleanup(func() { _ = next.Close() })
-	return &n, &ran
+	return &n
 }
 
 // countingConnector wraps the real Dolt driver and produces connections that
@@ -133,7 +116,6 @@ func swapInWatchedDB(t *testing.T, st *Store) (*int64, *[]issued) {
 type countingConnector struct {
 	inner driver.Connector
 	n     *int64
-	ran   *[]issued
 }
 
 func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -141,7 +123,7 @@ func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &countingConn{inner: conn, n: c.n, ran: c.ran}, nil
+	return &countingConn{inner: conn, n: c.n}, nil
 }
 
 func (c *countingConnector) Driver() driver.Driver { return c.inner.Driver() }
@@ -159,43 +141,11 @@ func (c *countingConnector) Close() error {
 type countingConn struct {
 	inner driver.Conn
 	n     *int64
-	ran   *[]issued
 }
 
 func (c *countingConn) Prepare(query string) (driver.Stmt, error) {
 	atomic.AddInt64(c.n, 1)
-	stmt, err := c.inner.Prepare(query)
-	if err != nil {
-		return nil, err
-	}
-	return recordingStmt{Stmt: stmt, query: query, ran: c.ran}, nil
-}
-
-// issued is one query a connection ran, with the values bound to it.
-type issued struct {
-	query string
-	args  []any
-}
-
-// recordingStmt records each query it runs. The connection is held to one at a
-// time (swapInWatchedDB), so the record needs no lock.
-type recordingStmt struct {
-	driver.Stmt
-	query string
-	ran   *[]issued
-}
-
-func (s recordingStmt) QueryContext(ctx context.Context, named []driver.NamedValue) (driver.Rows, error) {
-	args := make([]any, len(named))
-	for i, v := range named {
-		args[i] = v.Value
-	}
-	*s.ran = append(*s.ran, issued{query: s.query, args: args})
-	return s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, named)
-}
-
-func (s recordingStmt) ExecContext(ctx context.Context, named []driver.NamedValue) (driver.Result, error) {
-	return s.Stmt.(driver.StmtExecContext).ExecContext(ctx, named)
+	return c.inner.Prepare(query)
 }
 
 func (c *countingConn) Close() error { return c.inner.Close() }

@@ -19,12 +19,11 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/interrupt"
 	"github.com/promptctl/links-issue-tracker/internal/model"
-	"github.com/promptctl/links-issue-tracker/internal/selector"
+	"github.com/promptctl/links-issue-tracker/internal/query"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
-	"github.com/promptctl/links-issue-tracker/internal/workflows"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -424,7 +423,7 @@ func newLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := dispatchOccasion(ctx, inv, ap.Workspace, createdOccasion(issue)); err != nil {
+		if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ticketCreatedOccasion(issue)); err != nil {
 			return err
 		}
 		if err := printIssueSummary(inv.Stdout, issue); err != nil {
@@ -538,7 +537,7 @@ func followupLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := dispatchOccasion(ctx, inv, ap.Workspace, createdOccasion(issue)); err != nil {
+		if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ticketCreatedOccasion(issue)); err != nil {
 			return err
 		}
 		if err := printIssueSummary(inv.Stdout, issue); err != nil {
@@ -667,30 +666,36 @@ func listPositionals(raw []string, surface listSurface) ([]string, error) {
 const lsAtFlag = "at"
 
 func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
-	fs := newCobraFlagSet(surface.name).Detail(listReference())
+	fs := newCobraFlagSet(surface.name)
 	// No backquotes in usage text: pflag reads the first backquoted span as the
 	// flag's value placeholder, so help would print `--at lit stores`.
 	at := registerPath(fs, lsAtFlag, "List a discovered store by its storage directory (from lit stores), read-only, instead of the current workspace")
-	// Each filter flag stands for one selector atom (see flagSelector). A
-	// set-valued one is a StringArray, not a String, so a second occurrence
-	// widens the set rather than silently replacing the first; and not a
-	// StringSlice, whose own comma split would be a second splitter for one
-	// grammar. [LAW:no-silent-failure] [LAW:single-enforcer]
-	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: open|in_progress|closed; stands in place of the --query default")
+	// StringArray, not String: the filter this feeds is a set both engines OR
+	// together, so a second --status has to widen the listing rather than
+	// silently keep the last value and drop the first.
+	// [LAW:no-silent-failure] [LAW:types-are-the-program]
+	// StringArray rather than StringSlice deliberately: pflag's slice flag would
+	// split on commas itself, leaving two splitters for one grammar. Handing the
+	// raw occurrences to model.ParseStates keeps that rule in one place, shared
+	// with the query term. [LAW:single-enforcer]
+	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: open|in_progress|closed")
+	// Every set-valued filter below is a StringArray for the reason --status is
+	// one: a second occurrence widens the set rather than replacing the first.
+	// [LAW:no-silent-failure]
 	issueType := fs.StringArray("type", "Filter by issue type, comma-separated or repeated: "+issueTypeChoices())
 	assignee := fs.StringArray("assignee", assigneeFlagUsage)
 	// Repeated, never comma-split: search text may itself contain a comma, and
 	// each occurrence is one more term every match must contain.
-	search := fs.StringArray("search", "Search every text field (as --query 'text~...'); repeat to require every term")
+	search := fs.StringArray("search", "Search title and description text; repeat to require every term")
 	ids := fs.StringArray("ids", "Issue IDs, comma-separated or repeated")
 	parent := fs.StringArray("parent", "Only direct children of these issue IDs, comma-separated or repeated (lit children <id> is lit ls --parent <id>)")
 	labels := fs.StringArray("labels", "Labels all of which must match, comma-separated or repeated")
-	hasComments := fs.Bool("has-comments", false, "Only include issues with comments; =false, only those without")
+	hasComments := fs.Bool("has-comments", false, "Only include issues with comments")
 	includeArchived := fs.Bool("include-archived", false, "Include archived issues")
 	includeDeleted := fs.Bool("include-deleted", false, "Include deleted issues")
-	updatedAfter := fs.String("updated-after", "", "Only include issues updated at or after a stamp, as --query 'updated_at>=...' reads it")
-	updatedBefore := fs.String("updated-before", "", "Only include issues updated at or before a stamp, as --query 'updated_at<=...' reads it")
-	queryExpr := fs.String("query", storage.UnfinishedQuery, "Selector every listed issue satisfies; its grammar and fields are below")
+	updatedAfter := fs.String("updated-after", "", "Only include issues updated at or after RFC3339 timestamp")
+	updatedBefore := fs.String("updated-before", "", "Only include issues updated at or before RFC3339 timestamp")
+	queryExpr := fs.String("query", "", "Query language: status:closed,in_progress resolution:wontfix type:task has:comments sort:rank:asc limit:5 archived deleted text")
 	sortExpr := fs.String("sort", "", "Sort fields, e.g. rank:asc,updated_at:desc")
 	columnsExpr := fs.String("columns", "", columnsFlagUsage())
 	format := fs.String("format", "lines", "Output format: "+strings.Join(sortedListFormatNames(), "|"))
@@ -716,76 +721,131 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		telemetry.Set(ctx, "ls.format", formatName)
 		visited := map[string]bool{}
 		fs.Visit(func(f *pflag.Flag) { visited[f.Name] = true })
-		// One instant for the whole command: every stamp written from now, in
-		// --query and in the --updated flags alike, reads against it.
-		// [LAW:no-ambient-temporal-coupling]
-		now := time.Now()
+		// A bad member of a set filter is a validation refusal: it repeats on
+		// every retry, so it must not draw retry advice. [LAW:no-silent-failure]
+		statuses, err := model.ParseStates(*status...)
+		if err != nil {
+			return model.ValidationError{Message: "parse --status: " + err.Error()}
+		}
+		issueTypes, err := parseIssueTypeSet(*issueType)
+		if err != nil {
+			return err
+		}
+		assignees, err := parseAssigneeSet(*assignee)
+		if err != nil {
+			return err
+		}
+		searchTerms, err := parseSearchTerms(*search)
+		if err != nil {
+			return err
+		}
+		issueIDs, err := parseIDSet(*ids)
+		if err != nil {
+			return err
+		}
 		// Parent ids are read before the surface's positional joins the set:
 		// `--parent ""` names no parent whichever command carries it.
 		parentNames, err := storage.ParseNames("--parent needs an issue id in every slot, e.g. --parent <epic-id>", *parent...)
+		parentIDs := model.IDsOf(parentNames)
+		if err != nil {
+			return err
+		}
+		labelNames, err := parseLabelSet(*labels)
 		if err != nil {
 			return err
 		}
 		// A surface's positionals are parent ids too, so `children <id>` and
-		// `ls --parent <id>` build the same atom. [LAW:one-source-of-truth]
-		parentNames = append(parentNames, positional...)
-		flagged, err := flagSelector(now, []flagAtom{
-			{flag: "status", path: storage.IssueStatus.Name(), op: selector.Eq, values: *status, split: true},
-			{flag: "type", path: storage.IssueType.Name(), op: selector.Eq, values: *issueType, split: true},
-			{flag: "assignee", path: storage.IssueAssignee.Name(), op: selector.Eq, values: *assignee, split: true},
-			{flag: "ids", path: storage.IssueID.Name(), op: selector.Eq, values: *ids, split: true},
-			{flag: "parent", path: storage.IssueParent.Name(), op: selector.Eq, values: parentNames},
-			{flag: "labels", path: storage.IssueLabels.Name(), op: selector.Eq, values: *labels, split: true, each: true},
-			{flag: "search", path: storage.IssueText.Name(), op: selector.Contains, values: *search, each: true},
-			{flag: "has-comments", path: storage.IssueComments.Name(), op: presenceOf(*hasComments), given: visited["has-comments"]},
-			{flag: "updated-after", path: storage.IssueUpdatedAt.Name(), op: selector.Ge, values: occurrence(visited["updated-after"], *updatedAfter)},
-			{flag: "updated-before", path: storage.IssueUpdatedAt.Name(), op: selector.Le, values: occurrence(visited["updated-before"], *updatedBefore)},
-		})
-		if err != nil {
-			return err
-		}
-		query := listingQuery(*queryExpr, visited)
-		queried, err := storage.ParseSelector(query, now)
-		if err != nil {
-			return err
-		}
-		selection := storage.Selection{
-			Selector:        storage.And(queried, flagged),
-			IncludeArchived: *includeArchived,
-			IncludeDeleted:  *includeDeleted,
-		}
-		// What the listing asked for and which derived facts it reads: the
-		// selector alone decides whether the store reads every epic's
-		// progress or every in-progress history. The flags are the event's
-		// own. [LAW:nothing-unseen]
-		telemetry.Set(ctx, "ls.query", query)
-		telemetry.Set(ctx, "ls.positionals", len(positional))
-		telemetry.Set(ctx, "ls.atoms", len(selection.Selector.Atoms()))
-		telemetry.Set(ctx, "ls.include_archived", selection.IncludeArchived)
-		telemetry.Set(ctx, "ls.include_deleted", selection.IncludeDeleted)
-		telemetry.Set(ctx, "ls.reads_status", selection.Selector.Reads(storage.IssueStatus.Field))
-		telemetry.Set(ctx, "ls.reads_phase", selection.Selector.Reads(storage.IssuePhase))
-		if err := requireParents(ctx, st, selection, model.IDsOf(parentNames)); err != nil {
-			return err
-		}
-		limitValue, err := parseLimit(*limit)
+		// `ls --parent <id>` build the same filter. [LAW:one-source-of-truth]
+		parentIDs = append(parentIDs, model.IDsOf(positional)...)
+		limitValue, err := query.ParseLimit(*limit)
 		if err != nil {
 			return fmt.Errorf("parse --limit: %w", err)
 		}
-		sortSpecs, err := storage.ParseSortSpecs(*sortExpr)
+		filter := storage.ListIssuesFilter{
+			Statuses:        statuses,
+			IssueTypes:      issueTypes,
+			IDs:             issueIDs,
+			ParentIDs:       parentIDs,
+			LabelsAll:       labelNames,
+			Assignees:       assignees,
+			SearchTerms:     searchTerms,
+			IncludeArchived: *includeArchived,
+			IncludeDeleted:  *includeDeleted,
+			Limit:           limitValue,
+		}
+		if strings.TrimSpace(*sortExpr) != "" {
+			// [LAW:one-source-of-truth] Reuse the one store sort parser; the
+			// --query sort: token routes through the same function.
+			sortSpecs, err := storage.ParseSortSpecs(*sortExpr)
+			if err != nil {
+				return err
+			}
+			filter.SortBy = sortSpecs
+		}
+		if visited["has-comments"] {
+			value := *hasComments
+			filter.HasComments = &value
+		}
+		if visited["updated-after"] {
+			parsed, err := query.ParseTimestamp(*updatedAfter)
+			if err != nil {
+				return fmt.Errorf("parse --updated-after: %w", err)
+			}
+			filter.UpdatedAfter = &parsed
+		}
+		if visited["updated-before"] {
+			parsed, err := query.ParseTimestamp(*updatedBefore)
+			if err != nil {
+				return fmt.Errorf("parse --updated-before: %w", err)
+			}
+			filter.UpdatedBefore = &parsed
+		}
+		// [LAW:dataflow-not-control-flow] An empty query parses to an empty
+		// filter, so the merge always runs and the flag-built filter always
+		// meets the whole-filter rules, query or no query.
+		parsed, err := query.Parse(*queryExpr)
 		if err != nil {
 			return err
 		}
-		issues, err := st.ListIssues(ctx, storage.Listing{Selection: selection, Sort: sortSpecs, Limit: limitValue})
+		filter, err = query.Merge(filter, parsed.Filter)
 		if err != nil {
 			return err
 		}
-		telemetry.Count(ctx, "ls.listed", len(issues))
+		// [LAW:dataflow-not-control-flow] Default status filter is data, not a branch
+		// around ListIssues. Apply the active-work default (exclude closed) only when
+		// the user has expressed no intent implying closed issues. Two filter fields
+		// carry that intent: an explicit status selection (--status / --query
+		// status:..., which also covers status:closed), and a resolution filter —
+		// resolutions exist ONLY on closed issues, so `--query resolution:wontfix` is a
+		// request to see closed work.
+		// [LAW:no-silent-failure] Without the resolution guard a closed-only filter
+		// clamps to open+in_progress and returns silently empty.
+		if len(filter.Statuses) == 0 && len(filter.Resolutions) == 0 {
+			filter.Statuses = []model.State{model.StateOpen, model.StateInProgress}
+		}
+		issues, err := st.ListIssues(ctx, filter)
+		if err != nil {
+			return err
+		}
 		return render(ctx, inv.Stdout, st, policy, issues)
 	}}, at
 }
 
+// The set-valued flags the listing and bulk commands share parse through the
+// functions below, so `lit ls`, `lit backlog`, `lit next`, `lit orphaned` and
+// `lit bulk` agree on what each flag accepts and on how a bad occurrence
+// fails. A bad member is a validation refusal: it repeats on every retry, so it
+// must not draw retry advice. [LAW:single-enforcer] [LAW:no-silent-failure]
+
 const assigneeFlagUsage = "Filter by assignee, comma-separated or repeated"
+
+func parseIssueTypeSet(raw []string) ([]model.IssueType, error) {
+	types, err := model.ParseIssueTypes(raw...)
+	if err != nil {
+		return nil, model.ValidationError{Message: "parse --type: " + err.Error()}
+	}
+	return types, nil
+}
 
 func parseIDSet(raw []string) ([]model.ID, error) {
 	ids, err := storage.ParseNames("--ids needs an issue id in every slot, e.g. --ids <issue-id>", raw...)
@@ -794,6 +854,28 @@ func parseIDSet(raw []string) ([]model.ID, error) {
 
 func parseWriteSet(raw []string) ([]string, error) {
 	return storage.ParseNames("--writes needs a write id in every slot, e.g. --writes <write-id>", raw...)
+}
+
+func parseAssigneeSet(raw []string) ([]string, error) {
+	return storage.ParseNames("--assignee needs a user in every slot, e.g. --assignee <user>", raw...)
+}
+
+func parseLabelSet(raw []string) ([]string, error) {
+	return storage.ParseNames("--labels needs a label in every slot, e.g. --labels <label>", raw...)
+}
+
+// parseSearchTerms keeps each --search occurrence whole: unlike the name sets
+// above it never splits on a comma, because a comma is ordinary search text.
+func parseSearchTerms(raw []string) ([]string, error) {
+	var terms []string
+	for _, occurrence := range raw {
+		term := strings.TrimSpace(occurrence)
+		if term == "" {
+			return nil, model.ValidationError{Message: "--search needs text in every occurrence, e.g. --search <text>"}
+		}
+		terms = append(terms, term)
+	}
+	return terms, nil
 }
 
 // listDerivedColumns builds the per-issue cells the projected columns render,
@@ -871,38 +953,48 @@ func parentIDOf(rel storage.IssueRelations) model.ID {
 	return rel.Parent.ID
 }
 
-// workableFilter is the narrowing `lit backlog` and `lit next` were asked for,
-// as the selector it states. The workable definition (open or in_progress,
-// leaves only) is the pipeline's, not the filter's. workableFilterFlags.parse
-// is the one seam that builds it, so an unparsed flag cannot reach a read.
+// workableFilter carries the user-supplied narrowing options for the
+// shared workable pipeline. Empty fields mean "no narrowing"; the
+// workable definition (open/in_progress, leaves only) is layered on top
+// by gatherWorkableAnnotated. Every field is an already-parsed value, never
+// a raw flag string — workableFilterFlags.parse is the one seam that builds
+// it, so unvalidated input cannot reach the query.
+// [LAW:types-are-the-program] Assignees, IssueTypes and Labels are sets
+// because the storage criteria they feed are sets; a single value here could
+// hold only one occurrence of a repeated flag.
 type workableFilter struct {
-	selector storage.Selector
+	Assignees  []string
+	IssueTypes []model.IssueType
+	Status     model.State
+	Labels     []string
 }
 
 // narrows reports whether any filter flag was given.
-func (f workableFilter) narrows() bool { return len(f.selector.Atoms()) > 0 }
-
-// selected is the issues the filter selects, read from the store, so the
-// pipeline narrows rows it already holds by the engine's own reading of the
-// selector rather than a second one written here. [LAW:one-source-of-truth]
-func (f workableFilter) selected(ctx context.Context, st storage.IssueReader) (issueSet, error) {
-	ids, err := st.SelectIssueIDs(ctx, storage.Selection{Selector: f.selector})
-	if err != nil {
-		return nil, err
-	}
-	set := make(issueSet, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	return set, nil
+func (f workableFilter) narrows() bool {
+	return len(f.Assignees) > 0 || len(f.IssueTypes) > 0 || f.Status != "" || len(f.Labels) > 0
 }
 
-// issueSet is the issues a selection selected, for narrowing rows already read.
-type issueSet map[model.ID]struct{}
-
-func (s issueSet) has(id model.ID) bool {
-	_, ok := s[id]
-	return ok
+// criteria expresses this filter in the storage layer's own selection
+// vocabulary, so the pipeline narrows rows it already holds with the rule
+// storage defines rather than a second similar-looking one written here.
+// [LAW:one-source-of-truth]
+//
+// What that unifies is this pipeline with storage.IssueCriteria, and not the
+// two store implementations with each other. The memory engine narrows with
+// this rule directly; the SQL store expresses the same selection in its own
+// WHERE clauses and is not held to this type by anything. They agree today,
+// but by review rather than by construction, so the single source of truth
+// claimed here reaches the store boundary and stops.
+//
+// Canonicalizing the labels is the only part that can fail, and it fails here,
+// before a single row is read. [LAW:parse-dont-validate]
+func (f workableFilter) criteria() (storage.IssueCriteria, error) {
+	return storage.ParseIssueCriteria(storage.ListIssuesFilter{
+		Statuses:   toSlice(f.Status),
+		IssueTypes: f.IssueTypes,
+		Assignees:  f.Assignees,
+		LabelsAll:  f.Labels,
+	})
 }
 
 // gatherWorkableAnnotated runs the shared workable pipeline: list workable
@@ -925,8 +1017,12 @@ func (s issueSet) has(id model.ID) bool {
 // [LAW:single-enforcer] `lit next` and `lit backlog` both
 // read from this single pipeline so their "what is workable, in what
 // order" model cannot drift.
+//
+// The filter is parsed before a single row is read, so a label the vocabulary
+// cannot express fails here rather than after the queue is materialized.
+// [LAW:parse-dont-validate]
 func gatherWorkableAnnotated(ctx context.Context, env environ.Env, ap *app.App, rf workableFilter) (focusedQueue, error) {
-	asked, err := rf.selected(ctx, ap.Store)
+	criteria, err := rf.criteria()
 	if err != nil {
 		return focusedQueue{}, err
 	}
@@ -936,7 +1032,7 @@ func gatherWorkableAnnotated(ctx context.Context, env environ.Env, ap *app.App, 
 	}
 	// The scope is the walk's, not the kept rows': a filter that drops every
 	// path row leaves the focus on (see focusScope).
-	return focusedQueue{workableGather: queue.keepRows(asked), scope: queue.scope}, nil
+	return focusedQueue{workableGather: queue.keepRows(criteria), scope: queue.scope}, nil
 }
 
 // gatherWorkableQueue is the workable pipeline with nothing narrowed: the whole
@@ -1028,7 +1124,12 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the store's
 	// default sort is it: tree order, so every epic's leaves arrive together at
 	// the epic's own place in the queue.
-	listFilter := storage.Listing{Selection: storage.Selection{Selector: storage.Unfinished(), IncludeArchived: false, IncludeDeleted: false}}
+	listFilter := storage.ListIssuesFilter{
+		Statuses:        []model.State{model.StateOpen, model.StateInProgress},
+		IncludeArchived: false,
+		IncludeDeleted:  false,
+		Limit:           0,
+	}
 	issues, err := st.ListIssues(ctx, listFilter)
 	if err != nil {
 		return workableGather{}, err
@@ -1156,13 +1257,17 @@ func orphanedLeaf() appLeaf {
 	fs := newCobraFlagSet("orphaned")
 	assignee := fs.StringArray("assignee", assigneeFlagUsage)
 	return appLeaf{fs: fs, positionals: 0, usage: "usage: lit orphaned [--assignee <user>]", work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		assigned, err := flagSelector(time.Now(), []flagAtom{{flag: "assignee", path: storage.IssueAssignee.Name(), op: selector.Eq, values: *assignee, split: true}})
+		assignees, err := parseAssigneeSet(*assignee)
 		if err != nil {
 			return err
 		}
-		issues, err := ap.Store.ListIssues(ctx, storage.Listing{Selection: storage.Selection{
-			Selector: storage.And(storage.IssueStatus.Is(model.StateInProgress), assigned),
-		}})
+		listFilter := storage.ListIssuesFilter{
+			Statuses:        []model.State{model.StateInProgress},
+			Assignees:       assignees,
+			IncludeArchived: false,
+			IncludeDeleted:  false,
+		}
+		issues, err := ap.Store.ListIssues(ctx, listFilter)
 		if err != nil {
 			return err
 		}
@@ -1181,8 +1286,6 @@ func orphanedLeaf() appLeaf {
 				orphaned = append(orphaned, entry)
 			}
 		}
-		telemetry.Count(ctx, "orphaned.in_progress", len(issues))
-		telemetry.Count(ctx, "orphaned.listed", len(orphaned))
 		// Sort oldest-first so the most stale work surfaces at the top —
 		// the row most likely to need reclamation. Same UpdatedAt the
 		// annotator keyed off, so order matches staleness directly.
@@ -1234,7 +1337,7 @@ func showLeaf() appLeaf {
 			return err
 		}
 		// The agent viewed the ticket's details either way, --field or full view.
-		if err := dispatchOccasion(ctx, inv, ap.Workspace, ticketOccasion(workflows.EventShowTicket, detail.Issue)); err != nil {
+		if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, showTicketOccasion(detail.Issue)); err != nil {
 			return err
 		}
 		// --field is the compact, edit-oriented view: exactly the requested
@@ -1420,7 +1523,7 @@ func updateLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := dispatchOccasion(ctx, inv, ap.Workspace, ticketOccasion(workflows.EventTicketUpdated, applied.Issue)); err != nil {
+		if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ticketUpdatedOccasion(applied.Issue)); err != nil {
 			return err
 		}
 		if err := printIssueSummary(inv.Stdout, applied.Issue); err != nil {
@@ -1848,7 +1951,7 @@ func authorizePhase(ctx context.Context, _ Invocation, _ *app.App, _ model.ID, p
 	if !ok {
 		return nil, fmt.Errorf("phase: authorize hook received a %T action", action)
 	}
-	move := model.PhaseChange{From: prior.phase(), To: set.Phase}
+	move := model.PhaseChange{From: prior.phase, To: set.Phase}
 	return func(ticketState, *claims.Handover) (string, statusline.Facts) {
 		telemetry.Set(ctx, "phase.from", string(move.From))
 		telemetry.Set(ctx, "phase.to", string(move.To))
@@ -1925,28 +2028,31 @@ func readTicketState(ctx context.Context, st storage.Store, issue model.Issue) (
 	if err != nil {
 		return ticketState{}, err
 	}
-	return ticketState{issue: issue, events: events}, nil
+	return ticketStateOf(issue, events), nil
 }
 
-// transitionDone is what one transition did to one ticket: where it left the
-// ticket, and what it prints ahead of its summary — the line the transition
-// owes for it, then the workflow guidance its crossings fired.
+// ticketStateOf is where issue stands given its history: the row, and the
+// phase events put it in, empty when it is not in progress.
+func ticketStateOf(issue model.Issue, events []model.IssueEvent) ticketState {
+	phase, _ := model.PhaseOf(issue, events)
+	return ticketState{issue: issue, events: events, phase: phase}
+}
+
+// transitionDone is what one transition did to one ticket: where it found
+// the ticket, where it left it, and the line the transition owes for it.
 type transitionDone struct {
-	written ticketState
-	said    string
+	prior, written ticketState
+	notice         string
 }
 
 // applyTransition runs one transition on one ticket: the pre-transition read,
-// the spec's authorize hook, Apply, what the transition owes, with its
-// statusline facts recorded, and the workflow occasion its crossings make,
-// fired against the command's loaded workflows. `lit <verb>` and `lit bulk
-// <verb>` both run it, so a transition one refuses the other refuses with the
-// same error, and no transition verb lands without firing what its crossings
-// bind — `lit bulk done` enters closed exactly as `lit done` does.
+// the spec's authorize hook, Apply, and what the transition owes, with its
+// statusline facts recorded. `lit <verb>` and `lit bulk <verb>` both run it,
+// so a transition one refuses the other refuses with the same error.
 // [LAW:single-enforcer]
-func applyTransition(ctx context.Context, inv Invocation, ap *app.App, flows loadedWorkflows, issueID model.ID, action model.Action, actor, reason string, authorize authorizeFunc) (transitionDone, error) {
+func applyTransition(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, action model.Action, actor, reason string, authorize authorizeFunc) (transitionDone, error) {
 	// The pre-transition read is the state `authorize` gates on and the
-	// before-half of the transition's workflow occasion: the row, and the phase
+	// before-half of the caller's workflow occasion: the row, and the phase
 	// the ticket's history puts it in.
 	priorIssue, err := ap.Store.GetIssue(ctx, issueID)
 	if err != nil {
@@ -1980,12 +2086,7 @@ func applyTransition(ctx context.Context, inv Invocation, ap *app.App, flows loa
 	// change observer recorded for this same write.
 	notice, facts := owed(written, applied.Handover)
 	ap.Statusline.Record(facts...)
-
-	// What the transition did is said ahead of the guidance about what to do
-	// next, and both are returned rather than printed, so a bulk item's report
-	// carries them in the order a single verb prints them.
-	guidance := flows.fire(ctx, transitionOccasion(prior, written))
-	return transitionDone{written: written, said: notice + guidance}, nil
+	return transitionDone{prior: prior, written: written, notice: notice}, nil
 }
 
 func transitionLeaf(spec transitionSpec) appLeaf {
@@ -2027,17 +2128,33 @@ func transitionLeaf(spec transitionSpec) appLeaf {
 			return err
 		}
 
-		did, err := applyTransition(ctx, inv, ap, loadWorkflows(ctx, inv, ap.Workspace), issueID, action, actor, *reason, authorize)
+		did, err := applyTransition(ctx, inv, ap, issueID, action, actor, *reason, authorize)
 		if err != nil {
 			return err
 		}
-		issue := did.written.issue
+		prior, written, issue := did.prior, did.written, did.written.issue
 
-		// What the transition said — its notice and any guidance its crossings
-		// fired, empty when there is neither — always prints, so this write
-		// always runs and only its value varies. [LAW:dataflow-not-control-flow]
-		if _, err := io.WriteString(inv.Stdout, did.said); err != nil {
+		// What the transition did is said first, ahead of any guidance about
+		// what to do next: a hand-off and a phase move say it out loud, every
+		// other transition says it as the empty string, so this write always
+		// runs and only its value varies. The authorize hook holds the rule.
+		// [LAW:dataflow-not-control-flow]
+		if _, err := io.WriteString(inv.Stdout, did.notice); err != nil {
 			return err
+		}
+
+		// [LAW:single-enforcer] transitionLeaf is the one lifecycle-transition
+		// path (start/done/close/open and phase all arrive here), so it is the
+		// one place that dispatches their events — no per-command
+		// re-derivation. transitionOccasion decides which actions fire;
+		// retention actions (archive/unarchive/delete/restore) fire nothing.
+		// Dispatch is also where any matching workflow definition's guidance is
+		// injected — `done`'s embedded default is what prints the post-close
+		// capture reminder below.
+		if occasion, fires := transitionOccasion(action, prior, written); fires {
+			if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, occasion); err != nil {
+				return err
+			}
 		}
 
 		if err := printIssueSummary(inv.Stdout, issue); err != nil {
@@ -2093,11 +2210,11 @@ func commentAddLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		comment, guidance, err := addComment(ctx, ap, loadWorkflows(ctx, inv, ap.Workspace), model.ID(positional[0]), commentBody, resolveActor(inv.Env))
+		comment, issue, err := addComment(ctx, ap, model.ID(positional[0]), commentBody, resolveActor(inv.Env))
 		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(inv.Stdout, guidance); err != nil {
+		if err := dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, commentAddedOccasion(issue)); err != nil {
 			return err
 		}
 		return printComment(inv.Stdout, comment)
@@ -2105,18 +2222,18 @@ func commentAddLeaf() appLeaf {
 }
 
 // addComment is the comment write `lit comment add` and `lit bulk comment`
-// both run, so a comment lands, records its comment.id fact, and fires the
-// comment_added occasion against the command's loaded workflows the same way
-// from either, returning the guidance it fired. The author resolves through
-// the same identity rule as every other actor.
+// both run, so a comment lands, and records its comment.id fact, the same way
+// from either. The comment_added workflow occasion is the single verb's own, as
+// every bulk verb leaves its single command's guidance unprinted.
+// The author resolves through the same identity rule as every other actor.
 // [LAW:single-enforcer] [LAW:one-type-per-behavior]
-func addComment(ctx context.Context, ap *app.App, flows loadedWorkflows, issueID model.ID, body model.CommentBody, actor string) (model.Comment, string, error) {
+func addComment(ctx context.Context, ap *app.App, issueID model.ID, body model.CommentBody, actor string) (model.Comment, model.Issue, error) {
 	comment, issue, err := ap.Store.AddComment(ctx, storage.AddCommentInput{IssueID: issueID, Body: body, CreatedBy: actor})
 	if err != nil {
-		return model.Comment{}, "", err
+		return model.Comment{}, model.Issue{}, err
 	}
 	telemetry.Set(ctx, "comment.id", comment.ID.Raw())
-	return comment, flows.fire(ctx, ticketOccasion(workflows.EventCommentAdded, issue)), nil
+	return comment, issue, nil
 }
 
 func commentRmLeaf() appLeaf {
@@ -2528,6 +2645,13 @@ func issueTypeChoices() string {
 		names[i] = string(t)
 	}
 	return strings.Join(names, "|")
+}
+
+func toSlice[S ~string](s S) []S {
+	if s == "" {
+		return nil
+	}
+	return []S{s}
 }
 
 func splitCSV(input string) []string {

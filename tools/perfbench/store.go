@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -488,30 +489,24 @@ func storeBytes(dir string) (int64, error) {
 // Every step carries a budget because this epic's subject is a write path
 // that can wait fifteen minutes on a lock; generation is ENTIRELY write path,
 // so an import wedged behind a lock is at least as likely here as anywhere.
-// Unbudgeted, that hangs the tool with nothing on screen. The budget is the
-// step's kill limit, counted on the wall clock by runUnderLimit, so a step is
-// killed, and judged killed, by the rule a probe is.
+// Unbudgeted, that hangs the tool with nothing on screen.
 func runQuiet(dir string, env []string, st step) ([]byte, error) {
-	cmd := exec.Command(st.argv[0], st.argv[1:]...)
+	ctx, cancel := context.WithTimeout(context.Background(), st.budget)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, st.argv[0], st.argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
+	cmd.WaitDelay = killGrace
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	end, err := runUnderLimit(cmd, st.budget, wallTimer)
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%s (in %s) exceeded the %s budget and was killed:\n%s",
+			strings.Join(st.argv, " "), dir, st.budget, streams(stdout.Bytes(), stderr.Bytes()))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s (in %s): %w\n%s", strings.Join(st.argv, " "), dir, err, streams(stdout.Bytes(), stderr.Bytes()))
-	}
-	switch end := end.(type) {
-	case killedAt:
-		return nil, fmt.Errorf("%s (in %s) exceeded the %s budget and was killed:\n%s",
-			strings.Join(st.argv, " "), dir, end.limit, streams(stdout.Bytes(), stderr.Bytes()))
-	case exited:
-		if end.code != 0 {
-			return nil, fmt.Errorf("%s (in %s): exit status %d\n%s", strings.Join(st.argv, " "), dir, end.code, streams(stdout.Bytes(), stderr.Bytes()))
-		}
-	default:
-		panic(fmt.Sprintf("runQuiet: unknown ending %T", end))
 	}
 	return stdout.Bytes(), nil
 }

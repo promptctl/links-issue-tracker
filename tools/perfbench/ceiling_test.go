@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,7 +97,7 @@ func TestRenderCeilingInputsStatesTheVerdict(t *testing.T) {
 		{"over", []result{over}, "OVER  store design"},
 	} {
 		got := renderCeilingInputs(c.results, inputBreaches(c.results[len(c.results)-1]))
-		if !strings.Contains(got, c.want) || !strings.Contains(got, "CEILING INPUTS: at "+designSize.String()) {
+		if !strings.Contains(got, c.want) || !strings.Contains(got, "CEILING INPUTS: at the design size") {
 			t.Errorf("%s: section omits %q:\n%s", c.name, c.want, got)
 		}
 	}
@@ -121,19 +122,26 @@ func TestAnInputOverItsAllowanceFailsTheGate(t *testing.T) {
 // which each later one grows; the file is sparse, so the test writes no real
 // bytes.
 func TestADesignStoreOverItsAllowanceIsLoggedAndReturned(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lit")
 	heavy := designstore.CompactedBytesAllowance + 5e6
-	bin := scriptLit(t, `#!/bin/sh
+	script := `#!/bin/sh
 case "$1" in
   init) mkdir -p .git/links/dolt ;;
-  import) i=0; while [ $i -lt `+strconv.Itoa(designstore.Rows)+` ]; do echo "  r$i -> bench-$i"; i=$((i+1)); done ;;
-  sync) [ -f .git/links/dolt/store ] && truncate -s +1000 .git/links/dolt/store || truncate -s `+strconv.FormatInt(heavy, 10)+` .git/links/dolt/store ;;
+  import) i=0; while [ $i -lt ` + strconv.Itoa(designstore.Rows) + ` ]; do echo "  r$i -> bench-$i"; i=$((i+1)); done ;;
+  sync) [ -f .git/links/dolt/store ] && truncate -s +1000 .git/links/dolt/store || truncate -s ` + strconv.FormatInt(heavy, 10) + ` .git/links/dolt/store ;;
 esac
 exit 0
-`)
-	dir := t.TempDir()
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var progress, recorded strings.Builder
 	env := hermeticEnv(os.Environ(), filepath.Join(dir, "config"), filepath.Join(dir, "state"))
-	_, verdict, err := measureSize(bin, dir, designSize, env, limits{budget: time.Minute}, wallTimer, runQuiet, &progress, &recorded)
+	_, verdict, err := measureSize(litBinary{path: path}, dir, designSize, env, limits{budget: time.Minute}, runQuiet, &progress, &recorded)
 	if err != nil {
 		t.Fatalf("measureSize error = %v; an input over its allowance is a verdict, not a broken run", err)
 	}

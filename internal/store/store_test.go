@@ -142,7 +142,7 @@ func TestEpicLifecycleCapabilitiesAndProgress(t *testing.T) {
 	if progress.Open != 1 || progress.Closed != 1 || progress.Total != 2 {
 		t.Fatalf("epic Progress() = %#v, want open=1 closed=1 total=2", progress)
 	}
-	issues, err := st.ListIssues(ctx, storage.Listing{})
+	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -273,7 +273,7 @@ func TestListIssuesStatusFilterUsesDerivedEpicState(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			issues, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.And(storage.IssueStatus.Is(tc.statuses...), storage.IssueType.Is(model.TypeEpic))}})
+			issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: tc.statuses, IssueTypes: []model.IssueType{model.TypeEpic}})
 			if err != nil {
 				t.Fatalf("ListIssues(%v) error = %v", tc.statuses, err)
 			}
@@ -708,7 +708,7 @@ func TestDoctorAndFixDetectImportedBlocksCycle(t *testing.T) {
 	for _, e := range [][2]model.ID{{a.ID, b.ID}, {b.ID, a.ID}} {
 		if _, err := st.db.ExecContext(ctx,
 			`INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, 'blocked-by', ?, 'import')`,
-			e[0], e[1], model.StampText(time.Now())); err != nil {
+			e[0], e[1], time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatalf("seed cyclic edge %v error = %v", e, err)
 		}
 	}
@@ -824,7 +824,7 @@ func TestStorePromptRoundTripCreateUpdateAndSearch(t *testing.T) {
 		t.Fatalf("Apply prompt = %q, want %q", updated.Issue.Prompt, newPrompt)
 	}
 
-	matches, err := st.ListIssues(ctx, selecting(t, "text~headless"))
+	matches, err := st.ListIssues(ctx, storage.ListIssuesFilter{SearchTerms: []string{"headless"}})
 	if err != nil {
 		t.Fatalf("ListIssues(search) error = %v", err)
 	}
@@ -890,7 +890,7 @@ func TestNewIssueIDCollisionsAdvanceNonce(t *testing.T) {
 	_, err = tx.ExecContext(ctx, `INSERT INTO issues(
 		id, title, description, status, priority, issue_type, topic, assignee, created_at, updated_at, closed_at, archived_at, deleted_at
 	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`,
-		firstID, "Duplicate title", "Duplicate description", "open", 1, "task", "parser", "", model.StampText(createdAt), model.StampText(createdAt))
+		firstID, "Duplicate title", "Duplicate description", "open", 1, "task", "parser", "", createdAt.Format(time.RFC3339Nano), createdAt.Format(time.RFC3339Nano))
 	if err != nil {
 		t.Fatalf("insert first issue error = %v", err)
 	}
@@ -1073,10 +1073,21 @@ func TestStoreListIssuesSupportsAdvancedFilters(t *testing.T) {
 		t.Fatalf("AddComment() error = %v", err)
 	}
 
-	// Every atom binds its own values, so a selector of many atoms is where a
-	// statement whose text and values drifted apart would answer wrongly.
-	issues, err := st.ListIssues(ctx, selecting(t, `status=open type=task assignee=bmf text~renderer text~"draw prep" id=`+
-		string(issueA.ID)+","+string(issueB.ID)+` labels=renderer comments updated_at>=now-1h updated_at<=now+1h`))
+	now := time.Now().UTC()
+	before := now.Add(-time.Hour)
+	after := now.Add(time.Hour)
+	hasComments := true
+	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{
+		Statuses:      []model.State{model.StateOpen},
+		IssueTypes:    []model.IssueType{model.TypeTask},
+		Assignees:     []string{"bmf"},
+		SearchTerms:   []string{"renderer", "draw prep"},
+		IDs:           []model.ID{issueA.ID, issueB.ID},
+		LabelsAll:     []string{"renderer"},
+		HasComments:   &hasComments,
+		UpdatedAfter:  &before,
+		UpdatedBefore: &after,
+	})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1112,7 +1123,7 @@ func TestCreateIssuePlacement(t *testing.T) {
 
 	// The three share one frame, the epic, so the epic's children are the
 	// order a placement lands in.
-	issues, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueParent.Is(epic.ID)}})
+	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{ParentIDs: []model.ID{epic.ID}})
 	if err != nil {
 		t.Fatalf("ListIssues(epic) error = %v", err)
 	}
@@ -1140,7 +1151,7 @@ func TestStoreListByParentDefaultsToRankOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateIssue(childB) error = %v", err)
 	}
-	children, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueParent.Is(parent.ID)}})
+	children, err := st.ListIssues(ctx, storage.ListIssuesFilter{ParentIDs: []model.ID{parent.ID}})
 	if err != nil {
 		t.Fatalf("ListIssues(parent) error = %v", err)
 	}
@@ -1420,7 +1431,7 @@ func TestIssueLifecycleTracksReasonHistory(t *testing.T) {
 
 	// The archived leaf leaves the default listing; its epic, still live, is
 	// all that remains.
-	activeIssues, err := st.ListIssues(ctx, storage.Listing{})
+	activeIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
@@ -1428,7 +1439,7 @@ func TestIssueLifecycleTracksReasonHistory(t *testing.T) {
 		t.Fatalf("activeIssues = %#v, want only the epic %s", issueIDs(activeIssues), epic.ID)
 	}
 
-	allIssues, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{IncludeArchived: true}})
+	allIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true})
 	if err != nil {
 		t.Fatalf("ListIssues(include archived) error = %v", err)
 	}
@@ -1743,7 +1754,7 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 		t.Fatalf("done = %#v, want closed with ClosedAt", done.Issue)
 	}
 
-	openIssues, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueStatus.Is(model.StateOpen)}})
+	openIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen}})
 	if err != nil {
 		t.Fatalf("ListIssues(open) error = %v", err)
 	}
@@ -1753,7 +1764,7 @@ func TestIssueStatusClaimAndDoneAreDeterministic(t *testing.T) {
 
 	// The epic's state derives from its one child, so closing the child
 	// closes the epic too.
-	closedIssues, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueStatus.Is(model.StateClosed)}})
+	closedIssues, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateClosed}})
 	if err != nil {
 		t.Fatalf("ListIssues(closed) error = %v", err)
 	}
@@ -1851,7 +1862,7 @@ func TestOpenForReadDoesNotCreateStartupCommitWhenSchemaIsCurrent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("OpenForRead() error = %v", err)
 	}
-	if _, err := readStore.ListIssues(ctx, storage.Listing{}); err != nil {
+	if _, err := readStore.ListIssues(ctx, storage.ListIssuesFilter{}); err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}
 	if err := readStore.Close(); err != nil {
@@ -1956,7 +1967,7 @@ func TestListByParentReturnsEpicChildrenWithDerivedLifecycle(t *testing.T) {
 		t.Fatalf("Apply(close) error = %v", err)
 	}
 
-	children, err := st.ListIssues(ctx, storage.Listing{Selection: storage.Selection{Selector: storage.IssueParent.Is(root.ID)}})
+	children, err := st.ListIssues(ctx, storage.ListIssuesFilter{ParentIDs: []model.ID{root.ID}})
 	if err != nil {
 		t.Fatalf("ListIssues(parent) error = %v", err)
 	}
@@ -2166,7 +2177,7 @@ func TestSchemaRejectsEpicWithNonNullStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	now := model.StampText(time.Now())
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	err := st.ExecRawForTest(ctx,
 		`INSERT INTO issues(id, title, description, status, priority, issue_type, topic, assignee, item_rank, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2187,7 +2198,7 @@ func TestSchemaRejectsLeafWithNullStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	now := model.StampText(time.Now())
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	err := st.ExecRawForTest(ctx,
 		`INSERT INTO issues(id, title, description, status, priority, issue_type, topic, assignee, item_rank, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2270,7 +2281,7 @@ func TestFieldWriteDoesNotClobberConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("Apply(competing archive) error = %v", err)
 	}
 	if err := st.withMutation(ctx, "apply update", func(ctx context.Context, tx *sql.Tx) error {
-		return st.applyFieldsTx(ctx, tx, w, st.stamps.Stamp(st.clock, time.Time{}))
+		return st.applyFieldsTx(ctx, tx, w, st.clock.Now())
 	}); err != nil {
 		t.Fatalf("applyFieldsTx(stale field plan) error = %v", err)
 	}
@@ -2859,7 +2870,7 @@ func TestRankSetEstablishesAbsoluteTopOrder(t *testing.T) {
 	if _, err := st.RankSet(ctx, []model.ID{c.ID, a.ID, b.ID}); err != nil {
 		t.Fatalf("RankSet() error = %v", err)
 	}
-	all, err := st.ListIssues(ctx, storage.Listing{})
+	all, err := st.ListIssues(ctx, storage.ListIssuesFilter{Limit: 0})
 	if err != nil {
 		t.Fatalf("ListIssues() error = %v", err)
 	}

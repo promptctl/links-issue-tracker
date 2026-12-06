@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"errors"
-	"slices"
 	"strings"
 )
 
@@ -46,17 +45,12 @@ func (r Resolution) RedirectsToCanonical() bool {
 // [LAW:single-enforcer] The only string-to-Resolution gate; every trust
 // boundary calls this instead of carrying its own equality chain.
 func ParseResolution(s string) (Resolution, error) {
-	if r := Resolution(strings.TrimSpace(s)); slices.Contains(Resolutions(), r) {
+	switch r := Resolution(strings.TrimSpace(s)); r {
+	case ResolutionDuplicate, ResolutionSuperseded, ResolutionObsolete, ResolutionWontfix:
 		return r, nil
+	default:
+		return "", errors.New("resolution must be one of: duplicate, superseded, obsolete, wontfix")
 	}
-	return "", errors.New("resolution must be one of: duplicate, superseded, obsolete, wontfix")
-}
-
-// Resolutions lists every resolution. ParseResolution's admissible set derives
-// from it, and a test holds ParseResolution's refusal, a literal the docs
-// quote, to naming each one. [LAW:one-source-of-truth]
-func Resolutions() []Resolution {
-	return []Resolution{ResolutionDuplicate, ResolutionSuperseded, ResolutionObsolete, ResolutionWontfix}
 }
 
 func cloneResolution(value *Resolution) *Resolution {

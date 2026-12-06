@@ -34,19 +34,17 @@ func nextLeaf() appLeaf {
 	// [LAW:one-source-of-truth] one name for one idea across both surfaces.
 	all := fs.Bool("all", false, "Ignore the focus scope and route over the whole queue")
 	return appLeaf{fs: fs, positionals: 0, usage: nextUsage, work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		// One instant for the whole command. [LAW:no-ambient-temporal-coupling]
-		now := time.Now()
-		filter, err := filterFlags.parse(now)
+		filter, err := filterFlags.parse()
 		if err != nil {
 			return err
 		}
-		asked, err := filter.selected(ctx, ap.Store)
+		asked, err := filter.criteria()
 		if err != nil {
 			return err
 		}
 		// [LAW:single-enforcer] Same staleness warning, same position, as every
 		// other ordinary read command.
-		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, now); err != nil {
+		if err := printStalenessWarning(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, ap.Store, time.Now()); err != nil {
 			return err
 		}
 		// The whole queue, not the filtered one: routing applies the filter to
@@ -55,7 +53,7 @@ func nextLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, now)
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
 		if err != nil {
 			return err
 		}
@@ -67,7 +65,7 @@ func nextLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		return dispatchOccasion(ctx, inv, ap.Workspace, occasion)
+		return dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, occasion)
 	}}
 }
 
@@ -146,7 +144,7 @@ func renderNextOutcome(w io.Writer, outcome NextOutcome, details map[model.ID]st
 	if err := printNextSummary(w, row, cc, lane); err != nil {
 		return workflows.Occasion{}, err
 	}
-	return ticketOccasion(workflows.EventNextPulled, row.Issue), nil
+	return nextPulledOccasion(row.Issue), nil
 }
 
 // resumeAdvice is what `next` says when it hands back work already in flight in

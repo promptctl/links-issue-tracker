@@ -226,9 +226,7 @@ working directory's.
 | `migration.schema_hold` | The schema version the store's schema hold (`meta.schema_hold`, written by a remote downgrade) keeps it at, as the open read it, or `0` when the store holds none. A migrating open raises no held store past its hold. |
 | `migration.v8_rows_renamed` | Recorded only when the open applied migration 8, which renames the dependency edge from `blocks` to `blocked-by`: how many edges it renamed. |
 | `migration.v8_dropped_check` | Recorded with `migration.v8_rows_renamed`: the name of the CHECK constraint migration 8 dropped from the relations table, `relations_type_check`, or the name the database engine gave it (`relations_chk_<suffix>`) on a store created before lit versioned its schema. |
-| `migration.v12_stamps_respelled` | Recorded only when the open applied migration 12, which stores every timestamp as UTC with nine fractional digits: how many stored timestamps it respelled, those not already spelled that way. |
-| `migration.v12_offsets_to_utc` | Recorded with `migration.v12_stamps_respelled`: how many of those carried a UTC offset that migration 12 converted to UTC, so the offset is no longer recorded. |
-| `migration.probe_error` | Recorded instead of the facts of migration 8 or 12 when the open applied that migration but could not read them first: why. |
+| `migration.probe_error` | Recorded instead of those two when the open applied migration 8 but could not read them first: why. |
 | `temp_table_files.files` | How many temp table files a dead Dolt process left the open removed from `links/.dolt/temptf`; `null` when the open did not look. |
 | `temp_table_files.bytes` | How many bytes those files held, or `null` when the open did not look. |
 | `temp_table_files.error` | Why some could not be removed, or `null`. The command runs all the same, and prints a `warning: temp table files a dead writer left were not all removed:` line on stderr; the next open that changes tickets tries again. |
@@ -600,22 +598,17 @@ key already set.
 
 A command that fires a [workflow](workflows.md) occasion records it:
 `lit new`, `lit followup`, `lit show`, `lit update`, `lit comment add`,
-`lit next` when it hands back a ticket, `lit backlog`, the lifecycle
-transitions `lit start`, `lit done`, `lit close`, `lit open` and `lit phase`,
-and the retention moves `lit archive`, `lit unarchive`, `lit delete` and
-`lit restore`. `lit workflows dry-run` records `workflows.warnings`. A
-`lit bulk` transition and `lit bulk comment` record `workflows.when`,
-`workflows.fired` and `workflows.trace_error` on each item, under
-`bulk.item.facts`, and `workflows.warnings` once, on the command. A command
-that failed before the occasion fired, such as a refused transition, has no
-`workflows.when`, `workflows.fired` or `workflows.trace_error`.
+`lit next` when it hands back a ticket, `lit backlog`, and the lifecycle
+transitions `lit start`, `lit done`, `lit close`, `lit open` and `lit phase`.
+A command that failed before the occasion fired, such as a refused transition,
+has none of these keys.
 
 | Key | Meaning |
 | --- | --- |
-| `workflows.when` | The moments the occasion carried, each spelled as a `when:` entry: `["show_ticket"]` for `lit show`; `["ticket_created", "enter open", "enter live"]` for `lit new`; for a transition, every state it left, innermost first, then every state it entered, outermost first — `["exit open", "enter in_progress", "enter plan"]` for a start from `open`, `["exit review", "exit in_progress", "enter closed"]` for a `lit done` from `review`, `["exit live", "enter archived"]` for `lit archive`. `[]` when a transition moved no state, as a takeover never does. |
+| `workflows.event` | The event the occasion fired, such as `work_started` or `phase_set`. |
+| `workflows.entered` | The states the ticket entered, outermost first: `["in_progress", "plan"]` for a start from `open`, `["review"]` for a phase move to `review`. `[]` when the command moved no state. |
+| `workflows.exited` | The states the ticket left, in the same order: `["in_progress", "review"]` for a `lit done` from `review`. `[]` when the command moved no state. |
 | `workflows.fired` | The ids of the definitions that fired, in the order their guidance was printed; `[]` when none did. |
-| `workflows.trace_error` | Why the firing trace of the definitions that fired could not be written, as the command printed it on stderr; `null` when it was written or nothing fired. |
-| `workflows.warnings` | Every warning loading the definitions produced, one line each as the command printed it on stderr: a file lit could not read, a key it does not read, a key written with no entry, an entry naming nothing lit fires. `[]` when there were none. |
 
 ## What `lit upgrade` records
 

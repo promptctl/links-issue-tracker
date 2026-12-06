@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +56,12 @@ func TestStormNamesEveryWriterThatDidNotComplete(t *testing.T) {
 // says nothing. The fake lit does just enough to be generated and measured,
 // and refuses exactly one storm writer.
 func TestAStoresFailedWritersAreLoggedAndReturned(t *testing.T) {
-	bin := scriptLit(t, `#!/bin/sh
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake binary is a shell script")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lit")
+	script := `#!/bin/sh
 case "$1" in
   init) mkdir -p .git/links/dolt ;;
   import) printf 'imported 1 issues\n  r0 -> bench-x\n' ;;
@@ -63,11 +69,13 @@ case "$1" in
   new) [ "$3" = "perfbench storm writer 7" ] && { echo "workspace busy" >&2; exit 1; } ;;
 esac
 exit 0
-`)
-	dir := t.TempDir()
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var progress, recorded strings.Builder
 	env := hermeticEnv(os.Environ(), filepath.Join(dir, "config"), filepath.Join(dir, "state"))
-	_, verdict, err := measureSize(bin, dir, size{name: "one", rows: 1}, env, limits{budget: time.Second}, wallTimer, runQuiet, &progress, &recorded)
+	_, verdict, err := measureSize(litBinary{path: path}, dir, size{name: "one", rows: 1}, env, limits{budget: time.Second}, runQuiet, &progress, &recorded)
 	if err != nil {
 		t.Fatalf("measureSize error = %v; a failed writer is a verdict, not a broken run", err)
 	}
