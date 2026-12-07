@@ -18,6 +18,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/storage/storagetest"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -47,11 +48,13 @@ type readyTestHarness struct {
 	ap  *app.App
 }
 
+// newReadyTestHarness carries an event on its ctx, as every invocation's does
+// under cli.Run, since the pipeline it reproduces records facts on it.
 func newReadyTestHarness(t *testing.T) readyTestHarness {
 	t.Helper()
 	return readyTestHarness{
 		t:   t,
-		ctx: context.Background(),
+		ctx: telemetry.With(context.Background(), telemetry.Begin(telemetry.Event{})),
 		ap:  newTestCLIApp(t),
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
 
@@ -66,7 +67,7 @@ func gatherCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap 
 	if err != nil {
 		return checkoutFacts{}, err
 	}
-	return enumerateCheckouts(env, stdout, ap, fresh)
+	return enumerateCheckouts(ctx, env, stdout, ap, fresh)
 }
 
 // readFreshness reads how long a claim survives, as of now: the configured
@@ -82,7 +83,10 @@ func readFreshness(ctx context.Context, env environ.Env, ap *app.App) (claims.Fr
 // enumerateCheckouts reads this machine's live checkouts of the workspace and
 // their addresses, beside the freshness already read: the subprocess half of a
 // claim's reading.
-func enumerateCheckouts(env environ.Env, stdout io.Writer, ap *app.App, fresh claims.Freshness) (checkoutFacts, error) {
+//
+// The event carries what the enumeration proved: how many live checkouts it
+// found, and the error that left freshness to govern alone. [LAW:nothing-unseen]
+func enumerateCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App, fresh claims.Freshness) (checkoutFacts, error) {
 
 	// [LAW:no-silent-failure] This machine cannot prove which of its own
 	// worktrees are still alive. Fall back to the zero LocalCheckouts,
@@ -93,6 +97,8 @@ func enumerateCheckouts(env environ.Env, stdout io.Writer, ap *app.App, fresh cl
 	var local claims.LocalCheckouts
 	var addresses map[model.Attribution]workspace.Checkout
 	checkouts, err := workspace.LiveCheckouts(env, ap.Workspace)
+	telemetry.Set(ctx, "claims.live_checkouts", len(checkouts))
+	telemetry.Set(ctx, "claims.checkouts_error", telemetry.ErrorText(err))
 	if err != nil {
 		if _, printErr := fmt.Fprintf(stdout, "warning: could not enumerate local checkouts (%v) — claim liveness check and local addresses skipped, freshness alone governs\n", err); printErr != nil {
 			return checkoutFacts{}, printErr

@@ -460,19 +460,24 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   `classifyGitError` (`internal/workspace/checkouts.go`).
 - Records are filtered by `uninhabited()` = `prunable || bare`
   (`internal/workspace/checkouts.go`).
-- Before the records are read, `indexAdminDirs(ws.GitCommonDir)` reads every entry under
-  `<common-dir>/worktrees/` (no such directory ⇒ an empty index): each admin dir's `gitdir`
-  file, trailing ` \t\n\r` trimmed and `/.git` stripped, a relative path anchored at the
-  admin dir by `anchorGitPath`, then `forgivingRealpath` (symlinks resolved along the longest
-  existing prefix, the missing rest appended). An entry whose `gitdir` cannot be read or
-  names nothing is kept aside as unread, not an error (`internal/workspace/checkouts.go`).
-- For each remaining record: `record.gitDir(ws.GitCommonDir, adminDirs)`. The main worktree
+- Before the records are read, `indexPrivateGitDirs(ws.GitCommonDir)` reads every entry under
+  `<common-dir>/worktrees/` (no such directory ⇒ an empty index) and keys each private git dir
+  by `listedPath`, the path `git worktree list` prints for it, computed as git's
+  `get_linked_worktree` does: the `gitdir` file with trailing ` \t\n\r` trimmed and `/.git`
+  stripped, taken as written when absolute; when relative, anchored at the private git dir by
+  `anchorGitPath`, resolved by `forgivingRealpath` (symlinks resolved along the longest
+  existing prefix, the missing rest appended), and given `/` separators. An entry with no
+  `gitdir` file, or an empty one, is skipped; any other failure to read a `gitdir` ⇒
+  `read the path of a linked worktree from %q: %w`, failing the enumeration
+  (`internal/workspace/checkouts.go`).
+- For each remaining record: `record.gitDir(ws.GitCommonDir, privateGitDirs)`. The main worktree
   (the first record) is the common dir — git lists it at the git dir itself in a submodule or
   `--separate-git-dir` clone, where no `.git` entry exists. A linked worktree's is
-  `adminDirOf(record.path)`: the record's path through `forgivingRealpath`, looked up in the
-  index; one admin dir ⇒ `canonicalGitDir` of it; none ⇒ `no admin dir under %q names it`
-  (naming the unread entries, if any); two or more ⇒ `the admin dirs %q all name it, so its
-  identity is ambiguous`; no git subprocess (failure ⇒
+  `privateGitDirOf(record.path)`: the record's path, as git printed it, looked up in the
+  index; one private git dir ⇒ `canonicalGitDir` of it; none ⇒
+  `no private git dir under %q names it, or it was removed while lit read the list`; two or
+  more ⇒ `the private git dirs %q all name it, so its identity is ambiguous`; no git
+  subprocess (failure ⇒
   `locate the git directory of worktree %q, which git lists as live: %w`,
   `internal/workspace/checkouts.go`) then `ReadStream(privateGitDir)` — any failure
   fails the whole enumeration (`internal/workspace/checkouts.go`).

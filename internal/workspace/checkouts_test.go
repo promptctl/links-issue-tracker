@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,20 @@ func liveTokens(t *testing.T, cwd string) []string {
 		}
 	}
 	return tokens
+}
+
+// requireRelativeGitdir skips unless git wrote the worktree at dir with a
+// relative `gitdir`. git older than 2.48 ignores worktree.useRelativePaths and
+// writes an absolute one, which would quietly re-run the absolute case.
+func requireRelativeGitdir(t *testing.T, dir string) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(resolved(t, dir).PrivateGitDir, "gitdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(strings.TrimSpace(string(content))) {
+		t.Skipf("this git wrote an absolute gitdir (%q) under worktree.useRelativePaths; relative gitdirs need git 2.48 or newer", content)
+	}
 }
 
 // TestLiveCheckoutsPairsEveryWorktreeWithItsOwnToken is the enumeration's
@@ -108,25 +123,15 @@ func TestLiveCheckoutsCarriesTheAddress(t *testing.T) {
 	}
 	addresses := map[string]string{}
 	for _, checkout := range checkouts {
-		resolved, err := filepath.EvalSymlinks(checkout.Path.Raw())
-		if err != nil {
-			t.Fatalf("EvalSymlinks(%q) error = %v", checkout.Path.Raw(), err)
-		}
-		addresses[resolved] = checkout.Branch.Raw()
+		addresses[physicalPath(t, checkout.Path.Raw())] = checkout.Branch.Raw()
 	}
 
-	branchPath, err := filepath.EvalSymlinks(onBranch)
-	if err != nil {
-		t.Fatalf("EvalSymlinks() error = %v", err)
-	}
+	branchPath := physicalPath(t, onBranch)
 	if got, ok := addresses[branchPath]; !ok || got != "side-quest" {
 		t.Fatalf("branch at %q = %q (found %v), want %q rendered short", branchPath, got, ok, "side-quest")
 	}
 
-	detachedPath, err := filepath.EvalSymlinks(detached)
-	if err != nil {
-		t.Fatalf("EvalSymlinks() error = %v", err)
-	}
+	detachedPath := physicalPath(t, detached)
 	got, ok := addresses[detachedPath]
 	if !ok {
 		t.Fatalf("detached worktree %q missing from the enumeration: %v", detachedPath, addresses)
@@ -198,7 +203,7 @@ func TestDeletedWorktreeDirectoryIsNotLiveThoughItsTokenSurvives(t *testing.T) {
 // TestLockedWorktreeWhoseDirectoryIsGoneStaysLive is the machine the claim
 // leg has to read correctly: a locked worktree whose directory is gone (an
 // unplugged disk), the same with a relative `gitdir`, a worktree deleted with
-// no lock, and a stray file under the admin dirs. The enumeration succeeds,
+// no lock, and a stray file among the private git dirs. The enumeration succeeds,
 // both locked worktrees keep the identity they minted, at the path git lists
 // them at, and only the deleted worktree's token leaves the live set — so its
 // claims end at once on this machine while the unplugged ones' hold.
@@ -208,6 +213,7 @@ func TestLockedWorktreeWhoseDirectoryIsGoneStaysLive(t *testing.T) {
 	run(t, primary, "git", "worktree", "add", unplugged)
 	relative := filepath.Join(primary, "..", filepath.Base(primary)+"-relative")
 	run(t, primary, "git", "-c", "worktree.useRelativePaths=true", "worktree", "add", relative)
+	requireRelativeGitdir(t, relative)
 	deleted := filepath.Join(t.TempDir(), "deleted")
 	run(t, primary, "git", "worktree", "add", deleted)
 	held := map[string]string{tokenOf(t, unplugged): physicalPath(t, unplugged), tokenOf(t, relative): physicalPath(t, relative)}
@@ -234,7 +240,7 @@ func TestLockedWorktreeWhoseDirectoryIsGoneStaysLive(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("locked worktree's token %q is not live: %+v", token, checkouts)
 		}
-		if got := checkouts[i].Path.Raw(); got != at {
+		if got := checkouts[i].Path.Raw(); filepath.Clean(got) != at {
 			t.Fatalf("token %q is enumerated at %q, want %q", token, got, at)
 		}
 	}
@@ -244,23 +250,27 @@ func TestLockedWorktreeWhoseDirectoryIsGoneStaysLive(t *testing.T) {
 }
 
 // TestWorktreeReachedThroughASymlinkKeepsItsIdentity covers the join between
-// the path git lists and the admin dir that names it when the two are written
-// differently: a directory above the worktree replaced by a symlink after
-// `git worktree add`. git prints an absolute `gitdir` verbatim and a relative
-// one realpath'd, so in each case one side of the join passes through the
-// symlink and the other does not.
+// the path git lists and the private git dir that names it when a directory
+// above the worktree is replaced by a symlink after `git worktree add`. git
+// prints an absolute `gitdir` as written, through the symlink, and a relative
+// one resolved past it, so the join holds only if each key is computed the way
+// git computes the path it prints.
 func TestWorktreeReachedThroughASymlinkKeepsItsIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		add  []string
+		name     string
+		add      []string
+		relative bool
 	}{
-		{"an absolute gitdir", []string{"worktree", "add"}},
-		{"a relative gitdir", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}},
+		{"an absolute gitdir", []string{"worktree", "add"}, false},
+		{"a relative gitdir", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			primary := litRepoWithCommit(t)
 			base := filepath.Join(primary, "..", filepath.Base(primary)+"-base")
 			run(t, primary, "git", append(tc.add, filepath.Join(base, "real", "linked"))...)
+			if tc.relative {
+				requireRelativeGitdir(t, filepath.Join(base, "real", "linked"))
+			}
 			if err := os.Rename(filepath.Join(base, "real"), filepath.Join(base, "moved")); err != nil {
 				t.Fatal(err)
 			}
@@ -276,8 +286,8 @@ func TestWorktreeReachedThroughASymlinkKeepsItsIdentity(t *testing.T) {
 }
 
 // TestDamagedIdentityOfAnUnpluggedWorktreeFailsLoudly is the damaged-identity
-// rule for the worktree whose identity is read from its admin dir because its
-// directory is gone.
+// rule for the worktree whose identity is read from its private git dir
+// because its directory is gone.
 func TestDamagedIdentityOfAnUnpluggedWorktreeFailsLoudly(t *testing.T) {
 	primary := litRepoWithCommit(t)
 	unplugged := filepath.Join(t.TempDir(), "unplugged")
@@ -297,10 +307,10 @@ func TestDamagedIdentityOfAnUnpluggedWorktreeFailsLoudly(t *testing.T) {
 	}
 }
 
-// TestWorktreeTwoAdminDirsNameFailsLoudly: two admin dirs naming one working
+// TestWorktreeTwoPrivateGitDirsNameFailsLoudly: two private git dirs naming one working
 // tree give it two identities, and picking either would void the other's
 // claims.
-func TestWorktreeTwoAdminDirsNameFailsLoudly(t *testing.T) {
+func TestWorktreeTwoPrivateGitDirsNameFailsLoudly(t *testing.T) {
 	primary := litRepoWithCommit(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	run(t, primary, "git", "worktree", "add", linked)
@@ -314,21 +324,91 @@ func TestWorktreeTwoAdminDirsNameFailsLoudly(t *testing.T) {
 	}
 }
 
-// A listed worktree no admin dir names fails with the admin dirs that could not
-// be read, since one of them is where its identity would have been.
-func TestAdminDirOfNamesTheUnreadAdminDirs(t *testing.T) {
-	commonDir := t.TempDir()
-	admin := filepath.Join(commonDir, "worktrees")
-	if err := os.MkdirAll(filepath.Join(admin, "no-gitdir"), 0o755); err != nil {
+// TestListedPathComputesThePathGitLists pins each step of git's
+// get_linked_worktree, since the join compares its result to git's output byte
+// for byte: an absolute `gitdir` is taken as written, neither cleaned nor
+// resolved; trailing whitespace is git's four bytes and no others; a relative
+// one is anchored at the private git dir and resolved, its missing tail kept;
+// and a directory git lists nothing from yields no path.
+func TestListedPathComputesThePathGitLists(t *testing.T) {
+	base := physicalPath(t, t.TempDir())
+	absolute := filepath.ToSlash(filepath.Join(base, "a", "..", "wt"))
+	cases := []struct {
+		name   string
+		gitdir *string
+		want   string
+		listed bool
+	}{
+		{name: "absolute, as written", gitdir: ptr(absolute + "/.git\n"), want: absolute, listed: true},
+		{name: "CRLF, spaces and tabs trimmed", gitdir: ptr(absolute + "/.git \t\r\n"), want: absolute, listed: true},
+		{name: "a vertical tab is not git whitespace", gitdir: ptr(absolute + "/.git\v"), want: absolute + "/.git\v", listed: true},
+		{name: "relative, anchored and resolved", gitdir: ptr("../../../rel-wt/.git\n"), want: filepath.ToSlash(filepath.Join(base, "rel-wt")), listed: true},
+		{name: "an empty gitdir", gitdir: ptr("")},
+		{name: "no gitdir", gitdir: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			privateGitDir := filepath.Join(base, "common", "worktrees", strings.NewReplacer(" ", "-", ",", "").Replace(tc.name))
+			if err := os.MkdirAll(privateGitDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.gitdir != nil {
+				if err := os.WriteFile(filepath.Join(privateGitDir, "gitdir"), []byte(*tc.gitdir), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, listed, err := listedPath(privateGitDir)
+			if err != nil {
+				t.Fatalf("listedPath() error = %v", err)
+			}
+			if got != tc.want || listed != tc.listed {
+				t.Fatalf("listedPath() = %q, %v; want %q, %v", got, listed, tc.want, tc.listed)
+			}
+		})
+	}
+	t.Run("a stray file under worktrees/", func(t *testing.T) {
+		stray := filepath.Join(base, "common", "worktrees", ".DS_Store")
+		if err := os.WriteFile(stray, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, listed, err := listedPath(stray); err != nil || listed {
+			t.Fatalf("listedPath(%q) = %q, %v, %v; want no path and no error", stray, got, listed, err)
+		}
+	})
+}
+
+func ptr(s string) *string { return &s }
+
+// TestUnreadableGitdirFailsLoudly: a `gitdir` file that exists but cannot be
+// read is damage to a real checkout's identity. git lists nothing from it, so
+// an enumeration that followed git there would drop the checkout and void its
+// claims without a word.
+func TestUnreadableGitdirFailsLoudly(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file mode that denies this process a read")
+	}
+	primary := litRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	run(t, primary, "git", "worktree", "add", linked)
+	gitdirFile := filepath.Join(resolved(t, linked).PrivateGitDir, "gitdir")
+	if err := os.Chmod(gitdirFile, 0); err != nil {
 		t.Fatal(err)
 	}
-	index, err := indexAdminDirs(commonDir)
-	if err != nil {
-		t.Fatalf("indexAdminDirs() error = %v", err)
+	t.Cleanup(func() { os.Chmod(gitdirFile, 0o644) })
+
+	if _, err := LiveCheckouts(testEnv(), resolved(t, primary)); err == nil || !strings.Contains(err.Error(), gitdirFile) {
+		t.Fatalf("LiveCheckouts() error = %v, want a failure naming %s", err, gitdirFile)
 	}
-	_, err = index.adminDirOf(filepath.Join(t.TempDir(), "listed"))
-	if err == nil || !strings.Contains(err.Error(), "no-gitdir") {
-		t.Fatalf("adminDirOf() error = %v, want it to name the admin dir it could not read", err)
+}
+
+// A listed worktree no private git dir names fails rather than dropping out.
+func TestPrivateGitDirOfAListedPathNothingNamesFails(t *testing.T) {
+	index, err := indexPrivateGitDirs(t.TempDir())
+	if err != nil {
+		t.Fatalf("indexPrivateGitDirs() error = %v", err)
+	}
+	if got, err := index.privateGitDirOf(filepath.Join(t.TempDir(), "listed")); err == nil {
+		t.Fatalf("privateGitDirOf() = %q, want an error", got)
 	}
 }
 
@@ -379,16 +459,8 @@ func TestBareRepositoryContributesNoCheckout(t *testing.T) {
 	if len(checkouts) != 1 {
 		t.Fatalf("enumerated %d checkouts, want only the one working tree: %+v", len(checkouts), checkouts)
 	}
-	resolved, err := filepath.EvalSymlinks(checkouts[0].Path.Raw())
-	if err != nil {
-		t.Fatalf("EvalSymlinks() error = %v", err)
-	}
-	wantPath, err := filepath.EvalSymlinks(linked)
-	if err != nil {
-		t.Fatalf("EvalSymlinks() error = %v", err)
-	}
-	if resolved != wantPath {
-		t.Fatalf("enumerated %q, want the linked worktree %q", resolved, wantPath)
+	if got, want := physicalPath(t, checkouts[0].Path.Raw()), physicalPath(t, linked); got != want {
+		t.Fatalf("enumerated %q, want the linked worktree %q", got, want)
 	}
 }
 
@@ -427,16 +499,8 @@ func TestWorktreePathWhoseTailLooksLikeAnAttributeStaysLive(t *testing.T) {
 			continue
 		}
 		found = true
-		resolved, err := filepath.EvalSymlinks(checkout.Path.Raw())
-		if err != nil {
-			t.Fatalf("EvalSymlinks(%q) error = %v", checkout.Path.Raw(), err)
-		}
-		want, err := filepath.EvalSymlinks(awkward)
-		if err != nil {
-			t.Fatalf("EvalSymlinks(%q) error = %v", awkward, err)
-		}
-		if resolved != want {
-			t.Fatalf("address = %q, want %q byte for byte: a truncated path is not an address anyone can walk to", resolved, want)
+		if got, want := physicalPath(t, checkout.Path.Raw()), physicalPath(t, awkward); got != want {
+			t.Fatalf("address = %q, want %q byte for byte: a truncated path is not an address anyone can walk to", got, want)
 		}
 	}
 	if !found {

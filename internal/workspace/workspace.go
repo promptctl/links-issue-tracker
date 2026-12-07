@@ -539,8 +539,8 @@ func LocationFromGitCommonDir(gitCommonDir string) Location {
 
 // anchorGitPath makes a path git wrote absolute against the directory it is
 // relative to. rev-parse answers relative to the invocation cwd (e.g. "../.git"
-// from a subdirectory) and an admin dir's `gitdir` file relative to that admin
-// dir, so the caller names that base. Anchoring by hand rather than asking git for
+// from a subdirectory) and a private git dir's `gitdir` file relative to that
+// private git dir, so the caller names that base. Anchoring by hand rather than asking git for
 // absolute paths keeps this working on every git version: the
 // --path-format=absolute flag that would do it is recent, and older git rejects
 // it with a misleading "not a git repository".
@@ -550,7 +550,7 @@ func LocationFromGitCommonDir(gitCommonDir string) Location {
 // drift into resolving a relative path differently.
 //
 // base is absolute: it is the directory gitOutput already ran git in, which
-// gitOutput refuses unless absolute, or an admin dir under the common dir.
+// gitOutput refuses unless absolute, or a private git dir under the common dir.
 func anchorGitPath(base string, gitPath string) string {
 	if filepath.IsAbs(gitPath) {
 		return filepath.Clean(gitPath)
