@@ -246,13 +246,13 @@ func benchWrite(title string) []string {
 // latencyBudget is the most any probe may take, at every size it is budgeted
 // at (probe.budgetedAt): the scale epic's destination, "every lit command
 // returns in under a second", and not a figure fitted to what the commands
-// cost today. A probe is judged on its
-// min across rounds, because noise on a shared machine only ever adds time.
+// cost today. A probe is judged on its min across rounds, because noise on a
+// shared machine only ever adds time.
 //
-// It is one value for every probe because every probe has the same budget,
-// and it is a ceiling, not a ratchet: no baseline is recorded and no run is
-// compared with an earlier one. A ratchet fails on runner noise, gets muted,
-// and then guards nothing. [LAW:one-source-of-truth]
+// It is one value for every probe it judges, because every such probe has the
+// same budget, and it is a ceiling, not a ratchet: no baseline is recorded and
+// no run is compared with an earlier one. A ratchet fails on runner noise,
+// gets muted, and then guards nothing. [LAW:one-source-of-truth]
 const latencyBudget = time.Second
 
 // killFactor is how many budgets a probe invocation may run before it is
