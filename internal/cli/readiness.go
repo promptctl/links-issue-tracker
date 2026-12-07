@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -47,17 +46,13 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
-func (r BlockingReason) Phrase() string { return r.by.Phrase(r.Detail, r.Via) }
+func (r BlockingReason) Phrase() string { return annotation.PassedPhrase(r.by, r.Detail, r.Via) }
 
 // clears says what makes this reason stop blocking subject: the work that
 // discharges it, and the command that does.
 func (r BlockingReason) clears(subject model.ID) string {
-	return r.by.Clears(r.Detail, subject, r.Via)
+	return annotation.PassedClears(r.by, r.Detail, subject, r.Via)
 }
-
-// arm is how the reason holds whichever issue holds it: its own arm, or for a
-// reason passed down, the epic's.
-func (r BlockingReason) arm() annotation.Blocker { return annotation.Arm(r.by) }
 
 // blockedBy is every reason readiness holds an issue back for, head plus tail:
 // IssueReadiness.Blocked builds it, from a non-empty list, and hands it out
@@ -123,7 +118,7 @@ func (r IssueReadiness) RankInversions() []string { return r.rankInversions }
 // a Dependency is the one answer to which reasons are dependencies, read by
 // the ids, the labels, and Phrase alike.
 func (r BlockingReason) dependency() (label annotation.DependencyLabel, ok bool) {
-	dependency, ok := r.arm().(annotation.Dependency)
+	dependency, ok := r.by.(annotation.Dependency)
 	if !ok {
 		return annotation.DependencyLabel{}, false
 	}
@@ -160,13 +155,13 @@ func (r IssueReadiness) Prerequisites() []BlockingReason {
 }
 
 // inWaitersLane reports whether the reason's ticket sits in the lane of the
-// issue waiting on it — an earlier same-lane sibling — so its lane is known
-// from the waiter alone, even where the ticket's own row is not to hand. An
-// epic's earlier sibling passed down sits in the epic's lane, not the
-// waiter's, so this reads the reason's own arm and never the epic's.
+// issue waiting on it — its own earlier same-lane sibling — so its lane is
+// known from the waiter alone, even where the ticket's own row is not to hand.
+// An epic's earlier sibling passed down sits in the epic's lane, not the
+// waiter's.
 func (r BlockingReason) inWaitersLane() bool {
 	_, ok := r.by.(annotation.EarlierSibling)
-	return ok
+	return ok && r.Via == ""
 }
 
 // waitsOnOtherWork reports whether the reason is another ticket still open — a
@@ -174,7 +169,7 @@ func (r BlockingReason) inWaitersLane() bool {
 // issue itself, such as a reserved label or a missing field.
 func (r BlockingReason) waitsOnOtherWork() bool {
 	_, isDependency := r.dependency()
-	_, isSibling := r.arm().(annotation.EarlierSibling)
+	_, isSibling := r.by.(annotation.EarlierSibling)
 	return isDependency || isSibling
 }
 
@@ -191,7 +186,7 @@ func (r IssueReadiness) HeldByItself() bool {
 // this repository can make it startable.
 func (r IssueReadiness) AwaitsOutside() bool {
 	return slices.ContainsFunc(r.blocking, func(reason BlockingReason) bool {
-		label, ok := reason.arm().(annotation.ReservedLabel)
+		label, ok := reason.by.(annotation.ReservedLabel)
 		return ok && label.SettledOutside
 	})
 }
@@ -222,9 +217,6 @@ func ClassifyReadiness(anns []annotation.Annotation) IssueReadiness {
 	var r IssueReadiness
 	for _, a := range anns {
 		if by, blocks := a.Kind.Blocker(); blocks {
-			if _, passed := by.(annotation.ViaEpic); passed != (a.Via != "") {
-				panic(fmt.Sprintf("ClassifyReadiness: a %s reason with via %q: a reason names the epic it was passed down from exactly when its kind is one an epic passes down", a.Kind, a.Via))
-			}
 			r.blocking = append(r.blocking, BlockingReason{Kind: a.Kind, Detail: a.Message, Via: a.Via, by: by})
 			continue
 		}

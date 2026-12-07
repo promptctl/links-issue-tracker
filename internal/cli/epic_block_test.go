@@ -21,13 +21,13 @@ func requireInheritedDependency(t *testing.T, rows []annotation.AnnotatedIssue, 
 	var got []annotation.Annotation
 	var via []model.ID
 	for _, ann := range row.Annotations {
-		if ann.Kind == annotation.OpenDependency || ann.Kind == annotation.OpenDependency.PassedDown() {
+		if ann.Kind == annotation.OpenDependency {
 			got = append(got, ann)
 			via = append(via, ann.Via)
 		}
 	}
 	if len(got) == 0 || slices.ContainsFunc(got, func(ann annotation.Annotation) bool {
-		return ann.Kind != annotation.OpenDependency.PassedDown() || ann.Message != dep.Raw()
+		return ann.Via == "" || ann.Message != dep.Raw()
 	}) {
 		t.Fatalf("%s dependency annotations = %v, want only epics' edges onto %s", id, got, dep)
 	}
@@ -262,7 +262,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			for _, row := range rows {
 				var got []string
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.OpenDependency.PassedDown() {
+					if ann.Kind == annotation.OpenDependency && ann.Via != "" {
 						got = append(got, ann.Message)
 					}
 				}
@@ -285,7 +285,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			}
 			for _, row := range annotated.rows {
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.OpenDependency.PassedDown() && ann.Message == row.ID.Raw() {
+					if ann.Kind == annotation.OpenDependency && ann.Via != "" && ann.Message == row.ID.Raw() {
 						t.Fatalf("%s inherits itself", row.ID)
 					}
 				}

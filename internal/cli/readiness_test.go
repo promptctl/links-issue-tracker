@@ -36,10 +36,10 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 			wantBlocking: []BlockingReason{{Kind: annotation.OpenDependency, Detail: "dep-1"}},
 		},
 		{
-			name:         "inherited_dependency blocks",
-			ann:          annotation.Annotation{Kind: annotation.OpenDependency.PassedDown(), Message: "gate-1", Via: "epic-1"},
+			name:         "an epic's open_dependency passed down blocks",
+			ann:          annotation.Annotation{Kind: annotation.OpenDependency, Message: "gate-1", Via: "epic-1"},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.OpenDependency.PassedDown(), Detail: "gate-1", Via: "epic-1"}},
+			wantBlocking: []BlockingReason{{Kind: annotation.OpenDependency, Detail: "gate-1", Via: "epic-1"}},
 		},
 		{
 			name:         "needs_design blocks",
@@ -107,7 +107,7 @@ func TestClassifyReadinessCoversEveryRegisteredKind(t *testing.T) {
 	t.Parallel()
 	for _, kind := range annotation.Kinds() {
 		t.Run(kind.String(), func(t *testing.T) {
-			r := ClassifyReadiness([]annotation.Annotation{blockingAnnotation(kind, "x")})
+			r := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "x"}})
 			switch kind.ReadinessRole() {
 			case annotation.RoleBlocking:
 				if r.IsReady() {

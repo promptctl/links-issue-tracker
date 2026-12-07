@@ -15,7 +15,8 @@ import (
 // the parents of the ids it reached, by the contract's two-parent rule
 // (queryParentByChild), and their types, and only a container parent not yet
 // reached is climbed again. The cost is the depth of the deepest chain, not the
-// size of the store, and a parent cycle ends because nothing is climbed twice.
+// size of the store, and the loading ends at a parent cycle because nothing is
+// climbed twice; storage.EpicsAbove then refuses the cycle.
 func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]model.ID, error) {
 	parents := map[model.ID]model.ID{}
 	types := map[model.ID]model.IssueType{}
@@ -45,10 +46,14 @@ func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]
 	}
 	chains := make(map[model.ID][]model.ID, len(ids))
 	for _, id := range ids {
-		chains[id] = storage.EpicsAbove(id, func(child model.ID) (model.ID, bool, bool) {
+		chain, err := storage.EpicsAbove(id, func(child model.ID) (storage.Parent, bool) {
 			parent, ok := parents[child]
-			return parent, types[parent].IsContainer(), ok
+			return storage.Parent{ID: parent, Container: types[parent].IsContainer()}, ok
 		})
+		if err != nil {
+			return nil, err
+		}
+		chains[id] = chain
 	}
 	return chains, nil
 }

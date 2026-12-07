@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"iter"
 	"maps"
 	"slices"
 	"sort"
@@ -192,7 +191,7 @@ func openDependencies(rel storage.IssueRelations) []model.Issue {
 }
 
 // newEpicBlockAnnotator raises on an issue every reason an epic above it is
-// blocked for, as that reason's PassedDown kind naming the epic: the one rule
+// blocked for, as the same kind with Via naming the epic: the one rule
 // "what blocks an epic blocks everything under it". Each epic is judged by own,
 // the annotator set that judges the issue itself, so no blocking kind can hold
 // an epic back without holding back what it holds.
@@ -222,7 +221,7 @@ func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held hel
 	return func(ctx context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		subject := details[issue.ID]
 		var out []annotation.Annotation
-		for epic := range epicsAbove(subject, held.ancestry.relations) {
+		for _, epic := range held.ancestry.above.of(issue.ID) {
 			reasons, err := reasonsOf(ctx, epic)
 			if err != nil {
 				return nil, err
@@ -231,7 +230,7 @@ func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held hel
 				if reason.waitsOnOtherWork() && !held.holdsBack(reason.ticket(), subject) {
 					continue
 				}
-				out = append(out, annotation.Annotation{Kind: reason.Kind.PassedDown(), Message: reason.Detail, Via: epic})
+				out = append(out, annotation.Annotation{Kind: reason.Kind, Message: reason.Detail, Via: epic})
 			}
 		}
 		return out, nil
@@ -243,12 +242,30 @@ func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held hel
 type relationsFetch func(context.Context, []model.ID) (map[model.ID]storage.IssueRelations, error)
 
 // epicAncestry is what the readiness gates read about the epics above a set of
-// issues: each epic's relations, keyed by epic id, and each epic's unfinished
-// blockers. One fetchContainerAncestry call builds both, so the gates always
-// describe the epics they are read beside. [LAW:one-source-of-truth]
+// issues: each epic's relations, keyed by epic id, each epic's unfinished
+// blockers, and the chain of epics above each issue. One
+// fetchContainerAncestry call builds all three, so the gates and the chains
+// always describe the epics they are read beside. [LAW:one-source-of-truth]
 type epicAncestry struct {
 	relations map[model.ID]storage.IssueRelations
 	gates     map[model.ID][]model.Issue
+	above     epicChains
+}
+
+// epicChains is the epics above each issue one fetchContainerAncestry call
+// was given, nearest first (storage.EpicsAbove), keyed by issue id.
+type epicChains map[model.ID][]model.ID
+
+// of is the epics above id. Every issue the call was given has a chain, empty
+// for one under no epic, so an id without one was never read: a caller asking
+// about an issue outside the pass, not an issue under no epic.
+// [LAW:no-silent-failure]
+func (c epicChains) of(id model.ID) []model.ID {
+	chain, read := c[id]
+	if !read {
+		panic(fmt.Sprintf("epicChains: %s was not among the issues the epics above were read for", id))
+	}
+	return chain
 }
 
 // fetchContainerAncestry loads the epics above the given issues and their
@@ -266,7 +283,41 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 	for epicID, epic := range relations {
 		gates[epicID] = append(openDependencies(epic), lanePrerequisites(pending[model.LaneOf(epic.Issue, epic.Parent).Epic()], epic.Issue)...)
 	}
-	return epicAncestry{relations: relations, gates: gates}, nil
+	above, err := chainsAbove(subjects, relations)
+	if err != nil {
+		return epicAncestry{}, err
+	}
+	return epicAncestry{relations: relations, gates: gates, above: above}, nil
+}
+
+// chainsAbove climbs from each subject through the epics climbContainers
+// loaded: storage.EpicsAbove, the climb the labels a ticket inherits are read
+// along too. A parent that is not an epic ends the walk, as `epic: none` in
+// lit backlog says. climbContainers loads every epic above a subject, so a
+// step onto one it did not load is a bug in that walk, not the top of a chain.
+func chainsAbove(subjects, epics map[model.ID]storage.IssueRelations) (epicChains, error) {
+	parentOf := func(child model.ID) (storage.Parent, bool) {
+		rel, read := subjects[child]
+		if !read {
+			rel, read = epics[child]
+		}
+		if !read {
+			panic(fmt.Sprintf("chainsAbove: %s is on a chain but climbContainers never loaded it", child))
+		}
+		if rel.Parent == nil {
+			return storage.Parent{}, false
+		}
+		return storage.Parent{ID: rel.Parent.ID, Container: rel.Parent.IsContainer()}, true
+	}
+	above := make(epicChains, len(subjects))
+	for id := range subjects {
+		chain, err := storage.EpicsAbove(id, parentOf)
+		if err != nil {
+			return nil, err
+		}
+		above[id] = chain
+	}
+	return above, nil
 }
 
 // climbContainers loads the relations of every epic above the given issues, one
@@ -297,30 +348,13 @@ func climbContainers(ctx context.Context, fetch relationsFetch, subjects map[mod
 	}
 }
 
-// epicsAbove yields the ids of the epics above rel, nearest first, reading each
-// parent's relations from ancestry: storage.EpicsAbove, the climb the labels a
-// ticket inherits are read along too. A parent that is not an epic ends the
-// walk, as `epic: none` in lit backlog says, and so does a parent cycle.
-func epicsAbove(rel storage.IssueRelations, ancestry map[model.ID]storage.IssueRelations) iter.Seq[model.ID] {
-	return slices.Values(storage.EpicsAbove(rel.Issue.ID, func(child model.ID) (model.ID, bool, bool) {
-		parent := ancestry[child].Parent
-		if child == rel.Issue.ID {
-			parent = rel.Parent
-		}
-		if parent == nil {
-			return "", false, false
-		}
-		return parent.ID, parent.IsContainer(), true
-	}))
-}
-
 // inheritedGates returns the gates of every epic above subject, sorted by id,
 // each named once. An issue that gates an epic it sits under is not among its
 // own: nothing waits on itself.
 func (a epicAncestry) inheritedGates(subject storage.IssueRelations) []model.Issue {
 	named := map[model.ID]bool{subject.Issue.ID: true}
 	var deps []model.Issue
-	for epicID := range epicsAbove(subject, a.relations) {
+	for _, epicID := range a.above.of(subject.Issue.ID) {
 		for _, dep := range a.gates[epicID] {
 			if !named[dep.ID] {
 				named[dep.ID] = true

@@ -319,11 +319,15 @@ func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet)
 		Rank:        rankAt(pos[rec.id]),
 		Lane:        model.Text(rec.lane),
 		Labels:      model.Texts(e.labelNames(rec.id)),
-		Inherited:   model.InheritedLabels(e.epicsAbove(rec.id), func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) }),
 		FollowsUp:   rec.followsUp,
 		CreatedAt:   rec.createdAt,
 		UpdatedAt:   rec.updatedAt,
 	}
+	epics, err := e.epicsAbove(rec.id)
+	if err != nil {
+		return model.Issue{}, err
+	}
+	issue.Inherited = model.InheritedLabels(epics, func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) })
 	issue.SetRetention(rec.retention)
 	children, err := e.lifecycleChildren(rec, pos, set)
 	if err != nil {
@@ -388,18 +392,13 @@ func (e *Engine) childRecords(parentID model.ID, pos map[model.ID]int) []*record
 }
 
 // epicsAbove is storage.EpicsAbove over this engine's parent edges, each
-// parent the one ParentByChild names: the lower id, whatever its retention.
-func (e *Engine) epicsAbove(issueID model.ID) []model.ID {
-	return storage.EpicsAbove(issueID, func(child model.ID) (model.ID, bool, bool) {
-		var parent model.ID
-		found := false
-		for _, rel := range e.relations {
-			if rel.Type == model.RelParentChild && rel.SrcID == child && (!found || rel.DstID < parent) {
-				parent, found = rel.DstID, true
-			}
-		}
+// parent the one parentByChild names, whatever its retention.
+func (e *Engine) epicsAbove(issueID model.ID) ([]model.ID, error) {
+	parents := e.parentByChild()
+	return storage.EpicsAbove(issueID, func(child model.ID) (storage.Parent, bool) {
+		parent, ok := parents[child]
 		rec, present := e.issues[parent]
-		return parent, present && rec.issueType.IsContainer(), found && present
+		return storage.Parent{ID: parent, Container: present && rec.issueType.IsContainer()}, ok && present
 	})
 }
 

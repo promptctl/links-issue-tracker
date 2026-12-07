@@ -375,7 +375,7 @@ func TestEpicContextMarkerReflectsEveryBlockingKind(t *testing.T) {
 	readyMarker := statusReady{}.marker()
 	for _, kind := range blockingKinds() {
 		t.Run(kind.String(), func(t *testing.T) {
-			readiness := ClassifyReadiness([]annotation.Annotation{blockingAnnotation(kind, "test-detail")})
+			readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail"}})
 			marker := classifyChildStatus(child, readiness).marker()
 			if marker == readyMarker {
 				t.Fatalf("kind %s left the child marked %s — a child the gate holds back must never read as startable", kind, marker)

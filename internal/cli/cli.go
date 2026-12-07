@@ -1300,9 +1300,9 @@ func dependencyOrderOnce(ctx context.Context, st storage.Store) func() (storage.
 type annotatedRows struct {
 	rows    []annotation.AnnotatedIssue
 	details map[model.ID]storage.IssueRelations
-	// ancestry is every epic above a row — its relations, keyed by epic id, the
-	// chain epicsAbove climbs — each epic's gates, and which rows they hold
-	// back, as readiness read them.
+	// ancestry is every epic above a row — its relations, keyed by epic id,
+	// and each row's chain of them — each epic's gates, and which rows they
+	// hold back, as readiness read them.
 	ancestry heldAncestry
 	// loaded is every relation the pass read — the subjects, the epics above
 	// them, and the blockers' wait walks — the seed a later walk over the same
@@ -1310,9 +1310,9 @@ type annotatedRows struct {
 	loaded map[model.ID]storage.IssueRelations
 }
 
-// epics is the relations of every epic above a row, keyed by epic id.
-func (r annotatedRows) epics() map[model.ID]storage.IssueRelations {
-	return r.ancestry.ancestry.relations
+// epics is the chain of epics above each row.
+func (r annotatedRows) epics() epicChains {
+	return r.ancestry.ancestry.above
 }
 
 // runOrphaned lists active issues whose last update is older than

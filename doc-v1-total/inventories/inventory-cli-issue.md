@@ -599,10 +599,11 @@ each annotation is dispatched on its declared `ReadinessRole`:
 
 `IsReady() := len(blocking) == 0` (`readiness.go`). So an issue is **ready**
 iff it has no annotation of a blocking kind: `MissingField`, `OpenDependency`,
-`EarlierSiblingPending`, `NeedsDesign`, `External`, or the passed-down twin of
-any of them, which an epic above the issue raises on it (`newEpicBlockAnnotator`
-judges each epic above by the issue's own annotator set). `DependencyIDs()`
-returns the ids of the `OpenDependency` reasons and their twins, each once, and
+`EarlierSiblingPending`, `NeedsDesign`, `External`, whether about the issue
+itself or passed down by an epic above it, which raises it on the issue with
+`Via` naming the epic (`newEpicBlockAnnotator` judges each epic above by the
+issue's own annotator set). `DependencyIDs()` returns the ids of the
+`OpenDependency` reasons, own and passed down, each once, and
 `DependencyLabels()` the same reasons with ` (via epic <epic>)` appended to each
 one passed down, which the backlog and `lit next` print on their `blocked by:`
 lines (`readiness.go`).

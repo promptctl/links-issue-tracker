@@ -537,11 +537,11 @@ func (o ownWork) holdsAny() bool { return len(o.lanes) > 0 }
 // only in which lanes it admits and which verdicts it accepts. No step decides
 // eligibility on its own.
 //
-// epics is the relations of the epics above the rows, keyed by epic id — what
-// epicsAbove climbs to tell which rows sit under an epic. evidence is the
+// epics is the chain of epics above each row, which tells which rows sit
+// under an epic. evidence is the
 // reading standings were derived from; routing counts a stopped scope's
 // progress from it, since rows hold no closed ticket to count.
-func routeNext(rows []annotation.AnnotatedIssue, details map[model.ID]storage.IssueRelations, epics map[model.ID]storage.IssueRelations, standings claims.Standings, evidence claims.Evidence, self model.Attribution, scope focusScope, asked storage.IssueCriteria) NextOutcome {
+func routeNext(rows []annotation.AnnotatedIssue, details map[model.ID]storage.IssueRelations, epics epicChains, standings claims.Standings, evidence claims.Evidence, self model.Attribution, scope focusScope, asked storage.IssueCriteria) NextOutcome {
 	laneOf := func(row annotation.AnnotatedIssue) model.LaneID {
 		return model.LaneOf(row.Issue, details[row.ID].Parent)
 	}
@@ -599,7 +599,7 @@ func routeNext(rows []annotation.AnnotatedIssue, details map[model.ID]storage.Is
 	}
 
 	if own.holdsAny() {
-		workToward := workTowardEach(rows, details, epics)
+		workToward := workTowardEach(rows, epics)
 		// Both dependency walks read every row and are shared by both runs of
 		// ownSteps; the walk step 2b declines is the walk step 3 reports, so
 		// what exhaustion names is exactly what that step passed over.
@@ -858,14 +858,14 @@ func readingsOf(blockers []blockerReach) (inView []rowReach, outOfView []model.I
 // epic above it at any depth. That makes a leaf dependency and an epic one the
 // same lookup — nothing sits under a leaf, and an epic is never a gathered row,
 // so a leaf finds itself and an epic finds its tickets. It climbs the same
-// epicsAbove the blocker annotator passes an epic's blockers down with, so
+// epicChains the blocker annotator passes an epic's blockers down along, so
 // "under this epic" means one thing to readiness and to routing.
 // [LAW:one-source-of-truth] [LAW:dataflow-not-control-flow]
-func workTowardEach(rows []annotation.AnnotatedIssue, details, epics map[model.ID]storage.IssueRelations) map[model.ID][]annotation.AnnotatedIssue {
+func workTowardEach(rows []annotation.AnnotatedIssue, epics epicChains) map[model.ID][]annotation.AnnotatedIssue {
 	work := make(map[model.ID][]annotation.AnnotatedIssue, len(rows))
 	for _, row := range rows {
 		work[row.ID] = append(work[row.ID], row)
-		for epic := range epicsAbove(details[row.ID], epics) {
+		for _, epic := range epics.of(row.ID) {
 			work[epic] = append(work[epic], row)
 		}
 	}

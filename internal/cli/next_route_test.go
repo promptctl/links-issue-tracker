@@ -99,7 +99,7 @@ func evidenceIn(t testing.TB, ctx context.Context, ap *app.App) claims.Evidence 
 	return evidence
 }
 
-func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, map[model.ID]storage.IssueRelations) {
+func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, epicChains) {
 	h.t.Helper()
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(h.t), h.ap, workableFilter{})
 	if err != nil {
@@ -1552,7 +1552,7 @@ func TestAnExternalTicketInFlightIsNeverServed(t *testing.T) {
 				served = o.Row
 			case ServedPastExhaustion:
 				served = o.Row
-				if want := waiting.ID.Raw() + " (on your path but waiting on an event outside this repository"; !strings.Contains(o.Exhaustion.why(), want) {
+				if want := waiting.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository"; !strings.Contains(o.Exhaustion.why(), want) {
 					t.Fatalf("exhaustion = %q, want it to contain %q", o.Exhaustion.why(), want)
 				}
 			default:
@@ -1644,7 +1644,7 @@ func TestExhaustionNeverOffersToClearABlockerAwaitingAnOutsideEvent(t *testing.T
 				t.Fatalf("exhausted.Blocked = %v, want %q classified reachAwaitingOutside", exhausted.Blocked, upstream.ID)
 			}
 			msg := exhausted.Error()
-			if want := upstream.ID.Raw() + " (on your path but waiting on an event outside this repository"; !strings.Contains(msg, want) {
+			if want := upstream.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository"; !strings.Contains(msg, want) {
 				t.Fatalf("exhausted.Error() = %q, want it to contain %q", msg, want)
 			}
 			if wantRoute == "" && strings.Contains(msg, "to stay") {
@@ -2237,7 +2237,7 @@ func TestNoWorkReportsARowHeldByItself(t *testing.T) {
 	if len(noWork.Unreachable) != 1 || noWork.Unreachable[0].ID != held.ID || noWork.Unreachable[0].Kind != reachHeldByItself {
 		t.Fatalf("NoWork.Unreachable = %+v, want exactly %s, held by itself", noWork.Unreachable, held.ID)
 	}
-	if want := held.ID.Raw() + " (" + poolNotes[reachHeldByItself] + ")"; !strings.Contains(noWork.Error(), want) {
+	if want := held.ID.Raw() + " [" + annotation.NeedsDesignLabel + "] (" + poolNotes[reachHeldByItself] + ")"; !strings.Contains(noWork.Error(), want) {
 		t.Fatalf("NoWork.Error() = %q, want %q", noWork.Error(), want)
 	}
 }

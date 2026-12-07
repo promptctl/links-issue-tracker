@@ -66,7 +66,14 @@ func blockedCellFromBacklog(h readyTestHarness, id model.ID) (cell, out string) 
 // the readiness gate refused it for, or nil when the start landed. Any other
 // error fails the test: a start refused for something else is not the gate's
 // verdict.
-func startRefusalKinds(h readyTestHarness, id model.ID) []annotation.Kind {
+// reasonHeld is a blocking reason as these tests compare it: its kind, and the
+// epic it was passed down from, empty for a reason about the issue itself.
+type reasonHeld struct {
+	kind annotation.Kind
+	via  model.ID
+}
+
+func startRefusalKinds(h readyTestHarness, id model.ID) []reasonHeld {
 	h.t.Helper()
 	_, err := h.runTransitionAs(startSpec, id, "agent")
 	if err == nil {
@@ -79,9 +86,9 @@ func startRefusalKinds(h readyTestHarness, id model.ID) []annotation.Kind {
 	if got := commandErrorReason(err); got != reasonTicketBlocked {
 		h.t.Fatalf("start %s: error reason = %v, want %v", id, got, reasonTicketBlocked)
 	}
-	var kinds []annotation.Kind
+	var kinds []reasonHeld
 	for _, reason := range refusal.reasons.all() {
-		kinds = append(kinds, reason.Kind)
+		kinds = append(kinds, reasonHeld{reason.Kind, reason.Via})
 	}
 	return kinds
 }
@@ -89,7 +96,7 @@ func startRefusalKinds(h readyTestHarness, id model.ID) []annotation.Kind {
 // epicPlanBlockingKinds builds the epic plan `lit show` prints for epicID, under
 // the repo's ready policy as `lit show` reads it, and returns the kinds the
 // plan marks id blocked for, or nil when it marks it anything else.
-func epicPlanBlockingKinds(h readyTestHarness, epicID, id model.ID) []annotation.Kind {
+func epicPlanBlockingKinds(h readyTestHarness, epicID, id model.ID) []reasonHeld {
 	h.t.Helper()
 	requiredFields, err := readyRequiredFields(h.ctx, runEnv(h.t), h.ap)
 	if err != nil {
@@ -107,9 +114,9 @@ func epicPlanBlockingKinds(h readyTestHarness, epicID, id model.ID) []annotation
 		if !ok {
 			return nil
 		}
-		var kinds []annotation.Kind
+		var kinds []reasonHeld
 		for _, reason := range blocked.reasons.all() {
-			kinds = append(kinds, reason.Kind)
+			kinds = append(kinds, reasonHeld{reason.Kind, reason.Via})
 		}
 		return kinds
 	}
@@ -268,29 +275,34 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		// refusedFor is the kind the row was seeded with, which a start of it
 		// must be refused for, alone; none for the control, whose start lands.
 		// The control comes last, so its landed start moves no other row.
-		refusedFor []annotation.Kind
+		refusedFor []reasonHeld
 		// epic is the one the row sits under, whose plan in `lit show` marks it.
 		epic model.ID
 	}
 	via := func(phrase string, epic model.Issue) string { return phrase + " (via epic " + epic.ID.Raw() + ")" }
 	cases := []agreementCase{
-		{kind: "open dependency", id: byDependency.ID, want: "blocker " + depBlocker.ID.Raw() + " still open", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []annotation.Kind{annotation.OpenDependency}, epic: home.ID},
-		{kind: "epic's open dependency", id: byInherited.ID, want: via("blocker "+epicBlocker.ID.Raw()+" still open", gatedEpic), fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic " + gatedEpic.ID.Raw() + ")", refusedFor: []annotation.Kind{annotation.OpenDependency.PassedDown()}, epic: gatedEpic.ID},
-		{kind: "earlier sibling pending", id: bySibling.ID, want: "earlier sibling " + firstSibling.ID.Raw() + " still open", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []annotation.Kind{annotation.EarlierSiblingPending}, epic: epic.ID},
-		{kind: "epic's earlier sibling pending", id: byEpicSibling.ID, want: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), fired: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), refusedFor: []annotation.Kind{annotation.EarlierSiblingPending.PassedDown()}, epic: behindEpic.ID},
-		{kind: "missing required field", id: byMissingField.ID, want: "missing description", fired: "missing description", refusedFor: []annotation.Kind{annotation.MissingField}, epic: home.ID},
-		{kind: "epic's missing required field", id: byEpicField.ID, want: via("missing description", bareEpic), fired: via("missing description", bareEpic), refusedFor: []annotation.Kind{annotation.MissingField.PassedDown()}, epic: innerOf(byEpicField)},
-		{kind: "needs design", id: byNeedsDesign.ID, want: annotation.NeedsDesignLabel, fired: annotation.NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
-		{kind: "epic's needs design", id: byEpicDesign.ID, want: via(annotation.NeedsDesignLabel, designEpic), fired: via(annotation.NeedsDesignLabel, designEpic), refusedFor: []annotation.Kind{annotation.NeedsDesign.PassedDown()}, epic: innerOf(byEpicDesign)},
-		{kind: "external", id: byExternal.ID, want: annotation.ExternalLabel, fired: "blocked: " + annotation.ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
-		{kind: "epic's external", id: byEpicExternal.ID, want: via(annotation.ExternalLabel, externalEpic), fired: via(annotation.ExternalLabel, externalEpic), refusedFor: []annotation.Kind{annotation.External.PassedDown()}, epic: innerOf(byEpicExternal)},
+		{kind: "open dependency", id: byDependency.ID, want: "blocker " + depBlocker.ID.Raw() + " still open", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []reasonHeld{{annotation.OpenDependency, ""}}, epic: home.ID},
+		{kind: "epic's open dependency", id: byInherited.ID, want: via("blocker "+epicBlocker.ID.Raw()+" still open", gatedEpic), fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic " + gatedEpic.ID.Raw() + ")", refusedFor: []reasonHeld{{annotation.OpenDependency, gatedEpic.ID}}, epic: gatedEpic.ID},
+		{kind: "earlier sibling pending", id: bySibling.ID, want: "earlier sibling " + firstSibling.ID.Raw() + " still open", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []reasonHeld{{annotation.EarlierSiblingPending, ""}}, epic: epic.ID},
+		{kind: "epic's earlier sibling pending", id: byEpicSibling.ID, want: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), fired: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), refusedFor: []reasonHeld{{annotation.EarlierSiblingPending, behindEpic.ID}}, epic: behindEpic.ID},
+		{kind: "missing required field", id: byMissingField.ID, want: "missing description", fired: "missing description", refusedFor: []reasonHeld{{annotation.MissingField, ""}}, epic: home.ID},
+		{kind: "epic's missing required field", id: byEpicField.ID, want: via("missing description", bareEpic), fired: via("missing description", bareEpic), refusedFor: []reasonHeld{{annotation.MissingField, bareEpic.ID}}, epic: innerOf(byEpicField)},
+		{kind: "needs design", id: byNeedsDesign.ID, want: annotation.NeedsDesignLabel, fired: annotation.NeedsDesignLabel, refusedFor: []reasonHeld{{annotation.NeedsDesign, ""}}, epic: home.ID},
+		{kind: "epic's needs design", id: byEpicDesign.ID, want: via(annotation.NeedsDesignLabel, designEpic), fired: via(annotation.NeedsDesignLabel, designEpic), refusedFor: []reasonHeld{{annotation.NeedsDesign, designEpic.ID}}, epic: innerOf(byEpicDesign)},
+		{kind: "external", id: byExternal.ID, want: annotation.ExternalLabel, fired: "blocked: " + annotation.ExternalLabel, refusedFor: []reasonHeld{{annotation.External, ""}}, epic: home.ID},
+		{kind: "epic's external", id: byEpicExternal.ID, want: via(annotation.ExternalLabel, externalEpic), fired: via(annotation.ExternalLabel, externalEpic), refusedFor: []reasonHeld{{annotation.External, externalEpic.ID}}, epic: innerOf(byEpicExternal)},
 		{kind: "nothing", id: unblocked.ID, want: "-", epic: home.ID},
 	}
-	// Every kind the registry calls blocking has a row here, so a kind it adds
-	// fails this test until the fixture seeds it, rather than passing unseen.
+	// Every kind the registry calls blocking has a row here held for it, and
+	// one held for it by an epic above, so a kind it adds fails this test until
+	// the fixture seeds both, rather than passing unseen.
 	for _, kind := range blockingKinds() {
-		if !slices.ContainsFunc(cases, func(tc agreementCase) bool { return slices.Equal(tc.refusedFor, []annotation.Kind{kind}) }) {
-			t.Errorf("blocking kind %s has no row in this fixture", kind)
+		for _, passed := range []bool{false, true} {
+			if !slices.ContainsFunc(cases, func(tc agreementCase) bool {
+				return len(tc.refusedFor) == 1 && tc.refusedFor[0].kind == kind && (tc.refusedFor[0].via != "") == passed
+			}) {
+				t.Errorf("blocking kind %s (passed down: %t) has no row in this fixture", kind, passed)
+			}
 		}
 	}
 	for _, tc := range cases {

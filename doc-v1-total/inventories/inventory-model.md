@@ -1574,20 +1574,17 @@ Complete registered kind set (`annotation.go`):
 | `EarlierSiblingPending` | `earlier_sibling_pending` | `RoleBlocking` | an earlier same-lane sibling under the parent epic is still open |
 | `FocusPath` | `focus_path` | `RoleNone` | a focused goal or a derived prerequisite of one; an ordering signal |
 
-Beside every kind whose disposition is a `Blocker`, `register` mints its
-passed-down twin: key `inherited_<key>` (`inherited_missing_field`,
-`inherited_open_dependency`, `inherited_needs_design`, `inherited_external`,
-`inherited_earlier_sibling_pending`), disposition `ViaEpic{Of: <the kind's
-Blocker>}`, role `RoleBlocking`: the reason an epic above the issue holds for
-itself, passed down to the issue. `Kind.PassedDown()` returns the twin, and the
-zero `Kind` for a kind that does not block or for a twin. An annotation of a
-twin names its epic in `Annotation.Via`, and an annotation of any other kind
-leaves it empty; `ClassifyReadiness` panics on a mismatch.
+A reason an epic above the issue holds for itself, passed down to the issue,
+is an annotation of the same kind whose `Annotation.Via` names the epic; a
+fact about the issue itself leaves `Via` empty. `PassedPhrase` and
+`PassedClears` (`blocker.go`) word a reason from its kind's `Blocker`, its
+message and its `Via`: a passed-down reason reads ` (via epic <epic>)` after
+its phrase, and clears as it clears on the epic, or when the issue moves out
+from under the epic.
 
 Aliases (`annotation.go`): `init()` maps the registry key `"blocked_by"` to
 the **same** `OpenDependency` kind — a deserialization alias for data written
-before the rename — and `"inherited_dependency"` to `OpenDependency`'s twin.
-Neither is minted as its own kind.
+before the rename. It is not minted as its own kind.
 
 - `Kinds() []Kind` — `annotation.go`: a fresh copy of the canonical kinds
   in declaration order; aliases excluded. Pinned by `TestKindsExcludesAliases`
