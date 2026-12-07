@@ -404,10 +404,9 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 }
 
 // holdsBack reports whether an epic's gate holds subject back: every issue
-// under the epic but the gate itself, since nothing waits on itself, and one
-// the gate already waits on.
+// under the epic but one the gate already waits on, the gate itself included.
 func (h heldAncestry) holdsBack(gate model.ID, subject storage.IssueRelations) bool {
-	return gate != subject.Issue.ID && !h.waitsOn[gate][subject.Issue.ID]
+	return !h.waitsOn[gate][subject.Issue.ID]
 }
 
 // fetchWaitGraph loads the links that can hold of every issue reachable from
@@ -442,7 +441,7 @@ func fetchWaitGraph(ctx context.Context, fetch relationsFetch, starts []model.ID
 }
 
 // settleWaits returns what each blocker waits on through the links of graph
-// that hold, the blocker itself included when a loop leads back to it. The gates are the
+// that hold, and the blocker itself: nothing is held back by itself. The gates are the
 // blockers of the subjects' epics; every blocker graph passes down is settled
 // alongside them.
 //
@@ -470,7 +469,7 @@ func settleWaits(graph map[model.ID][]waitLink, gates []model.ID) map[model.ID]m
 	closures := func(follows func(waitLink) bool) map[model.ID]map[model.ID]bool {
 		waitsOn := make(map[model.ID]map[model.ID]bool, len(blockers))
 		for blocker := range blockers {
-			reached := map[model.ID]bool{}
+			reached := map[model.ID]bool{blocker: true}
 			for frontier := []model.ID{blocker}; len(frontier) > 0; {
 				var next []model.ID
 				for _, waiter := range frontier {
