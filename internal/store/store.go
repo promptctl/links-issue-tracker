@@ -953,8 +953,9 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		}
 		// The created issue inherits from the epics it was filed under, read
 		// once its parent edge has committed and before the hold lets another
-		// write move anything above it.
-		inherited, err := s.inheritedLabels(ctx, []model.ID{issue.ID})
+		// write move anything above it. The create stands, so the caller's
+		// cancel cannot turn it into a failure that a retry would file twice.
+		inherited, err := s.inheritedLabels(context.WithoutCancel(ctx), []model.ID{issue.ID})
 		if err != nil {
 			return err
 		}
