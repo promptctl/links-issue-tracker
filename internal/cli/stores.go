@@ -190,6 +190,7 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 		row.Err = err
 		return row
 	}
+	telemetry.Add(ctx, "stores.issues_read", graph.IssueCount())
 	gathered, err := classifyWorkable(ctx, graph, cfg.Ready.RequiredFields)
 	if err != nil {
 		row.Err = err

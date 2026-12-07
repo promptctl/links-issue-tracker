@@ -87,25 +87,6 @@ func splitRankOrder(order []rankedIssue, live map[model.ID]struct{}, constraints
 	return ordered, held
 }
 
-// liveEdges keeps the blocked-by edges between two live issues, deduped. An
-// edge with an endpoint outside live — closed, archived, or deleted work —
-// says nothing about where live work sits, and one edge counted twice would
-// leave its dependent blocked by a dependency that is only placed once.
-func liveEdges(edges []storage.DependencyEdge, live map[model.ID]struct{}) []storage.DependencyEdge {
-	seen := make(map[storage.DependencyEdge]struct{}, len(edges))
-	out := make([]storage.DependencyEdge, 0, len(edges))
-	for _, e := range edges {
-		_, depLive := live[e.Dependency]
-		_, dependentLive := live[e.Dependent]
-		if _, dup := seen[e]; dup || !depLive || !dependentLive {
-			continue
-		}
-		seen[e] = struct{}{}
-		out = append(out, e)
-	}
-	return out
-}
-
 // projectEdges keeps the edges whose endpoints both stand in the given order:
 // live work is classified before the order is read, so an issue deleted in
 // between is in one and not the other. [LAW:parse-dont-validate] Settled

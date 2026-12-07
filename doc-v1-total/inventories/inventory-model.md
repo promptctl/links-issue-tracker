@@ -666,9 +666,12 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
 - `Progress() Progress` — `model.go`: `mustLifecycle().Progress()`.
   Both fail loud on an unhydrated issue rather than returning a zero value
   (`model.go`).
-- `InPlay() bool` — `model.go`: `!lifecycle.Frozen(Retention()) &&
-  Category() != CategoryFinished` — the single definition of "unfinished". Pinned by
-  `TestInPlayIsTheOneUnfinishedRule`, `lane_test.go`.
+- `InPlay() bool` — `model.go`: `InPlay(Retention(), Category())`.
+  `InPlay(retention Retention, category Category) bool` — `model.go`:
+  `!lifecycle.Frozen(retention) && category != CategoryFinished` — the single
+  definition of "unfinished", for a reader holding an issue or only its
+  retention and category. Pinned by `TestInPlayIsTheOneUnfinishedRule`,
+  `lane_test.go`.
 - `Capabilities() Capabilities` — `model.go`: a container returns the
   empty `Capabilities{}` **without** requiring hydration; a leaf routes through
   `mustLifecycle()` and therefore panics if unhydrated. Pinned by
@@ -795,8 +798,8 @@ children establish.
 - `State struct{ lifecycle lifecycle.Lifecycle }` — `model.go`: an issue's
   lifecycle state and nothing else of it; what a container composes from each
   child. `StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) (State, error)`
-  is `rowLifecycle(issueType, view, children, set)` as a `State`, with its
-  error unwrapped; `(State).Category() Category` is its lifecycle's
+  is `rowLifecycle(issueType, view, children, set)` as a `State`, or `State{}`
+  with that error unwrapped; `(State).Category() Category` is its lifecycle's
   `Category()`.
 - `StatesOf(issues ...Issue) ([]State, error)` — `model.go`: each issue's own
   lifecycle via `issue.lifecycleOrError()`, propagating the first error.

@@ -196,7 +196,6 @@ Parentage gets its own two verbs rather than riding `AddRelation` because it is 
 
 - `StoredIssue{Issue model.Issue; Status model.StatusView}` — one issue as its engine stores it, no lifecycle and no inherited labels yet, beside the status its row records.
 - `StructuralRelationTypes() []model.RelationType` — a fresh `[]model.RelationType{model.RelBlockedBy, model.RelParentChild}` on each call: the edges an issue's relations are read from; `related-to` is not among them. Read by the SQL engine's `relationsByEndpoint` and `ReadIssueGraph`, the memory engine's `bucketRelations`, and `NewIssueGraph`.
-- `Live(retention model.Retention, category model.Category) bool` — `!model.Frozen(retention)` and `category` is `model.CategoryNotStarted` or `model.CategoryActive`: the live predicate the graph, both engines' dependency orders and the SQL engine's `liveIssueIDs` ask.
 - `VisibleUnder(parent, child model.Retention) bool` — `model.Frozen(parent) || !model.Frozen(child)`: whether a child counts toward its container's derived state. A live container shows only live children; a container itself out of the flow keeps its whole child set. Applied by `ContainerStates`.
 - `Frames(rel model.Relation, parent model.Retention) bool` — `rel.Type == model.RelParentChild` and the parent is not `model.Deleted`: whether the edge places its child in its parent's frame.
 - `ParentsByChild(relations []model.Relation) map[model.ID]model.ID` — each `RelParentChild` child mapped to its parent, keeping the lower parent id when a child has two, whatever either parent's retention.
@@ -215,8 +214,9 @@ Parentage gets its own two verbs rather than riding `AddRelation` because it is 
   | any other type (e.g. `RelRelatedTo`) | skipped | — |
 
   A counterpart absent from `issuesByID` is not in the result. `Children`, `BlockedBy`, `Blocks` start as non-nil empty slices; `Children` is sorted by `SortSiblings`, and `BlockedBy`/`Blocks` are left for the caller to sort in tree order.
-- `DependencyEdgesBetween(live map[model.ID]struct{}, relations []model.Relation) []DependencyEdge` — every `RelBlockedBy` relation with both ends in `live`, as `DependencyEdge{Dependent: SrcID, Dependency: DstID}`, sorted by dependent then dependency.
-- `IssueGraph` — an interface (`Issues`, `IssueCount`, `Live`, `GetRelationsByIDs`, `DependencyOrder`, `ParentByChild`) implemented only by the unexported `*issueGraph` `NewIssueGraph` returns, so a graph exists only as a read of a store.
+- `BlockedByEdges(relations []model.Relation) []DependencyEdge` — every `RelBlockedBy` relation as `DependencyEdge{Dependent: SrcID, Dependency: DstID}`, sorted by dependent then dependency.
+- `LiveDependencies(edges []DependencyEdge, live map[model.ID]struct{}) []DependencyEdge` — the edges whose dependent and dependency are both in `live`, deduped, in input order. Every dependency order (both engines and the graph), the SQL engine's rank repair and doctor's rank checks keep their edges through it.
+- `IssueGraph` — an interface (`Issues`, `IssueCount`, `Live`, `GetRelationsByIDs`, `DependencyOrder`, `ParentByChild`, and the unexported `read()` that seals it) implemented only by the unexported `*issueGraph` `NewIssueGraph` returns, so a graph exists only as a read of a store.
 - `AncestryReport func(framingEdges int, shape AncestryShape)` — receives what building a graph's tree order read and met.
 - `NewIssueGraph(rows []StoredIssue, relations []model.Relation, set model.StatusSet, report AncestryReport) (IssueGraph, error)`:
   1. Sorts `rows` by id, so which of two loops is refused is fixed.
@@ -225,7 +225,7 @@ Parentage gets its own two verbs rather than riding `AddRelation` because it is 
   4. `NewRankAncestry(links)`, then `report(len(links), ancestry.Shape())` — before any row is hydrated.
   5. Each child list sorted by `Rank`, then `ID`; one `ContainerStates` call over every row's `StateRow` with those lists as `childrenOf`.
   6. Each row hydrated by `Hydrate(row, states[id], ParentsOf(ParentsByChild(structural), typeOf), labelsOf, set)`, `labelsOf` the epic's own stored labels. Any error (`ParentCycleError` included) is returned.
-  7. The issues sorted stably by `IssueOrdering(nil, ancestry, set)` (tree order); the live ids are the issues `Live(issue.Retention(), issue.Category())` accepts, in tree order; `dependencies` is `DependencyEdgesBetween(live, structural)`.
+  7. The issues sorted stably by `IssueOrdering(nil, ancestry, set)` (tree order); the live ids are the issues whose `issue.InPlay()` holds (`model.InPlay`: neither archived nor deleted, and not `finished`), in tree order; `dependencies` is `LiveDependencies(BlockedByEdges(structural), live)`.
 - Methods of the graph:
   - `Issues() []model.Issue` — every issue, archived and deleted included, in tree order; a clone. `IssueCount() int` — how many.
   - `Live() []IssueRelations` — the live issues in tree order, each with its relations.
@@ -1017,7 +1017,7 @@ The engine has no label method; the label verbs are `Apply` plans (§1.6), and `
 - `nil` input yields an empty (non-nil) map.
 
 **`DependencyOrder`**
-- Under the engine lock: `listIssues(storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})`, keeping the issues `storage.Live(issue.Retention(), issue.Category())` accepts as the live set; returns `storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.DependencyEdgesBetween(live, e.relations))` (`internal/storage/memory/edges.go`).
+- Under the engine lock: `listIssues(storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})`, keeping the issues whose `issue.InPlay()` holds as the live set; returns `storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.LiveDependencies(storage.BlockedByEdges(e.relations), live))` (`internal/storage/memory/edges.go`).
 
 **`ReadIssueGraph`**
 - Under one hold of the engine lock: `e.statuses()` (error returned), then `storage.NewIssueGraph` over `e.stored(rec, snap)` for every record and every relation in `e.relations`, with a report that does nothing: the engine has no rank observer (`internal/storage/memory/edges.go`).

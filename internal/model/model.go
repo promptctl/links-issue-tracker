@@ -189,7 +189,14 @@ func (i Issue) Progress() Progress {
 // would eventually disagree about whether a lane was finished, which is a claim
 // on work that is over. [LAW:one-source-of-truth]
 func (i Issue) InPlay() bool {
-	return !lifecycle.Frozen(i.Retention()) && i.Category() != CategoryFinished
+	return InPlay(i.Retention(), i.Category())
+}
+
+// InPlay is Issue.InPlay for a reader that holds an issue's retention and
+// category rather than the issue: a state-only read classifies by the same
+// rule.
+func InPlay(retention Retention, category Category) bool {
+	return !lifecycle.Frozen(retention) && category != CategoryFinished
 }
 
 // LaneID names a lane: the declared unit of serialization, and therefore the
@@ -659,7 +666,10 @@ type State struct{ lifecycle lifecycle.Lifecycle }
 // container-or-leaf dispatch HydrateRow does, and refuses the same way.
 func StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) (State, error) {
 	lifecycle, err := rowLifecycle(issueType, view, children, set)
-	return State{lifecycle: lifecycle}, err
+	if err != nil {
+		return State{}, err
+	}
+	return State{lifecycle: lifecycle}, nil
 }
 
 // Category is the category the state is in, as Issue.Category reads it of a

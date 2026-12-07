@@ -484,19 +484,18 @@ prefix (`cli.go`).
 
 **Step 1 — candidate set** (`classifyWorkable(ctx, graph storage.IssueGraph, requiredFields)`, `cli.go`):
 `graph.Live()` — the live issues of the caller's `ReadIssueGraph` read
-(`storage.Live`: neither archived nor deleted, and in the `not_started` or
-`active` category), each with its relations, and nothing a caller narrowed
-(`cli.go`). They come in tree order, the store's default `rank` ordering. Every
-listed row's relations, epics included, are kept as `held` and seed the
-annotation pass, so its `loaded` memo holds every live row for the focus walk.
-The returned `workableGather` carries `graph`, which `keepRows` keeps
-(`queue_facts.go`).
+(`model.InPlay`: neither archived nor deleted, and not `finished`), each with
+its relations, and nothing a caller narrowed (`cli.go`). They come in tree
+order, the store's default `rank` ordering. The returned `workableGather`
+carries `graph`, which `keepRows` keeps whole while it releases the dropped
+rows' annotations and relations (`queue_facts.go`).
 
 **Step 2 — leaves only**: `isWorkable` keeps issues whose
 `Capabilities().Status != nil` (i.e. leaves, not containers) and that are
 `InPlay()` — not finished, not archived or deleted (`cli.go`). Epics are therefore never workable rows.
-The leaves go to `annotateRelations(ctx, graph, requiredFields, leaves, held)`,
-the graph answering its relation reads and dependency order (`cli.go`).
+The leaves go to `annotateRelations(ctx, graph, requiredFields, leaves)`, the
+graph answering its relation reads, the climb to the epics above, and the
+dependency order (`cli.go`).
 
 **Step 3 — annotators** applied via `annotation.Annotate` (`cli.go`), in this
 order: the `blocking` set (1–3), then 4–6.
@@ -586,29 +585,32 @@ subject as its relations' `Issue`, in the order given; `relationReader` is
 `GetRelationsByIDs` and `DependencyOrder`, which `storage.Store` and
 `storage.IssueGraph` both answer (`cli.go`). The seeds prime the memo
 `fetchHeldAncestry` reads through, with `details` copied in last; `buildEpicContext`
-passes the epic's relations, and `classifyWorkable` every live row's
-(`cli.go`, `epic_context.go`).
+passes the epic's relations (`cli.go`, `epic_context.go`).
 
-**Focus stamp** (`focusQueue`, `ready_state.go`): run by `gatherWorkableQueue`
+**Focus stamp** (`focusQueue(ctx, queue workableGather)`, `ready_state.go`): run by `gatherWorkableQueue`
 on the output of `classifyWorkable`, and by nothing else — not `annotateIssues`,
 the epic plan, `lit ls --columns blocked`, or the `lit stores --counts` rollup
 (`cli.go`). It appends `FocusPath{Message: goalID}`, after every readiness
 annotation, to each row on a focused goal's prerequisite closure, and returns
-`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`; the
-`workableGather`'s `graph`, the `ReadIssueGraph` read `gatherWorkableQueue`
-classified the queue from, is what the claim context reads too.
+`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`. Its
+goals are `focusGoals` over `queue.graph.Live()`'s issues, and its relations
+come from `queue.graph.GetRelationsByIDs` seeded with `queue.loaded`, so the
+walk reads the store not at all. The `workableGather`'s `graph`, the
+`ReadIssueGraph` read `gatherWorkableQueue` classified the queue from, is what
+the claim context reads too.
 `gatherWorkableAnnotated` narrows the rows with `keepRows` and carries the scope
 through unchanged (`cli.go`).
 
-**Focus path derivation** (`fetchFocusPathGoals`, `ready_state.go`):
-goals are issues in the `not_started` or `active` category with label `focus`
-(`FocusLabel = "focus"`, `ready_state.go`). BFS over the
-prerequisite DAG, one `fetchWaitLinks` expansion per level. The
+**Focus path derivation** (`fetchFocusPathGoals(ctx, goals []model.Issue, fetch relationsFetch, seeds...)`, `ready_state.go`):
+`goals` are the caller's; `focusGoals(issues)` keeps the issues carrying label
+`focus` themselves (`FocusLabel = "focus"`, `ready_state.go`), so an issue
+holding it only by inheritance from a focused epic is not a goal of its own.
+BFS over the prerequisite DAG, one `fetchWaitLinks` expansion per level. The
 `path` map doubles as the visited set, so shared prerequisites attribute to the
 first goal reached and cycles terminate. Relations are memoized through
-`memoizeRelations` over `relationsByID`, primed with the
-seeds; `focusQueue` passes the queue's `loaded` — every relation the memo
-`annotateRelations` built for `fetchHeldAncestry` read.
+`memoizeRelations` over `fetch`, primed with the seeds; `focusQueue` passes
+the queue's `loaded` — every relation the memo `annotateRelations` built for
+`fetchHeldAncestry` read.
 
 **Wait links** (`fetchWaitLinks`, `ready_state.go`): for each frontier
 issue, in frontier order, a `waitLink{waiter, prereq, holds, kind}` for

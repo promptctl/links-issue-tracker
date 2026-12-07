@@ -28,15 +28,6 @@ func StructuralRelationTypes() []model.RelationType {
 	return []model.RelationType{model.RelBlockedBy, model.RelParentChild}
 }
 
-// Live reports whether an issue with this retention and category is live: in
-// the flow (neither archived nor deleted) and not finished. Live issues are the
-// workable population a queue is drawn from, and the issues whose blocked-by
-// edges a dependency order reads. [LAW:one-source-of-truth] The graph, both
-// engines' dependency orders and the SQL engine's live set all ask this.
-func Live(retention model.Retention, category model.Category) bool {
-	return !model.Frozen(retention) && (category == model.CategoryNotStarted || category == model.CategoryActive)
-}
-
 // VisibleUnder decides whether a child counts toward its container's derived
 // state. A live container shows only live children, so archiving a child
 // removes it from the epic's progress; a container that is itself out of the
@@ -238,14 +229,12 @@ func BucketRelations(focalID model.ID, relations []model.Relation, issuesByID ma
 	return out
 }
 
-// DependencyEdgesBetween is the blocked-by edges whose two ends are both in
-// live, in (dependent, dependency) order: what a dependency order reads.
-func DependencyEdgesBetween(live map[model.ID]struct{}, relations []model.Relation) []DependencyEdge {
+// BlockedByEdges is relations' blocked-by edges as dependency edges, in
+// (dependent, dependency) order: the order the SQL engine reads them in.
+func BlockedByEdges(relations []model.Relation) []DependencyEdge {
 	var edges []DependencyEdge
 	for _, rel := range relations {
-		_, srcLive := live[rel.SrcID]
-		_, dstLive := live[rel.DstID]
-		if rel.Type == model.RelBlockedBy && srcLive && dstLive {
+		if rel.Type == model.RelBlockedBy {
 			edges = append(edges, DependencyEdge{Dependent: rel.SrcID, Dependency: rel.DstID})
 		}
 	}
@@ -253,6 +242,27 @@ func DependencyEdgesBetween(live map[model.ID]struct{}, relations []model.Relati
 		return cmp.Or(cmp.Compare(a.Dependent, b.Dependent), cmp.Compare(a.Dependency, b.Dependency))
 	})
 	return edges
+}
+
+// LiveDependencies keeps the edges between two live issues, deduped, in the
+// order given. An edge with an endpoint outside live (closed, archived or
+// deleted work) says nothing about where live work sits, and one edge counted
+// twice would leave its dependent blocked by a dependency that is only placed
+// once. [LAW:single-enforcer] Every dependency order, the rank repair and
+// doctor's rank checks keep their edges here.
+func LiveDependencies(edges []DependencyEdge, live map[model.ID]struct{}) []DependencyEdge {
+	seen := make(map[DependencyEdge]struct{}, len(edges))
+	out := make([]DependencyEdge, 0, len(edges))
+	for _, e := range edges {
+		_, dependencyLive := live[e.Dependency]
+		_, dependentLive := live[e.Dependent]
+		if _, dup := seen[e]; dup || !dependencyLive || !dependentLive {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	return out
 }
 
 // IssueGraph is a whole store read once: every issue hydrated, the structural
@@ -275,7 +285,9 @@ type IssueGraph interface {
 	Issues() []model.Issue
 	// IssueCount is how many issues the graph holds.
 	IssueCount() int
-	// Live is the live issues in tree order, each with its relations.
+	// Live is the live issues (model.InPlay) in tree order, each with its
+	// relations: the workable population a queue is drawn from, and the issues
+	// whose blocked-by edges a dependency order reads.
 	Live() []IssueRelations
 	// GetRelationsByIDs is each id's relations, as the engine's answers it;
 	// an id the graph holds no issue for is absent.
@@ -285,6 +297,9 @@ type IssueGraph interface {
 	DependencyOrder(ctx context.Context) (DependencyOrder, error)
 	// ParentByChild is RelationStore.ParentByChild's answer over the graph.
 	ParentByChild() map[model.ID]model.ID
+	// read seals the interface: no type outside this package can implement
+	// it, so every IssueGraph is one NewIssueGraph read.
+	read()
 }
 
 // AncestryReport receives what building a graph's tree order read and met:
@@ -389,7 +404,7 @@ func NewIssueGraph(rows []StoredIssue, relations []model.Relation, set model.Sta
 	liveSet := map[model.ID]struct{}{}
 	var live []model.ID
 	for _, issue := range issues {
-		if Live(issue.Retention(), issue.Category()) {
+		if issue.InPlay() {
 			liveSet[issue.ID] = struct{}{}
 			live = append(live, issue.ID)
 		}
@@ -401,7 +416,7 @@ func NewIssueGraph(rows []StoredIssue, relations []model.Relation, set model.Sta
 		parents:      parents,
 		ancestry:     ancestry,
 		live:         live,
-		dependencies: DependencyEdgesBetween(liveSet, structural),
+		dependencies: LiveDependencies(BlockedByEdges(structural), liveSet),
 	}, nil
 }
 
@@ -444,3 +459,5 @@ func (g *issueGraph) DependencyOrder(context.Context) (DependencyOrder, error) {
 }
 
 func (g *issueGraph) ParentByChild() map[model.ID]model.ID { return maps.Clone(g.parents) }
+
+func (g *issueGraph) read() {}

@@ -820,7 +820,7 @@ func TestAFocusedEpicIsTheOneGoalUnderIt(t *testing.T) {
 	h := newReadyTestHarness(t)
 	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Focused"), Lane: storage.SharedLane, Topic: "focus", IssueType: "epic", Labels: []string{FocusLabel}})
 	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "focus", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
-	path, err := fetchFocusPathGoals(h.ctx, h.ap.Store)
+	path, err := storeFocusPath(t, h.ctx, h.ap.Store)
 	if err != nil {
 		t.Fatalf("fetchFocusPathGoals: %v", err)
 	}

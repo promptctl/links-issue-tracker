@@ -1111,7 +1111,7 @@ func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (foc
 	// The focus walk runs here and nowhere below: `lit next` and `lit backlog`
 	// are the views that answer over a focus scope, and the rollup that shares
 	// classifyWorkable reports whole-project counts. [LAW:decomposition]
-	return focusQueue(ctx, ap.Store, queue)
+	return focusQueue(ctx, queue)
 }
 
 // readyRequiredFields reads this repo's ready required-fields policy. Every
@@ -1180,17 +1180,11 @@ func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFie
 	//
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the graph
 	// lists in it: tree order, so every epic's leaves arrive together at the
-	// epic's own place in the queue. Each row comes with its relations, epics
-	// included, and they seed the annotation pass, so what it loaded
-	// (annotatedRows.loaded) holds every live row: the focus walk, which reads
-	// the store, finds them there rather than reading them again.
+	// epic's own place in the queue. Each row comes with its relations, and the
+	// climb to the epics above the leaves reads the graph too.
 	listed := graph.Live()
-	held := make(map[model.ID]storage.IssueRelations, len(listed))
-	for _, rel := range listed {
-		held[rel.Issue.ID] = rel
-	}
 	leaves := slices.DeleteFunc(listed, func(rel storage.IssueRelations) bool { return !isWorkable(rel.Issue) })
-	queue, err := annotateRelations(ctx, graph, requiredFields, leaves, held)
+	queue, err := annotateRelations(ctx, graph, requiredFields, leaves)
 	if err != nil {
 		return workableGather{}, err
 	}

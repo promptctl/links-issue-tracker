@@ -679,14 +679,14 @@ func pendingSiblingsByEpic(relations map[model.ID]storage.IssueRelations) map[mo
 // [LAW:one-source-of-truth] Single definition of the focus label.
 const FocusLabel = "focus"
 
-// focusGraphSource is the exact store surface the focus-path walk consumes:
-// listing the focus-labeled goals and batch-loading structural relations. The
-// walk depends on this two-method seam rather than the whole storage.Store, so
-// its real input is nameable and a memo/decorator can stand in.
-// [LAW:decomposition] The seam carries the whole truth of what the part needs.
-type focusGraphSource interface {
-	ListIssues(ctx context.Context, filter storage.ListIssuesFilter) ([]model.Issue, error)
-	GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]storage.IssueRelations, error)
+// focusGoals is the goals among issues: those that carry the focus label
+// themselves. The issues under a focused epic have it by inheritance, and reach
+// the path below as the epic's children, so they are on the path without each
+// being a goal of its own.
+func focusGoals(issues []model.Issue) []model.Issue {
+	return slices.DeleteFunc(slices.Clone(issues), func(issue model.Issue) bool {
+		return !slices.Contains(issue.Labels, model.Text(FocusLabel))
+	})
 }
 
 // fetchFocusPathGoals returns issueID -> focused-goal ID for every unfinished
@@ -701,28 +701,16 @@ type focusGraphSource interface {
 // values; no caller mode decides whether it runs — an empty focus set yields
 // an empty map through the same code path.
 //
-// seeds donate relations the caller already fetched (the listing pipeline loads
+// goals are the live focus goals (focusGoals), and fetch reads relations.
+// seeds donate relations the caller already holds (the readiness pass loads
 // the workable leaves and their parent epics before this runs). They prime a
 // per-invocation memo so subjects fetched once — by the caller or an earlier
-// BFS level — are never re-queried. The memo is a derived cache over one
+// BFS level — are never fetched again. The memo is a derived cache over one
 // read-only pass with no intervening writes, so a hit is byte-identical to a
 // refetch; an empty seed set leaves behavior unchanged.
 // [LAW:one-source-of-truth] The memo is derived, never authoritative.
-func fetchFocusPathGoals(ctx context.Context, src focusGraphSource, seeds ...map[model.ID]storage.IssueRelations) (map[model.ID]model.ID, error) {
-	labeled, err := src.ListIssues(ctx, storage.ListIssuesFilter{
-		Statuses:  storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive),
-		LabelsAll: []string{FocusLabel},
-	})
-	if err != nil {
-		return nil, err
-	}
-	// A goal carries the label itself. The issues under a focused epic have
-	// it by inheritance, and reach the path below as the epic's children, so
-	// they are on the path without each being a goal of its own.
-	goals := slices.DeleteFunc(labeled, func(issue model.Issue) bool {
-		return !slices.Contains(issue.Labels, model.Text(FocusLabel))
-	})
-	memo, _ := memoizeRelations(src.GetRelationsByIDs, seeds...)
+func fetchFocusPathGoals(ctx context.Context, goals []model.Issue, fetch relationsFetch, seeds ...map[model.ID]storage.IssueRelations) (map[model.ID]model.ID, error) {
+	memo, _ := memoizeRelations(fetch, seeds...)
 	path := make(map[model.ID]model.ID, len(goals))
 	frontier := make([]model.ID, 0, len(goals))
 	for _, goal := range goals {
@@ -899,15 +887,20 @@ type focusedQueue struct {
 // listed and still blocked. The stamp goes after every readiness annotation, so
 // a row's annotations read in the order they always have.
 //
-// The walk is seeded with every relation the readiness pass already loaded —
-// the workable leaves, the epics above them, and the blockers' wait walks — so
-// it fetches only what lies beyond them; a seeded hit is byte-identical to a
-// refetch. The queue must not have been narrowed (keepRows releases the
+// The goals and every relation the walk reads come from the graph the queue
+// was drawn from, so the walk reads the store not at all; it is seeded with the
+// relations the readiness pass already bucketed, so it buckets only what lies
+// beyond them. The queue must not have been narrowed (keepRows releases the
 // loads), which gatherWorkableQueue guarantees by stamping before any filter.
 // [LAW:dataflow-not-control-flow] An unfocused workspace yields an empty path
 // through the same code, and every row passes the same lookup.
-func focusQueue(ctx context.Context, src focusGraphSource, queue workableGather) (focusedQueue, error) {
-	pathGoals, err := fetchFocusPathGoals(ctx, src, queue.loaded)
+func focusQueue(ctx context.Context, queue workableGather) (focusedQueue, error) {
+	live := queue.graph.Live()
+	issues := make([]model.Issue, len(live))
+	for i, rel := range live {
+		issues[i] = rel.Issue
+	}
+	pathGoals, err := fetchFocusPathGoals(ctx, focusGoals(issues), queue.graph.GetRelationsByIDs, queue.loaded)
 	if err != nil {
 		return focusedQueue{}, err
 	}

@@ -56,7 +56,8 @@ func deriveQueueFacts(queue []annotation.AnnotatedIssue) queueFacts {
 }
 
 // workableGather is one run of the workable pipeline: the rows the caller asked
-// for, the relations behind exactly those rows, and the whole-queue facts.
+// for, the relations behind exactly those rows, the whole-queue facts, and the
+// graph of the store the queue was read from.
 //
 // [LAW:types-are-the-program] the rows and the queue facts have different types
 // and cannot be crossed at a call site. As two []annotation.AnnotatedIssue
@@ -70,11 +71,13 @@ type workableGather struct {
 	graph storage.IssueGraph
 }
 
-// keepRows narrows the gather to the rows the criteria select and RELEASES
-// everything else: the dropped rows' relations go with them, so what this
-// returns retains a view, not a queue. The facts derived before the narrowing
-// are carried through unchanged, which is the whole point of deriving them
-// first. [LAW:one-source-of-truth]
+// keepRows narrows the gather to the rows the criteria select and releases
+// the dropped rows' annotations and relations, so what this returns holds a
+// view, not a queue. Two things are carried through whole: the facts derived
+// before the narrowing, which is the point of deriving them first
+// [LAW:one-source-of-truth], and the graph the queue was read from, which the
+// claim evidence beside the view reads and which holds the whole store until
+// the command ends.
 func (g workableGather) keepRows(criteria storage.IssueCriteria) workableGather {
 	// Sized for what is kept rather than for what was gathered: hinting the
 	// queue's length would leave a filter that keeps ten of 590 rows holding a

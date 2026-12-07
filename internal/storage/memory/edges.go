@@ -454,11 +454,11 @@ func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, 
 	}
 	live := make(map[model.ID]struct{}, len(listed))
 	for _, issue := range listed {
-		if storage.Live(issue.Retention(), issue.Category()) {
+		if issue.InPlay() {
 			live[issue.ID] = struct{}{}
 		}
 	}
-	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.DependencyEdgesBetween(live, e.relations)), nil
+	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.LiveDependencies(storage.BlockedByEdges(e.relations), live)), nil
 }
 
 // ReadIssueGraph is this engine's records and edges as one graph, read under

@@ -336,7 +336,7 @@ func TestFocusOnAChildOfABlockedEpicReachesTheGate(t *testing.T) {
 	h.addDependency(epic.ID, gate.ID)
 	h.setLabels(goal.ID, FocusLabel)
 
-	path, err := fetchFocusPathGoals(h.ctx, h.ap.Store)
+	path, err := storeFocusPath(t, h.ctx, h.ap.Store)
 	if err != nil {
 		t.Fatalf("fetchFocusPathGoals error = %v", err)
 	}

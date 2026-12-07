@@ -173,9 +173,9 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	// one finding that makes the rest unobtainable rather than merely worse. A
 	// hierarchy with a loop has no root, so nothing built on walking it has an
 	// answer. The liveness classification the rank checks start from is
-	// s.ListIssues, which hydrates, and hydration derives container state by
-	// descending into each epic's children — the descent, not an ancestor walk,
-	// is what meets the loop. Reading the edges straight from the relations
+	// liveIssueIDs, which derives container state by descending into each
+	// epic's children (storage.ContainerStates) — the descent, not an ancestor
+	// walk, is what meets the loop. Reading the edges straight from the relations
 	// table is the only question that can still be answered on that data, so it
 	// is asked first and answered alone.
 	//
@@ -230,12 +230,12 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 		return report, fmt.Errorf("rank checks: %w", err)
 	}
 	// [LAW:single-enforcer] This number and what `--fix` leaves behind read the
-	// same live edges (store.liveEdges) through one storage.DependencyOrder, the
+	// same live edges (storage.LiveDependencies) through one storage.DependencyOrder, the
 	// one definition of "inverted". TestRepairRankOrderProperties asserts the
 	// join: the order the repair returns leaves invertedEdges empty, so this
 	// count going to zero is a property of the repair rather than a second
 	// opinion about it.
-	live := liveEdges(edges, liveIDs)
+	live := storage.LiveDependencies(edges, liveIDs)
 	dependencies := storage.NewDependencyOrder(ancestry, live)
 	report.RankInversions = len(invertedEdges(order, dependencies, live))
 	if report.RankInversions > 0 {

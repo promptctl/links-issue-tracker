@@ -661,7 +661,7 @@ func TestRepairRankOrderPropertiesAcrossFrames(t *testing.T) {
 				}
 			}
 		}
-		edges := liveEdges(drawn, live)
+		edges := storage.LiveDependencies(drawn, live)
 
 		order := make([]rankedIssue, size)
 		for i, id := range ids {

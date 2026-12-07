@@ -474,6 +474,11 @@ func TestNextUnderAFilterNamesTheTicketItHidFromTheHeldEpic(t *testing.T) {
 	if n, ok := ev.Counts["next.rows_gathered"]; !ok || n != 0 {
 		t.Errorf("counts[next.rows_gathered] = %d, %v; want 0 — no row is a bug", n, ok)
 	}
+	// The read routing was drawn from held the whole store, the filter
+	// notwithstanding: the epic and its two tickets.
+	if n, ok := ev.Counts["next.issues_read"]; !ok || n != 3 {
+		t.Errorf("counts[next.issues_read] = %d, %v; want the store's 3 issues", n, ok)
+	}
 }
 
 // A checkout holding no lane asks for bugs in a backlog of ready tasks. The
