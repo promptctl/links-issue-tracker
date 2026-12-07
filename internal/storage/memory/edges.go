@@ -586,7 +586,7 @@ func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, p
 			return storage.IssueRelations{}, err
 		}
 		if bucket == nil {
-			out.Parent = &issue
+			out.Parent = storage.ReadParent(out.Parent, issue)
 			continue
 		}
 		*bucket = append(*bucket, issue)

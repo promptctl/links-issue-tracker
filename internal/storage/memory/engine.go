@@ -319,6 +319,7 @@ func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet)
 		Rank:        rankAt(pos[rec.id]),
 		Lane:        model.Text(rec.lane),
 		Labels:      model.Texts(e.labelNames(rec.id)),
+		Inherited:   model.InheritedLabels(e.epicsAbove(rec.id), func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) }),
 		FollowsUp:   rec.followsUp,
 		CreatedAt:   rec.createdAt,
 		UpdatedAt:   rec.updatedAt,
@@ -384,6 +385,22 @@ func (e *Engine) childRecords(parentID model.ID, pos map[model.ID]int) []*record
 	}
 	slices.SortStableFunc(out, func(a, b *record) int { return pos[a.id] - pos[b.id] })
 	return out
+}
+
+// epicsAbove is storage.EpicsAbove over this engine's parent edges, each
+// parent the one ParentByChild names: the lower id, whatever its retention.
+func (e *Engine) epicsAbove(issueID model.ID) []model.ID {
+	return storage.EpicsAbove(issueID, func(child model.ID) (model.ID, bool, bool) {
+		var parent model.ID
+		found := false
+		for _, rel := range e.relations {
+			if rel.Type == model.RelParentChild && rel.SrcID == child && (!found || rel.DstID < parent) {
+				parent, found = rel.DstID, true
+			}
+		}
+		rec, present := e.issues[parent]
+		return parent, present && rec.issueType.IsContainer(), found && present
+	})
 }
 
 // labelNames returns an issue's label set, sorted by name.

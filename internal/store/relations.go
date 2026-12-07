@@ -44,7 +44,7 @@ func bucketRelations(focalID model.ID, relations []model.Relation, issuesByID ma
 		case model.RelParentChild:
 			if rel.SrcID == focalID {
 				if parent, ok := issuesByID[rel.DstID]; ok {
-					out.Parent = &parent
+					out.Parent = storage.ReadParent(out.Parent, parent)
 				}
 			}
 			if rel.DstID == focalID {

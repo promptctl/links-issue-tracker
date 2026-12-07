@@ -270,18 +270,20 @@ func climbContainers(ctx context.Context, fetch relationsFetch, subjects map[mod
 }
 
 // epicsAbove yields the ids of the epics above rel, nearest first, reading each
-// parent's relations from ancestry. A parent that is not an epic ends the walk,
-// as `epic: none` in lit backlog says, and so does a parent cycle.
+// parent's relations from ancestry: storage.EpicsAbove, the climb the labels a
+// ticket inherits are read along too. A parent that is not an epic ends the
+// walk, as `epic: none` in lit backlog says, and so does a parent cycle.
 func epicsAbove(rel storage.IssueRelations, ancestry map[model.ID]storage.IssueRelations) iter.Seq[model.ID] {
-	return func(yield func(model.ID) bool) {
-		seen := map[model.ID]bool{rel.Issue.ID: true}
-		for parent := rel.Parent; parent != nil && parent.IsContainer() && !seen[parent.ID]; parent = ancestry[parent.ID].Parent {
-			seen[parent.ID] = true
-			if !yield(parent.ID) {
-				return
-			}
+	return slices.Values(storage.EpicsAbove(rel.Issue.ID, func(child model.ID) (model.ID, bool, bool) {
+		parent := ancestry[child].Parent
+		if child == rel.Issue.ID {
+			parent = rel.Parent
 		}
-	}
+		if parent == nil {
+			return "", false, false
+		}
+		return parent.ID, parent.IsContainer(), true
+	}))
 }
 
 // inheritedDependencies returns the blockers of every epic above subject,

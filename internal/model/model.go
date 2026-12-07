@@ -100,6 +100,11 @@ type Issue struct {
 	// only within an epic; the readiness gate is what scopes it.
 	Lane   Text   `json:"lane"`
 	Labels []Text `json:"labels"`
+	// Inherited is every label the epics above the issue carry, nearest epic
+	// first, each naming its epic. The store derives it on every read and
+	// writes it nowhere: the issue has an epic's label only while it sits
+	// under that epic. [LAW:one-source-of-truth]
+	Inherited []InheritedLabel `json:"-"`
 	// FollowsUp is the id of the ticket this one was filed as a follow-up of
 	// (`lit followup --on`), or empty for every ticket that was not. It is a
 	// birth fact: written once at creation and absent from UpdateIssueInput, so
@@ -663,14 +668,17 @@ type issueJSON struct {
 	Status      *StatusName `json:"status,omitempty"`
 	// Category is what the status means, derived from the status set in force
 	// for a ticket and from the children for an epic; decoding ignores it.
-	Category   *Category             `json:"category,omitempty"`
-	Priority   Priority              `json:"priority"`
-	IssueType  IssueType             `json:"issue_type"`
-	Topic      Text                  `json:"topic"`
-	Assignee   Text                  `json:"assignee,omitempty"`
-	Rank       string                `json:"rank"`
-	Lane       Text                  `json:"lane"`
-	Labels     []Text                `json:"labels"`
+	Category  *Category `json:"category,omitempty"`
+	Priority  Priority  `json:"priority"`
+	IssueType IssueType `json:"issue_type"`
+	Topic     Text      `json:"topic"`
+	Assignee  Text      `json:"assignee,omitempty"`
+	Rank      string    `json:"rank"`
+	Lane      Text      `json:"lane"`
+	Labels    []Text    `json:"labels"`
+	// Inherited is derived on read, like Category; decoding ignores it, and
+	// an export never writes it (Export.MarshalJSON).
+	Inherited  []InheritedLabel      `json:"inherited_labels,omitempty"`
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
@@ -750,6 +758,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 		Rank:           i.Rank,
 		Lane:           i.Lane,
 		Labels:         i.Labels,
+		Inherited:      i.Inherited,
 		FollowsUp:      i.FollowsUp,
 		CreatedAt:      i.CreatedAt,
 		UpdatedAt:      i.UpdatedAt,
@@ -1086,6 +1095,22 @@ type Export struct {
 	// "not carried" is a fact of the file and never of a nil slice.
 	// [LAW:types-are-the-program]
 	versionsBehind int
+}
+
+// MarshalJSON writes the export as the stored record of the workspace: each
+// issue without the labels a read derives for it from the epics above, which
+// no row holds. Every way an export is written (the sync file, a backup,
+// `lit export`) encodes through here, so a derived label can reach none of
+// them, and an epic's label change rewrites no child's row.
+// [LAW:single-enforcer]
+func (e Export) MarshalJSON() ([]byte, error) {
+	type stored Export
+	out := stored(e)
+	out.Issues = slices.Clone(e.Issues)
+	for i := range out.Issues {
+		out.Issues[i].Inherited = nil
+	}
+	return json.Marshal(out)
 }
 
 // Carries reports whether this export carries the collection: an export

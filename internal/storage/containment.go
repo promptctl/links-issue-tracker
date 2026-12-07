@@ -130,3 +130,15 @@ func RejectPurgeOfOccupiedContainer(issueID model.ID, children []DetachedChild) 
 	slices.Sort(stranded)
 	return model.ValidationError{Message: fmt.Sprintf("cannot purge %s: it would leave %s outside any epic; move them with lit parent set --child <id> --parent <epic-id>, or purge them first", issueID, model.JoinIDs(stranded, ", "))}
 }
+
+// ReadParent is the parent a child is read under, given the one already read
+// (nil for none) and another parent edge's counterpart: restored data can give
+// a child two parents, and every reader climbs through the one ParentByChild
+// names, the lower id, so the epics a ticket inherits from and the epics that
+// gate it are one chain. [LAW:one-source-of-truth]
+func ReadParent(held *model.Issue, candidate model.Issue) *model.Issue {
+	if held != nil && held.ID < candidate.ID {
+		return held
+	}
+	return &candidate
+}

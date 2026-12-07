@@ -865,7 +865,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		if err != nil {
 			return err
 		}
-		return s.withMutation(ctx, "create issue", func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.withMutation(ctx, "create issue", func(ctx context.Context, tx *sql.Tx) error {
 			frame, parentType, err := filingParentTx(ctx, tx, parentID)
 			if err != nil {
 				return err
@@ -948,7 +948,18 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			}
 			// A respace can replace the key that set it off.
 			return tx.QueryRowContext(ctx, `SELECT item_rank FROM issues WHERE id = ?`, issue.ID).Scan(&issue.Rank)
-		})
+		}); err != nil {
+			return err
+		}
+		// The created issue inherits from the epics it was filed under, read
+		// once its parent edge has committed and before the hold lets another
+		// write move anything above it.
+		inherited, err := s.inheritedLabels(ctx, []model.ID{issue.ID})
+		if err != nil {
+			return err
+		}
+		issue.Inherited = inherited[issue.ID]
+		return nil
 	}); err != nil {
 		return model.Issue{}, err
 	}
@@ -1061,16 +1072,6 @@ func (s *Store) listIssues(ctx context.Context, filter storage.ListIssuesFilter,
 			where = append(where, "NOT EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)")
 		}
 	}
-	if len(filter.LabelsAll) > 0 {
-		labels, err := canonicalizeLabels(filter.LabelsAll)
-		if err != nil {
-			return nil, err
-		}
-		for _, label := range labels {
-			where = append(where, "EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)")
-			args = append(args, label)
-		}
-	}
 	for _, term := range storage.TrimmedNonEmpty(filter.SearchTerms) {
 		// Five disjuncts, fixed by the five columns a search term reads, and
 		// they stay five however many terms the caller supplies — an extra term
@@ -1143,7 +1144,7 @@ func (s *Store) scanListRows(ctx context.Context, query string, args []any) ([]i
 	return out, nil
 }
 
-// selectedIssueIDs folds ListIssues' two id-shaped filters into the single set
+// selectedIssueIDs folds ListIssues' id-shaped filters (ids, parents, labels) into the single set
 // of ids the scan may return, and says whether they narrow anything at all.
 //
 // restricted is not len(ids) > 0: a caller that asked for children of a
@@ -1181,6 +1182,27 @@ func (s *Store) selectedIssueIDs(ctx context.Context, filter storage.ListIssuesF
 			children = slices.DeleteFunc(children, func(id model.ID) bool { return !keep[id] })
 		}
 		selected, restricted = children, true
+	}
+	// A label is had by inheritance as well as carried, so which issues have
+	// it is an id set read through the climb hydration reads (labelHolders),
+	// not a clause over the labels table, which knows only the carriers.
+	labels, err := canonicalizeLabels(filter.LabelsAll)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, label := range labels {
+		holders, err := s.labelHolders(ctx, label)
+		if err != nil {
+			return nil, false, err
+		}
+		if restricted {
+			keep := make(map[model.ID]bool, len(holders))
+			for _, id := range holders {
+				keep[id] = true
+			}
+			holders = slices.DeleteFunc(selected, func(id model.ID) bool { return !keep[id] })
+		}
+		selected, restricted = holders, true
 	}
 	slices.Sort(selected)
 	return slices.Compact(selected), restricted, nil
@@ -2914,8 +2936,27 @@ func statusForStorage(issue model.Issue) sql.NullString {
 // hydrateIssues hydrates rows under set, the statuses in force the read call
 // that scanned them read once: a read call answers from one moment (doc.go,
 // ONE ROOT PER ENGINE), so the rows and the set are one config's.
+//
+// Each issue it returns carries the labels it inherits from the epics above it
+// as they stand at this read. Rows hydrated below only to derive an epic's
+// state are never handed out, so they carry none.
 func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.StatusSet) ([]model.Issue, error) {
-	return s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+	issues, err := s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]model.ID, len(issues))
+	for i, issue := range issues {
+		ids[i] = issue.ID
+	}
+	inherited, err := s.inheritedLabels(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range issues {
+		issues[i].Inherited = inherited[issues[i].ID]
+	}
+	return issues, nil
 }
 
 // descent is the chain of containers a hydration descended through to reach a
