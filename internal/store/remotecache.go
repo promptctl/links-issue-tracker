@@ -257,6 +257,17 @@ type remoteDialer struct {
 	mirrorRoot, doltRootDir string
 }
 
+// Dolt's builder finds each setting by a type assertion on the dialer, so a
+// method it renames would drop the setting without a word.
+// [LAW:types-are-the-program] the compiler holds the dialer to every interface
+// the builder reads.
+var (
+	_ dbfactory.GRPCDialProvider            = remoteDialer{}
+	_ dbfactory.GitCacheRootProvider        = remoteDialer{}
+	_ dbfactory.GitCacheBaseProvider        = remoteDialer{}
+	_ dbfactory.GitRemoteInfoBranchDisabler = remoteDialer{}
+)
+
 // GitCacheRoot is the database's own directory, the root the engine's
 // provider hands Dolt (gitCacheRootFor), whose config Dolt reads a git
 // remote's history settings from.
