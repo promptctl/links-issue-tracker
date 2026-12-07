@@ -136,26 +136,23 @@ func issueRelationsOf(ctx context.Context, st storage.Store, id model.ID) (stora
 	return rel, nil
 }
 
-// newBlockerAnnotator returns an annotator that checks open dependency blockers
-// and flags rank inversions where a dependency is ranked below the dependent.
-// The annotator is pure: it reads from the shared relations map rather than
-// fetching from the store, so fetch cost is paid once upstream in
-// fetchIssueRelations and fetchHeldAncestry. What an epic above the issue is
-// blocked by reaches it through newEpicBlockAnnotator, which judges each epic
-// by this same annotator.
-func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, dependencyOrder func() (storage.DependencyOrder, error)) annotation.Annotator {
-	// [LAW:dataflow-not-control-flow] Dependency lookup runs for every issue;
-	// empty blockers list means no annotations, not a skipped operation. The
-	// rank-inversion question is asked of each open direct dependency, and
-	// dependencyOrder answers it from one whole-store read made on the first
-	// ask (dependencyOrderOnce), so a pass that meets none reads nothing.
+// newRankInversionAnnotator flags each open dependency of an issue that is
+// ranked below it. The annotator is pure: it reads from the shared relations
+// map rather than fetching from the store, so fetch cost is paid once
+// upstream in fetchIssueRelations.
+//
+// An inversion is rank hygiene, not a reason the issue is blocked, so it is
+// not among the blocking annotators an epic is judged by (annotateIssues):
+// judging an epic never asks the question, and never makes the whole-store
+// read that answers it.
+func newRankInversionAnnotator(details map[model.ID]storage.IssueRelations, dependencyOrder func() (storage.DependencyOrder, error)) annotation.Annotator {
+	// [LAW:dataflow-not-control-flow] The question is asked of every open
+	// direct dependency, and dependencyOrder answers it from one whole-store
+	// read made on the first ask (dependencyOrderOnce), so a pass that meets
+	// none reads nothing.
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		var annotations []annotation.Annotation
 		for _, dep := range openDependencies(details[issue.ID]) {
-			annotations = append(annotations, annotation.Annotation{
-				Kind:    annotation.OpenDependency,
-				Message: dep.ID.Raw(),
-			})
 			dependencies, err := dependencyOrder()
 			if err != nil {
 				return nil, err
@@ -168,6 +165,47 @@ func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, dependency
 			}
 		}
 		return annotations, nil
+	}
+}
+
+// prerequisite is one open ticket an issue waits on for itself, and the kind
+// of blocking reason it raises.
+type prerequisite struct {
+	kind   annotation.Kind
+	ticket model.ID
+}
+
+// prerequisitesOf is the open tickets rel's issue waits on for itself: its
+// unfinished blockers (openDependencies) and the one earlier lane-mate ahead
+// of it (lanePrerequisites).
+// [LAW:one-source-of-truth] The one list of an issue's own prerequisites:
+// newPrerequisiteAnnotator raises it on every issue, an epic among them, and
+// an epic's gates — the blockers settleWaits settles before it passes them
+// down — are it, so the reasons an epic passes down and the gates settled for
+// them cannot name different tickets.
+func prerequisitesOf(rel storage.IssueRelations, pending map[model.ID][]model.Issue) []prerequisite {
+	var out []prerequisite
+	for _, dep := range openDependencies(rel) {
+		out = append(out, prerequisite{kind: annotation.OpenDependency, ticket: dep.ID})
+	}
+	for _, sib := range lanePrerequisites(pending[model.LaneOf(rel.Issue, rel.Parent).Epic()], rel.Issue) {
+		out = append(out, prerequisite{kind: annotation.EarlierSiblingPending, ticket: sib.ID})
+	}
+	return out
+}
+
+// newPrerequisiteAnnotator raises each of an issue's own prerequisites
+// (prerequisitesOf) as a blocking annotation naming its ticket.
+// [LAW:one-type-per-behavior] "explicit dep unfinished" and "earlier same-lane
+// sibling unfinished" are the same blocking fact behind the same enforcer,
+// ClassifyReadiness, so they gate membership in ready/queue/next alike.
+func newPrerequisiteAnnotator(details map[model.ID]storage.IssueRelations, pending map[model.ID][]model.Issue) annotation.Annotator {
+	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
+		var out []annotation.Annotation
+		for _, p := range prerequisitesOf(details[issue.ID], pending) {
+			out = append(out, annotation.Annotation{Kind: p.kind, Message: p.ticket.Raw()})
+		}
+		return out, nil
 	}
 }
 
@@ -192,9 +230,9 @@ func openDependencies(rel storage.IssueRelations) []model.Issue {
 
 // newEpicBlockAnnotator raises on an issue every reason an epic above it is
 // blocked for, as the same kind with Via naming the epic: the one rule
-// "what blocks an epic blocks everything under it". Each epic is judged by own,
-// the annotator set that judges the issue itself, so no blocking kind can hold
-// an epic back without holding back what it holds.
+// "what blocks an epic blocks everything under it". Each epic is judged by
+// blocking, the annotators that judge whether the issue itself is blocked, so
+// no blocking kind can hold an epic back without holding back what it holds.
 //
 // A reason that is another ticket — a dependency of the epic, its earlier
 // lane-mate — does not hold back an issue that ticket itself waits on
@@ -205,13 +243,13 @@ func openDependencies(rel storage.IssueRelations) []model.Issue {
 //
 // Each epic is judged once per pass, however many issues sit under it: its own
 // reasons do not depend on which issue asks.
-func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held heldAncestry, own []annotation.Annotator) annotation.Annotator {
+func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held heldAncestry, blocking []annotation.Annotator) annotation.Annotator {
 	judged := map[model.ID][]BlockingReason{}
 	reasonsOf := func(ctx context.Context, epic model.ID) ([]BlockingReason, error) {
 		if reasons, ok := judged[epic]; ok {
 			return reasons, nil
 		}
-		annotated, err := annotation.Annotate(ctx, []model.Issue{held.ancestry.relations[epic].Issue}, own...)
+		annotated, err := annotation.Annotate(ctx, []model.Issue{held.ancestry.epic(epic).Issue}, blocking...)
 		if err != nil {
 			return nil, err
 		}
@@ -243,13 +281,26 @@ type relationsFetch func(context.Context, []model.ID) (map[model.ID]storage.Issu
 
 // epicAncestry is what the readiness gates read about the epics above a set of
 // issues: each epic's relations, keyed by epic id, each epic's unfinished
-// blockers, and the chain of epics above each issue. One
-// fetchContainerAncestry call builds all three, so the gates and the chains
-// always describe the epics they are read beside. [LAW:one-source-of-truth]
+// children (pendingSiblingsByEpic), each epic's gates, and the chain of epics
+// above each issue. One fetchContainerAncestry call builds them all, so the
+// gates and the chains always describe the epics they are read beside.
+// [LAW:one-source-of-truth]
 type epicAncestry struct {
 	relations map[model.ID]storage.IssueRelations
-	gates     map[model.ID][]model.Issue
+	pending   map[model.ID][]model.Issue
+	gates     map[model.ID][]model.ID
 	above     epicChains
+}
+
+// epic is the relations of an epic the ancestry loaded. Every epic on a chain
+// was loaded (climbContainers), so asking for one it did not load is a bug in
+// that walk, not an epic with no relations. [LAW:no-silent-failure]
+func (a epicAncestry) epic(id model.ID) storage.IssueRelations {
+	rel, loaded := a.relations[id]
+	if !loaded {
+		panic(fmt.Sprintf("epicAncestry: epic %s was never loaded", id))
+	}
+	return rel
 }
 
 // epicChains is the epics above each issue one fetchContainerAncestry call
@@ -269,25 +320,24 @@ func (c epicChains) of(id model.ID) []model.ID {
 }
 
 // fetchContainerAncestry loads the epics above the given issues and their
-// gates: the tickets each epic waits on for itself, its unfinished blockers
-// and the earlier lane-mate ahead of it, which are the reasons of its own
-// that are other work (openDependencies, nearestPendingLaneMate — what
-// newBlockerAnnotator and newSiblingGateAnnotator raise on it).
+// gates: the tickets each epic waits on for itself (prerequisitesOf).
 func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects map[model.ID]storage.IssueRelations) (epicAncestry, error) {
 	relations, err := climbContainers(ctx, fetch, subjects)
 	if err != nil {
 		return epicAncestry{}, err
 	}
 	pending := pendingSiblingsByEpic(relations)
-	gates := make(map[model.ID][]model.Issue, len(relations))
+	gates := make(map[model.ID][]model.ID, len(relations))
 	for epicID, epic := range relations {
-		gates[epicID] = append(openDependencies(epic), lanePrerequisites(pending[model.LaneOf(epic.Issue, epic.Parent).Epic()], epic.Issue)...)
+		for _, p := range prerequisitesOf(epic, pending) {
+			gates[epicID] = append(gates[epicID], p.ticket)
+		}
 	}
 	above, err := chainsAbove(subjects, relations)
 	if err != nil {
 		return epicAncestry{}, err
 	}
-	return epicAncestry{relations: relations, gates: gates, above: above}, nil
+	return epicAncestry{relations: relations, pending: pending, gates: gates, above: above}, nil
 }
 
 // chainsAbove climbs from each subject through the epics climbContainers
@@ -351,19 +401,19 @@ func climbContainers(ctx context.Context, fetch relationsFetch, subjects map[mod
 // inheritedGates returns the gates of every epic above subject, sorted by id,
 // each named once. An issue that gates an epic it sits under is not among its
 // own: nothing waits on itself.
-func (a epicAncestry) inheritedGates(subject storage.IssueRelations) []model.Issue {
+func (a epicAncestry) inheritedGates(subject storage.IssueRelations) []model.ID {
 	named := map[model.ID]bool{subject.Issue.ID: true}
-	var deps []model.Issue
+	var gates []model.ID
 	for _, epicID := range a.above.of(subject.Issue.ID) {
-		for _, dep := range a.gates[epicID] {
-			if !named[dep.ID] {
-				named[dep.ID] = true
-				deps = append(deps, dep)
+		for _, gate := range a.gates[epicID] {
+			if !named[gate] {
+				named[gate] = true
+				gates = append(gates, gate)
 			}
 		}
 	}
-	sort.Slice(deps, func(i, j int) bool { return deps[i].ID < deps[j].ID })
-	return deps
+	slices.Sort(gates)
+	return gates
 }
 
 // heldAncestry is an epicAncestry together with what each epic's blocker
@@ -392,9 +442,7 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 	}
 	var gates []model.ID
 	for _, blockers := range ancestry.gates {
-		for _, gate := range blockers {
-			gates = append(gates, gate.ID)
-		}
+		gates = append(gates, blockers...)
 	}
 	graph, err := fetchWaitGraph(ctx, fetch, gates)
 	if err != nil {
@@ -405,8 +453,15 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 
 // holdsBack reports whether an epic's gate holds subject back: every issue
 // under the epic but one the gate already waits on, the gate itself included.
+// settleWaits settles every gate, so a reason naming a ticket that was never
+// settled as one came from somewhere other than prerequisitesOf, and passing
+// it down unsettled could close a wait loop. [LAW:no-silent-failure]
 func (h heldAncestry) holdsBack(gate model.ID, subject storage.IssueRelations) bool {
-	return !h.waitsOn[gate][subject.Issue.ID]
+	waits, settled := h.waitsOn[gate]
+	if !settled {
+		panic(fmt.Sprintf("heldAncestry: %s is passed down as an epic's gate but was never settled as one", gate))
+	}
+	return !waits[subject.Issue.ID]
 }
 
 // fetchWaitGraph loads the links that can hold of every issue reachable from
@@ -505,38 +560,21 @@ func heldAgainst(waitsOn map[model.ID]map[model.ID]bool) func(waitLink) bool {
 	}
 }
 
-// newSiblingGateAnnotator emits an EarlierSiblingPending annotation for a leaf
-// whose parent epic contains an unfinished sibling in the same lane ranked
-// before it — lifting the intra-epic "earlier sibling still open" prerequisite
-// into the same blocking-annotation mechanism explicit deps use, so it gates
-// MEMBERSHIP in ready/queue/next through the single ClassifyReadiness enforcer.
+// lanePrerequisites is the intra-epic prerequisite of leaf: the ONE unfinished
+// lane-mate standing directly between leaf and the front of its lane — the
+// latest-ranked sibling still ahead of it — or none when the lane ahead is
+// clear.
 //
-// The one rule: leaf L is blocked iff ∃ sibling S under the same epic with
+// The rule: leaf L waits iff ∃ sibling S under the same epic with
 // S.Lane == L.Lane, S.Rank < L.Rank, and S unfinished. Lane is a plain string;
 // the empty lane is one value among many, so all-keyless children form a single
 // fully-sequential lane and a per-child distinct lane is fully parallel.
 // [LAW:dataflow-not-control-flow] Grouping is by lane value, never a branch on
-// "has a lane". The annotator runs for every issue; model.LaneOf answers for a
-// leaf with no epic parent with a solo lane whose Epic() is "", and
-// siblingsByEpic has no such key, so that leaf flows through the same lookup and
-// yields nil instead of taking a guarded exit. [LAW:single-enforcer] LaneOf is
-// the one answer to "which lane is this issue in".
-// [LAW:one-type-per-behavior] "explicit dep unfinished" and "earlier same-lane
-// sibling unfinished" are the same blocking fact behind the same enforcer.
-//
-// siblingsByEpic holds only unfinished siblings (the index builder applies that
-// predicate once), so the annotator compares lane and rank alone.
-func newSiblingGateAnnotator(details map[model.ID]storage.IssueRelations, siblingsByEpic map[model.ID][]model.Issue) annotation.Annotator {
-	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
-		lane := model.LaneOf(issue, details[issue.ID].Parent)
-		return nearestPendingLaneMate(siblingsByEpic[lane.Epic()], issue), nil
-	}
-}
-
-// nearestPendingLaneMate names the ONE unfinished lane-mate standing directly
-// between leaf and the front of its lane — the latest-ranked sibling still ahead
-// of it — as leaf's single blocking annotation, or nothing when the lane ahead
-// is clear.
+// "has a lane": model.LaneOf answers for a leaf with no epic parent with a solo
+// lane whose Epic() is "", pending has no such key, and that leaf flows through
+// the same lookup to no prerequisite. pending holds only unfinished siblings
+// (pendingSiblingsByEpic applies that predicate once), so this compares lane
+// and rank alone.
 //
 // One witness, not all of them, because the gate is an existential: "∃ an
 // earlier unfinished lane-mate" is proved by one, and the rest of the prefix is
@@ -558,16 +596,6 @@ func newSiblingGateAnnotator(details map[model.ID]storage.IssueRelations, siblin
 // locally true and locally actionable: close it and this leaf is next. The
 // earliest would make every row in a lane carry the identical id, which is the
 // same restatement in a shorter costume.
-func nearestPendingLaneMate(pending []model.Issue, leaf model.Issue) []annotation.Annotation {
-	var out []annotation.Annotation
-	for _, sib := range lanePrerequisites(pending, leaf) {
-		out = append(out, annotation.Annotation{Kind: annotation.EarlierSiblingPending, Message: sib.ID.Raw()})
-	}
-	return out
-}
-
-// lanePrerequisites is the one witness nearestPendingLaneMate names: the
-// latest-ranked unfinished lane-mate still ahead of leaf, or none.
 func lanePrerequisites(pending []model.Issue, leaf model.Issue) []model.Issue {
 	var nearest *model.Issue
 	for i := range pending {
@@ -590,7 +618,7 @@ func lanePrerequisites(pending []model.Issue, leaf model.Issue) []model.Issue {
 
 // isEarlierSameLaneSibling reports whether sib precedes leaf within the same
 // lane — the ONE intra-epic implicit-prerequisite rule. Both the lane gate
-// (newSiblingGateAnnotator) and the focus-path derivation
+// (lanePrerequisites) and the focus-path derivation
 // (fetchFocusPathGoals) read it, so "earlier sibling" cannot drift between the
 // consumer that blocks a row and the one that admits it to the focus scope.
 // [LAW:single-enforcer] Single definition of the intra-epic prerequisite edge.
@@ -759,7 +787,6 @@ func fetchWaitLinks(ctx context.Context, fetch relationsFetch, frontier []model.
 	if err != nil {
 		return nil, err
 	}
-	pending := pendingSiblingsByEpic(ancestry.relations)
 	var links []waitLink
 	for _, id := range frontier {
 		rel, ok := rels[id]
@@ -777,8 +804,8 @@ func fetchWaitLinks(ctx context.Context, fetch relationsFetch, frontier []model.
 				link(dep.ID, leaf, waitDependency)
 			}
 		}
-		for _, dep := range ancestry.inheritedGates(rel) {
-			link(dep.ID, leaf, waitInherited)
+		for _, gate := range ancestry.inheritedGates(rel) {
+			link(gate, leaf, waitInherited)
 		}
 		if !leaf {
 			for _, child := range rel.Children {
@@ -788,7 +815,7 @@ func fetchWaitLinks(ctx context.Context, fetch relationsFetch, frontier []model.
 			}
 		}
 		if rel.Parent != nil && rel.Parent.IsContainer() {
-			for _, sib := range pending[rel.Parent.ID] {
+			for _, sib := range ancestry.pending[rel.Parent.ID] {
 				if isEarlierSameLaneSibling(sib, rel.Issue) {
 					link(sib.ID, leaf, waitEarlierSibling)
 				}

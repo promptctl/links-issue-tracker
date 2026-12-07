@@ -500,8 +500,10 @@ func (c countingOrder) DependencyOrder(ctx context.Context) (storage.DependencyO
 }
 
 // The gate stays off the store's size: a ready start reads no whole-graph
-// dependency order. One blocked by an open dependency reads it once, which
-// proves the counter sees the read it is there to rule out.
+// dependency order, and neither does one held only through its epic's open
+// dependency, since a rank inversion is no reason an epic passes down. One
+// blocked by an open dependency of its own reads it once, which proves the
+// counter sees the read it is there to rule out.
 func TestTheStartGateReadsNoDependencyOrderForAReadyTicket(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
@@ -509,6 +511,9 @@ func TestTheStartGateReadsNoDependencyOrderForAReadyTicket(t *testing.T) {
 	blocker := f.loose("Blocker")
 	held := f.task("Held", "held")
 	f.addDependency(held.ID, blocker.ID)
+	blockedEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Blocked epic"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
+	f.addDependency(blockedEpic.ID, blocker.ID)
+	heldViaEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Held via epic"), Topic: "gate", IssueType: "task", ParentID: blockedEpic.ID, Lane: storage.SharedLane})
 
 	reads := 0
 	counted := *f.ap
@@ -522,6 +527,12 @@ func TestTheStartGateReadsNoDependencyOrderForAReadyTicket(t *testing.T) {
 	}
 	if reads != 0 {
 		t.Fatalf("a ready start read the dependency order %d times, want none", reads)
+	}
+	if err := start(heldViaEpic.ID); err == nil {
+		t.Fatalf("start let %s through under an epic with an open blocker", heldViaEpic.ID)
+	}
+	if reads != 0 {
+		t.Fatalf("a start held only through its epic read the dependency order %d times, want none", reads)
 	}
 	if err := start(held.ID); err == nil {
 		t.Fatalf("start let %s through with an open blocker", held.ID)

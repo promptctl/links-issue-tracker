@@ -515,3 +515,21 @@ func TestARequiredFieldAnEpicCannotHoldPassesNothingDown(t *testing.T) {
 		})
 	}
 }
+
+// A reason passed down for a gate settleWaits never settled could close a wait
+// loop with nothing to show for it, so holdsBack refuses to answer for one
+// rather than reading the missing settlement as "holds it back".
+func TestHoldsBackRefusesAGateThatWasNeverSettled(t *testing.T) {
+	t.Parallel()
+	held := heldAncestry{waitsOn: map[model.ID]map[model.ID]bool{"gate-settled": {"gate-settled": true}}}
+	child := storage.IssueRelations{Issue: model.Issue{ID: "gate-child"}}
+	if !held.holdsBack("gate-settled", child) {
+		t.Fatalf("holdsBack(settled gate, a child it does not wait on) = false, want true")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("holdsBack answered for a gate that was never settled")
+		}
+	}()
+	held.holdsBack("gate-unsettled", child)
+}

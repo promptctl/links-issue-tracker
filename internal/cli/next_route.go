@@ -853,7 +853,7 @@ func readingsOf(blockers []blockerReach) (inView []rowReach, outOfView []model.I
 // epic above it at any depth. That makes a leaf dependency and an epic one the
 // same lookup — nothing sits under a leaf, and an epic is never a gathered row,
 // so a leaf finds itself and an epic finds its tickets. It climbs the same
-// epicChains the blocker annotator passes an epic's blockers down along, so
+// epicChains the epic block annotator passes an epic's blockers down along, so
 // "under this epic" means one thing to readiness and to routing.
 // [LAW:one-source-of-truth] [LAW:dataflow-not-control-flow]
 func workTowardEach(rows []annotation.AnnotatedIssue, epics epicChains) map[model.ID][]annotation.AnnotatedIssue {
