@@ -24,30 +24,20 @@ func TestModuleRootHoldsTheLitModule(t *testing.T) {
 
 // A lit this host runs must be built for this host, so a GOOS or GOARCH the
 // caller's environment carries for another platform does not reach the build:
-// the build's own value of each, the last one, as os/exec passes a repeated
-// key, is the host's.
+// the environment the build runs under names the host's.
 func TestTheBuildTargetsTheHostWhateverTheEnvironmentNames(t *testing.T) {
 	t.Parallel()
-	otherOS, otherArch := "plan9", "mips"
-	environ := []string{"GOOS=" + otherOS, "GOARCH=" + otherArch, "HOME=/h"}
+	environ := []string{"GOOS=plan9", "GOARCH=mips", "HOME=/h"}
 	build := buildCommand(context.Background(), "/root", "/out/lit", false, environ)
-	for key, want := range map[string]string{"GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH} {
-		if got := lastValue(build.Env, key); got != want {
-			t.Errorf("the build's %s = %q, want the host's %q (environment handed in: %q)", key, got, want, environ)
+	got := map[string]string{}
+	for _, kv := range build.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			got[k] = v
 		}
 	}
-	if got := lastValue(build.Env, "HOME"); got != "/h" {
-		t.Errorf("the build's HOME = %q, want the inherited %q: the rest of the environment carries through", got, "/h")
-	}
-}
-
-// lastValue is key's value in env as os/exec passes it: a repeated key's last.
-func lastValue(env []string, key string) string {
-	value := ""
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
-			value = v
+	for key, want := range map[string]string{"GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH, "HOME": "/h"} {
+		if got[key] != want {
+			t.Errorf("the build runs with %s=%q, want %q (environment handed in: %q)", key, got[key], want, environ)
 		}
 	}
-	return value
 }
