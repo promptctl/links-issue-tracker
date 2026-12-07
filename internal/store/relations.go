@@ -458,15 +458,21 @@ func issueTypeTx(ctx context.Context, tx *sql.Tx, issueID model.ID) (model.Issue
 }
 
 // relationWrites are the relations table's whole-row statements, keyed by both
-// endpoints and the type, filled by relationRowValues. Their insert is the raw
-// write: endpoint canonicalization and validation are the caller's, and it
-// runs on the caller's tx so it can join a larger atomic unit.
-var relationWrites = rowWritesOf("relations", []string{"src_id", "dst_id", "type", "created_at", "created_by"},
-	[]string{"src_id", "dst_id", "type"}, relationRowValues)
-
-func relationRowValues(rel model.Relation) []any {
-	return []any{rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy}
-}
+// endpoints and the type. Their insert is the raw write: endpoint
+// canonicalization and validation are the caller's, and it runs on the
+// caller's tx so it can join a larger atomic unit.
+var relationWrites = rowWritesOf("relations",
+	[]column[relationKey]{
+		bind("src_id", func(k relationKey) any { return k.srcID }),
+		bind("dst_id", func(k relationKey) any { return k.dstID }),
+		bind("type", func(k relationKey) any { return string(k.kind) }),
+	},
+	bind("src_id", func(r model.Relation) any { return r.SrcID }),
+	bind("dst_id", func(r model.Relation) any { return r.DstID }),
+	bind("type", func(r model.Relation) any { return string(r.Type) }),
+	bind("created_at", func(r model.Relation) any { return r.CreatedAt.Format(time.RFC3339Nano) }),
+	bind("created_by", func(r model.Relation) any { return r.CreatedBy }),
+)
 
 // setSingleValuedEdgeTx writes rel while enforcing its src's outgoing
 // cardinality: it first deletes any existing edge of rel.Type sharing rel.SrcID,
@@ -718,7 +724,7 @@ func (s *Store) RemoveRelation(ctx context.Context, srcID, dstID model.ID, relTy
 	return s.withMutation(ctx, "remove relation", func(ctx context.Context, tx *sql.Tx) error {
 		// [LAW:single-enforcer] the relations by-key DELETE is relationWrites',
 		// shared with the reconcile replay's delta.
-		affected, err := relationWrites.deleteRow(ctx, tx, relationKey{srcID: srcID, dstID: dstID, kind: relType}.values()...)
+		affected, err := relationWrites.deleteRow(ctx, tx, relationKey{srcID: srcID, dstID: dstID, kind: relType})
 		if err != nil {
 			return err
 		}

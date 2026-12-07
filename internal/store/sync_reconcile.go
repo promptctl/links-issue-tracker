@@ -1292,8 +1292,8 @@ func cutParentLoops(ctx context.Context, db *sql.DB) ([]storage.Unlooped, error)
 	}
 	unlooped := storage.Unloop(parentOf)
 	for _, cut := range unlooped {
-		if _, err := db.ExecContext(ctx, `DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = 'parent-child'`, cut.IssueID, cut.Parent); err != nil {
-			return nil, fmt.Errorf("cut parent edge %s -> %s: %w", cut.IssueID, cut.Parent, err)
+		if err := relationWrites.removeRow(ctx, db, relationKey{srcID: cut.IssueID, dstID: cut.Parent, kind: model.RelParentChild}); err != nil {
+			return nil, err
 		}
 	}
 	return unlooped, nil

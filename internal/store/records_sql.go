@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -56,11 +55,26 @@ func insertCells(ctx context.Context, tx *sql.Tx, shape model.Shape, cells model
 	return cellWrites(shape).insertRow(ctx, tx, cells)
 }
 
-// cellWrites are a declared table's whole-row statements. They are built per
-// call: a string per row costs nothing next to the query, and a cache would be
-// a shared map.
-func cellWrites(shape model.Shape) rowWrites[model.Cells] {
-	return rowWritesOf(shape.Table, shape.ColumnNames(), shape.Key, cellArgs)
+// cellWrites are a declared table's whole-row statements: each declared
+// column binds its cell, as text or NULL, and the key binds a stored key's
+// parts in the declaration's key order. They are built per call: a string
+// per row costs nothing next to the query, and a cache would be a shared map.
+func cellWrites(shape model.Shape) rowWrites[model.RowKey, model.Cells] {
+	key := make([]column[model.RowKey], len(shape.Key))
+	for i, name := range shape.Key {
+		key[i] = bind(name, func(k model.RowKey) any { return k.Parts()[i] })
+	}
+	columns := make([]column[model.Cells], len(shape.Columns))
+	for i, c := range shape.Columns {
+		columns[i] = bind(c.Name, func(cells model.Cells) any {
+			text, valid := cells[i].Value()
+			if !valid {
+				return nil
+			}
+			return text
+		})
+	}
+	return rowWritesOf(shape.Table, key, columns...)
 }
 
 // updateStored writes a changed record in place. Its main row and each nested
@@ -83,35 +97,14 @@ func updateStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, was, 
 
 // applyCellsDelta turns one declared table's rows from was into now.
 func applyCellsDelta(ctx context.Context, tx *sql.Tx, table model.Shape, was, now []model.Cells) error {
-	delta := diffTable(was, now, table.KeyOf, slices.Equal[model.Cells])
-	return applyRowDelta(ctx, tx, cellWrites(table), delta, keyArgs)
-}
-
-// keyArgs binds a stored key's parts.
-func keyArgs(key model.RowKey) []any {
-	parts := key.Parts()
-	args := make([]any, len(parts))
-	for i, part := range parts {
-		args[i] = part
-	}
-	return args
-}
-
-// cellArgs binds each cell as its text, or NULL.
-func cellArgs(cells model.Cells) []any {
-	args := make([]any, len(cells))
-	for i, cell := range cells {
-		if text, valid := cell.Value(); valid {
-			args[i] = text
-		}
-	}
-	return args
+	w := cellWrites(table)
+	return applyRowDelta(ctx, tx, w, diffTable(was, now, table.KeyOf, w.same))
 }
 
 // deleteStored deletes one record by its key. The rows nested under it go
 // with it: every nested table cascades from its main table.
 func deleteStored(ctx context.Context, tx *sql.Tx, shape model.Shape, key model.RowKey) (int64, error) {
-	return cellWrites(shape).deleteRow(ctx, tx, keyArgs(key)...)
+	return cellWrites(shape).deleteRow(ctx, tx, key)
 }
 
 // selectStored reads the stored form of every record where selects from the

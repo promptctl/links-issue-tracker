@@ -19,9 +19,9 @@ import (
 // nothing here takes "the previous export" from a caller's belief — spineWriter
 // owns that state and seeds it from a real read.
 
-// The row deletes this file addresses, and the primary-key types that address
-// them, live in row_deletes.go — under both this layer and the CRUD commands
-// that share them. [LAW:one-way-deps]
+// The statements this file's deltas run, and the primary-key types that
+// address them, live in row_writes.go, under both this layer and the CRUD
+// commands that share them. [LAW:one-way-deps]
 
 // tableDelta is the change to one table: the keys whose row must go, the rows
 // whose value changed under a stable key, and the rows that must land. A
@@ -241,18 +241,18 @@ func filterRows[R any](rows []R, keep func(R) bool) []R {
 // first so that every child row inserted after it has its foreign key
 // satisfied.
 func applyExportDelta(ctx context.Context, tx *sql.Tx, delta exportDelta) error {
-	if err := applyRowDelta(ctx, tx, issueWrites, delta.issues, func(id model.ID) []any { return []any{id} }); err != nil {
+	if err := applyRowDelta(ctx, tx, issueWrites, delta.issues); err != nil {
 		return err
 	}
-	if err := applyRowDelta(ctx, tx, relationWrites, delta.relations, relationKey.values); err != nil {
+	if err := applyRowDelta(ctx, tx, relationWrites, delta.relations); err != nil {
 		return err
 	}
-	if err := applyRowDelta(ctx, tx, labelWrites, delta.labels, labelKey.values); err != nil {
+	if err := applyRowDelta(ctx, tx, labelWrites, delta.labels); err != nil {
 		return err
 	}
 	for _, records := range delta.records {
-		remove := func(ctx context.Context, tx *sql.Tx, key model.RowKey) (int64, error) {
-			return deleteStored(ctx, tx, records.shape.Main, key)
+		remove := func(ctx context.Context, tx *sql.Tx, key model.RowKey) error {
+			return cellWrites(records.shape.Main).removeRow(ctx, tx, key)
 		}
 		update := func(ctx context.Context, tx *sql.Tx, change rowChange[model.Row]) error {
 			return updateStored(ctx, tx, records.shape, change.was.Stored, change.now.Stored)
@@ -275,16 +275,12 @@ func applyTableDelta[K comparable, R any](
 	ctx context.Context,
 	tx *sql.Tx,
 	delta tableDelta[K, R],
-	remove func(context.Context, *sql.Tx, K) (int64, error),
+	remove func(context.Context, *sql.Tx, K) error,
 	update func(context.Context, *sql.Tx, rowChange[R]) error,
 	add func(context.Context, *sql.Tx, R) error,
 ) error {
 	for _, key := range delta.remove {
-		// The row count is the CRUD callers' concern: the diff already
-		// established this key is present, so a zero here would be a bug the
-		// next step's constraint or the equivalence test surfaces, not a
-		// condition to branch on. [LAW:dataflow-not-control-flow]
-		if _, err := remove(ctx, tx, key); err != nil {
+		if err := remove(ctx, tx, key); err != nil {
 			return err
 		}
 	}

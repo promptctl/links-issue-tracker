@@ -22,7 +22,7 @@ func writeLabelsTx(ctx context.Context, tx *sql.Tx, issueID model.ID, before, af
 			continue
 		}
 		// [LAW:single-enforcer] one labels DELETE, shared with the replay's delta.
-		if _, err := labelWrites.deleteRow(ctx, tx, labelKey{issueID: issueID, name: name}.values()...); err != nil {
+		if _, err := labelWrites.deleteRow(ctx, tx, labelKey{issueID: issueID, name: name}); err != nil {
 			return err
 		}
 	}

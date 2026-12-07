@@ -436,11 +436,12 @@ func rowsOf(t *testing.T, delta exportDelta, c model.Collection) tableDelta[mode
 	return tableDelta[model.RowKey, model.Row]{}
 }
 
-// The delta writes a changed row in place, and prev is a claim about what the
-// tables hold. When prev holds an issue the tables lack, writing its change
-// changes no row, and the delta fails naming the table and the key rather
-// than landing a commit that silently lacks the change.
-func TestADeltaFailsWhenTheRowItWritesInPlaceIsAbsent(t *testing.T) {
+// prev is a claim about what the tables hold, and every statement the delta
+// runs names a row it read there. When prev holds a row the tables lack,
+// writing its change or deleting it changes no row, and the delta fails naming
+// the table and the key rather than landing a commit that silently lacks the
+// change.
+func TestADeltaFailsWhenARowItNamesIsAbsent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
@@ -448,18 +449,31 @@ func TestADeltaFailsWhenTheRowItWritesInPlaceIsAbsent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
 	}
-	prev := exportOrFatal(t, ctx, st)
+	live := exportOrFatal(t, ctx, st)
+
 	ghost := epic
 	ghost.ID = "test-ghost"
-	prev.Issues = append(slices.Clone(prev.Issues), ghost)
-	next := prev
 	retitled := ghost
 	retitled.Title = "Retitled"
-	next.Issues = append(slices.Clone(prev.Issues[:len(prev.Issues)-1]), retitled)
+	changed := live
+	changed.Issues = append(slices.Clone(live.Issues), ghost)
+	changedNext := changed
+	changedNext.Issues = append(slices.Clone(live.Issues), retitled)
 
-	err = applyDeltaForTest(ctx, st, prev, next)
-	if err == nil || !strings.Contains(err.Error(), "write issues [test-ghost]: changed 0 rows, want 1") {
-		t.Fatalf("applying a change to an issue the tables lack: error = %v, want one naming the issues row test-ghost and the 0 rows it changed", err)
+	removed := live
+	removed.Labels = append(slices.Clone(live.Labels), model.Label{IssueID: epic.ID, Name: "ghost"})
+
+	for _, tc := range []struct {
+		name       string
+		prev, next model.Export
+		want       string
+	}{
+		{"an issue written in place", changed, changedNext, "write issues [test-ghost]: changed 0 rows, want 1"},
+		{"a label deleted", removed, live, "delete labels [" + string(epic.ID) + " ghost]: changed 0 rows, want 1"},
+	} {
+		if err := applyDeltaForTest(ctx, st, tc.prev, tc.next); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s, absent from the tables: error = %v, want one containing %q", tc.name, err, tc.want)
+		}
 	}
 }
 

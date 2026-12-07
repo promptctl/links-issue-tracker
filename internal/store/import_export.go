@@ -560,55 +560,52 @@ func writeWholeExportTx(ctx context.Context, tx *sql.Tx, records model.Registry,
 	return applyExportDelta(ctx, tx, delta)
 }
 
-// issueWrites are the issues table's whole-row statements (rowWrites), keyed
-// by id, built beside issueRowValues so the column list and the value tuple
-// that fills it are read and edited together. Every whole-row insert of an
-// issue goes through them: a create, a restore and the reconcile replay. The
-// field-axis UPDATEs set only the columns their axis owns; they are separate
-// writers, not copies of the row. Deleting an issue takes its relations,
-// labels and owned records with it (the schema's ON DELETE CASCADE), which is
-// what cascadeSurvivors accounts for.
-var issueWrites = rowWritesOf("issues", []string{
-	"id", "title", "description", "agent_prompt", "work_plan", "status_name", "priority", "issue_type", "topic",
-	"assignee", "item_rank", "lane", "follows_up", "created_at", "updated_at", "closed_at", "resolution",
-	"redirect_target", "archived_at", "deleted_at",
-}, []string{"id"}, issueRowValues)
-
-// issueRowValues is the issues row an export issue becomes: every persisted
-// column, in issueWrites' column order, with the normalizations the storage
-// layer owns rather than the caller — the container-vs-leaf status, the
-// priority domain, and the topic slug with its default.
+// issueWrites are the issues table's whole-row statements, keyed by id: every
+// persisted column and the value an export issue binds to it, with the
+// normalizations the storage layer owns rather than the caller (the
+// container-vs-leaf status, the priority domain, the topic slug with its
+// default). Every whole-row insert of an issue goes through them: a create, a
+// restore and the reconcile replay. The field-axis UPDATEs set only the
+// columns their axis owns; they are separate writers, not copies of the row.
+// Deleting an issue takes its relations, labels and owned records with it (the
+// schema's ON DELETE CASCADE), which is what cascadeSurvivors accounts for.
 //
-// issueWrites both writes this tuple and compares it (rowWrites.same), so the
-// reconcile's delta judges an issue changed by its row and not by the hydrated
-// view: an Issue's Labels and a container's lifecycle are no issues column.
-// Add a column and it enters the write and the diff in the same edit.
-// [LAW:one-source-of-truth]
-//
-// Each normalization is a PURE function of the issue, which is what lets a
-// comparison over export values stay faithful to the normalized rows on disk:
-// equal inputs normalize equally, so an unchanged row is never missed.
-func issueRowValues(issue model.Issue) []any {
-	closedAt, resolution, redirectTarget := closeColumns(issue)
+// The reconcile's delta compares these values (rowWrites.same), so it judges an
+// issue changed by its row and not by the hydrated view: an Issue's Labels and
+// a container's lifecycle are no issues column. Each value is a PURE function
+// of the issue, so equal issues bind equal rows and an unchanged row is never
+// written. [LAW:one-source-of-truth] a column enters the write and the diff in
+// one line.
+var issueWrites = rowWritesOf("issues",
+	[]column[model.ID]{bind("id", func(id model.ID) any { return id })},
+	bind("id", func(i model.Issue) any { return i.ID }),
+	bind("title", func(i model.Issue) any { return i.Title }),
+	bind("description", func(i model.Issue) any { return i.Description }),
+	bind("agent_prompt", func(i model.Issue) any { return nullableString(i.Prompt) }),
+	bind("work_plan", func(i model.Issue) any { return i.Plan }),
 	// [LAW:single-enforcer] statusForStorage owns the container-vs-leaf
 	// decision; the import path inherits it instead of inventing its own
 	// default for containers.
-	status := statusForStorage(issue)
-	// Legacy exports may carry priorities outside the canonical
-	// {normal, urgent} range. model.CanonicalPriority — the same
-	// authority the live parse gate rejects against — coerces any such
-	// value so the CHECK constraint can never reject a restore, without
-	// the import path inventing its own notion of the domain.
-	// [LAW:single-enforcer]
-	priority := model.CanonicalPriority(int(issue.Priority))
-	archivedCol, deletedCol := retentionColumns(issue)
-	return []any{
-		issue.ID, issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, status, priority,
-		issue.IssueType, storedTopic(issue.Topic.Raw()), issue.AssigneeValue(), issue.Rank, issue.Lane, nullableString(issue.FollowsUp.Raw()),
-		issue.CreatedAt.Format(time.RFC3339Nano), issue.UpdatedAt.Format(time.RFC3339Nano), closedAt,
-		resolution, redirectTarget, archivedCol, deletedCol,
-	}
-}
+	bind("status_name", func(i model.Issue) any { return statusForStorage(i) }),
+	// Legacy exports may carry priorities outside the canonical {normal,
+	// urgent} range. model.CanonicalPriority, the authority the live parse
+	// gate rejects against, coerces any such value so the CHECK constraint
+	// can never reject a restore. [LAW:single-enforcer]
+	bind("priority", func(i model.Issue) any { return model.CanonicalPriority(int(i.Priority)) }),
+	bind("issue_type", func(i model.Issue) any { return i.IssueType }),
+	bind("topic", func(i model.Issue) any { return storedTopic(i.Topic.Raw()) }),
+	bind("assignee", func(i model.Issue) any { return i.AssigneeValue() }),
+	bind("item_rank", func(i model.Issue) any { return i.Rank }),
+	bind("lane", func(i model.Issue) any { return i.Lane }),
+	bind("follows_up", func(i model.Issue) any { return nullableString(i.FollowsUp.Raw()) }),
+	bind("created_at", func(i model.Issue) any { return i.CreatedAt.Format(time.RFC3339Nano) }),
+	bind("updated_at", func(i model.Issue) any { return i.UpdatedAt.Format(time.RFC3339Nano) }),
+	bind("closed_at", func(i model.Issue) any { closedAt, _, _ := closeColumns(i); return closedAt }),
+	bind("resolution", func(i model.Issue) any { _, resolution, _ := closeColumns(i); return resolution }),
+	bind("redirect_target", func(i model.Issue) any { _, _, target := closeColumns(i); return target }),
+	bind("archived_at", func(i model.Issue) any { archivedAt, _ := retentionColumns(i); return archivedAt }),
+	bind("deleted_at", func(i model.Issue) any { _, deletedAt := retentionColumns(i); return deletedAt }),
+)
 
 // storedTopic is the topic an issues row holds: the slug, or "misc" for an
 // export issue whose topic normalizes to nothing.
@@ -620,10 +617,15 @@ func storedTopic(topic string) string {
 }
 
 // labelWrites are the labels table's whole-row statements, keyed by issue and
-// label, filled by labelRowValues.
-var labelWrites = rowWritesOf("labels", []string{"issue_id", "label", "created_at", "created_by"}, []string{"issue_id", "label"}, labelRowValues)
-
-func labelRowValues(label model.Label) []any {
-	return []any{label.IssueID, label.Name, label.CreatedAt.Format(time.RFC3339Nano), label.CreatedBy}
-}
+// label.
+var labelWrites = rowWritesOf("labels",
+	[]column[labelKey]{
+		bind("issue_id", func(k labelKey) any { return k.issueID }),
+		bind("label", func(k labelKey) any { return k.name }),
+	},
+	bind("issue_id", func(l model.Label) any { return l.IssueID }),
+	bind("label", func(l model.Label) any { return l.Name }),
+	bind("created_at", func(l model.Label) any { return l.CreatedAt.Format(time.RFC3339Nano) }),
+	bind("created_by", func(l model.Label) any { return l.CreatedBy }),
+)
 

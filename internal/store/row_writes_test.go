@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -28,25 +29,29 @@ func TestEveryDeclaredTableHasItsWholeRowStatements(t *testing.T) {
 	}
 }
 
-// A declaration the statements cannot serve is refused when it is built.
-func TestRowWritesRefuseADeclarationTheyCannotServe(t *testing.T) {
+// A key column the row's columns do not declare is refused when the
+// statements are built.
+func TestRowWritesRefuseAKeyColumnTheRowDoesNotDeclare(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		columns, key  []string
-		wantInRefusal string
-	}{
-		{"every column in the key", []string{"a", "b"}, []string{"a", "b"}, "no column outside its key"},
-		{"a key column not declared", []string{"a", "b"}, []string{"c"}, `column "c"`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			defer func() {
-				r := recover()
-				if r == nil || !strings.Contains(r.(string), tc.wantInRefusal) {
-					t.Errorf("rowWritesOf(%v, key %v) refusal = %v, want one naming %q", tc.columns, tc.key, r, tc.wantInRefusal)
-				}
-			}()
-			rowWritesOf("t", tc.columns, tc.key, func(row []any) []any { return row })
-		})
+	defer func() {
+		if r := recover(); r == nil || !strings.Contains(r.(string), `keys on column "c"`) {
+			t.Errorf("rowWritesOf keyed on an undeclared column: refusal = %v, want one naming column c", r)
+		}
+	}()
+	rowWritesOf("t", []column[string]{bind("c", func(k string) any { return k })},
+		bind("a", func(row string) any { return row }))
+}
+
+// A table whose every column is in its key has an insert and a delete, and no
+// in-place write: one key is one whole row there. Asking for one fails, naming
+// the table, before any statement runs.
+func TestATableWhollyKeyedHasNoInPlaceWrite(t *testing.T) {
+	t.Parallel()
+	w := rowWritesOf("pairs",
+		[]column[[2]string]{bind("a", func(k [2]string) any { return k[0] }), bind("b", func(k [2]string) any { return k[1] })},
+		bind("a", func(r [2]string) any { return r[0] }), bind("b", func(r [2]string) any { return r[1] }))
+	err := w.updateRow(context.Background(), nil, [2]string{"x", "y"})
+	if err == nil || !strings.Contains(err.Error(), "write pairs [x y]: the table has no column outside its key") {
+		t.Fatalf("updateRow on a wholly keyed table = %v, want a refusal naming the table and the row", err)
 	}
 }
