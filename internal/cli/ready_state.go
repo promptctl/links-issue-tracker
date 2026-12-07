@@ -275,7 +275,6 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 	return epicAncestry{relations: relations, gates: gates}, nil
 }
 
-
 // climbContainers loads the relations of every epic above the given issues, one
 // batched query per nesting level, keyed by epic id. An issue's parent is one
 // level; an epic can itself sit under an epic, so the walk climbs until no level

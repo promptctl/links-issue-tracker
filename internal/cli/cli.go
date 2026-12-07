@@ -1304,7 +1304,9 @@ type annotatedRows struct {
 }
 
 // epics is the relations of every epic above a row, keyed by epic id.
-func (r annotatedRows) epics() map[model.ID]storage.IssueRelations { return r.ancestry.ancestry.relations }
+func (r annotatedRows) epics() map[model.ID]storage.IssueRelations {
+	return r.ancestry.ancestry.relations
+}
 
 // runOrphaned lists active issues whose last update is older than
 // orphanedThreshold — the same definition `lit backlog` uses for the

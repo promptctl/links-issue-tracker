@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
@@ -215,42 +216,64 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// machine's checkouts can only add to what that standing gives this
 	// checkout — they void other checkouts' events, and a locked worktree keeps
 	// its claim past the window — so a standing read without them that already
-	// says ours is final, and only then is the enumeration skipped.
-	standing := lane.Standing(fresh, claims.LocalCheckouts{})
-	var addresses map[model.Attribution]workspace.Checkout
-	if relationOf(standing, self) != laneOurs {
+	// says ours is final, and only then is the enumeration skipped. The reading
+	// is made once, when first asked.
+	read := sync.OnceValues(func() (laneReading, error) {
+		standing := lane.Standing(fresh, claims.LocalCheckouts{})
+		if relationOf(standing, self) == laneOurs {
+			return laneReading{standing: standing}, nil
+		}
 		checkouts, err := gather()
+		if err != nil {
+			return laneReading{}, err
+		}
+		return laneReading{standing: lane.Standing(fresh, checkouts.local), addresses: checkouts.addresses}, nil
+	})
+	// A start the ticket's record calls a repeat is owed a write only when this
+	// checkout does not hold the lane now: somebody took it since, or the claim
+	// expired. Either way the start takes the lane back. Only that start asks
+	// the lane before admit; every other take is refused for what it takes
+	// before the hold is read.
+	if starts && !plan.Records() {
+		reading, err := read()
 		if err != nil {
 			return nil, holdReading{}, "", err
 		}
-		standing, addresses = lane.Standing(fresh, checkouts.local), checkouts.addresses
-	}
-	relation := relationOf(standing, self)
-	// A start the ticket's record calls a repeat is owed a write only when this
-	// checkout does not hold the lane now: somebody took it since, or the claim
-	// expired. Either way the start takes the lane back.
-	if starts && !plan.Records() && relation != laneOurs {
-		start.Reclaim = true
-		action = start
-		if plan, err = landable(prior, action, self, set, now); err != nil {
-			return nil, holdReading{}, "", err
+		if relationOf(reading.standing, self) != laneOurs {
+			start.Reclaim = true
+			action = start
+			if plan, err = landable(prior, action, self, set, now); err != nil {
+				return nil, holdReading{}, "", err
+			}
 		}
 	}
 	if err := admit(ctx, inv, ap, plan); err != nil {
 		return nil, holdReading{}, "", err
 	}
+	reading, err := read()
+	if err != nil {
+		return nil, holdReading{}, "", err
+	}
+	relation := relationOf(reading.standing, self)
 	// Recorded before the takeover is weighed, so a refused takeover's event
 	// still says whose lane it met.
 	telemetry.Set(ctx, verb+".lane_held", relation != laneUnclaimed)
 	takeover := ""
 	if relation == laneHeldForeign {
 		// relationOf answers laneHeldForeign for a Held standing and nothing else.
-		line := heldByLine(issueID, standing.(claims.Held), addresses, now)
+		line := heldByLine(issueID, reading.standing.(claims.Held), reading.addresses, now)
 		if takeover, err = confirmFreshTakeover(inv.Stdin, inv.Stdout, line, crossingOf(action.Name()), take); err != nil {
 			return nil, holdReading{}, "", err
 		}
 	}
-	return action, holdReading{lane: lane, standing: standing, addresses: addresses}, takeover, nil
+	return action, holdReading{lane: lane, standing: reading.standing, addresses: reading.addresses}, takeover, nil
+}
+
+// laneReading is a lane's standing as the hold gate read it, and the addresses
+// of the machine's checkouts when the reading needed them.
+type laneReading struct {
+	standing  claims.Standing
+	addresses map[model.Attribution]workspace.Checkout
 }
 
 // landable runs the issue's own refusal of action on the state the gate read —

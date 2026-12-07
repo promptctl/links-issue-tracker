@@ -53,7 +53,10 @@ func (f gateFixture) edit(id model.ID, plan storage.ChangePlan) {
 
 // refusal runs `lit start id` and returns the readiness gate's refusal, failing
 // the test on any other outcome, and on any output: a refused start prints
-// nothing, the takeover prompt included.
+// nothing, the takeover prompt included. The one line allowed is the warning a
+// reading of the machine's checkouts owes where it cannot enumerate them, as
+// this harness, outside git, cannot: a repeat start reads them to decide
+// whether it takes the lane back.
 func (f gateFixture) refusal(id model.ID, args ...string) blockedStartError {
 	f.t.Helper()
 	out, err := f.runTransitionAs(startSpec, id, "agent", args...)
@@ -64,10 +67,20 @@ func (f gateFixture) refusal(id model.ID, args ...string) blockedStartError {
 	if got := commandErrorReason(err); got != reasonTicketBlocked {
 		f.t.Fatalf("start %s: error reason = %v, want %v", id, got, reasonTicketBlocked)
 	}
-	if out != "" {
-		f.t.Fatalf("refused start %s printed %q, want nothing", id, out)
+	if printed := strings.TrimPrefix(out, enumerationWarning(out)); printed != "" {
+		f.t.Fatalf("refused start %s printed %q, want nothing", id, printed)
 	}
 	return refusal
+}
+
+// enumerationWarning is the leading line of out when it is the warning an
+// enumeration of the machine's checkouts prints on failing, and "" otherwise.
+func enumerationWarning(out string) string {
+	line, _, _ := strings.Cut(out, "\n")
+	if !strings.HasPrefix(line, "warning: could not enumerate local checkouts") {
+		return ""
+	}
+	return line + "\n"
 }
 
 // started runs `lit start id` and fails the test unless it landed.
@@ -449,7 +462,7 @@ func TestNextServesTheReadyPrerequisiteOfBlockedWorkInFlight(t *testing.T) {
 
 	rows, details, epics := h.gather()
 	standings := claims.Standings{
-		model.LaneOf(done, &epicA): heldBy(selfAttribution),
+		model.LaneOf(done, &epicA):                         heldBy(selfAttribution),
 		laneOf(t, details, rowByID(t, rows, abandoned.ID)): expired,
 	}
 	outcome := routeNext(rows, details, epics, standings, evidenceIn(h.t, h.ctx, h.ap), selfAttribution, focusScope{}, storage.IssueCriteria{})
