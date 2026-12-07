@@ -151,7 +151,7 @@ func TestAFailedResetAfterAFailedMigrationLeavesWhatOnlyTheSnapshotClears(t *tes
 		t.Fatalf("Restore(%s) error = %v", fail.Snapshot.Name, err)
 	}
 	withStore(t, ctx, doltRoot, func(st *Store) {
-		cols, err := st.tableColumns(ctx, "partial_step")
+		cols, err := st.tableColumns(ctx, liveRevision, "partial_step")
 		if err != nil {
 			t.Fatalf("tableColumns(partial_step) error = %v", err)
 		}
@@ -300,7 +300,7 @@ func TestAFailedDriftRepairIsRepairedByTheNextOpen(t *testing.T) {
 			}
 			assertRecovery(t, fail, tc.recoveryError)
 			withStore(t, context.Background(), doltRoot, func(st *Store) {
-				cols, err := st.tableColumns(context.Background(), "issues")
+				cols, err := st.tableColumns(context.Background(), liveRevision, "issues")
 				if err != nil {
 					t.Fatalf("tableColumns(issues) error = %v", err)
 				}

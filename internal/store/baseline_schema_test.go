@@ -101,7 +101,7 @@ func TestOpenForwardMigratesPreConvergedColumnShape(t *testing.T) {
 	}
 	defer second.Close()
 	// topic column is back, and the store holds the shape HEAD reads.
-	missing, err := second.verifyConvergedShape(ctx)
+	missing, err := second.verifyConvergedShape(ctx, liveRevision)
 	if err != nil {
 		t.Fatalf("verifyConvergedShape() error = %v", err)
 	}

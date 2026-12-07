@@ -698,7 +698,7 @@ func TestTheLockingContractIsTheLowestAboveTheLitsSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ above, want int64 }{{p.contract - 1, p.contract}, {p.contract, p.contract + 5}, {p.contract + 5, 0}} {
-		if got, err := st.lowestContractAbove(ctx, c.above); err != nil || got != c.want {
+		if got, err := st.lowestContractAbove(ctx, liveRevision, c.above); err != nil || got != c.want {
 			t.Errorf("lowestContractAbove(%d) = %d, %v; want %d", c.above, got, err, c.want)
 		}
 	}

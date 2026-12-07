@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -55,6 +56,56 @@ func insertCells(ctx context.Context, tx *sql.Tx, shape model.Shape, cells model
 	stmt := "INSERT INTO " + shape.Table + "(" + strings.Join(shape.ColumnNames(), ", ") + ") VALUES (" + placeholders(len(cells)) + ")"
 	if _, err := tx.ExecContext(ctx, stmt, cellArgs(cells)...); err != nil {
 		return fmt.Errorf("insert %s %v: %w", shape.Table, shape.KeyOf(cells).Parts(), err)
+	}
+	return nil
+}
+
+// updateStored writes a changed record in place: its main row's columns, and
+// its nested rows diffed by their keys, so a nested row the change keeps is
+// written in place and only one it dropped is deleted. Nothing outside the
+// columns its shapes name is touched, and no cascade fires on a row it keeps.
+func updateStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, was, now model.Stored) error {
+	if err := updateCells(ctx, tx, shape.Main, now.Cells); err != nil {
+		return err
+	}
+	for i, nested := range shape.Nested {
+		delta := diffTable(was.Nested(i), now.Nested(i), nested.KeyOf, slices.Equal[model.Cells])
+		remove := func(ctx context.Context, tx *sql.Tx, key model.RowKey) (int64, error) {
+			return deleteStored(ctx, tx, nested, key)
+		}
+		update := func(ctx context.Context, tx *sql.Tx, change rowChange[model.Cells]) error {
+			return updateCells(ctx, tx, nested, change.now)
+		}
+		add := func(ctx context.Context, tx *sql.Tx, cells model.Cells) error {
+			return insertCells(ctx, tx, nested, cells)
+		}
+		if err := applyTableDelta(ctx, tx, delta, remove, update, add); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// updateCells writes the non-key columns of the row cells' key names.
+func updateCells(ctx context.Context, tx *sql.Tx, shape model.Shape, cells model.Cells) error {
+	var sets []string
+	var args []any
+	values := cellArgs(cells)
+	for i, column := range shape.ColumnNames() {
+		if !slices.Contains(shape.Key, column) {
+			sets = append(sets, column+" = ?")
+			args = append(args, values[i])
+		}
+	}
+	key := shape.KeyOf(cells).Parts()
+	conditions := make([]string, len(shape.Key))
+	for i, column := range shape.Key {
+		conditions[i] = column + " = ?"
+		args = append(args, key[i])
+	}
+	stmt := "UPDATE " + shape.Table + " SET " + strings.Join(sets, ", ") + " WHERE " + strings.Join(conditions, " AND ")
+	if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
+		return fmt.Errorf("write %s %v: %w", shape.Table, key, err)
 	}
 	return nil
 }

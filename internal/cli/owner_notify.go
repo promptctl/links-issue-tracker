@@ -79,8 +79,8 @@ const (
 	// push at the remote head's own schema lands, so a landed push proves
 	// nothing about whether that schema is within this binary's support.
 	endedByPush
-	// endedBySchemaRead: a settle read the remote head's schema and found it
-	// within this binary's support. Every settle carries that read
+	// endedBySchemaRead: a settle read the remote head's schema and found one
+	// this binary may write. Every settle carries that read
 	// (storage.RemoteSchemaAhead), whatever state it ended in.
 	endedBySchemaRead
 )
@@ -88,10 +88,10 @@ const (
 // ownerNotifyEnders is each paging kind's enders. A kind pages only if some
 // outcome ends its episode, and the mapping reads this table, so a class
 // cannot page and never clear, or clear and never page. A remote schema
-// ahead is detected by the reconcile's replay, which refuses to re-create
-// rows onto a head at a schema above this binary's, and ended by the fact
-// that refusal judges: the remote head's schema is within support, which
-// every settle reads (storage.RemoteSchemaAhead). An unsettled receive
+// ahead is detected by the reconcile's replay, which refuses a head this
+// binary may not write, and ended by the fact that refusal judges: a remote
+// head this binary may write, which every settle reads
+// (storage.RemoteSchemaAhead). An unsettled receive
 // is absent: its episode is its run of stops, keyed by when the run began,
 // and a settle ends the run itself. [LAW:one-source-of-truth]
 var ownerNotifyEnders = map[ownerNotifyKind][]episodeEnder{
@@ -122,10 +122,10 @@ func kindsEndedBy(proofs ...episodeEnder) []ownerNotifyKind {
 }
 
 // settleProofs is what a settle proves, given the remote head's schema it
-// read: that the branch converged, and, when the read found the head within
-// this binary's support, that the remote's schema is not ahead.
+// read: that the branch converged, and, when the read found a head this
+// binary may write, that the reconcile no longer refuses it.
 func settleProofs(remote storage.RemoteSchemaAhead) []episodeEnder {
-	if remote.Ahead() {
+	if remote.ReadOnly {
 		return []episodeEnder{endedBySettle}
 	}
 	return []episodeEnder{endedBySettle, endedBySchemaRead}

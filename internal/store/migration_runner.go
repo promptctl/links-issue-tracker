@@ -1296,7 +1296,7 @@ var canonicalQuarantineColumns = []string{"version", "name", "error_text", "crea
 // unreadable version of that authority, so Open corrects it in place rather
 // than trusting CREATE TABLE IF NOT EXISTS to have produced the real one.
 func (s *Store) ensureQuarantineTable(ctx context.Context) error {
-	cols, err := s.tableColumns(ctx, "migration_quarantine")
+	cols, err := s.tableColumns(ctx, liveRevision, "migration_quarantine")
 	if err != nil {
 		return fmt.Errorf("ensure migration_quarantine table: %w", err)
 	}
@@ -1659,7 +1659,7 @@ func (s *Store) missingVersionContent(ctx context.Context, appliedVersion int64)
 		for _, target := range m.adds {
 			cols, ok := tableCols[target.table]
 			if !ok {
-				cols, err = s.tableColumns(ctx, target.table)
+				cols, err = s.tableColumns(ctx, liveRevision, target.table)
 				if err != nil {
 					return nil, err
 				}
@@ -1933,15 +1933,15 @@ func (s *Store) verifyBaselineShape(ctx context.Context) (present int, missing [
 	if err != nil {
 		return 0, nil, err
 	}
-	return s.shapeGaps(ctx, schema)
+	return s.shapeGaps(ctx, liveRevision, schema)
 }
 
-// shapeGaps compares the live store against schema: how many of its tables are
+// shapeGaps compares the store at r against schema: how many of its tables are
 // present, and every gap, a fully-absent table as "<table>" and a present
 // table's missing column as "<table>.<column>".
-func (s *Store) shapeGaps(ctx context.Context, schema map[string][]string) (present int, missing []string, err error) {
+func (s *Store) shapeGaps(ctx context.Context, r revision, schema map[string][]string) (present int, missing []string, err error) {
 	for _, table := range sortedKeys(schema) {
-		actual, err := s.tableColumns(ctx, table)
+		actual, err := s.tableColumns(ctx, r, table)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -1959,29 +1959,28 @@ func (s *Store) shapeGaps(ctx context.Context, schema map[string][]string) (pres
 	return present, missing, nil
 }
 
-// tableColumns returns the set of column names a table has in the active
-// database. An absent table yields an empty set.
-func (s *Store) tableColumns(ctx context.Context, table string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?`,
-		table,
-	)
+// tableColumns returns the set of column names a table has at r. An absent
+// table yields an empty set. The columns are a zero-row select's, since
+// information_schema answers only for the store as it stands and a remote
+// head is read AS OF its commit.
+func (s *Store) tableColumns(ctx context.Context, r revision, table string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT * FROM `+r.table(table)+` LIMIT 0`)
+	if isMissingTableError(err) {
+		return map[string]bool{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("probe columns of %q: %w", table, err)
 	}
 	defer rows.Close()
-	columns := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("scan column of %q: %w", table, err)
-		}
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("read columns of %q: %w", table, err)
+	}
+	columns := make(map[string]bool, len(names))
+	for _, name := range names {
 		columns[strings.ToLower(name)] = true
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate columns of %q: %w", table, err)
-	}
-	return columns, nil
+	return columns, rows.Err()
 }
 
 // tableModified reports whether table, as HEAD has it, stands changed in the

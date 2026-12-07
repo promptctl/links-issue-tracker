@@ -130,7 +130,7 @@ func assertReachedBaseline(t *testing.T, doltRoot string) *Store {
 		t.Fatalf("Open() error = %v — reconcile must forward-migrate, not refuse", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	missing, err := st.verifyConvergedShape(ctx)
+	missing, err := st.verifyConvergedShape(ctx, liveRevision)
 	if err != nil {
 		t.Fatalf("verifyConvergedShape() error = %v", err)
 	}

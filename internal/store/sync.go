@@ -760,7 +760,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 	if err != nil {
 		return result, err
 	}
-	result.RemoteSchemaAhead = s.judgeSchemaAhead(remoteHead)
+	result.RemoteSchemaAhead = schemaAheadOf(remoteHead)
 	switch fresh.State() {
 	case storage.SyncBehind:
 		// A reset, not a --ff-only merge, because behind includes a fork-point

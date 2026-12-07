@@ -388,7 +388,7 @@ func (s *Store) captureReconcilePlan(ctx context.Context, remote storage.RemoteN
 	if plan.remoteSchema, err = s.freshnessHeadSchema(ctx, fresh, remote, branch); err != nil {
 		return reconcilePlan{}, err
 	}
-	plan.schemaAhead = s.judgeSchemaAhead(plan.remoteSchema)
+	plan.schemaAhead = schemaAheadOf(plan.remoteSchema)
 	if fresh.State() != storage.SyncDiverged {
 		// Only a divergence needs a reconcile; every other state is the receive/push
 		// side's job. [LAW:dataflow-not-control-flow] the freshness value selects the

@@ -24,21 +24,30 @@ import (
 // them, live in row_deletes.go — under both this layer and the CRUD commands
 // that share them. [LAW:one-way-deps]
 
-// tableDelta is the change to one table: the keys whose current row must go,
-// and the rows that must land. A row whose value changed under a stable key
-// appears in BOTH — removed by key, then re-added — so no UPDATE statement (and
-// no second copy of the table's column list) has to exist.
-// [LAW:one-type-per-behavior] every table, one cutter; only the key function and
-// the two SQL statements differ, and those cross the boundary as values.
+// tableDelta is the change to one table: the keys whose row must go, the rows
+// whose value changed under a stable key, and the rows that must land. A
+// changed row is written in place, naming only this binary's columns, so a
+// column a newer schema added keeps its value and no ON DELETE CASCADE fires
+// on the row's children, in tables this binary may not know. Only a row the
+// wanted state lacks is deleted. [LAW:one-type-per-behavior] every table, one
+// cutter; only the key function and the three SQL statements differ, and those
+// cross the boundary as values.
 type tableDelta[K comparable, R any] struct {
 	remove []K
+	change []rowChange[R]
 	add    []R
+}
+
+// rowChange is one row whose value changed under its key: what it held, and
+// what it holds now. A record's nested rows are diffed between the two.
+type rowChange[R any] struct {
+	was, now R
 }
 
 // empty reports whether the delta asks for no work at all — the common case for
 // a table a folded commit never touched.
 func (d tableDelta[K, R]) empty() bool {
-	return len(d.remove) == 0 && len(d.add) == 0
+	return len(d.remove) == 0 && len(d.change) == 0 && len(d.add) == 0
 }
 
 // diffTable computes the transition from the rows currently live to the rows
@@ -59,7 +68,7 @@ func (d tableDelta[K, R]) empty() bool {
 // hydrated view that also carries labels from another table and, for a
 // container, a lifecycle derived from its children. Comparing those would make
 // every label edit and every child status change look like a row change and
-// drag the issue's whole cascade through a needless rewrite.
+// write that issue's row for nothing.
 //
 // Indexing by key collapses same-key rows, which would hide a duplicate the
 // database should have rejected — but only for rows reached through `live`,
@@ -80,14 +89,17 @@ func diffTable[K comparable, R any](live, wanted []R, key func(R) K, same func(a
 	}
 	var delta tableDelta[K, R]
 	for _, row := range live {
-		k := key(row)
-		if want, ok := wantedByKey[k]; !ok || !same(row, want) {
-			delta.remove = append(delta.remove, k)
+		if _, ok := wantedByKey[key(row)]; !ok {
+			delta.remove = append(delta.remove, key(row))
 		}
 	}
 	for _, row := range wanted {
-		if have, ok := liveByKey[key(row)]; !ok || !same(have, row) {
+		have, ok := liveByKey[key(row)]
+		switch {
+		case !ok:
 			delta.add = append(delta.add, row)
+		case !same(have, row):
+			delta.change = append(delta.change, rowChange[R]{was: have, now: row})
 		}
 	}
 	return delta
@@ -145,15 +157,17 @@ func (d exportDelta) empty() bool {
 // The whole correctness of this function rests on one schema fact: every child
 // table is ON DELETE CASCADE from issues (and a nested record table from its
 // main table). So a child row's survival is NOT what prev says — it is what
-// prev says MINUS everything whose parent issue this delta is about to delete.
+// prev says MINUS everything whose parent issue this delta is about to delete,
+// which is an issue next lacks; a changed issue is written in place and keeps
+// its children.
 // cascadeSurvivors names that set, and each child diff is computed against the
 // post-cascade live rows rather than against prev's rows. Get this wrong in
 // either direction and the tables silently disagree with the export, which in
 // the replay means a corrupted commit diff with nothing to point at.
 //
-// Nested rows need no layer of their own: a record's stored form carries them,
-// so a record whose nested rows differ is a changed VALUE — removed and
-// re-added — and its nested rows cascade with it.
+// Nested rows need no layer of their own here: a record's stored form carries
+// them, so a record whose nested rows differ is a changed value, and writing
+// it in place diffs its nested rows (updateStored).
 //
 // An error is a record a declaration refuses to encode — an event change
 // naming no field — found here, before any table is touched.
@@ -202,10 +216,9 @@ func diffExports(records model.Registry, prev, next model.Export) (exportDelta, 
 }
 
 // cascadeSurvivors names the issue ids whose row this delta will NOT delete —
-// every prev id the issues diff did not queue for removal. An issue that is
-// gone from next, or whose persisted row changed, is expressed as a DELETE
-// (which takes the issue's children with it) followed by an INSERT, so that no
-// UPDATE statement restating the issues column list has to exist and drift.
+// every prev id the issues diff did not queue for removal. Only an issue gone
+// from next is deleted, taking its children with it; a changed issue is
+// written in place.
 //
 // Survival is READ OFF the issues diff rather than recomputed from the two
 // exports. The cascade accounting is only correct if survival is decided by
@@ -241,42 +254,46 @@ func filterRows[R any](rows []R, keep func(R) bool) []R {
 	return out
 }
 
-// applyExportDelta performs the delta inside one transaction, deleting before
-// inserting in every table so a row whose value changed under a stable key can
-// be re-added without colliding with itself, and touching issues first so that
-// every child row inserted after it has its foreign key satisfied.
+// applyExportDelta performs the delta inside one transaction, touching issues
+// first so that every child row inserted after it has its foreign key
+// satisfied.
 func applyExportDelta(ctx context.Context, tx *sql.Tx, delta exportDelta) error {
-	if err := applyTableDelta(ctx, tx, delta.issues, deleteIssueTx, insertIssueTx); err != nil {
+	if err := applyTableDelta(ctx, tx, delta.issues, deleteIssueTx, updateIssueTx, insertIssueTx); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.relations, deleteRelationRowTx, insertRelationTx); err != nil {
+	if err := applyTableDelta(ctx, tx, delta.relations, deleteRelationRowTx, updateRelationTx, insertRelationTx); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.labels, deleteLabelTx, insertLabelTx); err != nil {
+	if err := applyTableDelta(ctx, tx, delta.labels, deleteLabelTx, updateLabelTx, insertLabelTx); err != nil {
 		return err
 	}
 	for _, records := range delta.records {
 		remove := func(ctx context.Context, tx *sql.Tx, key model.RowKey) (int64, error) {
 			return deleteStored(ctx, tx, records.shape.Main, key)
 		}
+		update := func(ctx context.Context, tx *sql.Tx, change rowChange[model.Row]) error {
+			return updateStored(ctx, tx, records.shape, change.was.Stored, change.now.Stored)
+		}
 		add := func(ctx context.Context, tx *sql.Tx, row model.Row) error {
 			return insertStored(ctx, tx, records.shape, row.Stored)
 		}
-		if err := applyTableDelta(ctx, tx, records.rows, remove, add); err != nil {
+		if err := applyTableDelta(ctx, tx, records.rows, remove, update, add); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// applyTableDelta is the one body every table's change runs through; the table's
-// two statements cross the boundary as function values rather than selecting a
-// branch. [LAW:dataflow-not-control-flow] [LAW:single-enforcer]
+// applyTableDelta is the one body every table's change runs through: deletes,
+// then in-place writes, then inserts. The table's three statements cross the
+// boundary as function values rather than selecting a branch.
+// [LAW:dataflow-not-control-flow] [LAW:single-enforcer]
 func applyTableDelta[K comparable, R any](
 	ctx context.Context,
 	tx *sql.Tx,
 	delta tableDelta[K, R],
 	remove func(context.Context, *sql.Tx, K) (int64, error),
+	update func(context.Context, *sql.Tx, rowChange[R]) error,
 	add func(context.Context, *sql.Tx, R) error,
 ) error {
 	for _, key := range delta.remove {
@@ -285,6 +302,11 @@ func applyTableDelta[K comparable, R any](
 		// next step's constraint or the equivalence test surfaces, not a
 		// condition to branch on. [LAW:dataflow-not-control-flow]
 		if _, err := remove(ctx, tx, key); err != nil {
+			return err
+		}
+	}
+	for _, change := range delta.change {
+		if err := update(ctx, tx, change); err != nil {
 			return err
 		}
 	}

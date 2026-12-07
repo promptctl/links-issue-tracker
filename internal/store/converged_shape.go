@@ -45,12 +45,12 @@ func convergedSchema() (map[string][]string, error) {
 }
 
 // verifyConvergedShape names every table and column of convergedSchema the
-// live store lacks.
-func (s *Store) verifyConvergedShape(ctx context.Context) ([]string, error) {
+// store at r lacks.
+func (s *Store) verifyConvergedShape(ctx context.Context, r revision) ([]string, error) {
 	schema, err := convergedSchema()
 	if err != nil {
 		return nil, err
 	}
-	_, missing, err := s.shapeGaps(ctx, schema)
+	_, missing, err := s.shapeGaps(ctx, r, schema)
 	return missing, err
 }

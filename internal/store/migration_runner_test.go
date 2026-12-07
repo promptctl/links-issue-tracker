@@ -666,7 +666,7 @@ func TestOpenRepairsVersionSlotReuseContentMismatch(t *testing.T) {
 		t.Fatalf("Open() of version-slot-reuse workspace error = %v; want a transparent repair, not a refusal", err)
 	}
 
-	cols, err := repaired.tableColumns(ctx, "issues")
+	cols, err := repaired.tableColumns(ctx, liveRevision, "issues")
 	if err != nil {
 		t.Fatalf("tableColumns(issues) error = %v", err)
 	}
@@ -785,7 +785,7 @@ func TestVersionContentDriftResetSurvivesCallerCancel(t *testing.T) {
 		if fail == nil || fail.Step != stepDriftRepair || !errors.Is(fail, context.Canceled) || !errors.As(fail, &held) {
 			t.Fatalf("repairVersionContentDriftWithRollback() failure = %v; want step drift_repair reporting the cancelled repair with a completed reset", fail)
 		}
-		cols, err := st.tableColumns(bg, "issues")
+		cols, err := st.tableColumns(bg, liveRevision, "issues")
 		if err != nil {
 			t.Fatalf("tableColumns(issues) error = %v", err)
 		}

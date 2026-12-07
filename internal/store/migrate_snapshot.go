@@ -223,6 +223,6 @@ func snapshotWritable(ctx context.Context, env environ.Env, stderr io.Writer, sn
 	if state.phase == phaseFresh {
 		return false, nil
 	}
-	op, err := snap.operability(ctx, state.appliedVersion, state.support.Max)
+	op, err := snap.operability(ctx, liveRevision, state.appliedVersion, state.support.Max)
 	return op.writable(), err
 }

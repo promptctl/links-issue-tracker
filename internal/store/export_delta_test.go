@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -88,25 +89,23 @@ func TestExportDeltaRewritesARelationChangedOutsideItsKey(t *testing.T) {
 	next := model.Export{Issues: issues, Relations: []model.Relation{restamped}}
 
 	got := declaredDelta(t, prev, next)
-	if len(got.issues.remove) != 0 || len(got.issues.add) != 0 {
-		t.Fatalf("issues delta = remove %v add %v, want untouched: only the relation changed", got.issues.remove, got.issues.add)
+	if !got.issues.empty() {
+		t.Fatalf("issues delta = %+v, want untouched: only the relation changed", got.issues)
 	}
-	wantKey := relationKey{srcID: "a", dstID: "b", kind: model.RelBlockedBy}
-	if len(got.relations.remove) != 1 || got.relations.remove[0] != wantKey {
-		t.Fatalf("relation removals = %v, want exactly %v: a value change under a stable key must delete the stale row", got.relations.remove, wantKey)
+	if len(got.relations.change) != 1 || got.relations.change[0].now.CreatedBy != "second" || got.relations.change[0].was.CreatedBy != "first" {
+		t.Fatalf("relation changes = %+v, want exactly the restamped row, written in place", got.relations.change)
 	}
-	if len(got.relations.add) != 1 || got.relations.add[0].CreatedBy != "second" {
-		t.Fatalf("relation additions = %v, want the restamped row", got.relations.add)
+	if len(got.relations.remove) != 0 || len(got.relations.add) != 0 {
+		t.Fatalf("relation delta = remove %v add %v, want neither: a value change under a stable key is written in place", got.relations.remove, got.relations.add)
 	}
 }
 
-// TestExportDeltaReinsertsChildrenOfARewrittenIssue pins the cascade. Every
-// child table is ON DELETE CASCADE from issues, so rewriting an issue row takes
-// its comments, labels, events and relations with it — including a relation
-// whose OTHER endpoint never changed. A delta that reasoned only about which
-// rows differ, ignoring what the delete drags away, would leave those rows
-// missing with no error anywhere.
-func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
+// A changed issue is written in place, so nothing cascades: its comments,
+// labels, events and relations, including one whose other endpoint never
+// changed, stand as they are and get no work. A delete would take them with
+// it, and with them the rows of any table a newer schema hangs off issues,
+// which no delta of this binary's tables could put back.
+func TestExportDeltaWritesAChangedIssueInPlaceAndLeavesItsChildren(t *testing.T) {
 	t.Parallel()
 	touched := hydratedIssue(t, model.Issue{ID: "touched", IssueType: model.TypeTask, Title: "before"}, "open")
 	retitled := touched
@@ -116,8 +115,7 @@ func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
 	comment := model.Comment{ID: "c1", IssueID: "touched", Body: "unchanged"}
 	label := model.Label{IssueID: "touched", Name: "keep"}
 	event := model.IssueEvent{ID: "e1", IssueID: "touched"}
-	// Spans the rewritten issue and the untouched one: cascades away with
-	// "touched", so it must come back even though the row itself never changed.
+	// Spans the changed issue and the untouched one.
 	spanning := model.Relation{SrcID: "touched", DstID: "untouched", Type: model.RelBlockedBy}
 
 	prev := model.Export{
@@ -131,25 +129,12 @@ func TestExportDeltaReinsertsChildrenOfARewrittenIssue(t *testing.T) {
 	next.Issues = []model.Issue{retitled, untouched}
 
 	got := declaredDelta(t, prev, next)
-	if len(got.issues.remove) != 1 || got.issues.remove[0] != "touched" {
-		t.Fatalf("issue removals = %v, want [touched]", got.issues.remove)
+	if len(got.issues.change) != 1 || got.issues.change[0].now.Title != "after" || len(got.issues.remove) != 0 || len(got.issues.add) != 0 {
+		t.Fatalf("issues delta = %+v, want the retitled row written in place and nothing deleted or inserted", got.issues)
 	}
-	if len(got.issues.add) != 1 || got.issues.add[0].Title != "after" {
-		t.Fatalf("issue additions = %v, want the retitled row only", got.issues.add)
-	}
-	// Each child cascaded away with the issue, so each must be re-added — and
-	// none may be queued for deletion, because the cascade already removed it.
-	if len(got.relations.add) != 1 || len(got.relations.remove) != 0 {
-		t.Fatalf("relations delta = remove %v add %v, want the spanning edge re-added and nothing deleted", got.relations.remove, got.relations.add)
-	}
-	if len(rowsOf(t, got, model.Comments()).add) != 1 || len(rowsOf(t, got, model.Comments()).remove) != 0 {
-		t.Fatalf("comments delta = remove %v add %v, want the comment re-added", rowsOf(t, got, model.Comments()).remove, rowsOf(t, got, model.Comments()).add)
-	}
-	if len(got.labels.add) != 1 || len(got.labels.remove) != 0 {
-		t.Fatalf("labels delta = remove %v add %v, want the label re-added", got.labels.remove, got.labels.add)
-	}
-	if len(rowsOf(t, got, model.Events()).add) != 1 || len(rowsOf(t, got, model.Events()).remove) != 0 {
-		t.Fatalf("events delta = remove %v add %v, want the event re-added", rowsOf(t, got, model.Events()).remove, rowsOf(t, got, model.Events()).add)
+	if !got.relations.empty() || !got.labels.empty() || !rowsOf(t, got, model.Comments()).empty() || !rowsOf(t, got, model.Events()).empty() {
+		t.Fatalf("children deltas = relations %+v labels %+v comments %+v events %+v, want no work: nothing cascaded",
+			got.relations, got.labels, rowsOf(t, got, model.Comments()), rowsOf(t, got, model.Events()))
 	}
 }
 
@@ -251,16 +236,8 @@ func TestExportDeltaLeavesAnEpicsRowAloneWhenAChildCloses(t *testing.T) {
 	}
 
 	got := declaredDelta(t, prev, next)
-	if len(got.issues.remove) != 1 || got.issues.remove[0] != "child" {
-		t.Fatalf("issue removals = %v, want [child]: an epic's row is invariant to its children", got.issues.remove)
-	}
-	if len(got.issues.add) != 1 || got.issues.add[0].ID != "child" {
-		t.Fatalf("issue additions = %v, want the child only", got.issues.add)
-	}
-	// Hanging off the EPIC, not the child: it survives only if the epic's row
-	// was left in place, so this is where a container rewrite would show up.
-	if !rowsOf(t, got, model.Comments()).empty() {
-		t.Fatalf("comments delta = %+v, want no work: nothing cascaded, because the epic's row never moved", rowsOf(t, got, model.Comments()))
+	if len(got.issues.change) != 1 || got.issues.change[0].now.ID != "child" || len(got.issues.remove) != 0 || len(got.issues.add) != 0 {
+		t.Fatalf("issues delta = %+v, want the child alone written in place: an epic's row is invariant to its children", got.issues)
 	}
 }
 
@@ -490,5 +467,163 @@ func assertSameRows(t *testing.T, step int, name string, want, got model.Export)
 		if !reflect.DeepEqual(table.want, table.got) {
 			t.Errorf("step %d (%s): %s after the delta differ from the full rewrite\n full rewrite: %+v\n       delta: %+v", step, name, table.table, table.want, table.got)
 		}
+	}
+}
+
+// A replay lands onto a head a newer schema migrated: an issues column, a
+// column of a nested record table, and a table whose rows cascade from issues,
+// none of which this binary names. The delta changes an issue, a label and an
+// event's nested rows, and removes an issue. Every row the delta wrote in
+// place, and every row it never touched, keeps the newer columns' values; the
+// newer table keeps its rows, except the removed issue's, which cascade away
+// as they would at any schema. The rows this binary names land as a full
+// rewrite of next would leave them.
+func TestADeltaLeavesWhatANewerSchemaAddedStanding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	create := func(title, kind string, parent model.ID) model.ID {
+		t.Helper()
+		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "delta", IssueType: model.IssueType(kind), ParentID: parent, Placement: storage.RankBottom})
+		if err != nil {
+			t.Fatalf("CreateIssue(%s): %v", title, err)
+		}
+		return issue.ID
+	}
+	epic := create("Epic", "epic", "")
+	changed, kept, removed := create("Changed", "task", epic), create("Kept", "task", epic), create("Removed", "task", epic)
+	if _, err := st.Apply(ctx, changed, storage.Change{Fields: storage.UpdateIssueInput{Title: strptr("Changed once")}}); err != nil {
+		t.Fatalf("Apply(title): %v", err)
+	}
+	for _, id := range []model.ID{changed, kept} {
+		if _, err := st.Apply(ctx, id, storage.AddLabel{Name: "keep", Actor: "first"}); err != nil {
+			t.Fatalf("AddLabel(%s): %v", id, err)
+		}
+	}
+	prev := exportOrFatal(t, ctx, st)
+
+	for _, stmt := range []string{
+		`ALTER TABLE issues ADD COLUMN future_note VARCHAR(64) NOT NULL DEFAULT 'unset'`,
+		`UPDATE issues SET future_note = CONCAT('kept-', id)`,
+		`ALTER TABLE issue_event_changes ADD COLUMN future_note VARCHAR(64) NOT NULL DEFAULT 'unset'`,
+		`UPDATE issue_event_changes SET future_note = 'kept'`,
+		`CREATE TABLE future_child (issue_id VARCHAR(191) PRIMARY KEY, FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE)`,
+		`INSERT INTO future_child (issue_id) SELECT id FROM issues`,
+	} {
+		if _, err := st.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	next := prev
+	next.Issues = nil
+	for _, issue := range prev.Issues {
+		switch issue.ID {
+		case removed:
+		case changed:
+			issue.Title = "Changed twice"
+			next.Issues = append(next.Issues, issue)
+		default:
+			next.Issues = append(next.Issues, issue)
+		}
+	}
+	next.Labels = nil
+	for _, label := range prev.Labels {
+		if label.IssueID == changed {
+			label.CreatedBy = "second"
+		}
+		next.Labels = append(next.Labels, label)
+	}
+	next.Relations = filterRows(prev.Relations, func(r model.Relation) bool { return r.SrcID != removed && r.DstID != removed })
+	next.Comments = filterRows(prev.Comments, func(c model.Comment) bool { return c.IssueID != removed })
+	next.Events = nil
+	var rewritten model.ID
+	wantEventNotes := map[string]string{"zz_added": "unset"}
+	for _, event := range prev.Events {
+		switch {
+		case event.IssueID == removed:
+			continue
+		case event.IssueID == changed && len(event.Changes) > 0 && rewritten == "":
+			rewritten = event.ID
+			for _, c := range event.Changes {
+				wantEventNotes[c.Field] = "kept"
+			}
+			event.Changes = append(slices.Clone(event.Changes), model.FieldChange{Field: "zz_added", To: "added"})
+			event.Changes[0].To = "rewritten"
+		}
+		next.Events = append(next.Events, event)
+	}
+	if rewritten == "" {
+		t.Fatalf("no event of %s records a change to rewrite", changed)
+	}
+
+	if err := applyDeltaForTest(ctx, st, prev, next); err != nil {
+		t.Fatalf("apply delta: %v", err)
+	}
+
+	wantStore := openIssueStore(t, ctx)
+	if err := wantStore.rebuildFromExport(ctx, next, commitStamp{Message: "next"}); err != nil {
+		t.Fatalf("rebuild next: %v", err)
+	}
+	assertSameRows(t, 0, "a delta onto a newer schema", exportOrFatal(t, ctx, wantStore), exportOrFatal(t, ctx, st))
+
+	notes := map[model.ID]string{}
+	rows, err := st.db.QueryContext(ctx, `SELECT id, future_note FROM issues`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id model.ID
+		var note string
+		if err := rows.Scan(&id, &note); err != nil {
+			t.Fatal(err)
+		}
+		notes[id] = note
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []model.ID{epic, changed, kept} {
+		if notes[id] != "kept-"+string(id) {
+			t.Errorf("issues.future_note of %s = %q, want %q: the replay reset a column it does not name", id, notes[id], "kept-"+string(id))
+		}
+	}
+	eventNotes := map[string]string{}
+	eventRows, err := st.db.QueryContext(ctx, `SELECT field, future_note FROM issue_event_changes WHERE event_id = ? ORDER BY field`, string(rewritten))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for eventRows.Next() {
+		var field, note string
+		if err := eventRows.Scan(&field, &note); err != nil {
+			t.Fatal(err)
+		}
+		eventNotes[field] = note
+	}
+	if err := eventRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(eventNotes, wantEventNotes) {
+		t.Errorf("issue_event_changes.future_note of %s = %v, want %v: each row the event kept keeps its value, the added one takes the default", rewritten, eventNotes, wantEventNotes)
+	}
+	var children []model.ID
+	childRows, err := st.db.QueryContext(ctx, `SELECT issue_id FROM future_child ORDER BY issue_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for childRows.Next() {
+		var id model.ID
+		if err := childRows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		children = append(children, id)
+	}
+	if err := childRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []model.ID{epic, changed, kept}
+	slices.Sort(want)
+	if !slices.Equal(children, want) {
+		t.Errorf("future_child rows = %v, want %v: only the removed issue's row cascades away", children, want)
 	}
 }

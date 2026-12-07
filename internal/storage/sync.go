@@ -238,10 +238,14 @@ type SyncReceiveResult struct {
 	RemoteSchemaAhead RemoteSchemaAhead
 }
 
-// RemoteSchemaAhead is a remote head's schema newer than the binary that
-// read it: the schema the head records, and the highest this binary supports.
-// It is the remote mirror of SchemaAhead, and like it the zero value is a
-// head that was not ahead, a head this store has never fetched included. A
+// RemoteSchemaAhead is a remote head's schema newer than the binary that read
+// it: the schema the head records, the highest this binary supports, the
+// head's minimum writer schema (0 when none is set), and whether this binary
+// may not write it (ReadOnly), judged as the open judges a workspace. A
+// reconcile replays onto a head that is ahead and writable, and refuses one
+// that is read-only. It is the remote mirror of SchemaAhead, and like it the
+// zero value is a head that was not ahead, a head this store has never
+// fetched included. A
 // settle (receive, pull, reconcile) reads it off the remote-tracking head on
 // every run, whatever state the branch is in, so the value is a fact the
 // settle established, never one inferred from the state it ended in: a
@@ -252,6 +256,8 @@ type SyncReceiveResult struct {
 type RemoteSchemaAhead struct {
 	RemoteSchema       int64 `json:"remote_schema"`
 	BinarySupportedMax int64 `json:"binary_supported_max"`
+	MinWriterSchema    int64 `json:"min_writer_schema"`
+	ReadOnly           bool  `json:"read_only"`
 }
 
 // Ahead reports whether the remote head's schema is above this binary's

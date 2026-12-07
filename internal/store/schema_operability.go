@@ -73,12 +73,12 @@ func (o operability) schemaAhead() storage.SchemaAhead {
 // [LAW:single-enforcer] the open's refusal and the rollback search
 // (snapshotWritable) both decide by this one rule, so the refusal never offers
 // a snapshot it would refuse to write once restored.
-func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported int64) (operability, error) {
+func (s *Store) operability(ctx context.Context, r revision, workspaceSchema, maxSupported int64) (operability, error) {
 	op := operability{workspaceSchema: workspaceSchema, maxSupported: maxSupported}
 	if !op.ahead() {
 		return op, nil
 	}
-	missing, err := s.verifyConvergedShape(ctx)
+	missing, err := s.verifyConvergedShape(ctx, r)
 	if err != nil {
 		return operability{}, err
 	}
@@ -86,11 +86,11 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 	if !op.readable() {
 		return op, nil
 	}
-	op.minWriterSchema, op.minWriterSchemaErr, err = s.minWriterSchema(ctx)
+	op.minWriterSchema, op.minWriterSchemaErr, err = s.minWriterSchema(ctx, r)
 	if err != nil {
 		return op, err
 	}
-	op.lockingContract, err = s.lowestContractAbove(ctx, maxSupported)
+	op.lockingContract, err = s.lowestContractAbove(ctx, r, maxSupported)
 	return op, err
 }
 
@@ -98,8 +98,8 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 // when no migration set the row; malformed, why the row is not a schema
 // version; and err, why the row could not be read. The read is
 // metaSchemaVersionRow's, shared with the schema hold (schema_hold.go).
-func (s *Store) minWriterSchema(ctx context.Context) (version int64, malformed, err error) {
-	row := s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, minWriterSchemaKey)
+func (s *Store) minWriterSchema(ctx context.Context, r revision) (version int64, malformed, err error) {
+	row := s.db.QueryRowContext(ctx, `SELECT meta_value FROM `+r.table("meta")+` WHERE meta_key = ?`, minWriterSchemaKey)
 	read, err := metaSchemaVersionRow(minWriterSchemaKey, row)
 	if err != nil {
 		return 0, nil, err
@@ -124,7 +124,7 @@ func (s *Store) assessOperability(ctx context.Context) (migrationState, operabil
 	if err != nil {
 		return migrationState{}, operability{}, err
 	}
-	op, err := s.operability(ctx, state.appliedVersion, state.support.Max)
+	op, err := s.operability(ctx, liveRevision, state.appliedVersion, state.support.Max)
 	if err != nil {
 		return migrationState{}, operability{}, err
 	}

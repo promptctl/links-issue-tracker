@@ -449,7 +449,7 @@ func (s *Store) reconcileToBaseline(ctx context.Context, guard *snapshotGuard) (
 var reconcileRequiredIssueColumns = []string{"status", "priority", "updated_at", "issue_type", "closed_at", "description"}
 
 func (s *Store) verifyIssuesReconcilable(ctx context.Context) error {
-	cols, err := s.tableColumns(ctx, "issues")
+	cols, err := s.tableColumns(ctx, liveRevision, "issues")
 	if err != nil {
 		return err
 	}
@@ -534,7 +534,7 @@ func (s *Store) translateIssueHistoryToEvents(ctx context.Context, guard *snapsh
 	if !historyExists {
 		return false, nil
 	}
-	cols, err := s.tableColumns(ctx, "issue_history")
+	cols, err := s.tableColumns(ctx, liveRevision, "issue_history")
 	if err != nil {
 		return false, fmt.Errorf("translate issue_history: probe columns: %w", err)
 	}

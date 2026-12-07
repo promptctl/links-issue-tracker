@@ -66,9 +66,9 @@ func (s *Store) readContractLevel(ctx context.Context, from string) (int64, erro
 
 // lowestContractAbove is the lowest contract the working set holds above v,
 // 0 for none or no contract table.
-func (s *Store) lowestContractAbove(ctx context.Context, v int64) (int64, error) {
+func (s *Store) lowestContractAbove(ctx context.Context, r revision, v int64) (int64, error) {
 	var lowest sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MIN(version_id) FROM `+contractVersionTable+` WHERE version_id > ?`, v).Scan(&lowest)
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(version_id) FROM `+r.table(contractVersionTable)+` WHERE version_id > ?`, v).Scan(&lowest)
 	switch {
 	case isMissingTableError(err):
 		return 0, nil

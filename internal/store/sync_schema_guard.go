@@ -5,38 +5,33 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	embedded "github.com/dolthub/driver"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
 
 // RemoteSchemaAheadError reports that the remote head a reconcile would replay
-// onto records a schema version above this binary's schema support. The
-// replay re-creates every row a folded commit changed from this binary's own
-// columns (export_delta.go: a changed row is a delete and an insert, never an
-// UPDATE), so onto that head it would reset the columns the newer schema added
-// to their defaults on every row it touched: a regression within the remote's
-// schema, which no comparison of the sent head's schema to the remote's would
-// see. The open's admission of a write at that schema does not carry here:
-// the open admits the model's writes under the store's minimum writer schema,
-// which a migration declares for the columns an older writer must fill, and a
-// replay that re-creates every row a folded commit changed resets columns on
-// rows no declaration foresaw; a push of a head the open admitted lands at
-// the remote's schema and runs no such refusal
-// (design-docs/schema-reversibility.md, "A push at the remote's own schema
-// lands"). The lossless fix is a binary whose schema support reaches the
-// remote's version, so the error states that requirement and routes to `lit
-// upgrade`. It does not name the binary that authored the remote head: a
-// build identity can be unresolvable, and when the message is replayed later
-// it can be older than the binary the reader is already running.
+// onto is one this binary may not write, judged as the open judges a
+// workspace (operability.writable): its schema lacks tables or columns this
+// binary writes, or its minimum writer schema is above this binary's support
+// or cannot be read. A head above this binary's schema that it may write is
+// replayed onto: the replay writes a changed row in place and names only this
+// binary's columns (export_delta.go), so a column or table the newer schema
+// added keeps what it holds. The lossless fix for a head it may not write is a
+// binary that may, so the error routes to `lit upgrade`, and names `lit
+// downgrade --schema` when a contract locks this binary out. It does not name
+// the binary that authored the remote head: a build identity can be
+// unresolvable, and when the message is replayed later it can be older than
+// the binary the reader is already running.
 //
-// [LAW:types-are-the-program] The refusal is version arithmetic on data —
-// (RemoteVersion, BinarySupportedMax) — never inferred from a query happening to
-// succeed or fail on a column. It is the REMOTE mirror of
-// UnsupportedSchemaVersionError (the LOCAL workspace-ahead refusal): each names the
-// same remedy, install the newer binary, for the boundary it guards, and both are
+// [LAW:types-are-the-program] The refusal is the open's verdict on data read
+// AS OF the head, never inferred from a query happening to succeed or fail on
+// a column. It is the REMOTE mirror of UnsupportedSchemaVersionError (the
+// LOCAL refusal of a workspace this binary may not write): both are
 // model.SchemaAhead, so the CLI gives them one exit code, one reason and one
 // install-gating policy. [LAW:one-type-per-behavior]
 type RemoteSchemaAheadError struct {
@@ -44,30 +39,52 @@ type RemoteSchemaAheadError struct {
 	Branch             string
 	RemoteVersion      int64
 	BinarySupportedMax int64
+	// MissingShape, MinWriterSchema, MinWriterSchemaErr and LockingContract
+	// are the head's operability: why this binary may not write it, and the
+	// contract a step-back would lower.
+	MissingShape       []string
+	MinWriterSchema    int64
+	MinWriterSchemaErr error
+	LockingContract    int64
 }
 
 func (e *RemoteSchemaAheadError) Error() string {
-	return fmt.Sprintf(
-		"remote %s/%s is at schema version %d but this binary supports only up to %d; "+
-			"refusing to reconcile onto its head, since the replay would re-create every row it changes "+
-			"from this binary's columns and reset the newer schema's fields — run `lit upgrade` "+
-			"to install a lit that supports schema version %d",
-		e.Remote, e.Branch, e.RemoteVersion, e.BinarySupportedMax, e.RemoteVersion,
-	)
+	var b strings.Builder
+	fmt.Fprintf(&b, "remote %s/%s is at schema version %d, which this binary (support up to %d) may not write",
+		e.Remote, e.Branch, e.RemoteVersion, e.BinarySupportedMax)
+	if len(e.MissingShape) > 0 {
+		fmt.Fprintf(&b, ": its schema lacks tables or columns this binary writes: %s", strings.Join(e.MissingShape, ", "))
+	}
+	if e.MinWriterSchema > e.BinarySupportedMax {
+		fmt.Fprintf(&b, ": its minimum writer schema is %d, a write rule this binary predates", e.MinWriterSchema)
+	}
+	if e.MinWriterSchemaErr != nil {
+		fmt.Fprintf(&b, ": its minimum writer schema cannot be read (%v)", e.MinWriterSchemaErr)
+	}
+	fmt.Fprintf(&b, "; refusing to reconcile onto its head — run `lit upgrade` to install a lit that supports schema version %d", e.RemoteVersion)
+	if e.MinWriterSchema > e.BinarySupportedMax && e.LockingContract > 0 {
+		fmt.Fprintf(&b, ", or have whoever owns the remote step it back below contract schema %d with `lit downgrade --schema %d`",
+			e.LockingContract, e.LockingContract-1)
+	}
+	return b.String()
 }
 
 // SchemaAheadOfBinary: no rerun of this binary reconciles onto the remote
-// head; only a lit whose schema support reaches the remote head's can.
+// head; only a lit that may write it can.
 func (*RemoteSchemaAheadError) SchemaAheadOfBinary() {}
 
-// EventRecord is the remote that refused and both schema versions, so an event
-// whose reason is workspace_schema_ahead says which boundary refused it.
+// EventRecord is the remote that refused, both schema versions and the head's
+// minimum writer schema, so an event whose reason is workspace_schema_ahead
+// says which boundary refused it and why. The minimum writer keys are the
+// open's (UnsupportedSchemaVersionError). [LAW:one-source-of-truth]
 func (e *RemoteSchemaAheadError) EventRecord() (map[string]any, map[string]int) {
 	return map[string]any{
-		"schema_ahead.remote":             e.Remote,
-		"schema_ahead.branch":             e.Branch,
-		"schema_ahead.remote_schema":      e.RemoteVersion,
-		"schema_ahead.running_schema_max": e.BinarySupportedMax,
+		"schema_ahead.remote":                  e.Remote,
+		"schema_ahead.branch":                  e.Branch,
+		"schema_ahead.remote_schema":           e.RemoteVersion,
+		"schema_ahead.running_schema_max":      e.BinarySupportedMax,
+		"schema_ahead.min_writer_schema":       e.MinWriterSchema,
+		"schema_ahead.min_writer_schema_error": telemetry.ErrorText(e.MinWriterSchemaErr),
 	}, nil
 }
 
@@ -106,25 +123,31 @@ func (s *Store) freshnessHeadSchema(ctx context.Context, fresh storage.SyncFresh
 	return s.remoteHeadAt(ctx, fresh.RemoteHead, remote, branch)
 }
 
-// judgeSchemaAhead is the schema-ahead verdict on a remote head's schema the
-// caller read: the head's schema against this binary's schema support, zero
-// when the head is within it. A remote this store holds no head of is not
-// ahead. Every settle reports it, and the reconcile's replay refuses on it
-// (refuseSchemaAhead), so the owner channel ends the episode on the same
+// schemaAheadOf is a remote head's schema against this binary, zero when it
+// is within this binary's support: the head's operability, read AS OF it,
+// says both whether it is ahead and whether this binary may write it, as the
+// open's says for a workspace, so a sync and an open of one schema give one
+// verdict. A remote this store holds no head of has no operability read, so
+// it is not ahead. Every settle reports it, and the reconcile's replay refuses
+// on it (refuseSchemaAhead), so the owner channel ends the episode on the same
 // judgement the guard raised it from. [LAW:single-enforcer] the one judgement
-// of "remote schema ahead".
-func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) storage.RemoteSchemaAhead {
-	support := s.schemaSupport()
-	// [LAW:dataflow-not-control-flow] The comparison runs every call; the two
-	// versions are the values that decide, not a mode.
-	if !remoteHead.known || remoteHead.version <= support.Max {
+// of "remote schema ahead". [LAW:one-source-of-truth] operability is the one
+// rule, and it alone carries the head's version and this binary's support.
+func schemaAheadOf(remoteHead remoteSchema) storage.RemoteSchemaAhead {
+	op := remoteHead.op
+	if !op.ahead() {
 		return storage.RemoteSchemaAhead{}
 	}
-	return storage.RemoteSchemaAhead{RemoteSchema: remoteHead.version, BinarySupportedMax: support.Max}
+	return storage.RemoteSchemaAhead{
+		RemoteSchema:       op.workspaceSchema,
+		BinarySupportedMax: op.maxSupported,
+		MinWriterSchema:    op.minWriterSchema,
+		ReadOnly:           !op.writable(),
+	}
 }
 
 // refuseSchemaAhead refuses a reconcile's replay onto remote/branch whose
-// head is at a schema above this binary's support, before any write
+// head this binary may not write (schemaAheadOf), before any write
 // (replayUnderGuard: the three-way reconcile, combine, and take-local, which
 // all author replay commits on that head), on the plan's captured read of
 // it. It is the reconcile's refusal alone. A push runs none: a head at or
@@ -135,8 +158,8 @@ func (s *Store) judgeSchemaAhead(remoteHead remoteSchema) storage.RemoteSchemaAh
 // decides what this binary may do with the store it finds. remote and branch
 // are carried only to name the failure for the sync-failure contract.
 func (s *Store) refuseSchemaAhead(remote storage.RemoteName, branch string, remoteHead remoteSchema) error {
-	ahead := s.judgeSchemaAhead(remoteHead)
-	if !ahead.Ahead() {
+	ahead := schemaAheadOf(remoteHead)
+	if !ahead.ReadOnly {
 		return nil
 	}
 	return &RemoteSchemaAheadError{
@@ -144,6 +167,10 @@ func (s *Store) refuseSchemaAhead(remote storage.RemoteName, branch string, remo
 		Branch:             branch,
 		RemoteVersion:      ahead.RemoteSchema,
 		BinarySupportedMax: ahead.BinarySupportedMax,
+		MissingShape:       remoteHead.op.missingShape,
+		MinWriterSchema:    remoteHead.op.minWriterSchema,
+		MinWriterSchemaErr: remoteHead.op.minWriterSchemaErr,
+		LockingContract:    remoteHead.op.lockingContract,
 	}
 }
 

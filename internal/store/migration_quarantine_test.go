@@ -597,7 +597,7 @@ func TestVersionContentDriftCommitCancelResets(t *testing.T) {
 		if fail == nil || fail.Step != stepDriftRepair || !errors.Is(fail, context.Canceled) || !errors.As(fail, &held) {
 			t.Fatalf("repairVersionContentDriftWithRollback() failure = %v; want step drift_repair reporting the failed commit with a completed reset", fail)
 		}
-		cols, err := st.tableColumns(bg, "issues")
+		cols, err := st.tableColumns(bg, liveRevision, "issues")
 		if err != nil {
 			t.Fatalf("tableColumns(issues) error = %v", err)
 		}
@@ -855,7 +855,7 @@ func TestQuarantineTableSelfHealsStaleShapeWhenEmpty(t *testing.T) {
 	}
 	defer second.Close()
 
-	cols, err := second.tableColumns(ctx, "migration_quarantine")
+	cols, err := second.tableColumns(ctx, liveRevision, "migration_quarantine")
 	if err != nil {
 		t.Fatalf("tableColumns error = %v", err)
 	}

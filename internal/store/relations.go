@@ -469,6 +469,16 @@ func insertRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error
 	return nil
 }
 
+// updateRelationTx writes a relation's non-key columns in place.
+func updateRelationTx(ctx context.Context, tx *sql.Tx, change rowChange[model.Relation]) error {
+	rel := change.now
+	if _, err := tx.ExecContext(ctx, `UPDATE relations SET created_at = ?, created_by = ? WHERE src_id = ? AND dst_id = ? AND type = ?`,
+		rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy, rel.SrcID, rel.DstID, rel.Type); err != nil {
+		return fmt.Errorf("write relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)
+	}
+	return nil
+}
+
 // setSingleValuedEdgeTx writes rel while enforcing its src's outgoing
 // cardinality: it first deletes any existing edge of rel.Type sharing rel.SrcID,
 // so the src ends with exactly one such edge. Keyed on rel.Type rather than a
