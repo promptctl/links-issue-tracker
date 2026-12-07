@@ -237,8 +237,9 @@ func recordSyncHeldTrace(stderr io.Writer, env environ.Env, ws workspace.Info, c
 // sync trace: its schema when it is ahead of this binary, 0 otherwise,
 // whether this binary may not write it, and why it could not be judged, so a
 // reconcile that replayed onto a newer head reads apart from one refused on
-// it. A head not judged has no read_only answer: it is "" beside the read's
-// error, as its event's verdict keys are null.
+// it. A head not judged has no read_only answer, as its event's verdict keys
+// are null: the key is empty, which a trace omits (compactTraceMetadata), and
+// the read's error stands in its place.
 // [LAW:one-source-of-truth] every sync trace names the head under these keys.
 func remoteHeadTrace(metadata map[string]string, head storage.HeadOperability) {
 	metadata["remote_schema_ahead"] = strconv.FormatInt(head.SchemaAhead(), 10)
