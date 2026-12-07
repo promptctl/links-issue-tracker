@@ -669,3 +669,45 @@ func TestADeltaLeavesWhatANewerSchemaAddedStanding(t *testing.T) {
 		t.Errorf("future_child rows = %v, want %v: only the removed issue's row cascades away", children, want)
 	}
 }
+
+// A replay reports, by table, every row its landings removed, wrote in place
+// and added, summed over the landings, every table present and zero where no
+// landing touched it: a retitle is one issue written in place, a new label is
+// one label added.
+func TestASpineWriterCountsTheRowsItsLandingsWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
+	if err != nil {
+		t.Fatalf("CreateIssue: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `CALL DOLT_BRANCH('spine')`); err != nil {
+		t.Fatalf("branch the spine: %v", err)
+	}
+	writer, err := st.newSpineWriter(ctx, "spine")
+	if err != nil {
+		t.Fatalf("newSpineWriter: %v", err)
+	}
+	retitled := writer.landed
+	retitled.Issues = slices.Clone(writer.landed.Issues)
+	for i := range retitled.Issues {
+		retitled.Issues[i].Title = "Retitled"
+	}
+	if _, err := writer.land(ctx, retitled, commitStamp{Message: "retitle"}, nil); err != nil {
+		t.Fatalf("land(retitle): %v", err)
+	}
+	labelled := writer.landed
+	labelled.Labels = append(slices.Clone(writer.landed.Labels), model.Label{IssueID: epic.ID, Name: "added", CreatedAt: time.Unix(0, 0).UTC(), CreatedBy: "test"})
+	if _, err := writer.land(ctx, labelled, commitStamp{Message: "label"}, nil); err != nil {
+		t.Fatalf("land(label): %v", err)
+	}
+
+	want := map[string]storage.RowWrites{"issues": {Changed: 1}, "relations": {}, "labels": {Added: 1}}
+	for _, c := range model.Declared().All() {
+		want[c.Shape().Main.Table] = storage.RowWrites{}
+	}
+	if !maps.Equal(writer.rows, want) {
+		t.Fatalf("rows = %+v, want %+v", writer.rows, want)
+	}
+}

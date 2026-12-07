@@ -344,11 +344,9 @@ func describeCarried(carried map[string]int) string {
 // rendering — the one point every take outcome (success or bug) passes through.
 // [LAW:single-enforcer]
 func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult) error {
-	// "replayed" makes the provenance-replay count part of the durable trace,
-	// not just the stdout line; zero is honest data for outcomes that fold
-	// nothing. [LAW:dataflow-not-control-flow] recorded unconditionally.
-	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
+	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch,
 		"purged": strconv.Itoa(len(purgedIDs(result.Unrelated)))}
+	replayMetadata(metadata, result)
 	remoteHeadTrace(metadata, result.RemoteOperability)
 	// Every store-wide collection's carried count, zero where the take carried
 	// none of it. [LAW:dataflow-not-control-flow]
@@ -462,9 +460,8 @@ func purgedIDs(inv *storage.UnrelatedInventory) []model.ID {
 // a held state notifies out-of-band, a converged one ends the divergence episode.
 // [LAW:single-enforcer]
 func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, owner ownerConfig, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult, resolved bool) error {
-	// "replayed" mirrors reportTakeOutcome: the provenance-replay count is part
-	// of the durable trace for every outcome, zero included.
-	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed)}
+	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch}
+	replayMetadata(metadata, result)
 	remoteHeadTrace(metadata, result.RemoteOperability)
 	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	metadata["prose_recorded"] = strconv.Itoa(result.ProseRecorded)

@@ -878,15 +878,12 @@ func reconcileOnce(ctx context.Context, session syncSession, remote storage.Remo
 // the receive was inline or foreground.
 func performInlineReconcile(ctx context.Context, stderr io.Writer, env environ.Env, session syncSession, ws workspace.Info, remote storage.RemoteName, branch string) (*reconcileOutcome, error) {
 	result, reconcileErr := reconcileOnce(ctx, session, remote, branch)
-	// "replayed" matches the explicit reconcile/take reporters: the durable
-	// trace carries the provenance-replay count for every outcome, zero
-	// included, so the trail can distinguish a granular fold from a no-op.
 	traceMetadata := map[string]string{
 		"remote":      remote.String(),
 		"sync_branch": branch,
 		"state":       string(result.State),
-		"replayed":    strconv.Itoa(result.Replayed),
 	}
+	replayMetadata(traceMetadata, result)
 	remoteHeadTrace(traceMetadata, result.RemoteOperability)
 	settleMetadata(traceMetadata, result.Landing, result.WriterRecord)
 	// The receive settles silently on success, so its moves go to the worker's

@@ -724,6 +724,12 @@ const (
 // SyncReconcileResult reports the reconcile outcome, the ahead/behind counts it
 // was decided from, and the three commit anchors it merged. Pending is non-empty
 // only for SyncReconcileProsePending.
+// RowWrites counts the rows a replay removed, wrote in place, and added in
+// one table.
+type RowWrites struct {
+	Removed, Changed, Added int
+}
+
 type SyncReconcileResult struct {
 	State      SyncReconcileState
 	Ahead      int64
@@ -758,6 +764,11 @@ type SyncReconcileResult struct {
 	// landed). It is read back off the spine after the replay, so it reports what
 	// actually landed, not what was attempted. [FRAMING:representation]
 	Replayed int
+	// ReplayedRows counts, by table, the rows the replay's landings removed,
+	// wrote in place and added, every table of every landing included, zero
+	// where it touched none: what the replay did to the remote head's rows.
+	// Nil for an outcome that replayed nothing.
+	ReplayedRows map[string]RowWrites
 	// Carried counts, by store-wide collection name, the local records a
 	// take-remote carried onto the remote head. A count above zero means local
 	// is ahead of the remote by the commit that carries them, and the next push

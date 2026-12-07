@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
 // The provenance replay lands one commit per folded commit, and a folded commit
@@ -42,6 +43,11 @@ type tableDelta[K comparable, R any] struct {
 // what it holds now. A record's nested rows are diffed between the two.
 type rowChange[R any] struct {
 	was, now R
+}
+
+// rowWrites counts the rows the delta removes, writes in place and adds.
+func (d tableDelta[K, R]) rowWrites() storage.RowWrites {
+	return storage.RowWrites{Removed: len(d.remove), Changed: len(d.change), Added: len(d.add)}
 }
 
 // empty reports whether the delta asks for no work at all — the common case for
@@ -125,6 +131,20 @@ type exportDelta struct {
 type recordDelta struct {
 	shape model.TableShape
 	rows  tableDelta[model.RowKey, model.Row]
+}
+
+// rowWrites counts the rows the delta removes, writes in place and adds, by
+// table: a record collection's under its main table.
+func (d exportDelta) rowWrites() map[string]storage.RowWrites {
+	rows := map[string]storage.RowWrites{
+		"issues":    d.issues.rowWrites(),
+		"relations": d.relations.rowWrites(),
+		"labels":    d.labels.rowWrites(),
+	}
+	for _, r := range d.records {
+		rows[r.shape.Main.Table] = r.rows.rowWrites()
+	}
+	return rows
 }
 
 // empty reports whether the two exports hold the same rows, so a caller can tell

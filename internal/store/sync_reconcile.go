@@ -840,6 +840,9 @@ type spineWriter struct {
 	// record entry: decided at construction from the entry the spine holds,
 	// which no replay step changes.
 	writerEntry writerWrite
+	// rows counts, by table, what every landing so far removed, wrote in
+	// place and added, advanced with landed.
+	rows map[string]storage.RowWrites
 }
 
 // newSpineWriter switches to the spine branch and seeds the writer by EXPORTING
@@ -866,7 +869,7 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 	if err != nil {
 		return nil, err
 	}
-	return &spineWriter{store: s, branch: branch, landed: landed, writerEntry: entry}, nil
+	return &spineWriter{store: s, branch: branch, landed: landed, writerEntry: entry, rows: map[string]storage.RowWrites{}}, nil
 }
 
 // land commits next onto the spine under stamp, with every ticket inside an
@@ -902,6 +905,10 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 		return storage.Landing{}, err
 	}
 	w.landed = landed
+	for table, n := range delta.rowWrites() {
+		sum := w.rows[table]
+		w.rows[table] = storage.RowWrites{Removed: sum.Removed + n.Removed, Changed: sum.Changed + n.Changed, Added: sum.Added + n.Added}
+	}
 	return landing, nil
 }
 
@@ -1167,7 +1174,7 @@ func (s *Store) commitReplayAndAdvance(ctx context.Context, guard *snapshotGuard
 	// command to report. [LAW:no-silent-failure] loud, but not a false failure over a
 	// durable success.
 	s.pruneAfterLanding(ctx)
-	return replayLanding{replayed: replayed, landing: landing, writerRecord: writerRecord}, nil
+	return replayLanding{replayed: replayed, rows: writer.rows, landing: landing, writerRecord: writerRecord}, nil
 }
 
 // pruneAfterLanding rolls the recovery snapshots off once a reconcile's outcome
@@ -1208,6 +1215,7 @@ func unionUnlooped(sets ...[]storage.Unlooped) []storage.Unlooped {
 // what the marker did with this checkout's writer record entry.
 type replayLanding struct {
 	replayed     int
+	rows         map[string]storage.RowWrites
 	landing      storage.Landing
 	writerRecord storage.WriterRecordOutcome
 }
@@ -1216,6 +1224,7 @@ type replayLanding struct {
 // [LAW:single-enforcer] every replaying reconcile reports through here.
 func (l replayLanding) report(result *storage.SyncReconcileResult) {
 	result.Replayed = l.replayed
+	result.ReplayedRows = l.rows
 	result.Landing = l.landing
 	result.WriterRecord = l.writerRecord
 }
