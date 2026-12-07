@@ -89,14 +89,6 @@ func (e *Engine) setLabels(issueID model.ID, names []string, now time.Time, crea
 	e.labels[issueID] = rows
 }
 
-// canonicalLabels reduces an authored list to the stored form: each name
-// normalized, duplicates collapsed, the set sorted by name. It is a parser —
-// what comes back could not have existed before it ran, so nothing downstream
-// re-normalizes. [LAW:parse-dont-validate]
-func canonicalLabels(labels []string) ([]string, error) {
-	return model.CanonicalizeLabels(labels)
-}
-
 // --- relations ------------------------------------------------------------
 
 func (e *Engine) AddRelation(ctx context.Context, in storage.AddRelationInput) (model.Relation, error) {

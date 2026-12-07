@@ -38,7 +38,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 	if err != nil {
 		return model.Issue{}, err
 	}
-	labels, err := canonicalLabels(in.Labels)
+	labels, err := model.CanonicalizeLabels(in.Labels)
 	if err != nil {
 		return model.Issue{}, err
 	}

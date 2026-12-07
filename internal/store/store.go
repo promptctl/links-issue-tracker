@@ -806,7 +806,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		issueType = model.TypeTask
 	}
 	parentID := in.ParentID.Trim()
-	labels, err := canonicalizeLabels(in.Labels)
+	labels, err := model.CanonicalizeLabels(in.Labels)
 	if err != nil {
 		return model.Issue{}, err
 	}
@@ -1163,31 +1163,34 @@ func (s *Store) scanListRows(ctx context.Context, query string, args []any) ([]i
 func (s *Store) selectedIssueIDs(ctx context.Context, filter storage.ListIssuesFilter) ([]model.ID, bool, error) {
 	selected := storage.TrimmedNonEmpty(filter.IDs)
 	restricted := len(selected) > 0
+	// narrow restricts the selection to ids: ids themselves when nothing has
+	// restricted it yet, and otherwise the selected ids ids also holds.
+	// Intersected through a set rather than slices.Contains, which would be
+	// O(len(ids) x len(selected)) — the same quadratic over two caller-supplied
+	// id lists that idSet keeps out of the planner, in Go where no index hides
+	// it. The rule beside idSet governs an id set wherever it is tested, not
+	// only where it is rendered into SQL. [LAW:one-type-per-behavior]
+	narrow := func(ids []model.ID) {
+		if restricted {
+			keep := make(map[model.ID]bool, len(ids))
+			for _, id := range ids {
+				keep[id] = true
+			}
+			ids = slices.DeleteFunc(selected, func(id model.ID) bool { return !keep[id] })
+		}
+		selected, restricted = ids, true
+	}
 	if len(filter.ParentIDs) > 0 {
 		children, err := s.childIDsOfParents(ctx, filter.ParentIDs)
 		if err != nil {
 			return nil, false, err
 		}
-		if restricted {
-			// Intersected through a set rather than slices.Contains, which
-			// would be O(len(children) x len(selected)) — the same quadratic
-			// over two caller-supplied id lists that idSet keeps out of the
-			// planner, in Go where no index hides it.
-			// The rule beside idSet governs an id set wherever it is tested,
-			// not only where it is rendered into SQL.
-			// [LAW:one-type-per-behavior]
-			keep := make(map[model.ID]bool, len(selected))
-			for _, id := range selected {
-				keep[id] = true
-			}
-			children = slices.DeleteFunc(children, func(id model.ID) bool { return !keep[id] })
-		}
-		selected, restricted = children, true
+		narrow(children)
 	}
 	// A label is had by inheritance as well as carried, so which issues have
 	// it is an id set read through the climb hydration reads (labelHolders),
 	// not a clause over the labels table, which knows only the carriers.
-	labels, err := canonicalizeLabels(filter.LabelsAll)
+	labels, err := model.CanonicalizeLabels(filter.LabelsAll)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1196,14 +1199,7 @@ func (s *Store) selectedIssueIDs(ctx context.Context, filter storage.ListIssuesF
 		if err != nil {
 			return nil, false, err
 		}
-		if restricted {
-			keep := make(map[model.ID]bool, len(holders))
-			for _, id := range holders {
-				keep[id] = true
-			}
-			holders = slices.DeleteFunc(selected, func(id model.ID) bool { return !keep[id] })
-		}
-		selected, restricted = holders, true
+		narrow(holders)
 	}
 	slices.Sort(selected)
 	return slices.Compact(selected), restricted, nil

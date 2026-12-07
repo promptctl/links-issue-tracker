@@ -192,7 +192,7 @@ A read of part of the history — one issue's (`ListEvents`) and the other narro
 
 ## Labels
 
-Normalization is the model rule (lowercase, trimmed, non-empty, no commas — `01-data-model.md`); `canonicalizeLabels` additionally dedupes (first occurrence) and sorts ascending. The label verbs are plans for `Apply` — `storage.AddLabel` states the set with the name added, `storage.RemoveLabel` the set without it (a name the issue does not hold → `NotFoundError`) — decided on the issue read under the commit lock, and recorded as a `labels` field change. A re-add restates the set and records nothing. `writeLabelsTx` moves the rows from the prior set to the new one: it inserts the added names, deletes the dropped ones, and leaves every other row — and its `created_at`/`created_by` — untouched. There is no label-rename operation anywhere. List reads sort by label ascending.
+Normalization is the model rule (lowercase, trimmed, non-empty, no commas — `01-data-model.md`); `model.CanonicalizeLabels` additionally dedupes (first occurrence) and sorts ascending. The label verbs are plans for `Apply` — `storage.AddLabel` states the set with the name added, `storage.RemoveLabel` the set without it (a name the issue does not hold → `NotFoundError`) — decided on the issue read under the commit lock, and recorded as a `labels` field change. A re-add restates the set and records nothing. `writeLabelsTx` moves the rows from the prior set to the new one: it inserts the added names, deletes the dropped ones, and leaves every other row — and its `created_at`/`created_by` — untouched. There is no label-rename operation anywhere. List reads sort by label ascending.
 
 ## Relations
 

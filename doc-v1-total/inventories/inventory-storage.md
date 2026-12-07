@@ -739,7 +739,7 @@ These types live in the contract, not in an engine, because a capability interfa
 Order of checks is stated as contract: the parent must be resolved before the cosmetic prefix, so naming a missing parent reports the missing issue (`internal/storage/memory/issues.go`).
 
 1. `in.Title.Text()` and `in.Lane.Text()` — the parsed `storage.Title` and `storage.Lane` (`internal/storage/title.go`); a zero `Title` → `model.ValidationError{Message: "title is required"}`, a `Lane` no parser made → an error.
-2. `canonicalLabels(in.Labels)` — normalize/dedupe/sort; error propagates.
+2. `model.CanonicalizeLabels(in.Labels)` — normalize/dedupe/sort; error propagates.
 3. `issueid.NormalizeTopicForCreate(in.Topic)` — error propagates.
 4. `issueType`: if `in.IssueType == ""` → `model.TypeTask`.
 5. `parentID = strings.TrimSpace(in.ParentID)`; `storage.RejectLeafWithoutParent(issueType, parentID)` → `ValidationError` for a leaf with none; if non-empty, `mustRecord(parentID)` → `NotFoundError` on miss, then `storage.RejectParentThatIsNotAContainer(parentID, parent.issueType)` → `ValidationError` for a parent that is not an epic.
@@ -929,8 +929,6 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 The engine has no label method; the label verbs are `Apply` plans (§1.6), and `apply` moves the rows with `setLabels` on every apply.
 
 **`setLabels`** — the one label write, shared by create and `apply`: a name the issue already holds keeps its row, `CreatedAt` and `CreatedBy` included; a new name gets a row authored by `storage.Actor(createdBy)` at the write's instant; a name the set leaves out loses its row.
-
-**`canonicalLabels`** — normalizes each name via `model.NormalizeLabel` (error propagates), collapses duplicates, then `slices.Sort`. It is a parser: nothing downstream re-normalizes.
 
 
 ### 2.11 Relations (`internal/storage/memory/edges.go`)

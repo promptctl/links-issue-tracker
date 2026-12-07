@@ -395,7 +395,7 @@ Test evidence:
 1. `in.Title.Text()` and `in.Lane.Text()` — the parsed `storage.Title` / `storage.Lane` (`internal/storage/title.go`); a zero `Title` → `model.ValidationError{Message: "title is required"}`, a `Lane` no parser made → an error (`store.go`).
 2. `issueType := in.IssueType`; if `""` → `model.TypeTask` (`store.go`).
 3. `now := time.Now().UTC()` (`store.go`).
-4. `canonicalizeLabels(in.Labels)` (`store.go`; `internal/store/labels.go`) — error propagated.
+4. `model.CanonicalizeLabels(in.Labels)` (`store.go`; `internal/model/label.go`) — error propagated.
 5. `issueid.NormalizeTopicForCreate(in.Topic)` (`store.go`) — error propagated. Missing topic yields an error containing `"topic is required"` (`store_test.go`).
 6. `createdBy := storage.Actor(in.Actor)` — the event actor, the label creator, the parent-edge creator, and the id hash's creator (`store.go`).
 7. Builds `model.Issue` with **`strings.TrimSpace` applied to** Title, Description, Prompt, Plan, Lane, Assignee; `Priority`, `IssueType`, `Topic`, `Labels` copied; `CreatedAt = UpdatedAt = now` (`store.go`).
@@ -764,7 +764,7 @@ Evidence: a hard-deleted endpoint makes both `AddRelation` and `SetParent` fail 
 - `Priority != nil` → assigned as-is (`store.go`);
 - `Assignee != nil` → trimmed (`store.go`);
 - `Lane != nil` → trimmed (`store.go`);
-- `Labels != nil` → `canonicalizeLabels(*in.Labels)`, error propagated (`store.go`).
+- `Labels != nil` → `model.CanonicalizeLabels(*in.Labels)`, error propagated (`store.go`).
 
 Change rows, emitted only for fields that actually moved, in this order (`store.go`; `storage.ApplyIssueFields`, `internal/storage/fields.go`): `title`, `description`, `prompt`, `plan`, `issue_type` (string cast), `priority` (`strconv.Itoa(int(...))` — the numeric wire encoding, not the display name), `assignee` (compared via `AssigneeValue()`), `lane`, `labels` (compared as `strings.Join(labels, ",")` on both sides).
 
@@ -940,7 +940,7 @@ Called on every write open (`store.go`) and by the bootstrap (`store.go`).
 | `s.migrate` | `migration_runner.go` | `store.go` |
 | `snapshotGuard` | `migrate_snapshot.go` | `store.go` |
 | `newIssueID` | `issue_ids.go` | `store.go` |
-| `canonicalizeLabels` / `writeLabelsTx` | `labels.go` | `store.go` |
+| `writeLabelsTx` | `labels.go` | `store.go` |
 | `relationWrites` / `bucketRelations` / `relatedFrom` / `siblingsOf` | `relations.go` | `store.go` |
 | `smoothRanksIfNeededTx` | `ranking.go` | `store.go` |
 | `insertRecord` / `recordsWhere` / `selectStored` / `deleteStored` / `groupStored` / `scanCells` | `records_sql.go` | `store.go` |
@@ -2633,7 +2633,7 @@ There is no ID parser or validator in this slice: lookups bind the id verbatim (
 - Contains a comma → `model.ValidationError{Message: "label cannot contain commas"}`.
 - No other characters are rejected; no length cap in code (the column is `VARCHAR(191)`, `migrations/00001_baseline.sql`).
 
-`canonicalizeLabels(labels)` — `internal/store/labels.go`: normalizes each (propagating the first error), de-duplicates on the normalized value keeping first occurrence, then `sort.Strings(out)`. Result is ascending-sorted, unique, lowercase.
+`model.CanonicalizeLabels(labels)` — `internal/model/label.go`: normalizes each (propagating the first error), de-duplicates on the normalized value keeping first occurrence, then `slices.Sort(out)`. Result is ascending-sorted, unique, lowercase.
 
 ### 3.2 The label verbs: `storage.AddLabel` / `storage.RemoveLabel`
 
@@ -2650,7 +2650,7 @@ The label set is an issue field, written only through `Apply`. `lit label add|rm
 - each name only `after` holds: `labelWrites.insertRow` with `CreatedAt: at` and `CreatedBy: storage.Actor(author)` (trimmed; empty → `"unknown"`);
 - a name both hold keeps its row, `created_at`/`created_by` included.
 
-Callers: `applyFieldsTx` on every field write, from the patch's baseline set (`fieldWrite.priorLabels`) to the planned one, so a write that leaves the set as it was moves no row; and `CreateIssue`, from the empty set to `canonicalizeLabels(in.Labels)` — `internal/store/store.go`.
+Callers: `applyFieldsTx` on every field write, from the patch's baseline set (`fieldWrite.priorLabels`) to the planned one, so a write that leaves the set as it was moves no row; and `CreateIssue`, from the empty set to `model.CanonicalizeLabels(in.Labels)` — `internal/store/store.go`.
 
 Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`deleteRow`) — `internal/store/row_writes.go`. `writeLabelsTx` ignores the affected count: the plan decided from the set it read under the commit lock that the row is present, and `RemoveLabel`'s NotFound comes from that set, never from the count.
 
@@ -2658,7 +2658,7 @@ Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`delete
 
 - `loadLabelsByIssueIDs` — `internal/store/store.go`: one query, the ids joined as an `idSet` — `SELECT l.issue_id, l.label FROM <idSet> named JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`; error → `fmt.Errorf("load labels by issue ids: %w", err)`.
 - `listAllLabels` — `internal/store/store.go`: `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC`; error → `fmt.Errorf("list all labels: %w", err)`.
-- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `canonicalizeLabels`, and `selectedIssueIDs` intersects, per label, the ids `labelHolders` (`internal/store/inherited.go`) returns: the issues carrying the label (`SELECT issue_id FROM labels WHERE label = ?`) and each issue under one of them whose chain of epics (`epicChains`) passes through a carrier (AND semantics).
+- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `model.CanonicalizeLabels`, and `selectedIssueIDs` intersects, per label, the ids `labelHolders` (`internal/store/inherited.go`) returns: the issues carrying the label (`SELECT issue_id FROM labels WHERE label = ?`) and each issue under one of them whose chain of epics (`epicChains`) passes through a carrier (AND semantics).
 - Insert (`labelWrites.insertRow`, shared by `writeLabelsTx`, import/restore and the delta replay): `labelWrites`, built by `rowWritesOf("labels", []string{"issue_id", "label", "created_at", "created_by"}, []string{"issue_id", "label"}, labelRowValues)` (`internal/store/import_export.go`): an INSERT naming those four columns, each bound `?`, with error `"insert labels [<issue> <name>]: <err>"` — `internal/store/row_writes.go`.
 - In-place write (`labelWrites.updateRow`, the delta replay's changed label): an UPDATE setting `created_at` and `created_by` where `issue_id` and `label` match, which must change exactly one row — `internal/store/row_writes.go`.
 - Orphan check: `SELECT COUNT(*) FROM labels l LEFT JOIN issues i ON i.id = l.issue_id WHERE i.id IS NULL` — `internal/store/import_export.go`.

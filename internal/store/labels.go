@@ -36,10 +36,3 @@ func writeLabelsTx(ctx context.Context, tx *sql.Tx, issueID model.ID, before, af
 	}
 	return nil
 }
-
-// canonicalizeLabels delegates to the domain's canonical label-set form.
-// [LAW:single-enforcer] The definition lives in model.CanonicalizeLabels; this
-// wrapper only keeps the store's callsites short.
-func canonicalizeLabels(labels []string) ([]string, error) {
-	return model.CanonicalizeLabels(labels)
-}
