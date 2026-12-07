@@ -238,9 +238,9 @@ because each one runs alone.
 `--sizes` also takes named scale points. `design` is the store the size ceiling
 is derived to hold. `10x-store` is one store of ten times the largest in a
 census of this machine's stores (`fleetCensus` in `tools/perfbench/plan.go`).
-`--limits <file>`
-writes each verdict as a JSON line the moment it is reached, keyed by the
-limit it breaks; a ten-times leg that breaks a limit fails, and the nightly verdict annotates the run with every key in it.
+`--limits <file>` writes each verdict as a JSON line the moment it is reached,
+keyed by the limit it breaks; a ten-times leg that breaks a limit fails, and
+the nightly verdict annotates the run with every key in it.
 
 CI's `perf-budget` job runs this on every PR against a 700-row store. Because
 the budget is the destination and not a CI setting, `just perf` fails the same

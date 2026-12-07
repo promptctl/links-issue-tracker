@@ -26,51 +26,41 @@ import (
 // than one epic and a dependency between them, and at one whose mid-store
 // epic's head the generator blocks, which `lit start` refuses.
 // [LAW:behavior-not-structure]
-//
-// The fleet case is a scale point of three stores, one of them a copy: lit
-// must read every store, the copy included, as a store of its own, which is
-// what `stores --counts` over the fleet root reports.
 func TestLitCarriesOutThePlan(t *testing.T) {
-	for _, sz := range []size{{name: "empty", rows: 0}, {name: "small", rows: 25}, {name: "blocked head", rows: 60}, {name: "fleet", rows: 25, beside: []int{0, 25}}} {
+	for _, sz := range []size{{name: "empty", rows: 0}, {name: "small", rows: 25}, {name: "blocked head", rows: 60}} {
 		t.Run(sz.name, func(t *testing.T) {
 			state := t.TempDir()
 			env := hermeticEnv(os.Environ(), filepath.Join(state, "config"), filepath.Join(state, "state"))
 			bin := litBinary{path: "lit"}
-			members, err := generate(bin, t.TempDir(), sz, env, inProcess(t, bin))
+			store, err := generate(bin, t.TempDir(), sz, env, inProcess(t, bin))
 			if err != nil {
 				t.Fatalf("generating %d rows: %v", sz.rows, err)
 			}
-			if len(members) != len(sz.members()) {
-				t.Fatalf("generated %d stores, want %d", len(members), len(sz.members()))
+			// The workspace carries a working tree's worth of directories for
+			// `lit stores` to not walk into.
+			last := filepath.Join(store.root, "node_modules", fmt.Sprintf("pkg-%03d", dependencyPackages-1), "src")
+			if info, err := os.Stat(last); err != nil || !info.IsDir() {
+				t.Fatalf("%s lacks its dependency tree: %v", store, err)
 			}
-			// Every workspace, copies included, carries a working tree's
-			// worth of directories for `lit stores` to not walk into.
-			for _, m := range members {
-				last := filepath.Join(m.root, "node_modules", fmt.Sprintf("pkg-%03d", dependencyPackages-1), "src")
-				if info, err := os.Stat(last); err != nil || !info.IsDir() {
-					t.Fatalf("%s lacks its dependency tree: %v", m, err)
-				}
-			}
-			store := members[0]
 			if len(store.ids) != sz.rows {
 				t.Fatalf("generation read %d ids back from the import, want one per row (%d)", len(store.ids), sz.rows)
 			}
-			// The fleet root holds the workspaces and nothing else, so the
-			// fleet probes time lit's walk over workspaces alone.
+			// The fleet root holds the workspace and nothing else, so the
+			// stores probes time lit's walk over that workspace alone.
 			entries, err := os.ReadDir(store.fleetRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(entries) != len(members) {
-				t.Errorf("the fleet root holds %d entries for %d stores: %v", len(entries), len(members), entries)
+			if len(entries) != 1 {
+				t.Errorf("the fleet root holds %d entries, want the one workspace: %v", len(entries), entries)
 			}
 			code, stdout, stderr := runLitIn(t, store.root, env, gateLimits.kill(), []string{"stores", "--counts", store.fleetRoot})
 			if code != 0 {
 				t.Fatalf("stores --counts over the fleet root exited %d:\n%s%s", code, stdout, stderr)
 			}
 			// A header, one row per store, and the TOTAL row.
-			if rows := len(strings.Split(strings.TrimSpace(stdout), "\n")) - 2; rows != len(members) {
-				t.Errorf("stores --counts over the fleet root lists %d stores, want %d:\n%s", rows, len(members), stdout)
+			if rows := len(strings.Split(strings.TrimSpace(stdout), "\n")) - 2; rows != 1 {
+				t.Errorf("stores --counts over the fleet root lists %d stores, want 1:\n%s", rows, stdout)
 			}
 			for _, phase := range phasesOf(invocationsFor(probes, store), invocation.probeOf) {
 				for _, inv := range phase {

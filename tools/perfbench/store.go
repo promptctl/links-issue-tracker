@@ -27,9 +27,8 @@ type generatedStore struct {
 	// this tool cannot drift from lit's own idea of where the store lives by
 	// hardcoding ".git/links/dolt". [LAW:one-source-of-truth]
 	databasePath string
-	// fleetRoot is the directory this store and every store generated beside
-	// it live in: what the fleet probes name, and for a single store a root
-	// holding that store alone.
+	// fleetRoot is the directory the store's workspace lives in, alone: what
+	// the stores probes name, so they time discovery over that one workspace.
 	fleetRoot string
 	// env is the environment every lit invocation against this store runs
 	// under — generation and probes alike, so the store is measured by the
@@ -42,7 +41,6 @@ type generatedStore struct {
 	// imported is how long `lit import` took to load the rows, the slope of
 	// lit's write path made one figure: one write's cost does not grow with the
 	// store's size, so this grows with the rows and a row's cost is its quotient.
-	// A copy carries its source's.
 	imported time.Duration
 }
 
@@ -51,22 +49,12 @@ type generatedStore struct {
 func (s generatedStore) rows() int { return len(s.ids) }
 
 // String names the store the way every verdict about it does: its directory
-// beneath the fleet root, which is named for its scale point, and its own
-// rows, so a verdict on a fleet member names that member and not the fleet's
-// largest.
+// beneath the fleet root, which is named for its scale point, and its rows.
 func (s generatedStore) String() string {
 	return fmt.Sprintf("%s/%s (%d rows)", filepath.Base(s.fleetRoot), filepath.Base(s.root), s.rows())
 }
 
-// generate builds every store of a scale point under parent/<name>, the
-// measured store first: each distinct row count once, through lit, and every
-// further store of that count as a byte copy of the first.
-//
-// WHY COPIES. The generator is deterministic in content (filler is seeded by
-// row), so generating one count N times would produce the same rows N times at
-// N times the import cost: a ten-times fleet is 300 stores, at about 25ms a row
-// each. A copy is the generator's output, replicated; each copy is then an
-// independent store, written to and counted on its own.
+// generate builds the scale point's store at parent/<name>/store-000.
 //
 // os.Mkdir, never MkdirAll: an existing directory must fail here rather
 // than be reused. lit init is idempotent and lit import appends, so
@@ -78,30 +66,13 @@ func (s generatedStore) String() string {
 // rejects for the same reason. CONTRIBUTING states the fresh-directory
 // requirement where it documents the flag, so the two agree rather than
 // each describing a different tool. [LAW:no-silent-failure]
-func generate(bin litBinary, parent string, sz size, env []string, run stepRunner) ([]generatedStore, error) {
+func generate(bin litBinary, parent string, sz size, env []string, run stepRunner) (generatedStore, error) {
 	root := filepath.Join(parent, sz.name)
 	if err := os.Mkdir(root, 0o755); err != nil {
-		return nil, fmt.Errorf("creating workspace dir: %w "+
+		return generatedStore{}, fmt.Errorf("creating workspace dir: %w "+
 			"(a store is generated into a fresh directory; remove it or pass a different --keep)", err)
 	}
-	first := map[int]generatedStore{}
-	members := make([]generatedStore, 0, 1+len(sz.beside))
-	for i, rows := range sz.members() {
-		dir := filepath.Join(root, fmt.Sprintf("store-%03d", i))
-		m, generated := first[rows]
-		var err error
-		if generated {
-			m, err = replicate(m, dir)
-		} else {
-			m, err = generateStore(bin, dir, rows, env, run)
-			first[rows] = m
-		}
-		if err != nil {
-			return nil, err
-		}
-		members = append(members, m)
-	}
-	return members, nil
+	return generateStore(bin, filepath.Join(root, "store-000"), sz.rows, env, run)
 }
 
 // generateStore builds one workspace of rows rows at root.
@@ -117,7 +88,7 @@ func generate(bin litBinary, parent string, sz size, env []string, run stepRunne
 // proves lit accepts the plan, where it is lit's own entry point in-process.
 //
 // Each import spec is written beside the fleet root rather than in it, so the
-// fleet probes walk the generated stores and nothing of this tool's.
+// stores probes walk the generated store and nothing of this tool's.
 func generateStore(bin litBinary, root string, rows int, env []string, run stepRunner) (generatedStore, error) {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return generatedStore{}, fmt.Errorf("creating workspace dir: %w", err)
@@ -163,14 +134,13 @@ func generateStore(bin litBinary, root string, rows int, env []string, run stepR
 // held ~240k directories on 2026-10-26 (links-scale-dy46.8lo), about 2,500
 // each, nearly all of it dependencies and build output. A generated workspace
 // carries a dependency tree of that order, so a `lit stores` that walks into
-// working trees pays for it here, over every member of a fleet, and breaches
+// working trees pays for it here, and breaches
 // its budget instead of passing over workspaces that hold nothing to walk.
 const dependencyPackages = 500
 
 // addDependencyTree gives the workspace at root a node_modules of
 // dependencyPackages packages, each a directory with lib, dist and src
-// beneath it: 2,001 directories. It is generated with the store, so every
-// copy carries it.
+// beneath it: 2,001 directories.
 func addDependencyTree(root string) error {
 	for i := range dependencyPackages {
 		pkg := filepath.Join(root, "node_modules", fmt.Sprintf("pkg-%03d", i))
@@ -183,19 +153,8 @@ func addDependencyTree(root string) error {
 	return nil
 }
 
-// replicate copies src's workspace to dir and answers the copy, the same rows
-// under the same ids in a store of its own.
-func replicate(src generatedStore, dir string) (generatedStore, error) {
-	if err := os.CopyFS(dir, os.DirFS(src.root)); err != nil {
-		return generatedStore{}, fmt.Errorf("copying workspace %s to %s: %w", src.root, dir, err)
-	}
-	src.root = dir
-	return resolved(src)
-}
-
 // resolved fills in where store's database lives. It comes from
-// workspace.Resolve, the package that owns lit's path geometry, rather than
-// from the workspace it was copied from, so a copy reports its own bytes.
+// workspace.Resolve, the package that owns lit's path geometry.
 func resolved(store generatedStore) (generatedStore, error) {
 	info, err := workspace.Resolve(environ.Of(store.env), store.root)
 	if err != nil {

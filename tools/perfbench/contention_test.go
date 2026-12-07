@@ -34,7 +34,7 @@ func TestStormNamesEveryWriterThatDidNotComplete(t *testing.T) {
 		return nil, nil
 	}
 
-	failed := storm(litBinary{path: "lit"}, size{name: "one", rows: 1}, []generatedStore{store}, latencyBudget, run)
+	failed := storm(litBinary{path: "lit"}, size{name: "one", rows: 1}, store, latencyBudget, run)
 
 	if len(ran) != stormWriters {
 		t.Fatalf("the storm ran %d writers, want all %d", len(ran), stormWriters)

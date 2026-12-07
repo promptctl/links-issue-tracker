@@ -64,8 +64,8 @@ func fixed(args ...string) argvRule {
 }
 
 // overFleet is the rule for a command that takes the stores beneath a root:
-// the store's fleet root, so a single store's column times it over one store
-// and a fleet's over every store in it.
+// the store's fleet root, the directory holding its workspace and nothing
+// else, so it times discovery and a read of that one store.
 func overFleet(args ...string) argvRule {
 	return func(store generatedStore) ([]string, bool) { return append(slices.Clone(args), store.fleetRoot), true }
 }
@@ -145,7 +145,7 @@ var probes = []probe{
 		return []string{"show", store.ids[0]}, true
 	}, okCodes: exits(0)},
 	// The two commands whose input is a set of stores, discovery alone and
-	// discovery plus a read of each, over the scale point's fleet root.
+	// discovery plus a read of the store, over its fleet root.
 	{name: "stores", argv: overFleet("stores"), okCodes: exits(0)},
 	{name: "stores --counts", argv: overFleet("stores", "--counts"), okCodes: exits(0)},
 	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0)},
@@ -258,11 +258,9 @@ var gateLimits = limits{budget: latencyBudget}
 // the wait open past the kill, and the kill would bound nothing.
 const killGrace = 5 * time.Second
 
-// size is one scale point to generate and measure: the store every per-store
-// figure describes, and the stores generated beside it. rows is the measured
-// store's TOTAL row count, epics included, and it is not the same as its
-// workable count: one row
-// in rowsPerEpic is an epic, an epic's children wait on each other in rank
+// size is one scale point to generate and measure: the store every figure
+// describes. rows is its TOTAL row count, epics included, and it is not the
+// same as its workable count: one row in rowsPerEpic is an epic, an epic's children wait on each other in rank
 // order, and blockedEveryNth wires a third of the tasks behind another epic's
 // work. `lit stores --counts` on a generated 590-row store reports 40 ready
 // and 491 blocked; on a 118-row store, 8 and 98. The live store's 118 open
@@ -275,38 +273,23 @@ const killGrace = 5 * time.Second
 // is a controlled point on the row axis, which is the axis the ceiling and the
 // latency budget are both argued in. `lit backlog` reads every open row either
 // way, ready or not.
-//
-// beside is the row count of every other store generated with it, under one
-// fleet root: nil for a single store, which is a fleet of one. A scale point is
-// a set of stores rather than a store with a fleet mode, so every size runs the
-// same steps (generate the members, measure the first, storm across them all)
-// and only the set's size differs. [LAW:dataflow-not-control-flow]
 type size struct {
-	name   string
-	rows   int
-	beside []int
+	name string
+	rows int
 }
 
 // String names the scale point the way every verdict and column header does:
-// by name and the measured store's rows, and, beside more than one store, how
-// many stores the fleet holds. [LAW:one-source-of-truth]
+// by name and rows. [LAW:one-source-of-truth]
 func (s size) String() string {
-	if len(s.beside) == 0 {
-		return fmt.Sprintf("%s (%d rows)", s.name, s.rows)
-	}
-	return fmt.Sprintf("%s (%d rows, 1 of %d stores)", s.name, s.rows, 1+len(s.beside))
-}
-
-// members is the row count of every store the scale point generates, the
-// measured store first.
-func (s size) members() []int {
-	return append([]int{s.rows}, s.beside...)
+	return fmt.Sprintf("%s (%d rows)", s.name, s.rows)
 }
 
 // fleetCensus is the row count of each lit store on the development machine,
 // measured 2026-10-23: `lit stores ~/code` found 30, and `lit ls --status
 // open,in_progress,closed --columns id | wc -l` in each counted its rows. It is
-// "today" for the ten-times scale point. [LAW:one-source-of-truth]
+// "today" for the ten-times scale point. [LAW:one-source-of-truth] the
+// ten-times store and the design ceiling's check (ceiling_test.go) read one
+// dated census, so they cannot be measured against two different todays.
 var fleetCensus = []int{0, 3, 4, 7, 8, 11, 13, 16, 17, 22, 22, 28, 28, 32, 35, 38, 43, 66, 77, 81, 107, 119, 156, 157, 196, 221, 486, 568, 591, 1074}
 
 // scaleFactor is the ten in "ten times": the scale of the store's rows the
