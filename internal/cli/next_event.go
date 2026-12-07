@@ -32,10 +32,14 @@ const (
 // reachFact is one row a walk went past, as the event records it: the id the
 // diagnostic named, the gathered ticket its kind was read from (the id itself,
 // a ticket under it, or empty when the run could see none), and the kind.
+// HeldVia is every epic above the ticket that passes down a reason holding it
+// back, each once: empty when every reason is the ticket's own, and null when
+// the run read no row for it, so nothing is known.
 type reachFact struct {
-	ID     model.ID `json:"id"`
-	Ticket model.ID `json:"ticket"`
-	Reach  string   `json:"reach"`
+	ID      model.ID   `json:"id"`
+	Ticket  model.ID   `json:"ticket"`
+	Reach   string     `json:"reach"`
+	HeldVia []model.ID `json:"held_via"`
 }
 
 // progressFact is a stopped scope's progress as the event records it: the
@@ -50,7 +54,13 @@ type progressFact struct {
 // fact is the row as the event records it — the one mapping every list of rows
 // goes through. [LAW:one-source-of-truth]
 func (r rowReach) fact() reachFact {
-	return reachFact{ID: r.ID, Ticket: r.Row.ID, Reach: reachKindNames[r.Kind]}
+	heldVia := []model.ID{}
+	for _, reason := range ClassifyReadiness(r.Row.Annotations).BlockingReasons() {
+		if reason.Via != "" && !slices.Contains(heldVia, reason.Via) {
+			heldVia = append(heldVia, reason.Via)
+		}
+	}
+	return reachFact{ID: r.ID, Ticket: r.Row.ID, Reach: reachKindNames[r.Kind], HeldVia: heldVia}
 }
 
 func reachFacts(rows []rowReach) []reachFact {

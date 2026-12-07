@@ -110,10 +110,10 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 				"next.exhausted_progress": {"done": 3, "total": 5},
 				"next.exhausted_own_progress": {"done": 0, "total": 0},
 				"next.blocked": [
-					{"id": "test-dep", "ticket": "test-dep-leaf", "reach": "held_fresh", "clearable": true},
-					{"id": "test-ext", "ticket": "test-ext", "reach": "awaiting_outside", "clearable": false}
+					{"id": "test-dep", "ticket": "test-dep-leaf", "reach": "held_fresh", "held_via": [], "clearable": true},
+					{"id": "test-ext", "ticket": "test-ext", "reach": "awaiting_outside", "held_via": [], "clearable": false}
 				],
-				"next.held": [{"id": "test-held", "ticket": "test-held", "reach": "not_ready"}],
+				"next.held": [{"id": "test-held", "ticket": "test-held", "reach": "not_ready", "held_via": []}],
 				"next.off_path": [],
 				"next.hidden_by_filter": null,
 				"next.hidden_focus_goals": [],
@@ -145,12 +145,12 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 				"next.exhausted_progress": {"done": 1, "total": 4},
 				"next.exhausted_own_progress": {"done": 0, "total": 0},
 				"next.blocked": [
-					{"id": "test-dep", "ticket": "test-dep", "reach": "not_ready", "clearable": false},
-					{"id": "test-gone", "ticket": "", "reach": "out_of_view", "clearable": true},
-					{"id": "test-held", "ticket": "test-held.1", "reach": "held_fresh", "clearable": true}
+					{"id": "test-dep", "ticket": "test-dep", "reach": "not_ready", "held_via": [], "clearable": false},
+					{"id": "test-gone", "ticket": "", "reach": "out_of_view", "held_via": null, "clearable": true},
+					{"id": "test-held", "ticket": "test-held.1", "reach": "held_fresh", "held_via": [], "clearable": true}
 				],
 				"next.held": [],
-				"next.off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path"}],
+				"next.off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": null}],
 				"next.hidden_by_filter": null,
 				"next.hidden_focus_goals": [],
 				"next.unreachable": [],
@@ -175,8 +175,42 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 				"next.exhausted_epics": ["test-epic"],
 				"next.exhausted_progress": {"done": 0, "total": 2},
 				"next.exhausted_own_progress": {"done": 0, "total": 0},
-				"next.blocked": [{"id": "test-ext", "ticket": "test-ext", "reach": "awaiting_outside", "clearable": false}],
+				"next.blocked": [{"id": "test-ext", "ticket": "test-ext", "reach": "awaiting_outside", "held_via": [], "clearable": false}],
 				"next.held": [],
+				"next.off_path": [],
+				"next.hidden_by_filter": null,
+				"next.hidden_focus_goals": [],
+				"next.unreachable": [],
+				"next.stay_offered": false,
+				"next.start_place": null,
+				"next.primary_clone": false
+			}`,
+		},
+		{
+			name: "a row held through an epic above names that epic once",
+			outcome: Exhausted{
+				Epics:    []model.ID{"test-epic"},
+				Progress: claims.Progress{Done: 0, Total: 1},
+				Held: []rowReach{{ID: "test-held", reading: reading{Row: annotation.AnnotatedIssue{
+					Issue: model.Issue{ID: "test-held"},
+					Annotations: []annotation.Annotation{
+						{Kind: annotation.NeedsDesign, Message: annotation.NeedsDesignLabel, Via: "test-outer"},
+						{Kind: annotation.External, Message: annotation.ExternalLabel},
+						{Kind: annotation.MissingField, Message: "description", Via: "test-outer"},
+					},
+				}, Kind: reachHeldByItself}}},
+			},
+			gathered: 1,
+			want: `{
+				"next.outcome": "exhausted",
+				"next.picked": null,
+				"next.picked_focus_goals": [],
+				"next.dependency_path": [],
+				"next.exhausted_epics": ["test-epic"],
+				"next.exhausted_progress": {"done": 0, "total": 1},
+				"next.exhausted_own_progress": {"done": 0, "total": 0},
+				"next.blocked": [],
+				"next.held": [{"id": "test-held", "ticket": "test-held", "reach": "held_by_itself", "held_via": ["test-outer"]}],
 				"next.off_path": [],
 				"next.hidden_by_filter": null,
 				"next.hidden_focus_goals": [],
@@ -203,7 +237,7 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 				"next.exhausted_epics": ["test-epic"],
 				"next.exhausted_progress": {"done": 8, "total": 9},
 				"next.exhausted_own_progress": {"done": 3, "total": 4},
-				"next.blocked": [{"id": "test-dep", "ticket": "test-dep", "reach": "held_fresh", "clearable": true}],
+				"next.blocked": [{"id": "test-dep", "ticket": "test-dep", "reach": "held_fresh", "held_via": [], "clearable": true}],
 				"next.held": [],
 				"next.off_path": [],
 				"next.hidden_by_filter": null,
@@ -242,8 +276,8 @@ func TestNextRecordsWhatAFocusedEmptyPoolNamed(t *testing.T) {
 	}
 	recordNextEvent(telemetry.With(context.Background(), recorder), outcome, 2, false)
 	want := decodeJSON(t, `{
-		"unreachable": [{"id": "test-gate", "ticket": "test-gate", "reach": "not_ready"}],
-		"off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path"}]
+		"unreachable": [{"id": "test-gate", "ticket": "test-gate", "reach": "not_ready", "held_via": []}],
+		"off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": null}]
 	}`)
 	facts := writtenFacts(t, recorder.Finish(telemetry.End{}))
 	if facts["next.outcome"] != "no_work" || !reflect.DeepEqual(facts["next.unreachable"], want["unreachable"]) || !reflect.DeepEqual(facts["next.off_path"], want["off_path"]) {
@@ -332,7 +366,7 @@ func TestNextLeavesTheRowsItWentPastOnTheEvent(t *testing.T) {
 	if ev.Event != "lit next" || ev.ExitCode != ExitCode(err) || ev.Reason != commandErrorReason(err).String() {
 		t.Errorf("event = %q exit %d reason %q, want lit next exit %d reason %q", ev.Event, ev.ExitCode, ev.Reason, ExitCode(err), commandErrorReason(err))
 	}
-	want := decodeJSON(t, `{"unreachable": [{"id": "`+waiting+`", "ticket": "`+waiting+`", "reach": "awaiting_outside"}]}`)["unreachable"]
+	want := decodeJSON(t, `{"unreachable": [{"id": "`+waiting+`", "ticket": "`+waiting+`", "reach": "awaiting_outside", "held_via": []}]}`)["unreachable"]
 	if ev.Facts["next.outcome"] != "no_work" || !reflect.DeepEqual(ev.Facts["next.unreachable"], want) {
 		t.Errorf("next.outcome, next.unreachable = %v, %v; want no_work, %v", ev.Facts["next.outcome"], ev.Facts["next.unreachable"], want)
 	}

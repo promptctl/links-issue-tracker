@@ -141,12 +141,15 @@ filter, writes `"outcome": "error"` and none of these keys.
 Each entry in the four ticket lists has the same shape:
 
 ```json
-{"id": "app-auth-082", "ticket": "app-auth-082.oa5", "reach": "held_fresh"}
+{"id": "app-auth-082", "ticket": "app-auth-082.oa5", "reach": "held_fresh", "held_via": ["app-auth"]}
 ```
 
 `id` is the id the output named, `ticket` is the ticket the entry's reach was
 read from (the same id, a ticket under an epic, or empty when lit could see
-none), and `reach` is what this checkout can do about it:
+none), `held_via` is every epic above that ticket passing down a reason that
+holds it back (empty when every reason is the ticket's own, and `null` when lit
+read no ticket for the entry), and `reach` is what this checkout can do about
+it:
 
 | `reach` | Meaning |
 | --- | --- |
