@@ -178,4 +178,6 @@ replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.202
 
 replace github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430
 
+// A copy of dolthub/driver/v2 carrying lit's patches; README.lit-patch.md
+// there lists them and how to move the copy to a new upstream commit.
 replace github.com/dolthub/driver/v2 => ./internal/vendor/dolthub-driver

@@ -754,7 +754,7 @@ var snapshotOmits = append(slices.Clone(cloneOmits),
 // file name and record format, so nbs.CutJournalTail applies Dolt's rule and
 // this walk only finds the chunk stores.
 //
-// The cut never fails the take. A journal it refuses (records past a gap, a
+// A refused or failed cut never fails the take. A journal it refuses (records past a gap, a
 // record that does not parse) stays byte for byte the live store's, since
 // the refusal comes before any truncate, and whatever else fails the cut
 // leaves the copy holding every record the live journal holds: exactly what
