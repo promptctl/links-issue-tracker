@@ -107,11 +107,15 @@ into* one of those, the call and its observable effect are recorded here.
 ### 1.5 Family dispatch (`commandFamily[P]`)
 
 - `resolve(args)` (`register.go`): with **zero args**, or an args[0] that
-  matches no row, it returns `errors.New(f.usage)` — a plain error, **not** a
-  `UsageError`, so the exit code is `ExitGeneric` (1), not 2. Matching is exact
+  matches no row, it returns `UsageError{Message: f.usage}` (exit 2). A help
+  flag at args[0] returns the family's `help()`: `HelpRequestedError{Usage:
+  f.usage, Detail: f.detail}`, the family's `detail` (text embedded under
+  `internal/cli/helptext/`) printed above its usage line. Matching is exact
   string equality; no trimming. A matched row carrying `retired` returns that
-  `RetiredCommandError` before its `nestedUsage` help check and before its
-  payload is read, in a family of any row type (`register.go`).
+  `RetiredCommandError` before its `nestedHelp` check and before its payload
+  is read, in a family of any row type. A row whose `nestedHelp` is set — the
+  nested family's own `help()` — answers `<family> <row> --help` with it
+  (`register.go`).
 - `subcommandSpecs()` projects every row with `Hidden` and `Retired` stated;
   a retired row is `Hidden` (`register.go`). `visibleSubcommands(subs)` drops
   `Hidden` rows at every depth for the completion projection (`completion.go`).
@@ -1465,7 +1469,7 @@ line for `done` and `close`, each group omitted when empty:
 **Output** (`printBacklogOutput`, `backlog.go`):
 1. The `backlogPreamble` verbatim (`backlog.go`):
 ```
-Backlog in rank order, highest first; blocked rows keep their rank, so the order shows why.
+Backlog by priority, then rank, highest first; blocked rows keep their place, so the order shows why.
 Rows are indented under their epics; a line under an epic holds for every row beneath it.
 ready: nothing blocks it · queued: waits for the row directly above it · blocked: waits for something else. Any other reason a row waits for is under it or on its epics' lines.
 A lane another checkout holds refuses `lit start` without --take. Use `lit next` to pick work.
@@ -1476,7 +1480,7 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
    - unfocused, nothing trimmed: `Nothing is hidden: every workable item is listed.`
    - unfocused, `--limit` trimmed rows: `Every workable item is in scope.`
    - focused, `--all` given: `Focus is on %s; this run bypassed it and lists the whole queue.`
-   - focused: `Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; %d workable row(s) outside them are not shown (%s for the whole queue).`
+   - focused: `Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; %d workable row(s) outside them are not shown (%s for the whole queue).`
 
    The first `%s` is the focus goals' ids joined by `", "`
    (`focusScope.describe`, `ready_state.go`), `%d` is the count of rows the
@@ -2050,8 +2054,9 @@ Family `depFamily`, usage `"usage: lit dep <add|rm|ls> ..."` (`dependency.go`).
      `ValidationError{storage.SameEpicBlocksRejectionMessage}` → exit 3
      (`storage.RejectBlocksWithinEpic`, `internal/storage/edges.go`). Verbatim
      message:
-     "Do not set blocked-by relationships between two issues in the same epic.  Use
-     rank to specify that one issue must be completed before another issue"
+     "Do not set a blocked-by relationship between an epic and any issue beneath it, or
+     between two non-epic issues directly under the same epic.  Use rank to specify
+     that one issue must be completed before another issue"
      (`internal/storage/edges.go` — note the double space).
 - Endpoint orientation: the positional is `SrcID` and the flag's value `DstID`,
   the stored order — `lit dep add A --blocked-by B` stores

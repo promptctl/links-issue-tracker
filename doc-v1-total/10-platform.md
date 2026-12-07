@@ -40,7 +40,7 @@ Error rendering (`internal/cli/error_output.go`): stderr gets `%v`, then `remedi
 
 ### Command registry
 
-Commands are data, not imperative registration: `CommandSpec{Name, Summary, GroupID, Run, Subcommands, Hidden, Retired}` (`internal/cli/register.go`). `Hidden` keeps a command dispatchable but out of `--help` and completion. Seven help groups render in a fixed order: Human Bootstrap, Agent Operations, Dependencies & Structure, Sync & Data, Setup & Maintenance, Issue Retention, Guidance & Tooling (`register.go`). A command's long-form description is not a registry field: every command sets `DisableFlagParsing`, so its help page is rendered by its own leaf, from text embedded under `internal/cli/helptext/`.
+Commands are data, not imperative registration: `CommandSpec{Name, Summary, GroupID, Run, Subcommands, Hidden, Retired}` (`internal/cli/register.go`). `Hidden` keeps a command dispatchable but out of `--help` and completion. Seven help groups render in a fixed order: Human Bootstrap, Agent Operations, Dependencies & Structure, Sync & Data, Setup & Maintenance, Issue Retention, Guidance & Tooling (`register.go`). A command's long-form description is not a registry field: every command sets `DisableFlagParsing`, so a leaf renders its own help page and a command family's `resolve` renders the family's, each from text embedded under `internal/cli/helptext/` (a leaf's through `Detail`, a family's through its `detail` field).
 
 ## Environment variables
 

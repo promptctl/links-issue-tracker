@@ -312,7 +312,7 @@ surviving intent.
 lit backlog [--assignee <csv>]... [--labels <csv>]... [--status <csv of unfinished statuses and categories>]... [--type <csv>]... [--all] [--limit <n>] [--columns <csv>]
 ```
 
-Workable items in rank order with blocked items shown **inline**, so the shape of
+Workable items by priority, then rank, with blocked items shown **inline**, so the shape of
 the queue is legible. Use when grooming or re-ranking.
 
 Rows are laid out under their epics: an epic's header line, `<id>  <title>`, opens
@@ -894,9 +894,11 @@ must close first. `add` and `rm` take the issue as their one positional argument
 and exactly one relation flag; `ls` prints each edge the same way
 (`A blocked by B`, `A related to B`, `C child of P`). `lit show` lists the
 same edge from both ends: under `blocked_by` on the issue that waits, and under
-`blocks` on the issue it waits for. `blocked-by` edges are not allowed between two
-issues in the same epic, or between an issue and any epic above it at any depth —
-within an epic, rank is the ordering signal. `lit import` refuses both in
+`blocks` on the issue it waits for. `blocked-by` edges are refused between an epic and
+any issue beneath it at any depth, either way, and between two non-epic issues
+directly under the same epic — within an epic, rank is the ordering signal.
+Edges between epics, sub-epics of one epic included, between an issue and the
+sub-epic beside it, and across epics are allowed. `lit import` refuses both in
 `blocked_by` too. Whatever blocks an epic (a
 `blocked-by` edge, an earlier lane-mate still open, a reserved label, a missing
 required field the epic can hold) holds back every issue in that epic and in

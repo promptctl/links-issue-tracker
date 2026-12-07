@@ -22,7 +22,7 @@ import (
 // finds no reason under a child must know the line above holds for it.
 // [FRAMING:representation] The preamble is a map of the view and has to be
 // redrawn whenever the view moves.
-const backlogPreamble = `Backlog in rank order, highest first; blocked rows keep their rank, so the order shows why.
+const backlogPreamble = `Backlog by priority, then rank, highest first; blocked rows keep their place, so the order shows why.
 Rows are indented under their epics; a line under an epic holds for every row beneath it.
 ready: nothing blocks it · queued: waits for the row directly above it · blocked: waits for something else. Any other reason a row waits for is under it or on its epics' lines.
 A lane another checkout holds refuses ` + "`lit start`" + ` without --take. Use ` + "`lit next`" + ` to pick work.`
@@ -93,7 +93,7 @@ func (n focusNotice) scopeClause() string {
 	case !n.applied:
 		return fmt.Sprintf("Focus is on %s; this run bypassed it and lists the whole queue.", n.scope.describe())
 	}
-	return fmt.Sprintf("Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; %d workable row(s) outside them are not shown (%s for the whole queue).", n.scope.describe(), len(n.offPath), n.escape)
+	return fmt.Sprintf("Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; %d workable row(s) outside them are not shown (%s for the whole queue).", n.scope.describe(), len(n.offPath), n.escape)
 }
 
 // ownClause names the rows the scope kept although they are off the focus path,

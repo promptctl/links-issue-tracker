@@ -10,7 +10,7 @@ import (
 // inside one epic, where rank is already the ordering signal.
 // [LAW:one-source-of-truth] The text is user-facing contract and asserted
 // verbatim in tests; RejectBlocksWithinEpic is the one rule that refuses with it.
-const SameEpicBlocksRejectionMessage = "Do not set blocked-by relationships between two issues in the same epic.  Use rank to specify that one issue must be completed before another issue"
+const SameEpicBlocksRejectionMessage = "Do not set a blocked-by relationship between an epic and any issue beneath it, or between two non-epic issues directly under the same epic.  Use rank to specify that one issue must be completed before another issue"
 
 // RelationRule names the rule that refused a dependency edge.
 type RelationRule string
