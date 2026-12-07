@@ -725,9 +725,11 @@ lit label rm <issue-id> <label> [--by <name>]
 Incremental label edits. Each is an edit of the labels field, so `lit history` lists
 it and `lit undo` reverts it. An issue also has every label of every epic above
 it, for as long as it sits under that epic, without carrying it: `lit show`,
-`lit ls` and the `labels` column print them after its own, as `from <epic>:
-<label>, ...`, `lit show --field inherited_labels` prints them alone, and JSON
-names them under `inherited_labels`. `lit label rm` of a label an issue only
+`lit show --field labels`, `lit ls` and the `labels` column print them after its own, as
+`from <epic>: <label>, ...`, `lit show --field inherited_labels` prints them
+alone, and JSON names them under `inherited_labels`, apart from its own
+`labels`. A `ready.required_fields` entry of `labels` is met by an inherited
+label, and `inherited_labels` is not a field a policy can require. `lit label rm` of a label an issue only
 inherits is refused, naming the epic to remove it from. Three labels are reserved and carry derived behavior:
 `needs-design` marks an issue blocked (membership); `external` marks it blocked
 because its resolution is an event outside the repository, such as an upstream

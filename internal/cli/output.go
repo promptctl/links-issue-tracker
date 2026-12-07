@@ -395,9 +395,13 @@ var issueFieldNames = map[string]func(model.IssueDetail) string{
 	"priority":    func(d model.IssueDetail) string { return d.Issue.Priority.String() },
 	"status":      func(d model.IssueDetail) string { return statusWord(d.Issue) },
 	"assignee":    func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.AssigneeValue()) },
-	"labels":      func(d model.IssueDetail) string { return joinTexts(d.Issue.Labels, ",") },
-	// inherited_labels is what the issue has from the epics above it, apart
-	// from labels, which stays the issue's own: what an edit can change.
+	// labels is every label the issue has, as the labels column and the labels
+	// line print it (labelSummary): its own, then each epic's it inherits,
+	// apart and named. inherited_labels is the inherited part alone.
+	// [LAW:domain-language] One name, one meaning on every surface that
+	// prints labels; JSON alone splits them, under labels and inherited_labels,
+	// because an edit sets the one and not the other.
+	"labels":           func(d model.IssueDetail) string { return labelSummary(d.Issue, ",") },
 	"inherited_labels": func(d model.IssueDetail) string { return inheritedSummary(d.Issue, ",") },
 	"rank":             func(d model.IssueDetail) string { return model.HoldRow(d.Issue.Rank) },
 	"lane":             func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.Lane) },

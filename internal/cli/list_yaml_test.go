@@ -137,8 +137,8 @@ func TestAnInheritedLabelReadsOutAndImportsBackAsNothing(t *testing.T) {
 	if shown := runCLIInDir(t, dir, "show", child); !strings.Contains(shown, "labels: alpha; "+inherited+"\n") {
 		t.Errorf("lit show %s names its labels without the epic's apart:\n%s", child, shown)
 	}
-	if own := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(own) != "alpha" {
-		t.Errorf("lit show --field labels = %q, want the ticket's own, alpha", own)
+	if got := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(got) != "alpha; "+inherited {
+		t.Errorf("lit show --field labels = %q, want its own, alpha, then %q", got, inherited)
 	}
 	if got := runCLIInDir(t, dir, "show", child, "--field", "inherited_labels"); strings.TrimSpace(got) != inherited {
 		t.Errorf("lit show --field inherited_labels = %q, want %q", got, inherited)
@@ -158,8 +158,8 @@ func TestAnInheritedLabelReadsOutAndImportsBackAsNothing(t *testing.T) {
 	if !strings.Contains(out, "updated 0 issues\n") {
 		t.Errorf("importing the read-out back moved something:\n%s", out)
 	}
-	if own := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(own) != "alpha" {
-		t.Errorf("after the round trip %s carries %q, want only alpha", child, own)
+	if got := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(got) != "alpha; "+inherited {
+		t.Errorf("after the round trip %s has labels %q, want only alpha of its own, then %q", child, got, inherited)
 	}
 
 	_, err := runCLIInDirAllowError(t, dir, "label", "rm", child, "perf")
