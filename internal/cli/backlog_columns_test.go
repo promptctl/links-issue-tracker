@@ -33,32 +33,28 @@ func runBacklogColumns(h readyTestHarness, expr string) (string, error) {
 	return stdout.String(), err
 }
 
-var backlogRowPrefix = regexp.MustCompile(`^\s*\d+\.\s+`)
-
+// backlogCellGap is the two-space join between a row's projected cells.
 var backlogCellGap = regexp.MustCompile(`\s{2,}`)
 
 // backlogRow locates the backlog row for id and returns two things: its
-// projected cells, and the trimmed context lines printed beneath it up to the
-// next row. Rows carry a "NN. " list prefix and join their columns with two
-// spaces; the context lines carry no such prefix.
+// projected cells (what follows the rank and the verdict), and the trimmed
+// context lines printed beneath it — everything indented deeper than the row.
 //
-// The context half exists because the preamble discusses "blocked:" and
-// "blocked by:" in prose, so a substring match against the whole output is
-// satisfied by text no row ever printed. Scoping to one row's own block is what
-// makes an assertion about that row's context lines mean anything.
+// The context half exists because the preamble discusses "blocked:" in prose,
+// so a substring match against the whole output is satisfied by text no row
+// ever printed. Scoping to one row's own block is what makes an assertion
+// about that row's context lines mean anything.
 func backlogRow(t *testing.T, out string, id model.ID) (cells, context []string) {
 	t.Helper()
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	for i, line := range lines {
-		if !backlogRowPrefix.MatchString(line) {
+		match := backlogRowLine.FindStringSubmatch(line)
+		if match == nil || match[4] != id.Raw() {
 			continue
 		}
-		cells = backlogCellGap.Split(backlogRowPrefix.ReplaceAllString(line, ""), -1)
-		if len(cells) == 0 || cells[0] != id.Raw() {
-			continue
-		}
+		cells = backlogCellGap.Split(strings.TrimSpace(line[len(match[0])-len(match[4]):]), -1)
 		for _, next := range lines[i+1:] {
-			if backlogRowPrefix.MatchString(next) {
+			if next == "" || len(next)-len(strings.TrimLeft(next, " ")) <= len(match[1]) {
 				break
 			}
 			context = append(context, strings.TrimSpace(next))
@@ -172,7 +168,7 @@ func TestBacklogRendersRelationColumns(t *testing.T) {
 	}
 
 	// The cell names the reason and no "blocked:" line repeats it: this row is
-	// held up by a dependency, and nonDependencyBlockingReasons routes
+	// held up by a dependency, and reasonLines routes
 	// OpenDependency to the "blocked by:" id list instead. Pinning the absence
 	// is what keeps the prose true — cli-reference and the CHANGELOG both
 	// describe which line carries which reason, and folding OpenDependency back

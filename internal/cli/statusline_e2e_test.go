@@ -331,7 +331,7 @@ func TestTheStatuslineRollupProgressMatchesTheClaimLine(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
 	dir, first, second := statuslineCheckout(t)
-	claimCount := regexp.MustCompile(`(?m)^\s*claimed here: .* (\d+)/(\d+) done$`)
+	claimCount := regexp.MustCompile(`(?m)^\s*claimed by this checkout .* (\d+)/(\d+) done$`)
 	matches := func(after string, want statusline.RollupProgress) {
 		t.Helper()
 		got := readStatusline(t, dir)

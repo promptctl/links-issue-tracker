@@ -172,6 +172,9 @@ keys are empty when no focus label narrowed the run.
 | `backlog.own_off_path` | The ids of tickets off the focus path that the list kept because they sit in a lane you hold or in another lane of that lane's epic, which another checkout may hold. Read before `--limit`, so a ticket `--limit` cut is still here. |
 | `backlog.trimmed` | How many rows `--limit` cut from the list; 0 when it cut none. |
 | `counts.backlog.rows_gathered` | How many tickets the list was drawn from: the workable tickets its filter selects, before a focus label or `--limit` narrows them. |
+| `counts.backlog.rows_ready` | How many listed rows read `ready`: nothing blocks them. 0 when none did. |
+| `counts.backlog.rows_queued` | How many listed rows read `queued`: each waits for the sibling printed directly above it. 0 when none did. |
+| `counts.backlog.rows_blocked` | How many listed rows read `blocked`. 0 when none did. |
 
 ## What a statusline-file write records
 

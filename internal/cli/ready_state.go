@@ -349,8 +349,8 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 
 // chainsAbove climbs from each subject through the epics climbContainers
 // loaded: storage.EpicsAbove, the climb the labels a ticket inherits are read
-// along too. A parent that is not an epic ends the walk, as `epic: none` in
-// lit backlog says. climbContainers loads every epic above a subject, so a
+// along too. A parent that is not an epic ends the walk, and lit backlog draws
+// a row whose chain is empty at the margin. climbContainers loads every epic above a subject, so a
 // step onto one it did not load is a bug in that walk, not the top of a chain.
 func chainsAbove(subjects, epics map[model.ID]storage.IssueRelations) (epicChains, error) {
 	parentOf := func(child model.ID) (storage.Parent, bool) {
@@ -1147,10 +1147,10 @@ func partitionWorkable(issues []annotation.AnnotatedIssue) (inProgress, ready []
 	return inProgress, ready, blocked
 }
 
-// printInlineDeps prints the shared epic/blocked-by/claim context lines
-// indented under a workable item. `lit next` shows exactly this common core;
-// the backlog view (printBacklogContext) composes its extra lines around the
-// same emitters. [LAW:single-enforcer]
+// printInlineDeps prints the epic/blocked-by/claim context lines indented
+// under a `lit next` row. The backlog says the same facts in its own layout
+// (layoutBacklog) through the same formatters — idListLine and the claim line —
+// so the two views word one fact alike. [LAW:single-enforcer]
 //
 // An "unblocks" line is not part of the core: giving `lit next` a line it does
 // not print would be a change to that command, not a repair to this one.
@@ -1159,7 +1159,7 @@ func printInlineDeps(w io.Writer, entry annotation.AnnotatedIssue, cc claimConte
 	if err := printEpicLine(w, contextIndent, entry.ParentEpic); err != nil {
 		return err
 	}
-	if err := printIDListLine(w, contextIndent, "blocked by", ClassifyReadiness(entry.Annotations).DependencyLabels()); err != nil {
+	if err := printContextLine(w, contextIndent, idListLine("blocked by", ClassifyReadiness(entry.Annotations).DependencyLabels())); err != nil {
 		return err
 	}
 	line, ok := formatClaimLine(cc, lane, time.Now())
@@ -1181,8 +1181,10 @@ func printInlineDeps(w io.Writer, entry annotation.AnnotatedIssue, cc claimConte
 // names it; "(ORPHANED)" above that line would contradict it. Where
 // nobody holds the lane, the word stands: nothing was learned about the
 // holder.
-func inProgressSuffix(entry annotation.AnnotatedIssue, laneHeld bool) string {
-	age := time.Since(entry.UpdatedAt).Truncate(time.Minute).String()
+//
+// The age is read against now, the one clock the row's other ages read.
+func inProgressSuffix(entry annotation.AnnotatedIssue, laneHeld bool, now time.Time) string {
+	age := now.Sub(entry.UpdatedAt).Truncate(time.Minute).String()
 	if laneHeld || !ClassifyReadiness(entry.Annotations).IsOrphaned() {
 		return age
 	}

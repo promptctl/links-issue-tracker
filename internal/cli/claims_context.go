@@ -205,5 +205,5 @@ func laneClaimLines(ctx context.Context, env environ.Env, stdout io.Writer, ap *
 	if !ok {
 		return nil, nil
 	}
-	return []string{claimLineOf(held, lane, checkouts.addresses, checkouts.fresh.Now)}, nil
+	return []string{claimLineOf(held, ownAttribution(ap), lane, checkouts.addresses, checkouts.fresh.Now)}, nil
 }

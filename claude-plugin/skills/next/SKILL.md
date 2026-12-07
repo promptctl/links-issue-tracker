@@ -26,7 +26,7 @@ lit counts a checkout — the primary clone or one linked worktree — as the cl
   ```
 
   The worktree starts on no branch: step 3 below finds the ticket's branch or cuts it there.  Start advice that names no worktree is started where you are.
-- **A ticket held by a checkout on this machine** names it on its claim line in `lit backlog`: `claimed here: <path> (<branch>)`.  That is where the ticket is worked.
+- **A ticket held by another checkout on this machine** names it on its claim line in `lit backlog`: `claimed by another checkout on this machine: <path> (<branch>)`.  That is where the ticket is worked.  A lane this checkout holds reads `claimed by this checkout`.
 - **A merged ticket does not end the checkout's work.**  Keep the worktree and run `lit next` from inside it; the ticket it serves is cut on a fresh branch there (step 3 below).
 
 The moment this goes wrong comes after a merge: the next ticket is in the same lane, and a fresh worktree off the trunk feels like the clean place to start it.  It is a second checkout for the same lane.  lit sees a new claimant take the lane, and `lit next` run from anywhere but the checkout that holds the lane routes away from the lane's next ticket.
@@ -109,7 +109,7 @@ For each PR the query returned, take the ticket id from its branch name and chec
 
 A branch whose name carries no ticket id at all — someone's typo fix, a hand-cut experiment — is not lit-tracked work, so there is no lane to look up and nothing here for you to adopt.  Leave it where it is.
 
-Every lane nobody holds is yours to wrap up — an expired claim is no claim, so a lane whose holder went quiet six hours ago prints no claim line and is one of these — and so is a lane whose claim line is `claimed here: <path>` with this checkout's own path.  Wrapping one up means taking its ticket through "Finishing a ticket" below.  Work them one at a time, down the list you already classified, and do not pull new work until the last one is closed out.
+Every lane nobody holds is yours to wrap up — an expired claim is no claim, so a lane whose holder went quiet six hours ago prints no claim line and is one of these — and so is a lane whose claim line is `claimed by this checkout`.  Wrapping one up means taking its ticket through "Finishing a ticket" below.  Work them one at a time, down the list you already classified, and do not pull new work until the last one is closed out.
 
 **If nothing is in flight,** proceed to "Pull new work" below.  Open PRs stay relevant after that — an older one may touch the files your new ticket touches — which is why the overlap check is a step in "Working the ticket".
 
@@ -232,7 +232,7 @@ A mature engineer knows when to ask for help, and it isn't at the slightest hint
 
 A ticket with an open PR finishes here, whichever way you reached it: step 5 above, a PR under "Open PRs", or an orphan whose lane has one.
 
-1. **Hold it from this checkout.**  Read the claim line under the ticket's lane in `lit backlog`.  A claim line naming anything but this checkout's path is another checkout's, and the ticket is theirs: leave it, say so, and take the way out below.  Otherwise run `lit start <id>` here, and check its PR's branch out.  `lit start` is safe to repeat: a ticket already in progress keeps the phase its work had reached, and any other enters `plan`.  A ticket in a lane nobody holds that `lit start` refuses as blocked is not yours to take: report what the refusal names and take the way out below — unless its PR has already merged, which makes it finished work, closed with `lit done <id>`.
+1. **Hold it from this checkout.**  Read the claim line under the ticket's lane in `lit backlog`.  A claim line that does not read `claimed by this checkout` is another checkout's, and the ticket is theirs: leave it, say so, and take the way out below.  Otherwise run `lit start <id>` here, and check its PR's branch out.  `lit start` is safe to repeat: a ticket already in progress keeps the phase its work had reached, and any other enters `plan`.  A ticket in a lane nobody holds that `lit start` refuses as blocked is not yours to take: report what the refusal names and take the way out below — unless its PR has already merged, which makes it finished work, closed with `lit done <id>`.
 2. **Close its PR out** — clean and merged — through the review process your instructions define, and where none defines one, by working its review threads by hand.  Unless you wrote its code in "Working the ticket", read the ticket fully first, as step 1 there asks: the PR is reviewed against its acceptance criteria, and one that meets only part of them, or rests on a ticket that is not done, is not ready to merge.  Record each status when the work reaches it, not afterwards: `lit move <id> --to review` now if `lit show <id>` puts the ticket short of review, and `lit move <id> --to merge` when review is done and the merge is under way.
 3. **Run `lit done <id>` once it has merged,** then step off its branch — `git fetch origin && git switch --detach origin/master` (or the repo's default branch) — so nothing is built on a branch that leads nowhere.
 

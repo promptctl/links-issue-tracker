@@ -22,7 +22,7 @@ import (
 // agreeing with the list. [FRAMING:representation]
 func rowPosition(t *testing.T, text, issueID string) int {
 	t.Helper()
-	numbered := regexp.MustCompile(`(?m)^\s*(\d+)\.\s+` + regexp.QuoteMeta(issueID) + `\b`)
+	numbered := regexp.MustCompile(`(?m)^\s*(\d+)\.\s+(?:ready|queued|blocked)\s+` + regexp.QuoteMeta(issueID) + `\b`)
 	match := numbered.FindStringSubmatch(text)
 	if match == nil {
 		t.Fatalf("no numbered backlog row for %s in:\n%s", issueID, text)

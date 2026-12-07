@@ -26,35 +26,14 @@ const contextIndent = "    "
 // canonical data. [LAW:one-source-of-truth]
 const historyTimestampLayout = "Jan 2, 2006 3:04 PM MST"
 
-// formatEpicLine renders the "epic:" context text for a ref, and "" — the
-// printer's "no line" value — for the absent ref. Formatting is split from
-// printing because the backlog must choose between this text and a different
-// one for the same row, and both spellings of an epic line have to come from
-// here. [LAW:one-source-of-truth]
-func formatEpicLine(epic *annotation.ParentEpicRef) string {
-	if epic == nil {
-		return ""
-	}
-	return fmt.Sprintf("epic: %s  %s", epic.ID, epic.Title)
-}
-
-// printEpicLine renders the indented "epic:" context line shown identically
-// under ready and backlog rows. A nil ref (issue has no epic parent) emits
-// nothing — absence is data, not a caller-side branch.
-// [LAW:dataflow-not-control-flow]
+// printEpicLine renders the indented "epic:" context line under a `lit next`
+// row, and nothing for the absent ref (issue has no epic parent) — absence is
+// data, not a caller-side branch. [LAW:dataflow-not-control-flow]
 func printEpicLine(w io.Writer, indent string, epic *annotation.ParentEpicRef) error {
-	return printContextLine(w, indent, formatEpicLine(epic))
-}
-
-// epicID names the epic a ref points at, and "" for the absent ref. It sits
-// beside printEpicLine so ParentEpicRef's nil case is answered in one file
-// rather than at each caller that needs the id to compare.
-// [LAW:single-enforcer]
-func epicID(epic *annotation.ParentEpicRef) model.ID {
 	if epic == nil {
-		return ""
+		return nil
 	}
-	return epic.ID
+	return printContextLine(w, indent, fmt.Sprintf("epic: %s  %s", epic.ID, epic.Title))
 }
 
 // printContextLine renders one already-formatted indented context line — the
@@ -69,23 +48,29 @@ func printContextLine(w io.Writer, indent, text string) error {
 	return err
 }
 
-// printIDListLine renders one indented "<label>: id, id, ..." context line —
-// the shared shape behind both "blocked by:" and "unblocks:". An empty list
-// emits nothing, so callers pass the list rather than branching on its length.
+// idListLine is the "<label>: id, id, ..." context line — the shared shape
+// behind "blocked by:" and "unblocks:" under `lit next` and `lit backlog` rows
+// alike — and "", the printer's "no line", for an empty list.
 // [LAW:one-type-per-behavior] both lines are one behavior differing only in
-// label and data. [LAW:dataflow-not-control-flow]
-// It takes only fmt.Formatter values, so a raw string id cannot reach it;
-// holding is each Formatter's own contract (model.ID, model.FormatHeld).
-func printIDListLine[T fmt.Formatter](w io.Writer, indent, label string, ids []T) error {
-	if len(ids) == 0 {
-		return nil
-	}
+// label and data. It takes only fmt.Formatter values, so a raw string id cannot
+// reach it; holding is each Formatter's own contract (model.ID,
+// model.FormatHeld).
+func idListLine[T fmt.Formatter](label string, ids []T) string {
 	named := make([]string, len(ids))
 	for i, id := range ids {
 		named[i] = fmt.Sprint(id)
 	}
-	_, err := fmt.Fprintf(w, "%s%s: %s\n", indent, label, strings.Join(named, ", "))
-	return err
+	return listLine(label, ", ", named)
+}
+
+// listLine is the "<label>: item<sep>item" line every labelled context line
+// shares, and "" for an empty list, so callers hand over the list rather than
+// branching on its length. [LAW:dataflow-not-control-flow]
+func listLine(label, sep string, items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return label + ": " + strings.Join(items, sep)
 }
 
 func printIssueSummary(w io.Writer, issue model.Issue) error {
@@ -143,7 +128,7 @@ func parseListFormat(formatExpr, columnsExpr string) (string, issueListRenderer,
 // loading the derived cells the columns name.
 func columnar(print func(w io.Writer, issues []model.Issue, columns []columnSpec, cells map[model.ID]derivedColumns) error) listFormat {
 	return func(columnsExpr string) (issueListRenderer, error) {
-		columns, err := parseColumnSelection(columnsExpr)
+		columns, err := parseColumnSelection(columnsExpr, defaultColumns())
 		if err != nil {
 			return nil, err
 		}

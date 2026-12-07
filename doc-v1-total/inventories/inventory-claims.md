@@ -591,7 +591,7 @@ For the five served cases the announcement is written only when non-empty, then 
 
 ### 9.3 Surfaces that render but do not gate
 
-- `lit backlog` — `printBacklogContext` prints the claim line, indented, after the `<status>: <age>` line an active row carries and before `unblocks:` (`internal/cli/backlog.go`). `backlogView` is the only `workableView` preset (`internal/cli/workable.go`), and its render function is `printBacklogOutput(w, columns, issues, details, cc)` (`internal/cli/backlog.go`).
+- `lit backlog` — `layoutBacklog` puts the claim line in a row's context block, after the `<status>: <age>` line an active row carries and before `unblocks:` (`internal/cli/backlog.go`). `backlogView` is the only `workableView` preset (`internal/cli/workable.go`), and its render function is `printBacklogOutput(w, viewInput)` (`internal/cli/backlog.go`).
 - `printInlineDeps` — the shared epic/blocked-by/claim/unblocks block used by `lit next`'s summary, printing the claim line between `blocked by` and `unblocks` (`internal/cli/ready_state.go`). `printNextSummary` calls it after the issue's column line (`internal/cli/ready_state.go`).
 - `lit show` — `showLeaf` (`internal/cli/cli.go`) reads `laneClaimLines(ctx, env, stdout, ap, issueID)` (`internal/cli/claims_context.go`): `ap.Store.LaneFamily`, `claims.NewLane`, `gatherCheckouts`, then `lane.Standing(checkouts.fresh, checkouts.local)`; a `Held` standing yields the one line `claimLineOf(held, lane, checkouts.addresses, checkouts.fresh.Now)`, anything else none. `printIssueDetail(w, detail, claim []string)` prints the lines after the status/assignee (or container progress) block and before `unblocks:` (`internal/cli/output.go`). The lines are read before the body is written, so a failure to read them prints no body.
 
@@ -605,20 +605,20 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 
 `internal/cli/claims_render.go`. Returns `("", false)` for anything that is not `Held` — an Unclaimed lane renders **no line at all**, not an empty or placeholder one; and a lane whose claim has expired is Unclaimed, so nothing is printed about it even when its holder's worktree is still on this machine and resolvable through `cc.addresses` (pinned `TestFormatClaimLineUnclaimedLaneRendersNothing`, `TestFormatClaimLineExpiredClaimRendersNothingEvenWithAnAddress`, `internal/cli/claims_render_test.go`).
 
-- `Held` → `claimLineOf(held, cc.evidence.Lane(lane), cc.addresses, now)`: `parts := []string{claimPrefix(held.By, addresses), claimEvidence(held, now)}`; if `formatLaneProgress(lane.Progress())` is non-empty, append it; join with `" · "`.
+- `Held` → `claimLineOf(held, cc.self, cc.evidence.Lane(lane), cc.addresses, now)`: `parts := []string{claimPrefix(held, self, addresses), claimEvidence(held, now)}`; if `formatLaneProgress(lane.Progress())` is non-empty, append it; join with `" · "`.
 - `claimEvidence(held, now)` = `fmt.Sprintf("verified: %s %s %s ago", string(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))` with `last = held.LastActivity` — the work that verifies the claim, its verb as `lit history` records it: `start`, `done` or `move`. Printed as recorded, not through `ActionName.Verb`, which panics on a name outside the lifecycle set. `heldByLine` prints the same text.
 
 **Two tiers**: the dossier (holder badge, freshness, lane progress) comes entirely from `cc.evidence` and `cc.standings` — the shared, synced data — so it renders identically on any clone; the address renders only when `cc.addresses` resolves the holder to a live worktree **this machine** enumerated (`internal/cli/claims_render.go`).
 
-### 10.2 `claimPrefix(by, cc)`
+### 10.2 `claimPrefix(held, self, addresses)`
 
-`claimPrefix` (`internal/cli/claims_render.go`):
-- Both branches name the checkout through `checkoutAddress(by, addresses)`, the one function that formats `<path> (<branch>)` (branch `"detached HEAD"` when empty) for a checkout this machine enumerated and the opaque `nameCheckout(by)` otherwise, so a claim line and a hold-gate refusal name one checkout the same way.
-- If `cc.addresses[by]` resolves: returns `"claimed here: " + checkoutAddress(by, addresses)`.
-- Otherwise: returns `fmt.Sprintf("claimed: %s (%s)", checkoutAddress(by, addresses), holdState(by))`.
-- `holdState(by)`: `"elsewhere"` (an identified `by`) or `"unaddressed"` — the public checkout, since `by` is the zero Attribution and `by.Present()` is false.
+`claimPrefix` (`internal/cli/claims_render.go`) names whose checkout holds the lane, as seen from the reading checkout `self`, first match wins:
+- `relationOf(held, self) == laneOurs` (`internal/cli/claims_takeover.go`; `self.Present() && held.By == self`): returns `"claimed by this checkout"`. The hold gate asks the same function, so the line and the gate cannot disagree about whose lane it is.
+- Otherwise, if `addresses[held.By]` resolves: returns `"claimed by another checkout on this machine: " + checkoutAddress(held.By, addresses)`. `checkoutAddress` is the one function that formats `<path> (<branch>)` (branch `"detached HEAD"` when empty) for a checkout this machine enumerated and the opaque `nameCheckout(by)` otherwise, so a claim line and a hold-gate refusal name one checkout the same way.
+- Otherwise, if `held.By.Present()`: returns `"claimed elsewhere: " + nameCheckout(held.By)`.
+- Otherwise (the public checkout, the zero Attribution): returns `"claimed: " + nameCheckout(held.By) + " (unaddressed)"`.
 - The prefix carries no freshness tag: an expired claim derives `Unclaimed` and renders nothing.
-- **The public checkout never renders `claimed here`, whoever is asking.** `by` is the zero Attribution and a live worktree's holder in `cc.addresses` is always an identified checkout, so the first branch above can never match it. Pinned by `TestFormatClaimLinePublicCheckoutIsNeverHere` (`internal/cli/claims_render_test.go`): `"claimed: the public checkout (unaddressed)"` in every row regardless of `cc.self`.
+- **The public checkout never renders as this checkout, whoever is asking.** `relationOf` requires `self.Present()`, so a zero `self` equal to the zero holder proves nothing. Pinned by `TestFormatClaimLinePublicCheckoutIsNeverHere` (`internal/cli/claims_render_test.go`): `"claimed: the public checkout (unaddressed)"` in every row regardless of `cc.self`.
 
 ### 10.3 `formatLaneProgress(progress)`
 
@@ -643,9 +643,10 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 
 - Unclaimed renders no line at all (`TestFormatClaimLineUnclaimedLaneRendersNothing`).
 - Dossier without any local address: line says `"elsewhere"`, carries `"1/2 done"`, names `"active-ticket in progress"`, and reads `"2 hours ago"` (`TestFormatClaimLineDossierNeedsNoLocalAddress`).
-- With an address entry: `"claimed here: ../links-wt-pgct (links-claims-1ihf.11)"`; the same standing rendered without addresses must not carry the path and must say `"elsewhere"` (`TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine`).
+- With an address entry and another checkout reading: `"claimed by another checkout on this machine: ../links-wt-pgct (topic-branch)"`; the same standing rendered without addresses must not carry the path and must say `"elsewhere"` (`TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine`).
+- Three holders read three ways, with this checkout's address also enumerated: this checkout `"claimed by this checkout · "` with no path; another local checkout `"claimed by another checkout on this machine: ../other (theirs) · "`; a remote one `"claimed elsewhere: stream eeeeeeee · "` (`TestClaimLineNamesWhoseCheckoutHoldsIt`).
 - An expired claim whose holder's worktree is still resolvable renders nothing at all (`TestFormatClaimLineExpiredClaimRendersNothingEvenWithAnAddress`).
-- The public checkout, whatever `cc.self` is asking: `"claimed: the public checkout (unaddressed)"`, never `"claimed here"` (`TestFormatClaimLinePublicCheckoutIsNeverHere`).
+- The public checkout, whatever `cc.self` is asking: `"claimed: the public checkout (unaddressed)"`, never `"this checkout"` (`TestFormatClaimLinePublicCheckoutIsNeverHere`).
 
 ---
 

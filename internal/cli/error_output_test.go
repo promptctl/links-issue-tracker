@@ -174,7 +174,7 @@ func TestCommandErrorReason(t *testing.T) {
 		// not by the refusal or the missing id it wraps: a re-run would create
 		// its creates again.
 		// Both takeover-gate arms, and one wrapped.
-		{"takeover without --take", takeoverUnconfirmedError{Message: "claimed here: … — this lane is claimed and active; pass --take to confirm the takeover"}, "takeover_unconfirmed"},
+		{"takeover without --take", takeoverUnconfirmedError{Message: "claimed by another checkout on this machine: … — this lane is claimed and active; pass --take to confirm the takeover"}, "takeover_unconfirmed"},
 		{"takeover declined", takeoverUnconfirmedError{Message: "takeover declined"}, "takeover_unconfirmed"},
 		{"takeover declined wrapped", fmt.Errorf("start: %w", takeoverUnconfirmedError{Message: "takeover declined"}), "takeover_unconfirmed"},
 		{"blocked start wrapped", fmt.Errorf("start: %w", blockedStartError{blocked: "t-1", reasons: blockedByNeedsDesign()}), "ticket_blocked"},
