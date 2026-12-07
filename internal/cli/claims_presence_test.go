@@ -3,6 +3,7 @@ package cli
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
@@ -30,10 +31,10 @@ func TestInProgressSuffixWithdrawsORPHANEDInAHeldLane(t *testing.T) {
 		}},
 	}
 
-	if got := inProgressSuffix(orphaned, false); !strings.Contains(got, "(ORPHANED)") {
+	if got := inProgressSuffix(orphaned, false, fixedNow); !strings.Contains(got, "(ORPHANED)") {
 		t.Fatalf("inProgressSuffix(orphaned, lane unheld) = %q, want it to contain %q", got, "(ORPHANED)")
 	}
-	if got := inProgressSuffix(orphaned, true); strings.Contains(got, "ORPHANED") {
+	if got := inProgressSuffix(orphaned, true, fixedNow); strings.Contains(got, "ORPHANED") {
 		t.Fatalf("inProgressSuffix(orphaned, lane held) = %q, want no %q — the row would contradict the claim line printed directly beneath it, which names a live holder", got, "ORPHANED")
 	}
 }
@@ -45,7 +46,7 @@ func TestInProgressSuffixWithdrawsORPHANEDInAHeldLane(t *testing.T) {
 func TestInProgressSuffixSaysNothingWithoutTheAnnotation(t *testing.T) {
 	t.Parallel()
 	for _, laneHeld := range []bool{false, true} {
-		got := inProgressSuffix(annotation.AnnotatedIssue{}, laneHeld)
+		got := inProgressSuffix(annotation.AnnotatedIssue{}, laneHeld, fixedNow)
 		if strings.Contains(got, "stale") || strings.Contains(got, "ORPHANED") {
 			t.Fatalf("inProgressSuffix(fresh row, laneHeld=%v) = %q, want the age alone: nothing here has aged out", laneHeld, got)
 		}
@@ -83,3 +84,7 @@ func TestCapacityForReadsAbandonmentOffTheLane(t *testing.T) {
 		}
 	}
 }
+
+// fixedNow is the instant the in-progress age is read against: the age is a
+// function of the clock it is handed, so the tests hand it one.
+var fixedNow = time.Date(2026, time.December, 7, 0, 0, 0, 0, time.UTC)

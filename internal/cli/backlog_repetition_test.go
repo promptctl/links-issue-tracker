@@ -436,3 +436,34 @@ func claimLines(text string) int {
 	}
 	return count
 }
+
+// Every age on a row reads the one clock the view was handed, so a layout run
+// at a fixed instant prints the in-progress age measured from it.
+func TestBacklogReadsTheInProgressAgeOffTheViewsClock(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC)
+	active, err := model.HydrateStatus(
+		model.Issue{ID: "busy", Title: "In flight", IssueType: model.TypeTask, UpdatedAt: now.Add(-2 * time.Hour)},
+		model.StatusView{Value: "impl"},
+		model.DefaultStatuses(),
+	)
+	if err != nil {
+		t.Fatalf("HydrateStatus error = %v", err)
+	}
+	rows := []annotation.AnnotatedIssue{{Issue: active}}
+	details := map[model.ID]storage.IssueRelations{active.ID: {Issue: active}}
+	lines, _ := layoutBacklog(viewInput{
+		columns: backlogView.columns,
+		rows:    rows,
+		facts:   deriveQueueFacts(rows),
+		details: details,
+		cells:   readinessColumnsFor(rows, details),
+		paths:   epicPaths{active.ID: nil},
+		cc:      claimContext{self: selfAttribution},
+		now:     now,
+	})
+	text := strings.Join(lines, "\n")
+	if want := "impl: 2h0m0s"; !strings.Contains(text, want) {
+		t.Errorf("want %q, the age measured from the view's clock:\n%s", want, text)
+	}
+}

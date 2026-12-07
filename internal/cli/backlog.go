@@ -192,11 +192,11 @@ func epicPathsOf(rows []annotation.AnnotatedIssue, ancestry epicAncestry) epicPa
 }
 
 // printBacklogOutput writes the preamble, the notice, the laid-out rows, and
-// the rank-inversion tail. Empty data flows through the same path — the empty
-// message is one path-end, not a branch around the rendering. A view narrowed
-// to nothing still owes the repo's rank inversions, so the empty message falls
-// through to the tail: an early return here would be a filter deciding whether
-// a repo-wide warning is shown. [LAW:dataflow-not-control-flow]
+// the rank-inversion tail. With no rows, the notice's empty line stands where
+// the rows would be, and the tail still runs: a view narrowed to nothing still
+// owes the repo's rank inversions, and an early return here would be a filter
+// deciding whether a repo-wide warning is shown.
+// [LAW:dataflow-not-control-flow]
 //
 // It hands back how many rows it judged each verdict, for the runner to put on
 // the command's event: the verdicts are the view's decisions, and the runner
@@ -399,7 +399,7 @@ func layoutBacklog(in viewInput) ([]string, verdictCounts) {
 		group := above.advance(in.cc, row.ID, row.lane, in.now)
 		context := reasonLines(rest)
 		if row.Category() == model.CategoryActive {
-			context = append(context, fmt.Sprintf("%s: %s", row.StatusName(), inProgressSuffix(row.AnnotatedIssue, group.laneHeld)))
+			context = append(context, fmt.Sprintf("%s: %s", row.StatusName(), inProgressSuffix(row.AnnotatedIssue, group.laneHeld, in.now)))
 		}
 		context = append(context, nonEmpty(group.claim)...)
 		context = append(context, nonEmpty(idListLine("unblocks", in.facts.Unblocks(row.ID)))...)
@@ -506,15 +506,14 @@ type backlogRowContext struct {
 // advance resolves what row, in lane, states for itself given the run above
 // it. The claim is looked up on every row; only the values differ.
 func (above backlogRun) advance(cc claimContext, row model.ID, lane model.LaneID, now time.Time) backlogRowContext {
-	// formatClaimLine answers "" for an unclaimed lane, which is already the
-	// printer's "no line" value — the discarded bool restates the empty string
-	// rather than carrying a signal this drops.
-	claim, _ := formatClaimLine(cc, lane, now)
+	// formatClaimLine answers "" and false for an unclaimed lane: "" is already
+	// the printer's "no line" value, and false is the lane nobody holds.
+	claim, held := formatClaimLine(cc, lane, now)
 	here := backlogRun{row: row, lane: lane, claim: claim}
 	return backlogRowContext{
 		claim:    openingRun(claimStatement(here.claim, above.claim), here.lane, above.lane),
 		run:      here,
-		laneHeld: relationOf(cc.standings.Of(lane), cc.self) != laneUnclaimed,
+		laneHeld: held,
 	}
 }
 

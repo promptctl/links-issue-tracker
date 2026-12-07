@@ -64,10 +64,8 @@ type workableView struct {
 	// columns is the projection a caller who names none gets.
 	columns []columnSpec
 	// occasion builds the workflow event this view fires once render has
-	// already succeeded on the same rows — backlog's is a constant (a
-	// backlog-wide view names no single ticket), next's reads the one row
-	// render just printed. [LAW:one-type-per-behavior] a third preset
-	// function alongside order/keep/render, not a branch on view identity.
+	// already succeeded on the same rows — backlog's is a constant, since a
+	// backlog-wide view names no single ticket.
 	occasion func(rows []annotation.AnnotatedIssue) workflows.Occasion
 }
 

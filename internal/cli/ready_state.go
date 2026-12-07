@@ -1181,8 +1181,10 @@ func printInlineDeps(w io.Writer, entry annotation.AnnotatedIssue, cc claimConte
 // names it; "(ORPHANED)" above that line would contradict it. Where
 // nobody holds the lane, the word stands: nothing was learned about the
 // holder.
-func inProgressSuffix(entry annotation.AnnotatedIssue, laneHeld bool) string {
-	age := time.Since(entry.UpdatedAt).Truncate(time.Minute).String()
+//
+// The age is read against now, the one clock the row's other ages read.
+func inProgressSuffix(entry annotation.AnnotatedIssue, laneHeld bool, now time.Time) string {
+	age := now.Sub(entry.UpdatedAt).Truncate(time.Minute).String()
 	if laneHeld || !ClassifyReadiness(entry.Annotations).IsOrphaned() {
 		return age
 	}
