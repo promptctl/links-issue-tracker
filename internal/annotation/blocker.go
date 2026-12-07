@@ -26,8 +26,9 @@ const ExternalLabel = "external"
 // EarlierSibling, a ReservedLabel settled outside — rather than flags each arm
 // answers, so one reason cannot be two of those at once. An arm that leaves
 // out Phrase or Clears does not satisfy Blocker, and the unexported
-// readinessRole keeps every arm in this package, beside the kinds that
-// declare them.
+// disposition method keeps every arm in this package, beside the kinds that
+// declare them. An arm says nothing about its readiness role: being a Blocker
+// is what makes its kind RoleBlocking.
 // [LAW:one-type-per-behavior] Kinds that behave alike share an arm: the two
 // dependency kinds differ only in where the edge lives, the two label kinds
 // only in the label and who settles it.
@@ -72,10 +73,10 @@ type ReservedLabel struct {
 // the field's name.
 type RequiredField struct{}
 
-func (Dependency) readinessRole() ReadinessRole     { return RoleBlocking }
-func (EarlierSibling) readinessRole() ReadinessRole { return RoleBlocking }
-func (ReservedLabel) readinessRole() ReadinessRole  { return RoleBlocking }
-func (RequiredField) readinessRole() ReadinessRole  { return RoleBlocking }
+func (Dependency) disposition()     {}
+func (EarlierSibling) disposition() {}
+func (ReservedLabel) disposition()  {}
+func (RequiredField) disposition()  {}
 
 // Label is the dependency as a "blocked by:" line names it.
 func (d Dependency) Label(message string) DependencyLabel {

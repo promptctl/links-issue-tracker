@@ -15,28 +15,40 @@ type kindDef struct {
 
 // disposition is how a kind disposes toward readiness, declared where the kind
 // is minted: a Blocker for a kind that blocks pulling an issue, a signal for
-// one that does not. The kind's readiness role is read off it, so a kind is
-// RoleBlocking exactly when it says how it blocks.
-// [LAW:one-source-of-truth] One declaration answers both "does it block" and
-// "how"; they cannot disagree because neither is stored apart from the other.
-type disposition interface{ readinessRole() ReadinessRole }
+// one that does not. Both are sealed in this package by the unexported
+// method.
+type disposition interface{ disposition() }
 
 // signal is the disposition of a kind that informs readiness without blocking
-// it: a staleness signal, a rank-hygiene signal, or none.
-type signal ReadinessRole
+// it. Its arms are the three non-blocking roles and nothing else, so a signal
+// can name neither RoleBlocking nor an invalid role.
+// [LAW:types-are-the-program]
+type signal interface {
+	disposition
+	role() ReadinessRole
+}
 
-func (s signal) readinessRole() ReadinessRole { return ReadinessRole(s) }
-
-const (
-	orphanedSignal      = signal(RoleOrphaned)
-	rankInversionSignal = signal(RoleRankInversion)
-	noSignal            = signal(RoleNone)
+type (
+	stalenessSignal   struct{}
+	rankHygieneSignal struct{}
+	noSignal          struct{}
 )
 
+func (stalenessSignal) disposition()   {}
+func (rankHygieneSignal) disposition() {}
+func (noSignal) disposition()          {}
+
+func (stalenessSignal) role() ReadinessRole   { return RoleOrphaned }
+func (rankHygieneSignal) role() ReadinessRole { return RoleRankInversion }
+func (noSignal) role() ReadinessRole          { return RoleNone }
+
 // ReadinessRole is the readiness family a kind belongs to, read off the
-// disposition the kind was minted with, so whether a kind blocks readiness is
-// a property carried by the kind itself — not a side-list a consumer
-// maintains in parallel.
+// disposition the kind was minted with: RoleBlocking exactly when that
+// disposition is a Blocker, and the signal's role otherwise. Whether a kind
+// blocks is a property carried by the kind itself — not a side-list a
+// consumer maintains in parallel.
+// [LAW:one-source-of-truth] "Does it block" is the Blocker check itself, so
+// it cannot disagree with how the kind blocks.
 // [LAW:types-are-the-program] The disposition a switch would otherwise infer
 // from a maintained slice is encoded where the kind is defined; a new kind
 // cannot be added without classifying it (register requires this argument).
@@ -58,7 +70,7 @@ type Kind struct {
 }
 
 // Blocker is how the kind holds an issue back, as it was minted, and false
-// for a kind that does not block.
+// for a kind that does not block and for the zero Kind.
 func (k Kind) Blocker() (Blocker, bool) {
 	if k.def == nil {
 		return nil, false
@@ -74,7 +86,21 @@ func (k Kind) ReadinessRole() ReadinessRole {
 	if k.def == nil {
 		return roleInvalid
 	}
-	return k.def.disposition.readinessRole()
+	return roleOf(k.def.key, k.def.disposition)
+}
+
+// roleOf reads a disposition's readiness role: RoleBlocking for a Blocker,
+// the signal's own role otherwise. register calls it on every kind it mints,
+// so a disposition that is neither — nil included — fails at its declaration
+// line, not where a reader first meets the kind.
+func roleOf(key string, d disposition) ReadinessRole {
+	switch d := d.(type) {
+	case Blocker:
+		return RoleBlocking
+	case signal:
+		return d.role()
+	}
+	panic("annotation: kind " + key + " has a disposition that is neither a Blocker nor a signal")
 }
 
 // String returns the serialization key for this kind.
@@ -124,9 +150,7 @@ var (
 // [LAW:single-enforcer] Keys are unique here, and so are reserved labels: a
 // label is what the label annotator matches, so it raises one kind.
 func register(key string, d disposition) Kind {
-	if d == nil {
-		panic("annotation: kind " + key + " registered without a disposition")
-	}
+	roleOf(key, d)
 	if _, exists := kindRegistry[key]; exists {
 		panic("annotation: duplicate kind key " + key)
 	}
@@ -147,12 +171,12 @@ var (
 	MissingField          = register("missing_field", RequiredField{})                                      // a required field is empty or unset
 	OpenDependency        = register("open_dependency", Dependency{ViaEpic: false})                         // issue depends on an open ticket
 	InheritedDependency   = register("inherited_dependency", Dependency{ViaEpic: true})                     // an open ticket blocks an epic this issue sits under
-	RankInversion         = register("rank_inversion", rankInversionSignal)                                 // dependency is ranked below the dependent
-	Orphaned              = register("orphaned", orphanedSignal)                                            // in_progress with no update past the orphaned threshold
+	RankInversion         = register("rank_inversion", rankHygieneSignal{})                                 // dependency is ranked below the dependent
+	Orphaned              = register("orphaned", stalenessSignal{})                                         // in_progress with no update past the orphaned threshold
 	NeedsDesign           = register("needs_design", ReservedLabel{Label: NeedsDesignLabel})                // carries the needs-design label
 	External              = register("external", ReservedLabel{Label: ExternalLabel, SettledOutside: true}) // carries the external label: the issue waits on an event outside this repo
 	EarlierSiblingPending = register("earlier_sibling_pending", EarlierSibling{})                           // an earlier same-lane sibling under the parent epic is still open
-	FocusPath             = register("focus_path", noSignal)                                                // a focused goal or a derived prerequisite of one; the backlog/next focus-scope membership fact
+	FocusPath             = register("focus_path", noSignal{})                                              // a focused goal or a derived prerequisite of one; the backlog/next focus-scope membership fact
 )
 
 func init() {

@@ -24,25 +24,19 @@ import (
 // Detail carries the annotation message: the missing field name, the open
 // dependency id (direct or inherited), the pending sibling id, or the
 // reserved blocking label (needs-design, external).
+//
+// by is how the kind holds the issue back: the Blocker ClassifyReadiness
+// found on the kind when it classified the annotation as blocking. The reason
+// keeps that proof, so nothing reading it asks the kind again.
+// [LAW:parse-dont-validate]
 type BlockingReason struct {
 	Kind   annotation.Kind `json:"kind"`
 	Detail string          `json:"detail"`
+	by     annotation.Blocker
 }
 
 // ticket is Detail read as the id it names, for a reason about other work.
 func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
-
-// blocker is how the reason's kind holds the issue back, as the kind was
-// declared; every phrase, clearing act and routing answer below reads it.
-// [LAW:no-silent-failure] A reason of a kind that does not block is no
-// reason at all, and it panics naming its kind rather than routing as one.
-func (r BlockingReason) blocker() annotation.Blocker {
-	by, blocks := r.Kind.Blocker()
-	if !blocks {
-		panic("blocking reason of a kind that does not block: " + r.Kind.String())
-	}
-	return by
-}
 
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"
@@ -51,12 +45,12 @@ func (r BlockingReason) blocker() annotation.Blocker {
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
-func (r BlockingReason) Phrase() string { return r.blocker().Phrase(r.Detail) }
+func (r BlockingReason) Phrase() string { return r.by.Phrase(r.Detail) }
 
 // clears says what makes this reason stop blocking the issue: the work that
 // discharges it, and the command that does, worded for the refusal of a start.
 func (r BlockingReason) clears(blocked blockedIssue) string {
-	return r.blocker().Clears(r.Detail, blocked)
+	return r.by.Clears(r.Detail, blocked)
 }
 
 // blockedIssue is a blocked issue as readiness read it: its own relations, and
@@ -140,7 +134,7 @@ func (r IssueReadiness) RankInversions() []string { return r.rankInversions }
 // being a Dependency is the one answer to which kinds are dependencies, read
 // by the ids, the labels, and Phrase alike.
 func (r BlockingReason) dependency() (label annotation.DependencyLabel, ok bool) {
-	dependency, ok := r.blocker().(annotation.Dependency)
+	dependency, ok := r.by.(annotation.Dependency)
 	if !ok {
 		return annotation.DependencyLabel{}, false
 	}
@@ -179,7 +173,7 @@ func (r IssueReadiness) Prerequisites() []BlockingReason {
 // issue waiting on it — an earlier same-lane sibling — so its lane is known
 // from the waiter alone, even where the ticket's own row is not to hand.
 func (r BlockingReason) inWaitersLane() bool {
-	_, ok := r.blocker().(annotation.EarlierSibling)
+	_, ok := r.by.(annotation.EarlierSibling)
 	return ok
 }
 
@@ -204,7 +198,7 @@ func (r IssueReadiness) HeldByItself() bool {
 // this repository can make it startable.
 func (r IssueReadiness) AwaitsOutside() bool {
 	return slices.ContainsFunc(r.blocking, func(reason BlockingReason) bool {
-		label, ok := reason.blocker().(annotation.ReservedLabel)
+		label, ok := reason.by.(annotation.ReservedLabel)
 		return ok && label.SettledOutside
 	})
 }
@@ -224,17 +218,21 @@ func (r IssueReadiness) DependencyLabels() []annotation.DependencyLabel {
 // ClassifyReadiness interprets an issue's annotations into a typed readiness
 // classification. Pure: one pass over the values, no store access.
 // [LAW:dataflow-not-control-flow] Every annotation flows through the same
-// classification, keyed on its declared readiness role; RoleNone contributes
-// nothing as an explicit case, not a caller-side skip.
+// classification. A kind with a Blocker blocks — that is what RoleBlocking
+// means — and the reason keeps the Blocker it was classified by; every other
+// kind is keyed on its signal's role, and RoleNone contributes nothing as an
+// explicit case, not a caller-side skip.
 // [LAW:no-silent-failure] The default panics: a zero or corrupt kind, or a
 // role added to the registry without a case here, is surfaced loudly rather
 // than defaulting to ready.
 func ClassifyReadiness(anns []annotation.Annotation) IssueReadiness {
 	var r IssueReadiness
 	for _, a := range anns {
+		if by, blocks := a.Kind.Blocker(); blocks {
+			r.blocking = append(r.blocking, BlockingReason{Kind: a.Kind, Detail: a.Message, by: by})
+			continue
+		}
 		switch a.Kind.ReadinessRole() {
-		case annotation.RoleBlocking:
-			r.blocking = append(r.blocking, BlockingReason{Kind: a.Kind, Detail: a.Message})
 		case annotation.RoleOrphaned:
 			r.orphaned = true
 		case annotation.RoleRankInversion:

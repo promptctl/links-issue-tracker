@@ -83,7 +83,7 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 			if got := r.IsReady(); got != tc.wantReady {
 				t.Errorf("IsReady() = %v, want %v", got, tc.wantReady)
 			}
-			if got := r.BlockingReasons(); !slices.Equal(got, tc.wantBlocking) {
+			if got := r.BlockingReasons(); !slices.EqualFunc(got, tc.wantBlocking, func(g, w BlockingReason) bool { return g.Kind == w.Kind && g.Detail == w.Detail }) {
 				t.Errorf("BlockingReasons() = %v, want %v", got, tc.wantBlocking)
 			}
 			if got := r.IsOrphaned(); got != tc.wantOrphaned {
