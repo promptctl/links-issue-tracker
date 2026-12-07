@@ -599,38 +599,58 @@ func (o Operability) EventRecord(prefix string) map[string]any {
 // read-only: nothing is known of its write rules, and a reconcile onto it
 // fails with the read's error, which a retry can clear, never with a refusal
 // of its schema. A landing adopts the head either way, as it does at any
-// schema. The zero value is a remote this store holds no head of.
+// schema. The zero value is a remote this store holds no head of, which is
+// judged within support.
 // [LAW:types-are-the-program] a failed read is a fact about the settle, not
 // about the store, so it lives here and never in an Operability the open
-// and both refusals share.
+// and both refusals share; and a head's verdict is reached only through
+// Verdict, which answers with the read's error for a head not judged.
 type HeadOperability struct {
-	// Operability is the head's verdict. When ReadErr is set only its Schema
-	// and MaxSupported were read.
-	Operability Operability
-	// ReadErr is why the head could not be judged, nil when it was.
-	ReadErr error
+	// verdict holds only Schema and MaxSupported when readErr is set.
+	verdict Operability
+	readErr error
+}
+
+// JudgedHead is a head whose verdict was read.
+func JudgedHead(verdict Operability) HeadOperability { return HeadOperability{verdict: verdict} }
+
+// UnjudgedHead is a head at schema, for a lit supporting up to
+// maxSupported, whose verdict could not be read, for err.
+func UnjudgedHead(schema, maxSupported int64, err error) HeadOperability {
+	return HeadOperability{verdict: Operability{Schema: schema, MaxSupported: maxSupported}, readErr: err}
+}
+
+// Verdict is the head's verdict, or why it could not be judged.
+func (h HeadOperability) Verdict() (Operability, error) {
+	if h.readErr != nil {
+		return Operability{}, h.readErr
+	}
+	return h.verdict, nil
 }
 
 // SchemaAhead is the head's schema when it is above the lit's support, and 0
 // when it is not. The schema is read before the judgement, so it is known
 // whether or not the head was judged.
-func (h HeadOperability) SchemaAhead() int64 { return h.Operability.SchemaAhead() }
+func (h HeadOperability) SchemaAhead() int64 { return h.verdict.SchemaAhead() }
 
 // Writable reports whether the head was judged and the lit may write it.
-func (h HeadOperability) Writable() bool { return h.ReadErr == nil && h.Operability.Writable() }
+func (h HeadOperability) Writable() bool {
+	verdict, err := h.Verdict()
+	return err == nil && verdict.Writable()
+}
 
 // EventRecord is the head's schema when ahead, its verdict, and why it could
 // not be judged, as event facts under prefix. Every verdict key of a head not
 // judged is null: no verdict was read.
 func (h HeadOperability) EventRecord(prefix string) map[string]any {
-	facts := h.Operability.EventRecord(prefix)
-	if h.ReadErr != nil {
+	facts := h.verdict.EventRecord(prefix)
+	if h.readErr != nil {
 		for key := range facts {
 			facts[key] = nil
 		}
 	}
 	facts[prefix+"schema_ahead"] = h.SchemaAhead()
-	facts[prefix+"read_error"] = telemetry.ErrorText(h.ReadErr)
+	facts[prefix+"read_error"] = telemetry.ErrorText(h.readErr)
 	return facts
 }
 

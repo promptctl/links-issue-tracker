@@ -112,22 +112,28 @@ func TestOperabilityEventFactsSayWhyUnderThePrefix(t *testing.T) {
 func TestAHeadNotJudgedHasNoVerdictAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	ahead := Operability{Schema: 13, MaxSupported: 12}
-	judged := HeadOperability{Operability: Operability{Schema: 13, MaxSupported: 12, MinWriterSchema: 13}}
+	judged := JudgedHead(Operability{Schema: 13, MaxSupported: 12, MinWriterSchema: 13})
 	if judged.Writable() || judged.SchemaAhead() != 13 {
 		t.Errorf("judged read-only head: Writable() = %v, SchemaAhead() = %d", judged.Writable(), judged.SchemaAhead())
+	}
+	if verdict, err := judged.Verdict(); err != nil || verdict.MinWriterSchema != 13 {
+		t.Errorf("judged head: Verdict() = (%+v, %v), want its verdict", verdict, err)
 	}
 	facts := judged.EventRecord("pull.remote_")
 	if facts["pull.remote_read_only"] != true || facts["pull.remote_min_writer_schema"] != int64(13) ||
 		facts["pull.remote_schema_ahead"] != int64(13) || facts["pull.remote_read_error"].(*string) != nil {
 		t.Errorf("judged head facts = %v", facts)
 	}
-	if writable := (HeadOperability{Operability: ahead}); !writable.Writable() || writable.EventRecord("m.")["m.read_only"] != false {
+	if writable := (JudgedHead(ahead)); !writable.Writable() || writable.EventRecord("m.")["m.read_only"] != false {
 		t.Errorf("judged writable head: Writable() = %v, facts = %v", writable.Writable(), writable.EventRecord("m."))
 	}
 
-	unjudged := HeadOperability{Operability: ahead, ReadErr: errors.New("deadline exceeded")}
+	unjudged := UnjudgedHead(13, 12, errors.New("deadline exceeded"))
 	if unjudged.Writable() || unjudged.SchemaAhead() != 13 {
 		t.Errorf("head not judged: Writable() = %v, SchemaAhead() = %d", unjudged.Writable(), unjudged.SchemaAhead())
+	}
+	if verdict, err := unjudged.Verdict(); err == nil || err.Error() != "deadline exceeded" || verdict.Schema != 0 {
+		t.Errorf("head not judged: Verdict() = (%+v, %v), want no verdict and the read's error", verdict, err)
 	}
 	facts = unjudged.EventRecord("pull.remote_")
 	for _, key := range []string{"pull.remote_read_only", "pull.remote_min_writer_schema", "pull.remote_min_writer_schema_error", "pull.remote_missing_shape"} {

@@ -133,9 +133,9 @@ func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (s
 	max := s.schemaSupport().Max
 	op, err := s.operability(ctx, at, remoteHead.version, max)
 	if err != nil {
-		return storage.HeadOperability{Operability: storage.Operability{Schema: remoteHead.version, MaxSupported: max}, ReadErr: err}, nil
+		return storage.UnjudgedHead(remoteHead.version, max, err), nil
 	}
-	return storage.HeadOperability{Operability: op}, nil
+	return storage.JudgedHead(op), nil
 }
 
 // refuseSchemaAhead refuses a reconcile's replay onto remote/branch whose
@@ -154,13 +154,14 @@ func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (s
 // them. [LAW:single-enforcer] the refusal is built from the verdict it
 // refuses on.
 func refuseSchemaAhead(remote storage.RemoteName, branch string, head storage.HeadOperability) error {
-	if head.ReadErr != nil {
-		return fmt.Errorf("judge remote %s/%s's head before replaying onto it: %w", remote, branch, head.ReadErr)
+	verdict, err := head.Verdict()
+	if err != nil {
+		return fmt.Errorf("judge remote %s/%s's head before replaying onto it: %w", remote, branch, err)
 	}
-	if head.Operability.Writable() {
+	if verdict.Writable() {
 		return nil
 	}
-	return &RemoteSchemaAheadError{Remote: remote.String(), Branch: branch, Operability: head.Operability}
+	return &RemoteSchemaAheadError{Remote: remote.String(), Branch: branch, Operability: verdict}
 }
 
 // trackingHeadHash returns the commit hash the remote-tracking ref

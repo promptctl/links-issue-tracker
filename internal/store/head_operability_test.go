@@ -41,7 +41,7 @@ func TestAHeadWhoseVerdictCannotBeReadIsNotJudged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headOperability(a read that fails) error = %v, want the failure beside the head's schema", err)
 	}
-	if op.Writable() || !errors.Is(op.ReadErr, context.Canceled) || op.SchemaAhead() != ahead {
+	if _, readErr := op.Verdict(); op.Writable() || !errors.Is(readErr, context.Canceled) || op.SchemaAhead() != ahead {
 		t.Fatalf("headOperability(a read that fails) = %+v, want a head at schema %d not judged, carrying the read's error", op, ahead)
 	}
 	refusal := refuseSchemaAhead(remoteName(t, "origin"), "main", op)

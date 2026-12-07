@@ -479,12 +479,12 @@ func TestRecordSyncCommandTraceNamesConflictingRecords(t *testing.T) {
 func TestRemoteHeadTraceSaysWhyAHeadWasNotJudged(t *testing.T) {
 	t.Parallel()
 	judged := map[string]string{}
-	remoteHeadTrace(judged, storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}})
+	remoteHeadTrace(judged, storage.JudgedHead(storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}))
 	if judged["remote_schema_ahead"] != "9" || judged["remote_read_only"] != "true" || judged["remote_read_error"] != "" {
 		t.Errorf("judged read-only head trace = %v", judged)
 	}
 	unjudged := map[string]string{}
-	remoteHeadTrace(unjudged, storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8}, ReadErr: errors.New("deadline exceeded")})
+	remoteHeadTrace(unjudged, storage.UnjudgedHead(9, 8, errors.New("deadline exceeded")))
 	if unjudged["remote_schema_ahead"] != "9" || unjudged["remote_read_only"] != "" || unjudged["remote_read_error"] != "deadline exceeded" {
 		t.Errorf("head not judged trace = %v", unjudged)
 	}
