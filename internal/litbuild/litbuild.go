@@ -37,9 +37,9 @@ func (b Binary) Path() string { return b.path }
 // nothing.
 const buildWaitDelay = 10 * time.Second
 
-// Build compiles ./cmd/lit into dir as dir/lit, under ctx, with the race
-// detector when race is set, and proves the result runs. The compiler's output
-// goes to output.
+// Build compiles ./cmd/lit into dir as dir/lit (dir/lit.exe on Windows),
+// under ctx, with the race detector when race is set, and proves the result
+// runs. The compiler's output goes to output.
 //
 // The build is deliberately unstamped — no -ldflags version metadata, unlike
 // `just build` and goreleaser. Claiming release provenance is goreleaser's
@@ -58,7 +58,14 @@ func Build(ctx context.Context, dir string, output io.Writer, race bool) (Binary
 	if err != nil {
 		return Binary{}, err
 	}
-	path := filepath.Join(dir, "lit")
+	// The binary is named as this host names an executable, because this host
+	// runs it: the probe below, and every caller after it. Windows runs only a
+	// file whose extension PATHEXT lists, whatever its path says.
+	name := "lit"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dir, name)
 	args := []string{"build", "-buildvcs=false"}
 	if race {
 		args = append(args, "-race")
