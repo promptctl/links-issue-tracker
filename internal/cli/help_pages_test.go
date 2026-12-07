@@ -154,3 +154,13 @@ func TestBacklogHelpDefinesEveryVerdictAndClaimHolder(t *testing.T) {
 		t.Errorf("lit backlog --help does not state the orphaned threshold as %q:\n%s", want, page)
 	}
 }
+
+// A bulk transition runs its single verb's checks, so its help points to that
+// verb's help, the one statement of what the verb refuses.
+func TestBulkTransitionHelpPointsToItsVerbsHelp(t *testing.T) {
+	t.Parallel()
+	page, flowed := helpPageOf(t, "bulk", "start")
+	if want := "with the same checks and refusals (`lit start --help`)"; !strings.Contains(flowed, want) {
+		t.Errorf("lit bulk start --help does not point to lit start --help (%q):\n%s", want, page)
+	}
+}
