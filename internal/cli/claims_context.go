@@ -181,3 +181,29 @@ func addressesByAttribution(workspaceID string, checkouts []workspace.Checkout) 
 	}
 	return addresses
 }
+
+// laneClaimLines is the claim line of one ticket's lane, for a reader of that
+// one ticket: none when nobody holds the lane, one when somebody does. It reads
+// the lane as the hold gate does — the lane's family, not the backlog — and
+// this machine's checkouts as a listing does, so `lit show` names the holder
+// and the evidence exactly as `lit backlog` and a refused `lit start` would.
+// [LAW:one-source-of-truth]
+func laneClaimLines(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App, issueID model.ID) ([]string, error) {
+	family, err := ap.Store.LaneFamily(ctx, issueID)
+	if err != nil {
+		return nil, err
+	}
+	lane, err := claims.NewLane(issueID, family)
+	if err != nil {
+		return nil, err
+	}
+	checkouts, err := gatherCheckouts(ctx, env, stdout, ap)
+	if err != nil {
+		return nil, err
+	}
+	held, ok := lane.Standing(checkouts.fresh, checkouts.local).(claims.Held)
+	if !ok {
+		return nil, nil
+	}
+	return []string{claimLineOf(held, lane, checkouts.addresses, checkouts.fresh.Now)}, nil
+}

@@ -77,7 +77,8 @@ func TestFormatClaimLineDossierNeedsNoLocalAddress(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 1, 2, "active-ticket")
 	standings := claims.Standings{lane: claims.Held{Tenure: claims.Tenure{
-		By: elsewhereHolder, Since: renderNow.Add(-3 * time.Hour), LastActivity: renderNow.Add(-2 * time.Hour),
+		By: elsewhereHolder, Since: renderNow.Add(-3 * time.Hour),
+		LastActivity: claims.Activity{IssueID: "active-ticket", Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)},
 	}}}
 	cc := claimContext{standings: standings, evidence: evidence} // no addresses
 
@@ -94,8 +95,8 @@ func TestFormatClaimLineDossierNeedsNoLocalAddress(t *testing.T) {
 	if !strings.Contains(line, "active-ticket in progress") {
 		t.Fatalf("line = %q, want the active member named", line)
 	}
-	if !strings.Contains(line, "2 hours ago") {
-		t.Fatalf("line = %q, want the freshness phrase", line)
+	if !strings.Contains(line, "verified: start active-ticket 2 hours ago") {
+		t.Fatalf("line = %q, want the evidence that verifies the claim", line)
 	}
 }
 
@@ -105,7 +106,7 @@ func TestFormatClaimLineNamesOnlyTheCheckout(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 0, 1, "")
 	cc := claimContext{
-		standings: claims.Standings{lane: claims.Held{Tenure: claims.Tenure{By: hereHolder, LastActivity: renderNow}}},
+		standings: claims.Standings{lane: claims.Held{Tenure: claims.Tenure{By: hereHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow}}}},
 		evidence:  evidence,
 		addresses: map[model.Attribution]workspace.Checkout{hereHolder: {Path: "../wt", Branch: "topic"}},
 	}
@@ -126,7 +127,7 @@ func TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 0, 1, "")
 	standings := claims.Standings{lane: claims.Held{Tenure: claims.Tenure{
-		By: hereHolder, Since: renderNow.Add(-time.Hour), LastActivity: renderNow.Add(-time.Hour),
+		By: hereHolder, Since: renderNow.Add(-time.Hour), LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-time.Hour)},
 	}}}
 	cc := claimContext{
 		standings: standings,
@@ -258,13 +259,13 @@ func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 		{
 			name:     "held, asked by an identified checkout",
 			self:     hereHolder,
-			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: renderNow.Add(-2 * time.Hour)}},
+			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)}}},
 			want:     "claimed: the public checkout (unaddressed)",
 		},
 		{
 			name:     "held, asked by a checkout that minted no token of its own",
 			self:     model.Attribution{},
-			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: renderNow.Add(-2 * time.Hour)}},
+			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)}}},
 			want:     "claimed: the public checkout (unaddressed)",
 		},
 	} {
@@ -281,6 +282,43 @@ func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 			}
 			if strings.Contains(line, "claimed here") {
 				t.Fatalf("line = %q, must never announce the public checkout as this one", line)
+			}
+		})
+	}
+}
+
+// TestClaimEvidenceSaysWhatVerifiedTheClaim: every surface that shows a claim
+// prints the work that verifies it — what the holder last did, to which
+// ticket, how long ago — and the claim line and the takeover refusal print the
+// same words.
+func TestClaimEvidenceSaysWhatVerifiedTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		last claims.Activity
+		want string
+	}{
+		{
+			name: "a completion names its verb",
+			last: claims.Activity{IssueID: "E.2", Action: model.ActionDone, At: renderNow.Add(-57 * time.Minute)},
+			want: "verified: done E.2 57 minutes ago",
+		},
+		{
+			name: "a move names its verb",
+			last: claims.Activity{IssueID: "E.2", Action: model.ActionMove, At: renderNow.Add(-2 * time.Hour)},
+			want: "verified: move E.2 2 hours ago",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := claims.Held{Tenure: claims.Tenure{By: elsewhereHolder, LastActivity: row.last}}
+			evidence, lane := laneWithProgress(t, 0, 1, "")
+			line, ok := formatClaimLine(claimContext{standings: claims.Standings{lane: held}, evidence: evidence}, lane, renderNow)
+			if !ok || !strings.Contains(line, " · "+row.want+" · ") {
+				t.Fatalf("claim line = %q, want it to carry %q", line, row.want)
+			}
+			refusal := heldByLine("E.3", held, nil, renderNow)
+			if want := "E.3 is held by " + nameCheckout(elsewhereHolder) + " (" + row.want + ")"; refusal != want {
+				t.Fatalf("refusal = %q, want %q", refusal, want)
 			}
 		})
 	}

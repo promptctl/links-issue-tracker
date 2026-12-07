@@ -1417,7 +1417,11 @@ func showLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := printIssueDetail(inv.Stdout, detail); err != nil {
+		claim, err := laneClaimLines(ctx, inv.Env, inv.Stdout, ap, detail.Issue.ID)
+		if err != nil {
+			return err
+		}
+		if err := printIssueDetail(inv.Stdout, detail, claim); err != nil {
 			return err
 		}
 		return writeEpicContext(inv.Stdout, plan)

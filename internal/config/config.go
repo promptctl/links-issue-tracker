@@ -42,8 +42,8 @@ type SnapshotConfig struct {
 // ClaimsConfig tunes the read-time derivation of which checkout is working
 // which lane (design-docs/work-claims.md).
 type ClaimsConfig struct {
-	// FreshnessWindow is T: how long a checkout's last mutation in a lane keeps
-	// holding that lane. Past it the lane is available again, with provenance.
+	// FreshnessWindow is T: how long a checkout's last work in a lane keeps
+	// holding that lane. Past it the lane is available again.
 	//
 	// It is the same family of staleness heuristic as the orphaned-ticket
 	// threshold, one level up — lane instead of ticket — and a heuristic for the

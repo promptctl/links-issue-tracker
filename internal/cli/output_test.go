@@ -59,7 +59,7 @@ func TestShowOmitsHistoryTrailWhileHistoryViewRendersIt(t *testing.T) {
 	changeLine := "title: Old title → Current title"
 
 	var show bytes.Buffer
-	if err := printIssueDetail(&show, detail); err != nil {
+	if err := printIssueDetail(&show, detail, nil); err != nil {
 		t.Fatalf("printIssueDetail() error = %v", err)
 	}
 	if !strings.Contains(show.String(), "Current title") {
@@ -115,7 +115,7 @@ func TestShowRendersCommentBodiesInTheirAuthoredLines(t *testing.T) {
 	}
 
 	var show bytes.Buffer
-	if err := printIssueDetail(&show, detail); err != nil {
+	if err := printIssueDetail(&show, detail, nil); err != nil {
 		t.Fatalf("printIssueDetail() error = %v", err)
 	}
 	want := "\ncomments:\n" +

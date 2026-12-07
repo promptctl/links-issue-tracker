@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
@@ -308,6 +309,9 @@ func TestNextLeavesItsPickOnTheEvent(t *testing.T) {
 	if ev.Facts["next.outcome"] != "served_from_new_lane" || ev.Facts["next.picked"] != ticket {
 		t.Errorf("next.outcome, next.picked = %v, %v; want served_from_new_lane, %s", ev.Facts["next.outcome"], ev.Facts["next.picked"], ticket)
 	}
+	if own, ok := ev.Facts["next.own_claims"].([]any); !ok || len(own) != 0 {
+		t.Errorf("next.own_claims = %#v, want [] for a checkout holding no lane", ev.Facts["next.own_claims"])
+	}
 }
 
 // A `lit next` that finds nothing leaves every row it went past on its event,
@@ -547,5 +551,44 @@ func TestNextRecordsTheFocusTheHiddenTicketWasDrawnUnder(t *testing.T) {
 				t.Errorf("next.hidden_focus_goals = %#v, want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A `lit next` records every lane its checkout holds with the work that
+// verifies the claim, in lane order, and none of the lanes another checkout
+// holds or nobody does: those are the lanes routing serves first, so a pick
+// served from a claim traces to the work that held it.
+func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
+	t.Parallel()
+	epic := model.Issue{ID: "test-epic", IssueType: model.TypeEpic}
+	lane := func(key string) model.LaneID {
+		return model.LaneOf(model.Issue{ID: "test-epic.x", Lane: model.Text(key)}, &epic)
+	}
+	at := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
+	held := func(by model.Attribution, action model.ActionName, ticket model.ID, at time.Time) claims.Standing {
+		return claims.Held{Tenure: claims.Tenure{By: by, LastActivity: claims.Activity{Action: action, IssueID: ticket, At: at}}}
+	}
+	facts := func(standings claims.Standings) any {
+		t.Helper()
+		recorder := telemetry.Begin(telemetry.Event{})
+		recordOwnClaims(telemetry.With(context.Background(), recorder), standings, selfAttribution)
+		return writtenFacts(t, recorder.Finish(telemetry.End{}))["next.own_claims"]
+	}
+
+	got := facts(claims.Standings{
+		lane("web"):    held(selfAttribution, model.ActionMove, "test-epic.2", at),
+		lane("api"):    held(selfAttribution, model.ActionDone, "test-epic.1", at.Add(-time.Hour)),
+		lane("theirs"): held(otherAttribution, model.ActionStart, "test-epic.3", at),
+		lane("free"):   claims.Unclaimed{},
+	})
+	want := decodeJSON(t, `{"next.own_claims": [
+		{"lane": "test-epic#api", "action": "done", "ticket": "test-epic.1", "at": "2026-12-07T08:30:00Z"},
+		{"lane": "test-epic#web", "action": "move", "ticket": "test-epic.2", "at": "2026-12-07T09:30:00Z"}
+	]}`)["next.own_claims"]
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("next.own_claims = %v, want %v", got, want)
+	}
+	if got := facts(claims.Standings{lane("theirs"): held(otherAttribution, model.ActionStart, "test-epic.3", at)}); !reflect.DeepEqual(got, []any{}) {
+		t.Errorf("next.own_claims with no lane of ours = %v, want []", got)
 	}
 }

@@ -64,6 +64,7 @@ lines here for reading:
     "next.stay_offered": false,
     "next.start_place": "worktree_off_primary_clone",
     "next.primary_clone": true,
+    "next.own_claims": [],
     "statusline.changed": ["next"],
     "statusline.rollup_progress": null,
     "statusline.status": null,
@@ -134,6 +135,7 @@ filter, writes `"outcome": "error"` and none of these keys.
 | `next.stay_offered` | Whether its output offered filing a ticket to unblock the epic instead of moving on. |
 | `next.start_place` | Where its output said to start the pick: `here`, `worktree_off_primary_clone` (new work served in the primary clone), `worktree_beside_held_work` (a pick from outside unfinished work this checkout holds), or `null` when it picked nothing. |
 | `next.primary_clone` | Whether it ran in the repository's primary clone rather than a linked worktree. |
+| `next.own_claims` | Every lane this checkout holds, which routing serves before anything else, in lane order, each as `{"lane": "app-auth-082#api", "action": "move", "ticket": "app-auth-082.oa5", "at": "2026-09-29T02:41:00Z"}`: the lane, and the work that verifies the claim, which is the checkout's last `start`, `move` or `done` there. Empty when it holds none. |
 | `counts.next.rows_gathered` | How many tickets it chose among: the workable tickets its filter selects. |
 
 Each entry in the four ticket lists has the same shape:

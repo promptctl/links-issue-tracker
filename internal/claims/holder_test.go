@@ -18,7 +18,7 @@ func actorEvent(id, issueID model.ID, action model.ActionName, at time.Time, by 
 // TestTheHolderIsTheCheckoutWhoeverActsInIt: a lane's holder is the checkout
 // of its latest establishing event, whatever actor recorded it. A second
 // actor starting work in the same checkout leaves that checkout holding, and
-// any actor's activity there keeps the hold fresh.
+// any actor's work there keeps the hold fresh.
 func TestTheHolderIsTheCheckoutWhoeverActsInIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -28,7 +28,7 @@ func TestTheHolderIsTheCheckoutWhoeverActsInIt(t *testing.T) {
 		{
 			name:   "one actor's start holds as its checkout",
 			events: []model.IssueEvent{actorEvent("e1", "T1", model.ActionStart, ago(time.Hour), streamA, "claude_a")},
-			want:   held(streamA, ago(time.Hour), ago(time.Hour)),
+			want:   held(streamA, ago(time.Hour), did(model.ActionStart, "T1", ago(time.Hour))),
 		},
 		{
 			name: "a second actor's start in the same checkout holds as the same checkout",
@@ -36,15 +36,15 @@ func TestTheHolderIsTheCheckoutWhoeverActsInIt(t *testing.T) {
 				actorEvent("e1", "T1", model.ActionStart, ago(2*time.Hour), streamA, "claude_a"),
 				actorEvent("e2", "T2", model.ActionStart, ago(time.Hour), streamA, "claude_b"),
 			},
-			want: held(streamA, ago(time.Hour), ago(time.Hour)),
+			want: held(streamA, ago(time.Hour), did(model.ActionStart, "T2", ago(time.Hour))),
 		},
 		{
-			name: "another actor's comment in the checkout keeps its hold fresh",
+			name: "another actor's move in the checkout keeps its hold fresh",
 			events: []model.IssueEvent{
 				actorEvent("e1", "T1", model.ActionStart, ago(3*time.Hour), streamA, "claude_a"),
-				actorEvent("e2", "T1", "", ago(time.Hour), streamA, "claude_b"),
+				actorEvent("e2", "T1", model.ActionMove, ago(time.Hour), streamA, "claude_b"),
 			},
-			want: held(streamA, ago(3*time.Hour), ago(time.Hour)),
+			want: held(streamA, ago(3*time.Hour), did(model.ActionMove, "T1", ago(time.Hour))),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

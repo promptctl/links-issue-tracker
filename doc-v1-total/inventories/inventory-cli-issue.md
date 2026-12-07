@@ -892,6 +892,10 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
    when a close recorded one (`output.go`).
    If it is a **container**: `children: %d finished, %d active, %d not started (%d total)`
    (`output.go`).
+   Either way, then each line of `claim` — the ticket's lane claim line when the
+   lane is held, none otherwise — which `showLeaf` reads through
+   `laneClaimLines` (`claims_context.go`) and passes as
+   `printIssueDetail(w, detail, claim []string)` (`cli.go`, `output.go`).
 3. `unblocks: <ids>` — the IDs from `detail.Blocks` that are still `InPlay()`;
    omitted when empty (`output.go`, `openUnblockIDs` at `output.go`).
 4. The `parent` group — one optional issue adapted to a slice and rendered by
@@ -932,7 +936,9 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
 11. Then `writeEpicContext` appends the epic plan block (§2.5). The block is
     **resolved before step 1 writes anything** (`cli.go`), so the body and
     the block are all-or-nothing: a failure to build the block exits nonzero with
-    neither printed, rather than after a partial body. The staleness banner and any
+    neither printed, rather than after a partial body. The claim lines are read
+    after the block is resolved and also before step 1 (`cli.go`), so a failure to
+    read the lane's claim likewise prints no body. The staleness banner and any
     fired show-ticket workflow body are written before that point either way.
 
 ### 2.5 Epic-context block appended by `lit show`
@@ -1300,7 +1306,8 @@ runs `authorizeHold(ctx, inv, ap, issueID, prior, action, *take)`
      the transition proceeds and prints nothing about the lane.
    - `Held` by another checkout → `confirmFreshTakeover`
      (`claims_takeover.go`) on the line `heldByLine` renders,
-     `<id> is held by <checkout> (active <ago>)`:
+     `<id> is held by <checkout> (verified: <verb> <issue-id> <age> ago)`, the
+     parenthesis being `claimEvidence` (`claims_render.go`):
      - `--take`, at a terminal or not → proceeds; `"<line> — taking over (--take)\n"`
        is printed after Apply, ahead of what the verb itself prints.
      - Non-interactive stdout (`!isTerminal(stdout)`) and no `--take` →
@@ -1329,7 +1336,7 @@ on it`; an expired claim is not a claim, so both the standing and the printout a
 Claim line format — `formatClaimLine(cc, lane, now)` (`claims_render.go`):
 returns `false` (no line) for anything but a `Held` lane — an `Unclaimed` lane,
 including one whose claim has expired, prints nothing. Otherwise
-`"<prefix> · <age> ago[ · <lane progress>]"` where:
+`"<prefix> · <evidence>[ · <lane progress>]"` (`claimLineOf`) where:
 - prefix, when the holder resolves to a live local worktree:
   `"claimed here: <path> (<branch or 'detached HEAD'>)"`
   (`claimPrefix`, `claims_render.go`)
@@ -1340,7 +1347,12 @@ including one whose claim has expired, prints nothing. Otherwise
   (`claims_render.go`): `elsewhere` for an identified holder, or
   `unaddressed` for the public checkout, which has no address to be
   "elsewhere" from
-- age via `humanizeCoarseDuration(now - held.LastActivity)` (`claims_render.go`)
+- evidence: `claimEvidence(held, now)` (`claims_render.go`),
+  `"verified: <verb> <issue-id> <age> ago"` from `held.LastActivity` — `<verb>`
+  is `string(Action)`, the event's verb as `lit history` records it: `start`,
+  `done` or `move`;
+  `<age>` is
+  `humanizeCoarseDuration(now - LastActivity.At)`
 - lane progress: `"<activeID> in progress, <done>/<total> done"` or
   `"<done>/<total> done"`; empty for a zero LaneProgress
   (`claims_render.go`).
@@ -1563,8 +1575,7 @@ An in-flight row in a lane nobody holds is abandoned by definition — whoever
 started it no longer holds a claim there — and is served on that fact alone; the
 orphan annotation does not enter routing. A lane whose claim has expired is
 `Unclaimed` and so `laneUnclaimed`, whoever held it, this checkout included.
-Only `laneHeldForeign` is routed around; a locked worktree past the clock
-derives `Held` and is one of these. Servability is not gated on the `not_started` category.
+Only `laneHeldForeign` is routed around. Servability is not gated on the `not_started` category.
 
 **Routing precedence** — `routeNext(rows, details, epics, standings, self, scope focusScope)`
 (`next_route.go`). `rows` are already in rank order (§1.18).
@@ -1651,13 +1662,15 @@ when `ClassifyReadiness(row.Annotations).AwaitsOutside()`, `reachHeldFresh` when
 (`next_route.go`). `rowReach{ID string, Row annotation.AnnotatedIssue, Kind reachKind}`
 (`next_route.go`) is what `Exhausted` and `NoWork` carry.
 
+`showsTheHolder` (`next_route.go`) is ``" — `lit show` it names the holder and the work that verifies the claim"``, the end of a held row's note in both diagnostics.
+
 `exhaustedNotes` (`next_route.go`), with no `reachTakeable` entry — exhaustion reports the very walk step 2b declined:
-- `reachHeldFresh`: `"on your path but claimed by another checkout right now"`
+- `reachHeldFresh`: ``"on your path but claimed by another checkout right now"`` + `showsTheHolder`
 - `reachNotReady`: ``"on your path but not startable right now — `lit show` it"``
 - `reachAwaitingOutside`: ``"on your path but waiting on an event outside this repository — `lit show` it names the event"``
 
 `poolNotes` (`next_route.go`):
-- `reachHeldFresh`: `"in progress or claimed in a lane another checkout holds right now"`
+- `reachHeldFresh`: ``"in progress or claimed in a lane another checkout holds right now"`` + `showsTheHolder`
 - `reachNotReady`: ``"not startable right now — `lit show` it names what blocks it"``
 - `reachAwaitingOutside`: ``"waiting on an event outside this repository — `lit show` it names the event"``
 

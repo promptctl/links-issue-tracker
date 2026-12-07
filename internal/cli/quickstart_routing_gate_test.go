@@ -81,7 +81,7 @@ var laneRoutingTable = []laneRoutingCase{
 		name:     "nobody holds it — never started, finished, or its claim expired",
 		standing: nil,
 		want:     serveWork,
-		teaches:  "starting global work with no live claim yet claims that lane for this checkout; and \"six hours without an event of its own anywhere in the lane expires it, and an expired claim is not a claim: `lit next` routes by rank, the lane is offered like any other, and nothing about the expired claim is shown\"",
+		teaches:  "starting global work with no live claim yet claims that lane for this checkout; and \"Six hours with no such event expires it, and an expired claim is not a claim: `lit next` routes by rank, the lane is offered like any other, and nothing about the expired claim is shown\"",
 	},
 	{
 		name:     "we hold it",

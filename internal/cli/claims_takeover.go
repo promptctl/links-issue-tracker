@@ -216,9 +216,9 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// Whether this checkout holds the lane is relationOf over the lane's
 	// standing, the one reading routing makes. [LAW:one-source-of-truth] The
 	// machine's checkouts can only add to what that standing gives this
-	// checkout — they void other checkouts' events, and a locked worktree keeps
-	// its claim past the window — so a standing read without them that already
-	// says ours is final, and only then is the enumeration skipped. The reading
+	// checkout — they void other checkouts' events, never this live one's — so
+	// a standing read without them that already says ours is final, and only
+	// then is the enumeration skipped. The reading
 	// is made once, when first asked.
 	read := sync.OnceValues(func() (laneReading, error) {
 		standing := lane.Standing(fresh, claims.LocalCheckouts{})
@@ -289,10 +289,10 @@ func landable(prior ticketState, action model.Action, self model.Attribution, se
 }
 
 // heldByLine names who holds a ticket the caller is about to act on: the
-// checkout — its path and branch when this machine can address it — and how
-// recently it last acted in the lane.
+// checkout — its path and branch when this machine can address it — and the
+// evidence that verifies the claim.
 func heldByLine(issueID model.ID, held claims.Held, addresses map[model.Attribution]workspace.Checkout, now time.Time) string {
-	return fmt.Sprintf("%s is held by %s (active %s ago)", issueID, checkoutAddress(held.By, addresses), humanizeCoarseDuration(now.Sub(held.LastActivity)))
+	return fmt.Sprintf("%s is held by %s (%s)", issueID, checkoutAddress(held.By, addresses), claimEvidence(held, now))
 }
 
 // authorizeStart is what `lit start` owes once the hold gate has passed: the

@@ -21,13 +21,21 @@ type Freshness struct {
 	Window time.Duration
 }
 
-// Covers reports whether evidence recorded at t is still inside the window.
-// Evidence exactly on the boundary is covered: the window is how long a claim
-// survives, so the instant it turns is the last one it holds.
-// [LAW:single-enforcer] The one place the window is compared against a
-// timestamp, so "stale" cannot come to mean two things.
+// Covers reports whether evidence recorded at t is still inside the window as
+// of Now.
 func (f Freshness) Covers(t time.Time) bool {
-	return !t.Before(f.Now.Add(-f.Window))
+	return f.Spans(t, f.Now)
+}
+
+// Spans reports whether the window reaches from earlier to later: whether
+// evidence recorded at earlier still counts at the instant later. Evidence
+// exactly on the boundary counts: the window is how long a claim survives, so
+// the instant it turns is the last one it holds.
+// [LAW:single-enforcer] The one place the window is compared against a
+// timestamp, so "inside the window" means one thing whether the far end is now
+// or the next act of a run.
+func (f Freshness) Spans(earlier, later time.Time) bool {
+	return !earlier.Before(later.Add(-f.Window))
 }
 
 // Derive reads every lane's standing out of the evidence. It is the whole public
@@ -86,50 +94,72 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 	// (model.Attribution.Present) and holds the lane like any other. Derivation
 	// stops at it rather than scanning back to an older attributed event,
 	// because that older event is one we have positive evidence was superseded.
-	establisher, found := LatestEstablisher(admissible)
+	run, found := latestRun(admissible)
 	if !found {
 		return Unclaimed{}
 	}
-	holder := establisher.Attribution
-	tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: lastActivityOf(establisher, admissible)}
+	establisher := run.establisher()
+	tenure := Tenure{By: establisher.Attribution, Since: establisher.CreatedAt, LastActivity: run.lastWork(fresh)}
 
-	// Leg 3 — the claim is fresh. Freshness is measured from the holder's last
-	// mutation of any kind in the lane, not from the establishing event, so
-	// ordinary working commentary carries a claim through a long stretch on a
-	// single ticket. Past the window the claim is over and the lane is
-	// Unclaimed — the same value a lane nobody ever started derives, because
-	// an expired claim is not a claim and nothing downstream is owed the fact
-	// that one existed (links-claims-y6yz).
-	//
-	// The one thing that carries a claim past the window is a lock on the
-	// holder's worktree. Every other liveness signal this machine has says a
-	// tree EXISTS, which a dead session leaves behind just as readily, but
-	// `git worktree lock` is the holder speaking — a deliberate do-not-disturb
-	// nobody sets by walking away — so leg 3 defers to leg 4's finding in that
-	// one case and in no other (links-claims-2wk2). Mere presence deliberately
-	// does not sustain a claim: a worktree outliving its session is ordinary,
-	// and the age-out exists precisely for that case.
+	// Leg 3 — the claim is verified: its holder's last work in the lane is
+	// inside the window. That work is the evidence that the claim is being
+	// worked, and it is the only evidence lit reads: a session that has gone
+	// quiet longer than the window may be working or may be dead, lit cannot
+	// tell which, and a wrong refusal stops the next session outright while a
+	// wrong release costs at most two sessions on one ticket, which the second
+	// notices. It is measured from the last work, not the establishing event,
+	// so the moves of a session working one ticket for a long stretch carry the
+	// claim through it. A claim it does not verify is over, and the lane is
+	// Unclaimed — the same value a lane nobody ever started derives, because an
+	// expired claim is not a claim and nothing downstream is owed the fact that
+	// one existed.
 	// [LAW:single-enforcer] This is the one place a claim's liveness is
-	// decided; consumers read Held or Unclaimed and never a clock or a
-	// presence of their own.
-	if !fresh.Covers(tenure.LastActivity) && local.PresenceOf(holder) != Locked {
+	// decided; consumers read Held or Unclaimed and never a clock of their own.
+	if !fresh.Covers(tenure.LastActivity.At) {
 		return Unclaimed{}
 	}
 	return Held{Tenure: tenure}
 }
 
-// lastActivityOf is when the establisher's checkout last did anything in the
-// lane: its newest event, which is never older than the establishing one. The
-// events are ordered oldest first, so the last of the checkout's own is its
-// latest. Any session's activity in the checkout keeps the checkout's hold
-// fresh; an event nobody decided (IssueEvent.Decided) is no activity, so it
-// keeps no hold fresh and revives none that expired.
-func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent) time.Time {
-	last := establisher.CreatedAt
-	for _, event := range events {
-		if event.Attribution == establisher.Attribution && event.Decided() {
-			last = event.CreatedAt
-		}
+// establishedRun is a lane's events from its latest establishing event on,
+// oldest first: the establisher, then everything recorded after it. Only
+// latestRun makes one, so it is never empty and always opens on the event that
+// took the lane.
+type establishedRun []model.IssueEvent
+
+// latestRun is the run of the latest establishing event among events, which
+// are in model.EventOrdering as a Lane's are; found is false when nothing in
+// them takes the lane.
+func latestRun(events []model.IssueEvent) (establishedRun, bool) {
+	at, found := latestEstablisherAt(events)
+	if !found {
+		return nil, false
 	}
-	return last
+	return establishedRun(events[at:]), true
+}
+
+// establisher is the event that took the lane.
+func (r establishedRun) establisher() model.IssueEvent { return r[0] }
+
+// lastWork is the newest act of the establisher's checkout's unbroken run of
+// work in the lane, read forward from the establisher: each later event of the
+// same checkout whose verb is work on the claim (roles) continues the run,
+// provided the window spans the gap from the act before. The first gap it does
+// not span ends the run, because the claim lapsed in that gap and a lapsed
+// claim is over: only a new establishing event takes the lane again. Any
+// session's work in the checkout continues the run; another checkout's work,
+// and every act that is not work, neither continues it nor breaks it.
+func (r establishedRun) lastWork(fresh Freshness) Activity {
+	establisher := r.establisher()
+	last := establisher
+	for _, event := range r[1:] {
+		if event.Attribution != establisher.Attribution || roleOf(event) == none {
+			continue
+		}
+		if !fresh.Spans(last.CreatedAt, event.CreatedAt) {
+			break
+		}
+		last = event
+	}
+	return activityOf(last)
 }

@@ -36,11 +36,24 @@ func formatClaimLine(cc claimContext, lane model.LaneID, now time.Time) (string,
 // the hold because a listing asks once a row, so an unclaimed lane has to cost
 // nothing and counting a lane's progress has to wait for one.
 func claimLineOf(held claims.Held, lane claims.Lane, addresses map[model.Attribution]workspace.Checkout, now time.Time) string {
-	parts := []string{claimPrefix(held.By, addresses), humanizeCoarseDuration(now.Sub(held.LastActivity)) + " ago"}
+	parts := []string{claimPrefix(held.By, addresses), claimEvidence(held, now)}
 	if progress := formatLaneProgress(lane.Progress()); progress != "" {
 		parts = append(parts, progress)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// claimEvidence is the work that verifies a held claim: the holder's last act
+// of work in the lane — the event's verb as `lit history` records it, to which
+// ticket, how long ago. The verb prints as recorded rather than through
+// ActionName.Verb, which panics on a name outside the lifecycle set, so the
+// line renders whatever Activity it is handed. A claim
+// that work does not verify is not held, so there is no unverified wording to
+// render. Every surface that shows a claim prints it through here, so a
+// holder's evidence reads one way wherever it appears. [LAW:single-enforcer]
+func claimEvidence(held claims.Held, now time.Time) string {
+	last := held.LastActivity
+	return fmt.Sprintf("verified: %s %s %s ago", string(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))
 }
 
 // claimPrefix is the badge half of the claim line: where a listing can walk
