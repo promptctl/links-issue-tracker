@@ -164,10 +164,10 @@ func StatuslineTicket(issue model.Issue) statusline.Ticket {
 }
 
 // changeStatuslineFacts is what a change tells the statusline file. Every
-// change leaves the ticket with the title and description it now has. A phase move keeps the
-// ticket in progress, in the phase it names; every other transition but a
-// start moves the ticket out of what the file can say about it; a change of
-// fields alone moves it nowhere. A start is this checkout taking the ticket on,
+// change leaves the ticket with the title and description it now has. A move
+// keeps the ticket in its category, in the status it names; every other
+// transition but a start moves the ticket out of what the file can say about
+// it; a change of fields alone moves it nowhere. A start is this checkout taking the ticket on,
 // and `lit start` records it with its lane's count, which only the claim
 // evidence it gathered holds; a change knows its own ticket and no lane.
 func changeStatuslineFacts(action model.Action, issue model.Issue) statusline.Facts {
@@ -175,8 +175,8 @@ func changeStatuslineFacts(action model.Action, issue model.Issue) statusline.Fa
 	facts := statusline.Facts{statusline.Retitled{Ticket: ticket}}
 	switch action := action.(type) {
 	case nil:
-	case model.SetPhase:
-		facts.Record(statusline.PhaseRead{ID: issue.ID.Raw(), Phase: string(action.Phase)})
+	case model.Move:
+		facts.Record(statusline.StatusRead{ID: issue.ID.Raw(), Status: string(action.To)})
 	case model.Start:
 		// Recorded by authorizeStart's afterApply, with the lane's count.
 	default:

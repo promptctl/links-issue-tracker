@@ -8,8 +8,8 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// statusSetFixture seeds one issue in each of the three states and returns
-// their ids, so a listing's membership names which buckets it actually spanned.
+// statusSetFixture seeds one issue in each category — open, plan and closed
+// under the default set — and returns their ids, so a listing's membership names which buckets it actually spanned.
 func statusSetFixture(t *testing.T) (h readyTestHarness, openID, inProgressID, closedID string) {
 	t.Helper()
 	h = newReadyTestHarness(t)
@@ -37,7 +37,7 @@ func statusSetFixture(t *testing.T) (h readyTestHarness, openID, inProgressID, c
 //
 // The repeated-flag row is the one that fails loudest on a regression: were
 // `--status` a plain string flag, a second occurrence would overwrite the
-// first, so `--status closed --status in_progress` would answer with closed
+// first, so `--status closed --status plan` would answer with closed
 // work only and say nothing about the half it dropped. [LAW:no-silent-failure]
 func TestListStatusSetSpansBucketsInOneListing(t *testing.T) {
 	t.Parallel()
@@ -47,11 +47,13 @@ func TestListStatusSetSpansBucketsInOneListing(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"flag, comma-joined", []string{"--status", "closed,in_progress"}},
-		{"flag, repeated", []string{"--status", "closed", "--status", "in_progress"}},
-		{"query, comma-joined", []string{"--query", "status:closed,in_progress"}},
-		{"query, repeated terms", []string{"--query", "status:closed status:in_progress"}},
-		{"flag and query together", []string{"--status", "closed", "--query", "status:in_progress"}},
+		{"flag, comma-joined", []string{"--status", "closed,plan"}},
+		{"flag, repeated", []string{"--status", "closed", "--status", "plan"}},
+		{"query, comma-joined", []string{"--query", "status:closed,plan"}},
+		{"query, repeated terms", []string{"--query", "status:closed status:plan"}},
+		{"flag and query together", []string{"--status", "closed", "--query", "status:plan"}},
+		{"categories, comma-joined", []string{"--status", "finished,active"}},
+		{"a category and a status", []string{"--status", "finished", "--query", "status:plan"}},
 	}
 	for _, sp := range spellings {
 		t.Run(sp.name, func(t *testing.T) {
@@ -60,7 +62,7 @@ func TestListStatusSetSpansBucketsInOneListing(t *testing.T) {
 				t.Fatalf("lit ls %v omitted the closed issue %q — the set did not widen; output:\n%s", sp.args, closedID, got)
 			}
 			if !strings.Contains(got, inProgressID) {
-				t.Fatalf("lit ls %v omitted the in_progress issue %q — the set did not widen; output:\n%s", sp.args, inProgressID, got)
+				t.Fatalf("lit ls %v omitted the started issue %q — the set did not widen; output:\n%s", sp.args, inProgressID, got)
 			}
 			// The union is still a narrowing: naming two states must not quietly
 			// become "no filter" and hand back everything.

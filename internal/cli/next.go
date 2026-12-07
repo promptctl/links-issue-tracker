@@ -34,7 +34,7 @@ func nextLeaf() appLeaf {
 	// [LAW:one-source-of-truth] one name for one idea across both surfaces.
 	all := fs.Bool("all", false, "Ignore the focus scope and route over the whole queue")
 	return appLeaf{fs: fs, positionals: 0, usage: nextUsage, work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
-		filter, err := filterFlags.parse()
+		filter, err := filterFlags.parse(ctx, ap.Store)
 		if err != nil {
 			return err
 		}
@@ -214,7 +214,7 @@ func startAdvice(row annotation.AnnotatedIssue, lane model.LaneID, place startPl
 		object = "it"
 	}
 	advice := fmt.Sprintf("%srun `lit start %s` to claim %s", place.where(), row.ID, object)
-	if row.State() == model.StateInProgress {
+	if row.Category() == model.CategoryActive {
 		return fmt.Sprintf("%s is in progress and nobody holds it — %s", row.ID, advice)
 	}
 	return advice

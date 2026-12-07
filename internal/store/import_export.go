@@ -142,6 +142,25 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	}
 	report.OutsideEpic, report.UnderNonEpic = containment.loose, containment.underLeaf
 	report.Warnings = append(report.Warnings, containment.warnings...)
+	// Every write settles what it lands onto the statuses in force, so a ticket
+	// holding a name the set does not define is what no write was there to
+	// settle: a rebuild writes its source as it was. It reads in the category
+	// its row's close gives it (lifecycle's rowCategory), and the next apply
+	// carries it onto a status of that category.
+	// A column read, so a looped hierarchy does not stop it, and a warning for
+	// the reason containment's is. [LAW:single-enforcer]
+	set, err := storage.StatusesInForce(ctx, s)
+	if err != nil {
+		return report, fmt.Errorf("status check: %w", err)
+	}
+	undefined, err := undefinedStatusFindings(ctx, s.db, set)
+	if err != nil {
+		return report, fmt.Errorf("status check: %w", err)
+	}
+	report.UndefinedStatuses = len(undefined)
+	if len(undefined) > 0 {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("tickets in a status the statuses in force do not define: %s (each reads as finished if its row records a close and as not started otherwise; the next 'lit config apply' carries each onto a status of that category, the one [statuses] renames it to or that category's first, and 'lit move <id> --to <status>' moves one to a status of that category now)", strings.Join(undefined, ", ")))
+	}
 	// ORDERING IS LOAD-BEARING: this check must precede every hydrating read in
 	// Doctor, and the rank and dependency checks below are hydrating reads. Do
 	// not move it down for readability and do not hoist a shared listing above
@@ -362,6 +381,28 @@ ORDER BY 1, 3`)
 	return found, nil
 }
 
+// undefinedStatusFindings is every ticket whose status set does not define,
+// as "<id> (<status>)", in id order.
+func undefinedStatusFindings(ctx context.Context, q rowQueryer, set model.StatusSet) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, status_name FROM issues WHERE issue_type <> 'epic' AND status_name IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var undefined []string
+	for rows.Next() {
+		var id model.ID
+		var status model.StatusName
+		if err := rows.Scan(&id, &status); err != nil {
+			return nil, err
+		}
+		if !set.Defines(status) {
+			undefined = append(undefined, fmt.Sprintf("%s (%s)", id, status))
+		}
+	}
+	return undefined, rows.Err()
+}
+
 // ReplaceFromExport is the restore: it clears the live tables and rewrites them
 // from export as the store's rules stand now, under the ordinary self-retrying
 // mutation pipeline, and says what landing it changed. Three rules apply that
@@ -528,7 +569,7 @@ func writeWholeExportTx(ctx context.Context, tx *sql.Tx, records model.Registry,
 // It is NOT the only INSERT into issues: CreateIssue (store.go) writes a
 // creation-time row with a narrower column list of its own. A schema change
 // that adds a column has to be carried to both.
-const insertIssueStmt = `INSERT INTO issues(id, title, description, agent_prompt, work_plan, status, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, resolution, redirect_target, archived_at, deleted_at)
+const insertIssueStmt = `INSERT INTO issues(id, title, description, agent_prompt, work_plan, status_name, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, resolution, redirect_target, archived_at, deleted_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'misc'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // issueRowValues is the issues row an export issue becomes: every persisted
@@ -556,10 +597,7 @@ const insertIssueStmt = `INSERT INTO issues(id, title, description, agent_prompt
 // comparison over export values stay faithful to the normalized rows on disk:
 // equal inputs normalize equally, so an unchanged row is never missed.
 func issueRowValues(issue model.Issue) []any {
-	var closedAt any
-	if value := issue.ClosedAtValue(); value != nil {
-		closedAt = value.Format(time.RFC3339Nano)
-	}
+	closedAt, resolution, redirectTarget := closeColumns(issue)
 	// [LAW:single-enforcer] statusForStorage owns the container-vs-leaf
 	// decision; the import path inherits it instead of inventing its own
 	// default for containers.
@@ -576,8 +614,7 @@ func issueRowValues(issue model.Issue) []any {
 		issue.ID, issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, status, priority,
 		issue.IssueType, issueid.NormalizeSlug(issue.Topic.Raw()), issue.AssigneeValue(), issue.Rank, issue.Lane, nullableString(issue.FollowsUp.Raw()),
 		issue.CreatedAt.Format(time.RFC3339Nano), issue.UpdatedAt.Format(time.RFC3339Nano), closedAt,
-		nullableResolution(issue.ResolutionValue()), nullableStringPtr(issue.RedirectTargetValue()),
-		archivedCol, deletedCol,
+		resolution, redirectTarget, archivedCol, deletedCol,
 	}
 }
 

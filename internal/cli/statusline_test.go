@@ -3,7 +3,6 @@ package cli
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
@@ -13,24 +12,20 @@ import (
 
 // Each `lit next` outcome tells the file what it holds: the pick when the
 // question was the plain one, and the checkout's own work in flight, with its
-// rollup progress and its phase, whatever narrowed it.
+// rollup progress and its status, whatever narrowed it.
 func TestNextOutcomesBecomeStatuslineFacts(t *testing.T) {
 	t.Parallel()
 	epic := model.Issue{ID: "t-epic", IssueType: model.TypeEpic}
-	inFlight := hydratedIssue(t, "t-1", nil, model.StateInProgress)
+	inFlight := hydratedIssue(t, "t-1", nil, "review")
 	inFlight.Title = "One"
-	lanemates := []model.Issue{inFlight, hydratedIssue(t, "t-2", nil, model.StateClosed), hydratedIssue(t, "t-3", nil, model.StateOpen)}
+	lanemates := []model.Issue{inFlight, hydratedIssue(t, "t-2", nil, "closed"), hydratedIssue(t, "t-3", nil, "merge")}
 	parents := map[model.ID]model.ID{}
 	for _, issue := range lanemates {
 		parents[issue.ID] = epic.ID
 	}
-	// The in-flight ticket's history moves it to review; a lanemate's newer
-	// event names another phase, which is not the in-flight ticket's.
-	events := []model.IssueEvent{
-		{ID: "e-1", IssueID: "t-1", Action: string(model.ActionPhase), Changes: []model.FieldChange{{Field: model.PhaseField, From: "plan", To: "review"}}, CreatedAt: time.Date(2026, 10, 16, 9, 0, 0, 0, time.UTC)},
-		{ID: "e-2", IssueID: "t-3", Action: string(model.ActionPhase), Changes: []model.FieldChange{{Field: model.PhaseField, From: "plan", To: "merge"}}, CreatedAt: time.Date(2026, 10, 16, 10, 0, 0, 0, time.UTC)},
-	}
-	evidence, err := claims.NewEvidence(append(lanemates, epic), parents, events)
+	// The in-flight ticket is in review; a lanemate in another status lends
+	// the in-flight ticket nothing.
+	evidence, err := claims.NewEvidence(append(lanemates, epic), parents, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +33,7 @@ func TestNextOutcomesBecomeStatuslineFacts(t *testing.T) {
 	resumed := ResumedOwnWork{Row: row}
 	ticket := statusline.Ticket{ID: "t-1", Title: "One"}
 	started := statusline.NewStarted(ticket, statusline.RollupProgress{CompletedCount: 1, TotalCount: 3})
-	phased := statusline.PhaseRead{ID: "t-1", Phase: "review"}
+	status := statusline.StatusRead{ID: "t-1", Status: "review"}
 	cases := []struct {
 		name    string
 		outcome NextOutcome
@@ -47,8 +42,8 @@ func TestNextOutcomesBecomeStatuslineFacts(t *testing.T) {
 	}{
 		{"a fresh pick", ServedFromNewLane{poolPick{Row: row}}, true, statusline.Facts{statusline.Picked{Ticket: &ticket}}},
 		{"a narrowed fresh pick", ServedFromNewLane{poolPick{Row: row}}, false, nil},
-		{"own work handed back", resumed, true, statusline.Facts{started, phased, statusline.Picked{Ticket: &ticket}}},
-		{"own work handed back to a narrowed question", resumed, false, statusline.Facts{started, phased}},
+		{"own work handed back", resumed, true, statusline.Facts{started, status, statusline.Picked{Ticket: &ticket}}},
+		{"own work handed back to a narrowed question", resumed, false, statusline.Facts{started, status}},
 		{"nothing to pick", NoWork{}, true, statusline.Facts{statusline.Picked{}}},
 		{"a scope with nothing left", Exhausted{}, true, statusline.Facts{statusline.Picked{}}},
 		{"nothing to pick for a narrowed question", NoWork{}, false, nil},

@@ -37,7 +37,7 @@ func TestShowOmitsHistoryTrailWhileHistoryViewRendersIt(t *testing.T) {
 		Topic:     "history",
 		CreatedAt: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC),
 		UpdatedAt: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC),
-	}, model.StatusView{Value: model.StateOpen})
+	}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
@@ -102,7 +102,7 @@ func TestShowRendersCommentBodiesInTheirAuthoredLines(t *testing.T) {
 		Title:     "Commented",
 		IssueType: "task",
 		Topic:     "cli",
-	}, model.StatusView{Value: model.StateOpen})
+	}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
@@ -131,7 +131,7 @@ func TestShowRendersCommentBodiesInTheirAuthoredLines(t *testing.T) {
 
 // TestPrintIssueGroupNamesRetentionRatherThanStatus pins the relationship
 // groups to issueStanding: the two lifecycle axes are orthogonal, and a
-// soft-deleted ticket's status is still "open", so printing State() alone
+// soft-deleted ticket's status is still "open", so printing the status alone
 // would render a dead blocker as "[open]" and send the reader hunting for an id
 // that appears in no listing. Retention dominates because a frozen issue's
 // status describes work nobody may do.
@@ -141,22 +141,23 @@ func TestPrintIssueGroupNamesRetentionRatherThanStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		status    model.State
+		status    model.StatusName
 		retention model.Retention
 		want      string
 	}{
-		{name: "open", status: model.StateOpen, retention: model.Live{}, want: "[open]"},
-		{name: "closed", status: model.StateClosed, retention: model.Live{}, want: "[closed]"},
-		{name: "archived", status: model.StateOpen, retention: model.Archived{At: time.Now()}, want: "[archived]"},
+		{name: "open", status: "open", retention: model.Live{}, want: "[open]"},
+		{name: "active", status: "review", retention: model.Live{}, want: "[review]"},
+		{name: "closed", status: "closed", retention: model.Live{}, want: "[closed]"},
+		{name: "archived", status: "open", retention: model.Archived{At: time.Now()}, want: "[archived]"},
 		// The status axis reads open on both frozen arms: that disagreement is
 		// the whole bug, so the arms differ only in retention.
-		{name: "deleted", status: model.StateOpen, retention: model.Deleted{At: time.Now()}, want: "[deleted]"},
+		{name: "deleted", status: "open", retention: model.Deleted{At: time.Now()}, want: "[deleted]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dep, err := model.HydrateStatus(model.Issue{
 				ID: "links-test.1", Title: "The blocker", IssueType: "task", Topic: "readiness",
-			}, model.StatusView{Value: tc.status})
+			}, model.StatusView{Value: tc.status}, model.DefaultStatuses())
 			if err != nil {
 				t.Fatalf("HydrateStatus() error = %v", err)
 			}
@@ -208,7 +209,7 @@ func TestPrintIssueGroupNamesTheCloseReason(t *testing.T) {
 			t.Parallel()
 			dep, err := model.HydrateStatus(model.Issue{
 				ID: "links-test.1", Title: "The blocker", IssueType: "task", Topic: "output",
-			}, model.StatusView{Value: model.StateClosed, Resolution: tc.resolution})
+			}, model.StatusView{Value: "closed", Resolution: tc.resolution}, model.DefaultStatuses())
 			if err != nil {
 				t.Fatalf("HydrateStatus() error = %v", err)
 			}

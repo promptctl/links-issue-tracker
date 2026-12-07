@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -48,7 +49,7 @@ func TestWriteRehomedNamesEachMoveAndIsSilentWithoutOne(t *testing.T) {
 
 	metadata := map[string]string{}
 	landingMetadata(metadata, storage.Landing{})
-	for _, key := range []string{"unlooped", "rehomed", "rekeyed"} {
+	for _, key := range []string{"unlooped", "rehomed", "rekeyed", "settled"} {
 		if metadata[key] != "0" {
 			t.Errorf("metadata %s = %q, want %q: zero changes is recorded, not omitted", key, metadata[key], "0")
 		}
@@ -223,5 +224,37 @@ func TestBackupRestoreNamesTheTicketsItGivesAKeyOfTheirOwn(t *testing.T) {
 	restore := restoreTraceRecord(t, repo)
 	if want := fmt.Sprintf("%s %q -> ", moved, shared); restore.Metadata["rekeyed"] != "1" || !strings.HasPrefix(restore.Metadata["rekeyed_moves"], want) {
 		t.Errorf("restore trace metadata = %v, want rekeyed=1 and a move starting %s", restore.Metadata, want)
+	}
+}
+
+func TestWriteLandingNamesEachSettleAndRecordsIt(t *testing.T) {
+	t.Parallel()
+	landing := storage.Landing{Settled: []model.StatusSettle{
+		{IssueID: "acme-core-bb22", From: "review", To: "qa"},
+		{IssueID: "acme-core-cc33", From: "closed", To: "shipped"},
+	}}
+	var out bytes.Buffer
+	if err := writeLanding(&out, "the merged backlog", landing); err != nil {
+		t.Fatalf("writeLanding error = %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("output %q is %d line(s), want a header and one line per settle", out.String(), len(lines))
+	}
+	for i, want := range [][]string{
+		{"carried 2 ticket(s) in the merged backlog onto the statuses its config puts in force:"},
+		{"acme-core-bb22", "moved review -> qa"},
+		{"acme-core-cc33", "moved closed -> shipped"},
+	} {
+		for _, part := range want {
+			if !strings.Contains(lines[i], part) {
+				t.Errorf("line %d %q lacks %q", i, lines[i], part)
+			}
+		}
+	}
+	metadata := map[string]string{}
+	landingMetadata(metadata, landing)
+	if metadata["settled"] != "2" || metadata["settled_moves"] != "acme-core-bb22 moved review -> qa, acme-core-cc33 moved closed -> shipped" {
+		t.Errorf("metadata settled = %q, settled_moves = %q", metadata["settled"], metadata["settled_moves"])
 	}
 }

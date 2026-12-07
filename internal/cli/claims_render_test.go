@@ -20,21 +20,21 @@ var (
 
 // laneWithProgress builds an epic-major lane of `total` members, the first
 // `done` closed, and — if activeID is non-empty — the member right after
-// them in_progress under that id; every remaining member is plain open.
+// them active (in plan) under that id; every remaining member is plain open.
 func laneWithProgress(t *testing.T, done, total int, activeID model.ID) (claims.Evidence, model.LaneID) {
 	t.Helper()
 	epic := model.Issue{ID: "E", IssueType: model.TypeEpic}
 	children := make([]model.Issue, 0, total)
 	for i := 0; i < total; i++ {
 		id := model.ID("leaf" + string(rune('0'+i)))
-		state := model.StateOpen
+		var state model.StatusName = "open"
 		switch {
 		case i < done:
-			state = model.StateClosed
+			state = "closed"
 		case activeID != "" && i == done:
-			id, state = activeID, model.StateInProgress
+			id, state = activeID, "plan"
 		}
-		issue, err := model.HydrateStatus(model.Issue{ID: id, Lane: "lane", IssueType: model.TypeTask}, model.StatusView{Value: state})
+		issue, err := model.HydrateStatus(model.Issue{ID: id, Lane: "lane", IssueType: model.TypeTask}, model.StatusView{Value: state}, model.DefaultStatuses())
 		if err != nil {
 			t.Fatalf("hydrate %s: %v", id, err)
 		}

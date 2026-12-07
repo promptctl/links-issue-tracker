@@ -140,29 +140,42 @@ func TestLaneAccessorsReportBothHalves(t *testing.T) {
 	}
 }
 
-// TestInPlayIsTheOneUnfinishedRule: closed leaves the flow, and so does freezing
-// an open issue by archiving or deleting it.
+// TestInPlayIsTheOneUnfinishedRule: a finished leaf leaves the flow, and so
+// does freezing an unfinished issue by archiving or deleting it. The custom set
+// proves the rule reads the category, not the default names.
 func TestInPlayIsTheOneUnfinishedRule(t *testing.T) {
-	hydrate := func(t *testing.T, state model.State) model.Issue {
+	custom, err := model.NewStatusSet([]string{"todo", "icebox"}, []string{"doing", "qa"}, []string{"shipped", "dropped"}, nil)
+	if err != nil {
+		t.Fatalf("NewStatusSet() error = %v", err)
+	}
+	hydrate := func(t *testing.T, status model.StatusName, set model.StatusSet) model.Issue {
 		t.Helper()
-		issue, err := model.HydrateStatus(task("A", ""), model.StatusView{Value: state})
+		issue, err := model.HydrateStatus(task("A", ""), model.StatusView{Value: status}, set)
 		if err != nil {
 			t.Fatalf("hydrate: %v", err)
 		}
 		return issue
 	}
 
-	if !hydrate(t, model.StateOpen).InPlay() {
-		t.Error("an open issue is not in play")
-	}
-	if !hydrate(t, model.StateInProgress).InPlay() {
-		t.Error("an in-progress issue is not in play")
-	}
-	if hydrate(t, model.StateClosed).InPlay() {
-		t.Error("a closed issue is still in play")
+	for _, tc := range []struct {
+		status model.StatusName
+		set    model.StatusSet
+		want   bool
+	}{
+		{"open", model.DefaultStatuses(), true},
+		{"", model.DefaultStatuses(), true},
+		{"review", model.DefaultStatuses(), true},
+		{"closed", model.DefaultStatuses(), false},
+		{"icebox", custom, true},
+		{"qa", custom, true},
+		{"dropped", custom, false},
+	} {
+		if got := hydrate(t, tc.status, tc.set).InPlay(); got != tc.want {
+			t.Errorf("InPlay() of a %q issue = %v, want %v", tc.status, got, tc.want)
+		}
 	}
 	for name, frozen := range map[string]model.Retention{"archived": model.Archived{}, "deleted": model.Deleted{}} {
-		issue := hydrate(t, model.StateOpen)
+		issue := hydrate(t, "open", model.DefaultStatuses())
 		issue.SetRetention(frozen)
 		if issue.InPlay() {
 			t.Errorf("an open but %s issue is still in play", name)

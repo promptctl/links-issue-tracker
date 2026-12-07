@@ -56,7 +56,7 @@ func ParseIssueType(s string) (IssueType, error) {
 //
 // [LAW:single-enforcer] The `--type` flag and the query grammar's `type:` term
 // are two spellings of one question, so the comma rule for a type set lives
-// here and nowhere else, exactly as model.ParseStates owns it for statuses.
+// here and nowhere else, exactly as storage.ParseStatusCriteria owns it for statuses.
 // [LAW:no-silent-failure] Every fragment goes through ParseIssueType and none
 // is skipped, so a blank member (`--type ""`, `type:bug,`) is as loud as a
 // typo. The failing member is named: in a set, "issue type must be ..." alone

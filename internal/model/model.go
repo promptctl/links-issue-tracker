@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -13,7 +14,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/model/lifecycle"
 )
 
-type State = lifecycle.State
 type Progress = lifecycle.Progress
 type ActionName = lifecycle.ActionName
 type Resolution = lifecycle.Resolution
@@ -30,6 +30,9 @@ type Start = lifecycle.Start
 type Done = lifecycle.Done
 type Close = lifecycle.Close
 type Reopen = lifecycle.Reopen
+type Move = lifecycle.Move
+type UnknownStatusError = lifecycle.UnknownStatusError
+type CategoryMoveError = lifecycle.CategoryMoveError
 type Archive = lifecycle.Archive
 type Unarchive = lifecycle.Unarchive
 type Delete = lifecycle.Delete
@@ -42,14 +45,11 @@ type Obsolete = lifecycle.Obsolete
 type Wontfix = lifecycle.Wontfix
 
 const (
-	StateOpen       = lifecycle.Open
-	StateInProgress = lifecycle.InProgress
-	StateClosed     = lifecycle.Closed
-
 	ActionStart  = lifecycle.ActionStart
 	ActionDone   = lifecycle.ActionDone
 	ActionClose  = lifecycle.ActionClose
 	ActionReopen = lifecycle.ActionReopen
+	ActionMove   = lifecycle.ActionMove
 
 	ActionArchive   = lifecycle.ActionArchive
 	ActionUnarchive = lifecycle.ActionUnarchive
@@ -63,11 +63,8 @@ const (
 )
 
 var (
-	ParseState      = lifecycle.ParseState
-	ParseStates     = lifecycle.ParseStates
 	ParseAction     = lifecycle.ParseAction
 	Actions         = lifecycle.Actions
-	DefaultOpen     = lifecycle.DefaultOpen
 	ParseResolution = lifecycle.ParseResolution
 
 	RetentionFromTimestamps = lifecycle.RetentionFromTimestamps
@@ -153,23 +150,33 @@ func (i *Issue) SetRetention(r lifecycle.Retention) {
 	}
 }
 
-// State and Progress are derived from the issue's children for a container and
-// from the leaf primitive otherwise — both genuinely require a hydrated
+// Category and Progress are derived from the issue's children for a container
+// and from the leaf primitive otherwise — both genuinely require a hydrated
 // lifecycle, so they fail loud on an unhydrated issue rather than returning a
-// zero value. An empty State() aliases a legitimately-open issue and a zero
-// Progress aliases an empty container; both then flow into merge ranking,
-// readiness, and column formatting as plausible wrong data far from the missing
-// hydration call. [LAW:no-silent-failure] The unhydrated condition is surfaced,
-// matching lifecycleOrError's own nil-lifecycle panic and MarshalJSON's error.
-func (i Issue) State() State {
-	return State(i.mustLifecycle().State())
+// zero value. An empty Category aliases nothing legitimate and a zero Progress
+// aliases an empty container; both would flow into merge ranking, readiness,
+// and column formatting as plausible wrong data far from the missing hydration
+// call. [LAW:no-silent-failure] The unhydrated condition is surfaced, matching
+// lifecycleOrError's own nil-lifecycle panic and MarshalJSON's error.
+func (i Issue) Category() Category {
+	return i.mustLifecycle().Category()
+}
+
+// StatusName is the status a ticket is in, empty for an epic, which holds
+// none.
+func (i Issue) StatusName() StatusName {
+	status := i.Capabilities().Status
+	if status == nil {
+		return ""
+	}
+	return status.Value
 }
 
 func (i Issue) Progress() Progress {
 	return i.mustLifecycle().Progress()
 }
 
-// InPlay reports whether the issue is still work anyone might do: not closed,
+// InPlay reports whether the issue is still work anyone might do: not finished,
 // and not frozen out of the flow by archival or deletion. It is the one
 // definition of "unfinished" the whole program reads — the readiness gate uses
 // it to decide which siblings still block, and claim derivation uses it to
@@ -177,7 +184,7 @@ func (i Issue) Progress() Progress {
 // would eventually disagree about whether a lane was finished, which is a claim
 // on work that is over. [LAW:one-source-of-truth]
 func (i Issue) InPlay() bool {
-	return !lifecycle.Frozen(i.Retention()) && i.State() != StateClosed
+	return !lifecycle.Frozen(i.Retention()) && i.Category() != CategoryFinished
 }
 
 // LaneID names a lane: the declared unit of serialization, and therefore the
@@ -362,8 +369,8 @@ func (i Issue) mustLifecycle() lifecycle.Lifecycle {
 // [LAW:single-enforcer] Error() is the only source of the container-rejection
 // wording; tests and callers discriminate on the type, not the prose.
 //
-// Target is the state the action asked for and State is the one the children
-// already establish. Both are carried because whether the call asked for
+// Target is the category the action asked for and Category is the one the
+// children already establish. Both are carried because whether the call asked for
 // anything at all is exactly their comparison — a fact the raise site holds.
 // Without it, one sentence would serve two opposite situations: `done` on a
 // closed epic, whose request is already met, and `start` on that same epic,
@@ -372,44 +379,44 @@ func (i Issue) mustLifecycle() lifecycle.Lifecycle {
 type ContainerActionError struct {
 	ID       ID
 	Action   ActionName
-	Target   State
-	State    State
+	Target   Category
+	Category Category
 	Progress Progress
 }
 
 // Unfinished reports how many children are not yet done — the live count the
 // rejection message carries.
 func (e ContainerActionError) Unfinished() int {
-	return e.Progress.Total - e.Progress.Closed
+	return e.Progress.Total - e.Progress.Finished
 }
 
-// Satisfied reports whether the children already establish the state the action
+// Satisfied reports whether the children already establish the category the action
 // asked for AND have no work left in them, which is the whole difference
 // between a call that needs nothing done and one that is refused.
 // [LAW:one-source-of-truth] Both the message below and the CLI's reason and
 // exit-code mappings read this one predicate.
 //
-// Matching the target is not enough on its own, because two derived states
-// match one while work remains. AllOf.State returns InProgress only when
-// Closed < Total, so `start` on a part-done epic would match its own target
-// with every child still to do; and it returns Open for a childless epic as a
-// fallback carrying no information, so `open` would match there too. Both
+// Matching the target is not enough on its own, because two derived categories
+// match one while work remains. AllOf.Category returns Active only when
+// Finished < Total, so `start` on a part-done epic would match its own target
+// with every child still to do; and it returns NotStarted for a childless epic
+// as a fallback carrying no information, so `open` would match there too. Both
 // would then report "nothing to do" at the exit code that exists to let a
 // caller stop without reading the message — an answer-shaped void aimed at
-// exactly the agent with the most work left. Closed is the only derived state
-// that means nothing remains, and the two counts say so directly rather than by
-// naming it, so this stays true if the state set ever grows.
+// exactly the agent with the most work left. Finished is the only derived
+// category that means nothing remains, and the two counts say so directly
+// rather than by naming it.
 func (e ContainerActionError) Satisfied() bool {
-	return e.Target == e.State && e.Progress.Total > 0 && e.Unfinished() == 0
+	return e.Target == e.Category && e.Progress.Total > 0 && e.Unfinished() == 0
 }
 
 // [LAW:dataflow-not-control-flow] The wording varies with the values the error
-// carries — the requested action, the two states, the counts — not with which
+// carries — the requested action, the two categories, the counts — not with which
 // callsite produced it. There are two sentences because there are two
-// situations, and the refusal names the state it is refusing from rather than a
-// child count: a count would tell `start` on a finished epic "0 of its 1
+// situations, and the refusal names the category it is refusing from rather
+// than a child count: a count would tell `start` on a finished epic "0 of its 1
 // children are not done", which is true, unreadable, and never mentions that
-// the epic being closed is the actual obstacle.
+// the epic being finished is the actual obstacle.
 //
 // The backticked word is the action's INVOCATION verb, never its persisted
 // event encoding: an agent reads what is inside the backticks as the command
@@ -419,9 +426,9 @@ func (e ContainerActionError) Satisfied() bool {
 // [LAW:one-source-of-truth] lifecycle owns the pairing; this reads it.
 func (e ContainerActionError) Error() string {
 	if e.Satisfied() {
-		return fmt.Sprintf("epic %s is already %s, so `%s` has nothing to do: an epic's state derives from its children (%d of %d done)", e.ID, e.State.Display(), e.Action.Verb(), e.Progress.Closed, e.Progress.Total)
+		return fmt.Sprintf("epic %s is already %s, so `%s` has nothing to do: an epic's state derives from its children (%d of %d done)", e.ID, e.Category.Display(), e.Action.Verb(), e.Progress.Finished, e.Progress.Total)
 	}
-	return fmt.Sprintf("cannot `%s` epic %s: it is %s, and an epic's state derives from its children rather than from this command (%s)", e.Action.Verb(), e.ID, e.State.Display(), e.childClause())
+	return fmt.Sprintf("cannot `%s` epic %s: it is %s, and an epic's state derives from its children rather than from this command (%s)", e.Action.Verb(), e.ID, e.Category.Display(), e.childClause())
 }
 
 // childClause says why the epic sits in the state it does — the one part of a
@@ -473,8 +480,12 @@ var _ Refusal = FrozenIssueError{}
 // invariants (unhydrated lifecycle, container, frozen retention, a start whose
 // assignee no filter could select) — the leaf itself cannot fail, since
 // StatusAction makes an unsupported action unrepresentable.
-func (i Issue) Apply(action lifecycle.StatusAction) (Issue, error) {
+func (i Issue) Apply(action lifecycle.StatusAction, set StatusSet, at time.Time) (Issue, error) {
 	root, err := i.lifecycleOrError()
+	if err != nil {
+		return Issue{}, err
+	}
+	target, err := action.Target(set)
 	if err != nil {
 		return Issue{}, err
 	}
@@ -498,8 +509,8 @@ func (i Issue) Apply(action lifecycle.StatusAction) (Issue, error) {
 		return Issue{}, ContainerActionError{
 			ID:       i.ID,
 			Action:   action.Name(),
-			Target:   State(action.Target()),
-			State:    State(root.State()),
+			Target:   target,
+			Category: root.Category(),
 			Progress: root.Progress(),
 		}
 	}
@@ -521,7 +532,11 @@ func (i Issue) Apply(action lifecycle.StatusAction) (Issue, error) {
 	if !ok {
 		return Issue{}, fmt.Errorf("no %s action available on this issue", action.Name().Verb())
 	}
-	i.replaceLifecycle(actionable.Apply(action))
+	next, err := actionable.Apply(action, set, at)
+	if err != nil {
+		return Issue{}, err
+	}
+	i.replaceLifecycle(next)
 	return i, nil
 }
 
@@ -584,11 +599,13 @@ func (i Issue) IsHydrated() bool {
 }
 
 // HydrateStatus is the model-owned boundary that turns a persisted row's status
-// fields into the leaf lifecycle expression stored inside Issue. Assignee is not
-// a lifecycle field, so it is carried on Issue.Assignee, not through here.
+// fields into the leaf lifecycle expression stored inside Issue, under the
+// status set in force, which says the category the row's status is in.
+// Assignee is not a lifecycle field, so it is carried on Issue.Assignee, not
+// through here.
 // [LAW:single-enforcer] Row status fields become lifecycle state only through this model API.
-func HydrateStatus(issue Issue, view StatusView) (Issue, error) {
-	issue.replaceLifecycle(lifecycle.NewStatus(view.Value, view.ClosedAt, view.Resolution, view.RedirectTarget))
+func HydrateStatus(issue Issue, view StatusView, set StatusSet) (Issue, error) {
+	issue.replaceLifecycle(lifecycle.NewStatus(view.Value, set, view.ClosedAt, view.Resolution, view.RedirectTarget))
 	return issue, nil
 }
 
@@ -605,11 +622,11 @@ func (i *Issue) replaceLifecycle(next lifecycle.Lifecycle) {
 // container discriminator.
 // [LAW:single-enforcer] Container-vs-leaf hydration dispatch lives here so
 // read paths don't grow parallel branches that drift apart.
-func HydrateRow(issue Issue, view StatusView, children []Issue) (Issue, error) {
+func HydrateRow(issue Issue, view StatusView, children []Issue, set StatusSet) (Issue, error) {
 	if issue.IssueType.IsContainer() {
 		return HydrateAllOf(issue, children)
 	}
-	return HydrateStatus(issue, view)
+	return HydrateStatus(issue, view, set)
 }
 
 // HydrateAllOf composes child issue lifecycles into a non-actionable container.
@@ -638,24 +655,27 @@ func (i Issue) lifecycleOrError() (lifecycle.Lifecycle, error) {
 }
 
 type issueJSON struct {
-	ID          ID                    `json:"id"`
-	Title       Text                  `json:"title"`
-	Description string                `json:"description"`
-	Prompt      string                `json:"prompt,omitempty"`
-	Plan        string                `json:"plan,omitempty"`
-	Status      *State                `json:"status,omitempty"`
-	Priority    Priority              `json:"priority"`
-	IssueType   IssueType             `json:"issue_type"`
-	Topic       Text                  `json:"topic"`
-	Assignee    Text                  `json:"assignee,omitempty"`
-	Rank        string                `json:"rank"`
-	Lane        Text                  `json:"lane"`
-	Labels      []Text                `json:"labels"`
-	FollowsUp   ID                    `json:"follows_up,omitempty"`
-	CreatedAt   time.Time             `json:"created_at"`
-	UpdatedAt   time.Time             `json:"updated_at"`
-	ClosedAt    *time.Time            `json:"closed_at,omitempty"`
-	Resolution  *lifecycle.Resolution `json:"resolution,omitempty"`
+	ID          ID          `json:"id"`
+	Title       Text        `json:"title"`
+	Description string      `json:"description"`
+	Prompt      string      `json:"prompt,omitempty"`
+	Plan        string      `json:"plan,omitempty"`
+	Status      *StatusName `json:"status,omitempty"`
+	// Category is what the status means, derived from the status set in force
+	// for a ticket and from the children for an epic; decoding ignores it.
+	Category   *Category             `json:"category,omitempty"`
+	Priority   Priority              `json:"priority"`
+	IssueType  IssueType             `json:"issue_type"`
+	Topic      Text                  `json:"topic"`
+	Assignee   Text                  `json:"assignee,omitempty"`
+	Rank       string                `json:"rank"`
+	Lane       Text                  `json:"lane"`
+	Labels     []Text                `json:"labels"`
+	FollowsUp  ID                    `json:"follows_up,omitempty"`
+	CreatedAt  time.Time             `json:"created_at"`
+	UpdatedAt  time.Time             `json:"updated_at"`
+	ClosedAt   *time.Time            `json:"closed_at,omitempty"`
+	Resolution *lifecycle.Resolution `json:"resolution,omitempty"`
 	// RedirectTarget rides beside Resolution on the wire exactly as it does in
 	// the closed leaf and the issues row: the redirecting resolution's payload.
 	RedirectTarget *string    `json:"redirect_target,omitempty"`
@@ -702,7 +722,8 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if _, err := i.lifecycleOrError(); err != nil {
 		return nil, err
 	}
-	var statusValue *State
+	var statusValue *StatusName
+	category := i.lifecycle.Category()
 	var closedAt *time.Time
 	var resolution *lifecycle.Resolution
 	var redirectTarget *string
@@ -721,6 +742,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 		Prompt:         i.Prompt,
 		Plan:           i.Plan,
 		Status:         statusValue,
+		Category:       &category,
 		Priority:       i.Priority,
 		IssueType:      i.IssueType,
 		Topic:          i.Topic,
@@ -739,12 +761,36 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	})
 }
 
-func (i *Issue) UnmarshalJSON(data []byte) error {
-	var payload issueJSON
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return err
-	}
-	*i = Issue{
+// UnmarshalJSON refuses: a ticket's category is the status set its export's
+// config applies put in force, which one issue's JSON does not carry, so an
+// issue decodes only inside an Export (Export.UnmarshalJSON).
+// [LAW:no-silent-failure] decoding by field tags would leave a leaf with no
+// lifecycle for a later read to trip over.
+func (i *Issue) UnmarshalJSON([]byte) error {
+	return errors.New("an issue decodes only inside an export, whose config applies decide its status's category")
+}
+
+// IssueRow is one ticket of an export as a reader read it, before the
+// export's own config applies decide what its status means: an epic, whose
+// lifecycle needs no status set, or a leaf with the status its row holds.
+// Only Export.SetIssues makes an Issue of it, so no caller holds a leaf
+// before its category is known. [LAW:no-ambient-temporal-coupling]
+type IssueRow struct {
+	issue  Issue
+	status *StatusView
+}
+
+// EpicRow is an epic as a reader read it, its lifecycle already attached
+// (HydrateAllOf) or awaiting store hydration (a JSON decode).
+func EpicRow(epic Issue) IssueRow { return IssueRow{issue: epic} }
+
+// LeafRow is a leaf and the status its row holds.
+func LeafRow(leaf Issue, status StatusView) IssueRow { return IssueRow{issue: leaf, status: &status} }
+
+// row is the ticket payload carries, its status name parsed: a leaf without
+// one, or with a name no status could have, is a damaged record.
+func (payload issueJSON) row() (IssueRow, error) {
+	issue := Issue{
 		ID:          payload.ID,
 		Title:       payload.Title,
 		Description: payload.Description,
@@ -762,26 +808,40 @@ func (i *Issue) UnmarshalJSON(data []byte) error {
 		UpdatedAt:   payload.UpdatedAt,
 		retention:   lifecycle.RetentionFromTimestamps(payload.ArchivedAt, payload.DeletedAt),
 	}
-	switch {
-	case payload.IssueType.IsContainer():
+	if payload.IssueType.IsContainer() {
 		// [LAW:single-enforcer] JSON cannot synthesize derived container lifecycle; store hydration is the only boundary that may attach child state.
-		i.pendingHydration = true
-		i.lifecycle = nil
-	case payload.Status != nil:
-		hydrated, err := HydrateStatus(*i, StatusView{
-			Value:          *payload.Status,
-			ClosedAt:       cloneTime(payload.ClosedAt),
-			Resolution:     cloneResolution(payload.Resolution),
-			RedirectTarget: cloneString(payload.RedirectTarget),
-		})
-		if err != nil {
-			return err
-		}
-		*i = hydrated
-	default:
-		return fmt.Errorf("issue %s: cannot hydrate lifecycle from JSON (missing status field on non-epic)", payload.ID)
+		issue.pendingHydration = true
+		return EpicRow(issue), nil
 	}
-	return nil
+	if payload.Status == nil {
+		// [LAW:no-silent-failure] every leaf holds a status, so a leaf without
+		// one is a damaged record, not a ticket that has not started.
+		return IssueRow{}, fmt.Errorf("issue %s: a leaf without a status field", payload.ID)
+	}
+	name, err := ParseStatusName(string(*payload.Status))
+	if err != nil {
+		return IssueRow{}, fmt.Errorf("issue %s: %w", payload.ID, err)
+	}
+	return LeafRow(issue, StatusView{
+		Value:          name,
+		ClosedAt:       cloneTime(payload.ClosedAt),
+		Resolution:     cloneResolution(payload.Resolution),
+		RedirectTarget: cloneString(payload.RedirectTarget),
+	}), nil
+}
+
+// Carried is the issue with its status carried by carry onto set: the ticket
+// keeps its category, so its close fields stay as they are, and only its name
+// moves where carry puts it (StatusPrimitive.CarriedBy). An epic is returned
+// as it is.
+func (i Issue) Carried(carry StatusCarrier, set StatusSet) (Issue, error) {
+	if i.IsContainer() {
+		return i, nil
+	}
+	leaf := i.mustLifecycle().(lifecycle.StatusPrimitive)
+	view := *capabilitiesFrom(leaf).Status
+	view.Value = leaf.CarriedBy(carry)
+	return HydrateStatus(i, view, set)
 }
 
 type Relation struct {
@@ -952,6 +1012,19 @@ type IssueEvent struct {
 // [LAW:one-source-of-truth]
 const ActionCreated = "created"
 
+// ActionSettle is the action of an event recording a ticket carried onto a
+// changed status set: a config apply that renamed or removed its status, or a
+// sync landing a status another clone wrote under an older config. No command
+// drives it, and it takes no lane.
+const ActionSettle = "settle"
+
+// Decided reports whether someone chose the event. A settle is nobody's
+// choice: an apply or a sync carried the ticket onto a config's statuses at
+// whatever instant it happened to run, so it keeps no hold fresh and never
+// outranks a move a person made. [LAW:single-enforcer] every reader that
+// weighs events as activity or decisions asks here.
+func (e IssueEvent) Decided() bool { return e.Action != ActionSettle }
+
 type IssueDetail struct {
 	Issue     Issue      `json:"issue"`
 	Relations []Relation `json:"relations"`
@@ -984,13 +1057,15 @@ type IssueDetail struct {
 	PlanReviews []PlanReview `json:"plan_reviews"`
 }
 
-// ExportVersion is the export format every store writes. Version 6 carries
-// the config applies, version 5 the plan reviews and version 4 the purge
+// ExportVersion is the export format every store writes. Version 7 names each
+// ticket's status in the workspace's status set, with no phase in history;
+// UnmarshalJSON carries an older file onto it (upgradeNamedStatuses). Version 6
+// carries the config applies, version 5 the plan reviews and version 4 the purge
 // records; an export from an earlier
 // version does not carry them (Export.Carries). Version 3
 // spells the blocked-by edge "blocked-by"; versions 1 and 2 spelled it
 // "blocks", and UnmarshalJSON reads them through RelationTypeFromStored.
-const ExportVersion = 6
+const ExportVersion = 7
 
 type Export struct {
 	Version     int          `json:"version"`
@@ -1057,6 +1132,9 @@ func (e *Export) UnmarshalJSON(data []byte) error {
 	type current Export
 	var raw struct {
 		current
+		// Issues shadows current's: a ticket is read as a row until the
+		// applies below decide its status's category (SetIssues).
+		Issues  []issueJSON       `json:"issues"`
 		History []v1ExportHistory `json:"history"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -1090,6 +1168,52 @@ func (e *Export) UnmarshalJSON(data []byte) error {
 				CreatedAt: h.CreatedAt,
 				Changes:   []FieldChange{{Field: "status", From: h.FromStatus, To: h.ToStatus}},
 			})
+		}
+	}
+	var rows []IssueRow
+	if raw.Issues != nil {
+		rows = make([]IssueRow, len(raw.Issues))
+	}
+	for i, payload := range raw.Issues {
+		var err error
+		if rows[i], err = payload.row(); err != nil {
+			return err
+		}
+	}
+	return e.SetIssues(rows, raw.Version < 7)
+}
+
+// SetIssues is the export holding rows as its issues, in their order, each
+// leaf hydrated under the status set the export's own applies put in force:
+// a ticket's category is that set's to say. legacy is a source written before
+// statuses were named, whose rows and history are carried onto them first
+// (upgradeNamedStatuses). [LAW:single-enforcer] every reader that assembles
+// an export from rows (a JSON decode, a dump) mints its issues here.
+func (e *Export) SetIssues(rows []IssueRow, legacy bool) error {
+	if legacy {
+		e.upgradeNamedStatuses(rows)
+	}
+	held, err := InForce(e.ConfigApplies)
+	if err != nil {
+		return err
+	}
+	set, err := held.Statuses()
+	if err != nil {
+		return fmt.Errorf("the export's config in force: %w", err)
+	}
+	e.Issues = nil
+	if rows != nil {
+		// A decoded export whose issues were null keeps them nil, as it was
+		// written.
+		e.Issues = make([]Issue, len(rows))
+	}
+	for i, row := range rows {
+		if row.status == nil {
+			e.Issues[i] = row.issue
+			continue
+		}
+		if e.Issues[i], err = HydrateStatus(row.issue, *row.status, set); err != nil {
+			return err
 		}
 	}
 	return nil

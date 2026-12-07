@@ -66,7 +66,7 @@ lines here for reading:
     "next.primary_clone": true,
     "statusline.changed": ["next"],
     "statusline.rollup_progress": null,
-    "statusline.phase": null,
+    "statusline.status": null,
     "statusline.created": false,
     "statusline.exclude_added": false,
     "statusline.replaced": null,
@@ -183,7 +183,7 @@ not work on this checkout's tickets, such as `lit sync push`, `lit init` or
 | --- | --- |
 | `statusline.changed` | The file's slots whose records this write changed: `working_on`, `next`, both, or `[]`. A slot re-recorded with the ticket it already held is listed, since its `recorded_at` moved; a slot the command's facts did not reach is not. When the file was replaced, both are listed; when its `working_on` record was dropped, `working_on` is, and `next` as the write changed it. |
 | `statusline.rollup_progress` | The rollup progress the file's `working_on` shows after this write, as `{"rollup_completed_count": N, "rollup_total_count": M}`; `null` when nothing was written or `working_on` is `null`. |
-| `statusline.phase` | The phase the file's `working_on` shows after this write, such as `"impl"`, whichever command read it; `null` when nothing was written or `working_on` is `null` or carries no phase. |
+| `statusline.status` | The status the file's `working_on` shows after this write, such as `"impl"`, whichever command read it; `null` when nothing was written or `working_on` is `null` or carries no status. |
 | `statusline.created` | Whether the file did not exist before this write. |
 | `statusline.exclude_added` | Whether this write added the file's entry to the repository's `info/exclude`. Only a write that creates the file adds it, and only when the entry is missing. |
 | `statusline.replaced` | Why the file already on disk, or its `working_on` record, could not be read and was rewritten from this command's facts alone, or `null`. |
@@ -398,6 +398,8 @@ key, naming the key and where it is set.
 | `config.before`, `config.after` | On a `lit sync` command: the config in force as its session opened and as it closed, in `config.project`'s spelling. They differ when a pull, reconcile or take landed another clone's apply. |
 | `config.applied` | On `lit config apply`: whether it put a config in force. |
 | `config.digest` | On a `lit config apply` that put a config in force: the digest of what it put there. |
+| `config.settled` | On a `lit config apply` or `lit init` that put a config in force: how many tickets the apply carried onto the statuses it puts in force, `0` included. |
+| `config.settled_moves` | Beside `config.settled`: each ticket the apply carried, as `<id> moved <from> -> <to>`, comma-separated, empty for none. |
 | `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
 | `config.standing_error` | On `lit backlog`: why git could not say how `.lit/config.toml` stands, or `null`. The backlog still prints, with a `config: could not tell how` line naming the reason. |
 
@@ -511,17 +513,17 @@ write has landed.
 | `start.handover` | `true` when the write moved the ticket's claim from whoever last started it to a new holder: another checkout, or a new assignee on the same one. |
 | `start.transfer_announced` | `true` when the start printed `claim transferred`. That needs a handover and a lane that still named the previous holder, so it is `false` when that claim had expired, the ticket was finished, or a later start elsewhere in the lane had taken over. |
 
-## What `lit phase` records
+## What `lit move` records
 
-A phase move reads the phase the issue is in, then moves it. A refused move,
-such as one on an issue that is not `in_progress`, fails before these keys are
-set and carries its refusal instead.
+A move reads the status the issue is in, then moves it. A refused move, such as
+one to a status of another category, fails before these keys are set and carries
+its refusal instead.
 
 | Key | Meaning |
 | --- | --- |
-| `phase.from` | The phase the issue was in. |
-| `phase.to` | The phase the command moved it to, the one `--to` names. |
-| `phase.changed` | `false` when the issue was already in that phase, so nothing was recorded; `true` otherwise. |
+| `move.from` | The status the issue was in. |
+| `move.to` | The status the command moved it to, the one `--to` names. |
+| `move.changed` | `false` when the issue was already in that status, so nothing was recorded; `true` otherwise. |
 
 ## What `lit bulk` records
 
@@ -628,15 +630,15 @@ key already set.
 A command that fires a [workflow](workflows.md) occasion records it:
 `lit new`, `lit followup`, `lit show`, `lit update`, `lit comment add`,
 `lit next` when it hands back a ticket, `lit backlog`, and the lifecycle
-transitions `lit start`, `lit done`, `lit close`, `lit open` and `lit phase`.
+transitions `lit start`, `lit done`, `lit close`, `lit open` and `lit move`.
 A command that failed before the occasion fired, such as a refused transition,
 has none of these keys.
 
 | Key | Meaning |
 | --- | --- |
-| `workflows.event` | The event the occasion fired, such as `work_started` or `phase_set`. |
-| `workflows.entered` | The states the ticket entered, outermost first: `["in_progress", "plan"]` for a start from `open`, `["review"]` for a phase move to `review`. `[]` when the command moved no state. |
-| `workflows.exited` | The states the ticket left, in the same order: `["in_progress", "review"]` for a `lit done` from `review`. `[]` when the command moved no state. |
+| `workflows.event` | The event the occasion fired, such as `work_started` or `status_moved`. |
+| `workflows.entered` | The status the ticket entered: `["plan"]` for a start from `open`, `["review"]` for a move to `review`. `[]` when the command moved no status. |
+| `workflows.exited` | The status the ticket left: `["review"]` for a `lit done` from `review`. `[]` when the command moved no status. |
 | `workflows.fired` | The ids of the definitions that fired, in the order their guidance was printed; `[]` when none did. |
 
 ## What `lit upgrade` records

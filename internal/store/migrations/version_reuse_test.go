@@ -43,6 +43,7 @@ var pinnedVersionContent = map[int64]pinnedMigration{
 	10: {file: "00010_history_can_be_re_rooted.sql", upSHA256: "d9262bb984cc5c0a80d839beec6f940880c142539e74a909af28c2fdd12a03f4"},
 	11: {file: "00011_plans_and_plan_reviews.sql", upSHA256: "8477d335ea8d62c52c94b44792477318e22fcdcfdddfbc6a623e29e9be2a85f7"},
 	12: {file: "00012_config_applies.sql", upSHA256: "21432d76416087543487a7ccc7cbc9b9a2f957e53115e700d60a2eb32520a767"},
+	13: {file: "00013_statuses_are_named.sql", upSHA256: "2f624b949d98ec90158250c911de057c9bc77bacc33d71d0e0ec7506d917e45f"},
 }
 
 // migrationFile is one on-disk, non-baseline registry entry reduced to the identity

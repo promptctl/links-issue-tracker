@@ -1,152 +1,251 @@
 package lifecycle
 
 import (
-	"reflect"
+	"errors"
 	"testing"
 	"time"
 )
 
-func TestNewStatusStateMirrorsValue(t *testing.T) {
-	for _, state := range []State{Open, InProgress, Closed} {
-		if got := NewStatus(state, nil, nil, nil).State(); got != state {
-			t.Fatalf("State() = %q, want %q", got, state)
+// customSet is a workspace's own statuses, two per category, so a test that
+// passes under it proves its rule reads the category and not the default
+// names.
+func customSet(t *testing.T) StatusSet {
+	t.Helper()
+	return mustSet(t, []string{"todo", "icebox"}, []string{"doing", "qa"}, []string{"shipped", "dropped"}, nil)
+}
+
+// TestNewStatusVariantFollowsTheSet pins that the set, not the name, decides
+// the variant: each name lands in the category the set gives it and keeps its
+// name; a name the set does not define reads in the category its row's close
+// gives it, not started without one.
+func TestNewStatusVariantFollowsTheSet(t *testing.T) {
+	cases := []struct {
+		set  StatusSet
+		name StatusName
+		want Category
+	}{
+		{DefaultStatuses(), "open", NotStarted},
+		{DefaultStatuses(), "plan", Active},
+		{DefaultStatuses(), "review", Active},
+		{DefaultStatuses(), "closed", Finished},
+		{DefaultStatuses(), "gone", NotStarted},
+		{customSet(t), "icebox", NotStarted},
+		{customSet(t), "qa", Active},
+		{customSet(t), "dropped", Finished},
+		{customSet(t), "plan", NotStarted},
+	}
+	for _, tc := range cases {
+		got := NewStatus(tc.name, tc.set, nil, nil, nil)
+		if got.Category() != tc.want {
+			t.Errorf("NewStatus(%q).Category() = %s, want %s", tc.name, got.Category(), tc.want)
+		}
+		if got.Name() != tc.name {
+			t.Errorf("NewStatus(%q).Name() = %q, want the name it was built with", tc.name, got.Name())
+		}
+	}
+	stamp := testAt
+	wontfix := ResolutionWontfix
+	for _, row := range []struct {
+		closedAt   *time.Time
+		resolution *Resolution
+	}{{&stamp, nil}, {nil, &wontfix}, {&stamp, &wontfix}} {
+		if got := NewStatus("gone", DefaultStatuses(), row.closedAt, row.resolution, nil); got.Category() != Finished || got.Name() != "gone" {
+			t.Errorf("NewStatus(gone, closed_at %v, resolution %v) = %q %s, want gone, finished: a row that records a close was closed", row.closedAt, row.resolution, got.Name(), got.Category())
+		}
+		if got := NewStatus("open", DefaultStatuses(), row.closedAt, row.resolution, nil).Category(); got != NotStarted {
+			t.Errorf("NewStatus(open, closed_at %v, resolution %v).Category() = %s, want not started: the set decides a status it defines", row.closedAt, row.resolution, got)
 		}
 	}
 }
 
-// TestNewStatusClosedAtBelongsOnlyToClosed pins the sum-type invariant: a close
-// timestamp is carried only by the closed variant. The non-closed variants have
-// no field to hold it, so ClosedAt() is nil regardless of what gets passed in.
-func TestNewStatusClosedAtBelongsOnlyToClosed(t *testing.T) {
+// TestNewStatusClosedAtBelongsOnlyToFinished pins the sum-type invariant: a
+// close timestamp is carried only by the finished variant. The other variants
+// have no field to hold it, so ClosedAt() is nil regardless of what gets
+// passed in.
+func TestNewStatusClosedAtBelongsOnlyToFinished(t *testing.T) {
 	stamp := time.Unix(1_700_000_000, 0).UTC()
-	if got := NewStatus(Open, &stamp, nil, nil).ClosedAt(); got != nil {
-		t.Fatalf("open ClosedAt() = %v, want nil — open carries no close time", got)
+	set := DefaultStatuses()
+	if got := NewStatus("open", set, &stamp, nil, nil).ClosedAt(); got != nil {
+		t.Fatalf("open ClosedAt() = %v, want nil — not started carries no close time", got)
 	}
-	if got := NewStatus(InProgress, &stamp, nil, nil).ClosedAt(); got != nil {
-		t.Fatalf("in_progress ClosedAt() = %v, want nil — in_progress carries no close time", got)
+	if got := NewStatus("plan", set, &stamp, nil, nil).ClosedAt(); got != nil {
+		t.Fatalf("plan ClosedAt() = %v, want nil — active carries no close time", got)
 	}
-	if got := NewStatus(Closed, &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
+	if got := NewStatus("closed", set, &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
 		t.Fatalf("closed ClosedAt() = %v, want %v", got, stamp)
 	}
+	if got := NewStatus("qa", customSet(t), &stamp, nil, nil).ClosedAt(); got != nil {
+		t.Fatalf("custom qa ClosedAt() = %v, want nil — active carries no close time", got)
+	}
+	if got := NewStatus("dropped", customSet(t), &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
+		t.Fatalf("custom dropped ClosedAt() = %v, want %v", got, stamp)
+	}
+	if got := NewStatus("shipped", set, &stamp, nil, nil).ClosedAt(); got == nil || !got.Equal(stamp) {
+		t.Fatalf("undefined shipped ClosedAt() = %v, want %v: its close makes it finished, and finished keeps it", got, stamp)
+	}
 }
 
-// TestApplyTargetStateMatrix exercises every (from, action) pair in the 3x4
-// matrix. Each cell asserts the post-state matches the action's target state —
-// same-state cells (start@InProgress, done@Closed, close@Closed, reopen@Open)
-// are no-ops that preserve the receiver. There are no rejection cells: every
-// cell here is a legal call, and Apply cannot fail by construction.
-func TestApplyTargetStateMatrix(t *testing.T) {
-	allActions := []StatusAction{Start{}, Done{}, Close{Outcome: Wontfix{}}, Reopen{}}
-	for _, from := range []State{Open, InProgress, Closed} {
-		for _, action := range allActions {
-			target := action.Target()
-			t.Run(string(from)+"_"+string(action.Name()), func(t *testing.T) {
-				next := NewStatus(from, nil, nil, nil).Apply(action)
-				if got := next.State(); got != target {
-					t.Fatalf("Apply(%s on %s).State() = %q, want %q", action.Name(), from, got, target)
-				}
-			})
+// TestApplyVerbMatrix exercises every (from, verb) pair: a verb moves a
+// ticket into its category's first status, and a ticket already in that
+// category stays in the status it holds. The custom set proves the rule is
+// by category: start on `icebox` enters `doing`, reopen on `icebox` keeps it.
+// A status the set does not define, on a row with no close, reads as not
+// started: reopen leaves it where it stands and done moves it.
+func TestApplyVerbMatrix(t *testing.T) {
+	start, done, closeIt, reopen := Start{}, Done{}, Close{Outcome: Wontfix{}}, Reopen{}
+	cases := []struct {
+		set    StatusSet
+		from   StatusName
+		action StatusAction
+		want   StatusName
+	}{
+		{DefaultStatuses(), "open", start, "plan"},
+		{DefaultStatuses(), "open", done, "closed"},
+		{DefaultStatuses(), "open", closeIt, "closed"},
+		{DefaultStatuses(), "open", reopen, "open"},
+		{DefaultStatuses(), "gone", reopen, "gone"},
+		{DefaultStatuses(), "gone", done, "closed"},
+		{DefaultStatuses(), "plan", start, "plan"},
+		{DefaultStatuses(), "review", start, "review"},
+		{DefaultStatuses(), "review", done, "closed"},
+		{DefaultStatuses(), "review", closeIt, "closed"},
+		{DefaultStatuses(), "review", reopen, "open"},
+		{DefaultStatuses(), "closed", start, "plan"},
+		{DefaultStatuses(), "closed", done, "closed"},
+		{DefaultStatuses(), "closed", closeIt, "closed"},
+		{DefaultStatuses(), "closed", reopen, "open"},
+		{customSet(t), "icebox", start, "doing"},
+		{customSet(t), "icebox", reopen, "icebox"},
+		{customSet(t), "qa", start, "qa"},
+		{customSet(t), "qa", done, "shipped"},
+		{customSet(t), "qa", reopen, "todo"},
+		{customSet(t), "dropped", done, "dropped"},
+		{customSet(t), "dropped", start, "doing"},
+		{customSet(t), "dropped", reopen, "todo"},
+	}
+	for _, tc := range cases {
+		next, err := NewStatus(tc.from, tc.set, nil, nil, nil).Apply(tc.action, tc.set, testAt)
+		if err != nil {
+			t.Fatalf("Apply(%s on %q) error = %v", tc.action.Name(), tc.from, err)
+		}
+		if got := next.(StatusPrimitive).Name(); got != tc.want {
+			t.Errorf("Apply(%s on %q).Name() = %q, want %q", tc.action.Name(), tc.from, got, tc.want)
 		}
 	}
 }
 
-// TestApplySameStateReturnsReceiverUnchanged pins the no-op contract that
-// downstream store layers depend on: when the action's target equals the
-// current state, Apply returns the receiver verbatim — including a re-close,
-// whose new outcome is deliberately NOT rewritten over the existing one — so
-// the store's plan can recognize same-state calls without re-deriving them.
-func TestApplySameStateReturnsReceiverUnchanged(t *testing.T) {
+// TestApplySameCategoryReturnsReceiverUnchanged pins the no-op contract that
+// downstream store layers depend on: when the action's target category is the
+// one the ticket is in, Apply returns the receiver verbatim — its status name,
+// and for a re-close its outcome, which the new outcome deliberately does NOT
+// rewrite — so the store's plan can recognize same-category calls without
+// re-deriving them.
+func TestApplySameCategoryReturnsReceiverUnchanged(t *testing.T) {
 	closedAt := time.Unix(1_700_000_000, 0).UTC()
 	obsolete := ResolutionObsolete
 	duplicate := ResolutionDuplicate
 	target := "links-abc1"
+	set := DefaultStatuses()
+	custom := customSet(t)
 	cases := []struct {
+		set    StatusSet
 		from   StatusPrimitive
 		action StatusAction
 	}{
-		{NewStatus(Open, nil, nil, nil), Reopen{}},
-		{NewStatus(InProgress, nil, nil, nil), Start{Assignee: "someone"}},
-		{NewStatus(Closed, &closedAt, &obsolete, nil), Done{}},
-		{NewStatus(Closed, &closedAt, &obsolete, nil), Close{Outcome: Wontfix{}}},
+		{set, NewStatus("open", set, nil, nil, nil), Reopen{}},
+		{set, NewStatus("review", set, nil, nil, nil), Start{Assignee: "someone"}},
+		{set, NewStatus("closed", set, &closedAt, &obsolete, nil), Done{}},
+		{set, NewStatus("closed", set, &closedAt, &obsolete, nil), Close{Outcome: Wontfix{}}},
 		// A re-close on a redirecting leaf keeps BOTH halves of the existing
 		// close payload — the new outcome's different target must not rewrite
 		// the recorded one.
-		{NewStatus(Closed, &closedAt, &duplicate, &target), Close{Outcome: Duplicate{Of: "links-other"}}},
+		{set, NewStatus("closed", set, &closedAt, &duplicate, &target), Close{Outcome: Duplicate{Of: "links-other"}}},
+		{custom, NewStatus("dropped", custom, &closedAt, &obsolete, nil), Done{}},
+		{custom, NewStatus("icebox", custom, nil, nil, nil), Reopen{}},
 	}
 	for _, tc := range cases {
-		next := tc.from.Apply(tc.action)
-		if next.State() != tc.from.State() {
-			t.Fatalf("Apply(%s on %s) changed state to %q", tc.action.Name(), tc.from.State(), next.State())
+		next, err := tc.from.Apply(tc.action, tc.set, testAt)
+		if err != nil {
+			t.Fatalf("Apply(%s on %q) error = %v", tc.action.Name(), tc.from.Name(), err)
 		}
-		if !timePtrEqual(next.(StatusPrimitive).ClosedAt(), tc.from.ClosedAt()) {
-			t.Fatalf("Apply(%s on %s) mutated ClosedAt: got %v, want %v", tc.action.Name(), tc.from.State(), next.(StatusPrimitive).ClosedAt(), tc.from.ClosedAt())
+		got := next.(StatusPrimitive)
+		if got.Name() != tc.from.Name() {
+			t.Fatalf("Apply(%s on %q) changed status to %q", tc.action.Name(), tc.from.Name(), got.Name())
 		}
-		if !resolutionPtrEqual(next.(StatusPrimitive).Resolution(), tc.from.Resolution()) {
-			t.Fatalf("Apply(%s on %s) mutated Resolution: got %v, want %v", tc.action.Name(), tc.from.State(), next.(StatusPrimitive).Resolution(), tc.from.Resolution())
+		if !timePtrEqual(got.ClosedAt(), tc.from.ClosedAt()) {
+			t.Fatalf("Apply(%s on %q) mutated ClosedAt: got %v, want %v", tc.action.Name(), tc.from.Name(), got.ClosedAt(), tc.from.ClosedAt())
 		}
-		if !stringPtrEqual(next.(StatusPrimitive).RedirectTarget(), tc.from.RedirectTarget()) {
-			t.Fatalf("Apply(%s on %s) mutated RedirectTarget: got %v, want %v", tc.action.Name(), tc.from.State(), next.(StatusPrimitive).RedirectTarget(), tc.from.RedirectTarget())
+		if !resolutionPtrEqual(got.Resolution(), tc.from.Resolution()) {
+			t.Fatalf("Apply(%s on %q) mutated Resolution: got %v, want %v", tc.action.Name(), tc.from.Name(), got.Resolution(), tc.from.Resolution())
+		}
+		if !stringPtrEqual(got.RedirectTarget(), tc.from.RedirectTarget()) {
+			t.Fatalf("Apply(%s on %q) mutated RedirectTarget: got %v, want %v", tc.action.Name(), tc.from.Name(), got.RedirectTarget(), tc.from.RedirectTarget())
 		}
 	}
 }
 
+// mustApply is the leaf after action under set, failing the test on a refusal.
+func mustApply(t *testing.T, from StatusPrimitive, action StatusAction, set StatusSet) StatusPrimitive {
+	t.Helper()
+	next, err := from.Apply(action, set, testAt)
+	if err != nil {
+		t.Fatalf("Apply(%s on %q) error = %v", action.Name(), from.Name(), err)
+	}
+	return next.(StatusPrimitive)
+}
+
 // TestApplyClosedAtBookkeeping locks in the close-timestamp invariant under the
-// sum type: a transition into Closed stamps a timestamp; every transition out of
-// Closed lands on a variant that structurally cannot hold one, so the timestamp
-// is gone.
+// sum type: a transition into finished stamps a timestamp; every transition out
+// of finished lands on a variant that structurally cannot hold one, so the
+// timestamp is gone.
 func TestApplyClosedAtBookkeeping(t *testing.T) {
 	priorClosed := time.Unix(1_700_000_000, 0).UTC()
+	set := DefaultStatuses()
 
-	openToClosed := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Wontfix{}})
-	if closedAt := openToClosed.(StatusPrimitive).ClosedAt(); closedAt == nil {
+	if closedAt := mustApply(t, NewStatus("open", set, nil, nil, nil), Close{Outcome: Wontfix{}}, set).ClosedAt(); closedAt == nil {
 		t.Fatal("Apply(close on open).ClosedAt() = nil, want stamped")
 	}
-
-	inProgressToClosed := NewStatus(InProgress, nil, nil, nil).Apply(Done{})
-	if closedAt := inProgressToClosed.(StatusPrimitive).ClosedAt(); closedAt == nil {
-		t.Fatal("Apply(done on in_progress).ClosedAt() = nil, want stamped")
+	if closedAt := mustApply(t, NewStatus("impl", set, nil, nil, nil), Done{}, set).ClosedAt(); closedAt == nil {
+		t.Fatal("Apply(done on impl).ClosedAt() = nil, want stamped")
 	}
-
-	closedToOpen := NewStatus(Closed, &priorClosed, nil, nil).Apply(Reopen{})
-	if closedAt := closedToOpen.(StatusPrimitive).ClosedAt(); closedAt != nil {
+	if closedAt := mustApply(t, NewStatus("closed", set, &priorClosed, nil, nil), Reopen{}, set).ClosedAt(); closedAt != nil {
 		t.Fatalf("Apply(reopen on closed).ClosedAt() = %v, want nil", closedAt)
 	}
-
-	closedToInProgress := NewStatus(Closed, &priorClosed, nil, nil).Apply(Start{})
-	if closedAt := closedToInProgress.(StatusPrimitive).ClosedAt(); closedAt != nil {
-		t.Fatalf("Apply(start on closed).ClosedAt() = %v, want nil — in_progress carries no close time", closedAt)
+	if closedAt := mustApply(t, NewStatus("closed", set, &priorClosed, nil, nil), Start{}, set).ClosedAt(); closedAt != nil {
+		t.Fatalf("Apply(start on closed).ClosedAt() = %v, want nil — active carries no close time", closedAt)
 	}
 }
 
 // TestApplyCloseCarriesOutcomeThroughMachine pins the payload threading: a
-// close's outcome arrives WITH the close, landing on the closed variant as its
-// resolution, instead of being re-attached after the state machine. Done is
+// close's outcome arrives WITH the close, landing on the finished variant as
+// its resolution, instead of being re-attached after the state machine. Done is
 // the neutral success close and records none.
 func TestApplyCloseCarriesOutcomeThroughMachine(t *testing.T) {
-	closed := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Duplicate{Of: "links-abc1"}})
-	got := closed.(StatusPrimitive).Resolution()
-	if got == nil || *got != ResolutionDuplicate {
+	set := DefaultStatuses()
+	open := NewStatus("open", set, nil, nil, nil)
+	closed := mustApply(t, open, Close{Outcome: Duplicate{Of: "links-abc1"}}, set)
+	if got := closed.Resolution(); got == nil || *got != ResolutionDuplicate {
 		t.Fatalf("Apply(close duplicate).Resolution() = %v, want %q", got, ResolutionDuplicate)
 	}
-	if target := closed.(StatusPrimitive).RedirectTarget(); target == nil || *target != "links-abc1" {
+	if target := closed.RedirectTarget(); target == nil || *target != "links-abc1" {
 		t.Fatalf("Apply(close duplicate).RedirectTarget() = %v, want links-abc1 — the outcome's target travels through the machine", target)
 	}
 
-	superseded := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Superseded{By: "links-new1"}})
-	if target := superseded.(StatusPrimitive).RedirectTarget(); target == nil || *target != "links-new1" {
+	superseded := mustApply(t, open, Close{Outcome: Superseded{By: "links-new1"}}, set)
+	if target := superseded.RedirectTarget(); target == nil || *target != "links-new1" {
 		t.Fatalf("Apply(close superseded).RedirectTarget() = %v, want links-new1", target)
 	}
 
-	wontfix := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Wontfix{}})
-	if target := wontfix.(StatusPrimitive).RedirectTarget(); target != nil {
+	wontfix := mustApply(t, open, Close{Outcome: Wontfix{}}, set)
+	if target := wontfix.RedirectTarget(); target != nil {
 		t.Fatalf("Apply(close wontfix).RedirectTarget() = %v, want nil — terminal outcomes carry no target", target)
 	}
 
-	done := NewStatus(InProgress, nil, nil, nil).Apply(Done{})
-	if got := done.(StatusPrimitive).Resolution(); got != nil {
+	done := mustApply(t, NewStatus("plan", set, nil, nil, nil), Done{}, set)
+	if got := done.Resolution(); got != nil {
 		t.Fatalf("Apply(done).Resolution() = %v, want nil — done records no resolution", got)
 	}
-	if target := done.(StatusPrimitive).RedirectTarget(); target != nil {
+	if target := done.RedirectTarget(); target != nil {
 		t.Fatalf("Apply(done).RedirectTarget() = %v, want nil", target)
 	}
 }
@@ -155,61 +254,110 @@ func TestApplyCloseCarriesOutcomeThroughMachine(t *testing.T) {
 // normalization: a redirecting close whose target is blank lands as absent
 // (nil), the one representation the store's validation floor keys on.
 func TestApplyCloseNormalizesBlankRedirectTarget(t *testing.T) {
-	closed := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Duplicate{Of: "   "}})
-	if target := closed.(StatusPrimitive).RedirectTarget(); target != nil {
+	set := DefaultStatuses()
+	open := NewStatus("open", set, nil, nil, nil)
+	if target := mustApply(t, open, Close{Outcome: Duplicate{Of: "   "}}, set).RedirectTarget(); target != nil {
 		t.Fatalf("Apply(close duplicate of blank).RedirectTarget() = %v, want nil", target)
 	}
-	padded := NewStatus(Open, nil, nil, nil).Apply(Close{Outcome: Duplicate{Of: "  links-abc1  "}})
-	if target := padded.(StatusPrimitive).RedirectTarget(); target == nil || *target != "links-abc1" {
+	if target := mustApply(t, open, Close{Outcome: Duplicate{Of: "  links-abc1  "}}, set).RedirectTarget(); target == nil || *target != "links-abc1" {
 		t.Fatalf("Apply(close duplicate of padded).RedirectTarget() = %v, want trimmed links-abc1", target)
 	}
 }
 
-// TestNewStatusResolutionBelongsOnlyToClosed is the resolution analogue of the
-// closed-at invariant: a resolution is carried only by the closed variant. The
-// non-closed variants have no field to hold it, so Resolution() is nil no matter
-// what gets passed in — a resolution on a non-closed state is unrepresentable.
-func TestNewStatusResolutionBelongsOnlyToClosed(t *testing.T) {
+// TestApplyMoveStaysInsideTheCategory pins move: it changes the status inside
+// the category the ticket is in, keeps a finished ticket's close fields,
+// refuses a name in another category or outside the set, and moving to the
+// status already held is the no-op.
+func TestApplyMoveStaysInsideTheCategory(t *testing.T) {
+	set := DefaultStatuses()
+	custom := customSet(t)
+	closedAt := time.Unix(1_700_000_000, 0).UTC()
 	wontfix := ResolutionWontfix
-	if got := NewStatus(Open, nil, &wontfix, nil).Resolution(); got != nil {
-		t.Fatalf("open Resolution() = %v, want nil — open carries no resolution", got)
+
+	if got := mustApply(t, NewStatus("plan", set, nil, nil, nil), Move{To: "review"}, set); got.Name() != "review" || got.Category() != Active {
+		t.Fatalf("move plan->review = %q (%s), want review (active)", got.Name(), got.Category())
 	}
-	if got := NewStatus(InProgress, nil, &wontfix, nil).Resolution(); got != nil {
-		t.Fatalf("in_progress Resolution() = %v, want nil — in_progress carries no resolution", got)
+	if got := mustApply(t, NewStatus("todo", custom, nil, nil, nil), Move{To: "icebox"}, custom); got.Name() != "icebox" {
+		t.Fatalf("move todo->icebox = %q, want icebox", got.Name())
 	}
-	got := NewStatus(Closed, nil, &wontfix, nil).Resolution()
+	moved := mustApply(t, NewStatus("shipped", custom, &closedAt, &wontfix, nil), Move{To: "dropped"}, custom)
+	if moved.Name() != "dropped" {
+		t.Fatalf("move shipped->dropped = %q, want dropped", moved.Name())
+	}
+	if got := moved.ClosedAt(); got == nil || !got.Equal(closedAt) {
+		t.Fatalf("move shipped->dropped ClosedAt() = %v, want %v kept", got, closedAt)
+	}
+	if got := moved.Resolution(); got == nil || *got != ResolutionWontfix {
+		t.Fatalf("move shipped->dropped Resolution() = %v, want wontfix kept", got)
+	}
+	if got := mustApply(t, NewStatus("qa", custom, nil, nil, nil), Move{To: "qa"}, custom); got.Name() != "qa" {
+		t.Fatalf("move qa->qa = %q, want qa", got.Name())
+	}
+
+	_, err := NewStatus("plan", set, nil, nil, nil).Apply(Move{To: "closed"}, set, testAt)
+	var across CategoryMoveError
+	if !errors.As(err, &across) {
+		t.Fatalf("move plan->closed error = %v, want CategoryMoveError", err)
+	}
+	if across != (CategoryMoveError{From: "plan", To: "closed", FromCategory: Active, ToCategory: Finished}) {
+		t.Fatalf("move plan->closed error = %#v", across)
+	}
+
+	_, err = NewStatus("doing", custom, nil, nil, nil).Apply(Move{To: "review"}, custom, testAt)
+	var unknown UnknownStatusError
+	if !errors.As(err, &unknown) || unknown.Name != "review" {
+		t.Fatalf("move doing->review under a set without review error = %v, want UnknownStatusError for review", err)
+	}
+}
+
+// TestNewStatusResolutionBelongsOnlyToFinished is the resolution analogue of
+// the closed-at invariant: a resolution is carried only by the finished
+// variant. The other variants have no field to hold it, so Resolution() is nil
+// no matter what gets passed in — a resolution on an unfinished ticket is
+// unrepresentable.
+func TestNewStatusResolutionBelongsOnlyToFinished(t *testing.T) {
+	wontfix := ResolutionWontfix
+	set := DefaultStatuses()
+	if got := NewStatus("open", set, nil, &wontfix, nil).Resolution(); got != nil {
+		t.Fatalf("open Resolution() = %v, want nil — not started carries no resolution", got)
+	}
+	if got := NewStatus("merge", set, nil, &wontfix, nil).Resolution(); got != nil {
+		t.Fatalf("merge Resolution() = %v, want nil — active carries no resolution", got)
+	}
+	got := NewStatus("closed", set, nil, &wontfix, nil).Resolution()
 	if got == nil || *got != ResolutionWontfix {
 		t.Fatalf("closed Resolution() = %v, want %q", got, ResolutionWontfix)
 	}
 }
 
-// TestApplyReopenClearsResolution pins that transitioning out of closed lands on
-// a variant that structurally cannot hold a resolution, so reopening drops it —
-// the same bookkeeping the close timestamp gets. The redirect target is the
+// TestApplyReopenClearsResolution pins that leaving finished lands on a variant
+// that structurally cannot hold a resolution, so reopening drops it — the same
+// bookkeeping the close timestamp gets. The redirect target is the
 // resolution's payload and drops with it.
 func TestApplyReopenClearsResolution(t *testing.T) {
 	duplicate := ResolutionDuplicate
 	target := "links-abc1"
-	closed := NewStatus(Closed, nil, &duplicate, &target)
+	set := DefaultStatuses()
+	closed := NewStatus("closed", set, nil, &duplicate, &target)
 	if got := closed.Resolution(); got == nil || *got != ResolutionDuplicate {
 		t.Fatalf("precondition: closed Resolution() = %v, want %q", got, ResolutionDuplicate)
 	}
 	if got := closed.RedirectTarget(); got == nil || *got != target {
 		t.Fatalf("precondition: closed RedirectTarget() = %v, want %q", got, target)
 	}
-	reopened := closed.Apply(Reopen{})
-	if got := reopened.(StatusPrimitive).Resolution(); got != nil {
-		t.Fatalf("Apply(reopen on closed).Resolution() = %v, want nil — open carries no resolution", got)
+	reopened := mustApply(t, closed, Reopen{}, set)
+	if got := reopened.Resolution(); got != nil {
+		t.Fatalf("Apply(reopen on closed).Resolution() = %v, want nil — not started carries no resolution", got)
 	}
-	if got := reopened.(StatusPrimitive).RedirectTarget(); got != nil {
-		t.Fatalf("Apply(reopen on closed).RedirectTarget() = %v, want nil — open carries no redirect", got)
+	if got := reopened.RedirectTarget(); got != nil {
+		t.Fatalf("Apply(reopen on closed).RedirectTarget() = %v, want nil — not started carries no redirect", got)
 	}
 }
 
 // TestNewStatusRedirectTargetRequiresRedirectingResolution pins the boundary
 // invariant: the redirect target is the redirecting resolution's payload, so
 // NewStatus attaches it only beside duplicate/superseded. Any other pairing —
-// terminal resolution, no resolution, non-closed state — is dropped at the
+// terminal resolution, no resolution, unfinished ticket — is dropped at the
 // boundary, making "a redirect without a redirecting close" unrepresentable
 // in a hydrated leaf.
 func TestNewStatusRedirectTargetRequiresRedirectingResolution(t *testing.T) {
@@ -217,34 +365,35 @@ func TestNewStatusRedirectTargetRequiresRedirectingResolution(t *testing.T) {
 	duplicate := ResolutionDuplicate
 	superseded := ResolutionSuperseded
 	wontfix := ResolutionWontfix
+	set := DefaultStatuses()
 
-	if got := NewStatus(Closed, nil, &duplicate, &target).RedirectTarget(); got == nil || *got != target {
+	if got := NewStatus("closed", set, nil, &duplicate, &target).RedirectTarget(); got == nil || *got != target {
 		t.Fatalf("closed duplicate RedirectTarget() = %v, want %q", got, target)
 	}
-	if got := NewStatus(Closed, nil, &superseded, &target).RedirectTarget(); got == nil || *got != target {
+	if got := NewStatus("closed", set, nil, &superseded, &target).RedirectTarget(); got == nil || *got != target {
 		t.Fatalf("closed superseded RedirectTarget() = %v, want %q", got, target)
 	}
-	if got := NewStatus(Closed, nil, &wontfix, &target).RedirectTarget(); got != nil {
+	if got := NewStatus("closed", set, nil, &wontfix, &target).RedirectTarget(); got != nil {
 		t.Fatalf("closed wontfix RedirectTarget() = %v, want nil — terminal resolutions carry no target", got)
 	}
-	if got := NewStatus(Closed, nil, nil, &target).RedirectTarget(); got != nil {
+	if got := NewStatus("closed", set, nil, nil, &target).RedirectTarget(); got != nil {
 		t.Fatalf("closed no-resolution RedirectTarget() = %v, want nil", got)
 	}
-	if got := NewStatus(Open, nil, &duplicate, &target).RedirectTarget(); got != nil {
-		t.Fatalf("open RedirectTarget() = %v, want nil — open carries no redirect", got)
+	if got := NewStatus("open", set, nil, &duplicate, &target).RedirectTarget(); got != nil {
+		t.Fatalf("open RedirectTarget() = %v, want nil — not started carries no redirect", got)
 	}
-	if got := NewStatus(InProgress, nil, &duplicate, &target).RedirectTarget(); got != nil {
-		t.Fatalf("in_progress RedirectTarget() = %v, want nil", got)
+	if got := NewStatus("plan", set, nil, &duplicate, &target).RedirectTarget(); got != nil {
+		t.Fatalf("plan RedirectTarget() = %v, want nil", got)
 	}
 	// The hydration boundary applies the same trim-and-nil normalization the
 	// close transition does, so a blank target from JSON or a legacy row can
 	// never mint a second representation of "no known target".
 	blank := "   "
-	if got := NewStatus(Closed, nil, &duplicate, &blank).RedirectTarget(); got != nil {
+	if got := NewStatus("closed", set, nil, &duplicate, &blank).RedirectTarget(); got != nil {
 		t.Fatalf("closed duplicate with blank target RedirectTarget() = %v, want nil (normalized)", got)
 	}
 	padded := "  links-abc1  "
-	if got := NewStatus(Closed, nil, &duplicate, &padded).RedirectTarget(); got == nil || *got != "links-abc1" {
+	if got := NewStatus("closed", set, nil, &duplicate, &padded).RedirectTarget(); got == nil || *got != "links-abc1" {
 		t.Fatalf("closed duplicate with padded target RedirectTarget() = %v, want trimmed links-abc1", got)
 	}
 }
@@ -312,72 +461,81 @@ func stringPtrEqual(a, b *string) bool {
 	return *a == *b
 }
 
-func TestAllOfState(t *testing.T) {
+func TestAllOfCategory(t *testing.T) {
+	set := DefaultStatuses()
+	custom := customSet(t)
+	leaf := func(s StatusSet, name StatusName) Lifecycle { return NewStatus(name, s, nil, nil, nil) }
 	tests := []struct {
 		name    string
 		members []Lifecycle
-		want    State
+		want    Category
 	}{
-		{name: "all open", members: []Lifecycle{NewStatus(Open, nil, nil, nil), NewStatus(Open, nil, nil, nil)}, want: Open},
-		{name: "mixed closed", members: []Lifecycle{NewStatus(Open, nil, nil, nil), NewStatus(Closed, nil, nil, nil)}, want: InProgress},
-		{name: "in progress", members: []Lifecycle{NewStatus(Open, nil, nil, nil), NewStatus(InProgress, nil, nil, nil)}, want: InProgress},
-		{name: "all closed", members: []Lifecycle{NewStatus(Closed, nil, nil, nil), NewStatus(Closed, nil, nil, nil)}, want: Closed},
+		{name: "all not started", members: []Lifecycle{leaf(set, "open"), leaf(set, "")}, want: NotStarted},
+		{name: "some finished", members: []Lifecycle{leaf(set, "open"), leaf(set, "closed")}, want: Active},
+		{name: "some active", members: []Lifecycle{leaf(set, "open"), leaf(set, "review")}, want: Active},
+		{name: "all finished", members: []Lifecycle{leaf(set, "closed"), leaf(set, "closed")}, want: Finished},
+		{name: "no children", members: nil, want: NotStarted},
+		{name: "custom all not started", members: []Lifecycle{leaf(custom, "todo"), leaf(custom, "icebox")}, want: NotStarted},
+		{name: "custom some active", members: []Lifecycle{leaf(custom, "icebox"), leaf(custom, "qa")}, want: Active},
+		{name: "custom all finished", members: []Lifecycle{leaf(custom, "shipped"), leaf(custom, "dropped")}, want: Finished},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := AllOf{Members: tt.members}.State()
+			got := AllOf{Members: tt.members}.Category()
 			if got != tt.want {
-				t.Fatalf("State() = %q, want %q", got, tt.want)
+				t.Fatalf("Category() = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestAllOfProgressAndActions(t *testing.T) {
+func TestAllOfProgressCountsLeavesByCategory(t *testing.T) {
+	set := DefaultStatuses()
 	all := AllOf{Members: []Lifecycle{
-		NewStatus(Open, nil, nil, nil),
+		NewStatus("open", set, nil, nil, nil),
 		AllOf{Members: []Lifecycle{
-			NewStatus(InProgress, nil, nil, nil),
-			NewStatus(Closed, nil, nil, nil),
+			NewStatus("impl", set, nil, nil, nil),
+			NewStatus("review", set, nil, nil, nil),
+			NewStatus("closed", set, nil, nil, nil),
 		}},
 	}}
-	progress := all.Progress()
-	if progress.Open != 1 || progress.InProgress != 1 || progress.Closed != 1 || progress.Total != 3 {
-		t.Fatalf("Progress() = %#v, want 1/1/1 total 3", progress)
+	if got, want := all.Progress(), (Progress{NotStarted: 1, Active: 2, Finished: 1, Total: 4}); got != want {
+		t.Fatalf("Progress() = %#v, want %#v", got, want)
 	}
 }
 
 // Containers are structurally non-actionable: the model dispatch boundary
 // relies on this to route them to the epic-aware rejection instead.
 func TestAllOfIsNotActionable(t *testing.T) {
-	var container Lifecycle = AllOf{Members: []Lifecycle{NewStatus(Open, nil, nil, nil)}}
+	var container Lifecycle = AllOf{Members: []Lifecycle{NewStatus("open", DefaultStatuses(), nil, nil, nil)}}
 	if _, ok := container.(Actionable); ok {
-		t.Fatal("AllOf satisfies Actionable; containers must not be actionable — their state derives from children")
+		t.Fatal("AllOf satisfies Actionable; containers must not be actionable — their category derives from children")
 	}
 }
 
 func TestWalkVisitsAllPrimitives(t *testing.T) {
+	set := DefaultStatuses()
 	tree := AllOf{Members: []Lifecycle{
-		NewStatus(Open, nil, nil, nil),
+		NewStatus("open", set, nil, nil, nil),
 		AllOf{Members: []Lifecycle{
-			NewStatus(InProgress, nil, nil, nil),
-			NewStatus(Closed, nil, nil, nil),
+			NewStatus("plan", set, nil, nil, nil),
+			NewStatus("closed", set, nil, nil, nil),
 		}},
 	}}
-	var states []State
+	var names []StatusName
 	Walk(tree, func(current Lifecycle) bool {
 		if status, ok := current.(StatusPrimitive); ok {
-			states = append(states, status.State())
+			names = append(names, status.Name())
 		}
 		return true
 	})
-	want := []State{Open, InProgress, Closed}
-	if len(states) != len(want) {
-		t.Fatalf("visited states = %#v, want %#v", states, want)
+	want := []StatusName{"open", "plan", "closed"}
+	if len(names) != len(want) {
+		t.Fatalf("visited statuses = %#v, want %#v", names, want)
 	}
 	for i := range want {
-		if states[i] != want[i] {
-			t.Fatalf("visited states = %#v, want %#v", states, want)
+		if names[i] != want[i] {
+			t.Fatalf("visited statuses = %#v, want %#v", names, want)
 		}
 	}
 }
@@ -386,8 +544,8 @@ type progressOnly struct {
 	progress Progress
 }
 
-func (p progressOnly) State() State {
-	return InProgress
+func (p progressOnly) Category() Category {
+	return Active
 }
 
 func (p progressOnly) Progress() Progress {
@@ -396,123 +554,11 @@ func (p progressOnly) Progress() Progress {
 
 func TestAllOfProgressIncludesNonStatusLeafPrimitives(t *testing.T) {
 	tree := AllOf{Members: []Lifecycle{
-		NewStatus(Open, nil, nil, nil),
-		progressOnly{progress: Progress{InProgress: 2, Total: 2}},
+		NewStatus("open", DefaultStatuses(), nil, nil, nil),
+		progressOnly{progress: Progress{Active: 2, Total: 2}},
 	}}
-	progress := tree.Progress()
-	if progress.Open != 1 || progress.InProgress != 2 || progress.Total != 3 {
-		t.Fatalf("Progress() = %#v, want open=1 in_progress=2 total=3", progress)
-	}
-}
-
-func TestParseStateNormalizes(t *testing.T) {
-	tests := []struct {
-		input string
-		want  State
-	}{
-		{"open", Open},
-		{"Open", Open},
-		{"OPEN", Open},
-		{"in_progress", InProgress},
-		{"IN_PROGRESS", InProgress},
-		{"in-progress", InProgress},
-		{"  closed  ", Closed},
-		{"Closed", Closed},
-	}
-	for _, tt := range tests {
-		got, err := ParseState(tt.input)
-		if err != nil {
-			t.Fatalf("ParseState(%q) error = %v", tt.input, err)
-		}
-		if got != tt.want {
-			t.Fatalf("ParseState(%q) = %q, want %q", tt.input, got, tt.want)
-		}
-	}
-}
-
-// ParseStates is the one place a status set is spelled out, so both the
-// `--status` flag and the query grammar's `status:` term inherit exactly these
-// answers. The two spellings of a set — one comma-joined argument and repeated
-// arguments — must land on the same slice, because that is the whole reason
-// both callers share this function rather than splitting on their own.
-func TestParseStatesAcceptsBothSpellingsOfASet(t *testing.T) {
-	tests := []struct {
-		name   string
-		inputs []string
-		want   []State
-	}{
-		{"absent", nil, nil},
-		{"one value", []string{"open"}, []State{Open}},
-		{"comma-joined", []string{"closed,in_progress"}, []State{Closed, InProgress}},
-		{"repeated", []string{"closed", "in_progress"}, []State{Closed, InProgress}},
-		{"repeated and comma-joined together", []string{"closed,in_progress", "open"}, []State{Closed, InProgress, Open}},
-		{"normalizing per fragment", []string{" CLOSED , in-progress "}, []State{Closed, InProgress}},
-		// Order is the caller's, preserved as given: the store ORs the set, so
-		// this pins that nothing here sorts or reorders behind the caller's back.
-		{"caller order preserved", []string{"in_progress,open,closed"}, []State{InProgress, Open, Closed}},
-		// Repeats survive: the store's allow-map absorbs them, and deduping here
-		// would be a third copy of a rule two other layers already apply.
-		{"repeats pass through", []string{"open,open"}, []State{Open, Open}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseStates(tt.inputs...)
-			if err != nil {
-				t.Fatalf("ParseStates(%q) error = %v", tt.inputs, err)
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("ParseStates(%q) = %#v, want %#v", tt.inputs, got, tt.want)
-			}
-		})
-	}
-}
-
-// Every fragment goes through the sealed gate and none is skipped, so a typo
-// anywhere in a set is loud. Without this, `--status open,todo` would narrow to
-// `open` and `status:` would mean "no status filter" — each returning a listing
-// shaped exactly like a real answer while quietly meaning something else.
-// [LAW:no-silent-failure]
-func TestParseStatesRejectsAnyBadFragment(t *testing.T) {
-	for _, inputs := range [][]string{
-		{"todo"},
-		{"open,todo"},    // a good fragment must not launder a bad one
-		{"todo,open"},    // nor in the other order
-		{"open", "todo"}, // nor across repeated arguments
-		{""},             // `status:` with nothing after it
-		{"open,"},        // a trailing comma is a dropped value, not an empty set
-		{","},            //
-		{"open,,closed"}, // nor a hole in the middle
-	} {
-		if _, err := ParseStates(inputs...); err == nil {
-			t.Fatalf("ParseStates(%q) expected error, got none", inputs)
-		}
-	}
-}
-
-func TestParseStateRejectsInvalid(t *testing.T) {
-	for _, input := range []string{"todo", "unknown", "garbage"} {
-		_, err := ParseState(input)
-		if err == nil {
-			t.Fatalf("ParseState(%q) expected error", input)
-		}
-	}
-}
-
-func TestParseStateRejectsBlank(t *testing.T) {
-	for _, input := range []string{"", "  "} {
-		_, err := ParseState(input)
-		if err == nil {
-			t.Fatalf("ParseState(%q) expected error", input)
-		}
-	}
-}
-
-func TestDefaultOpenReturnsOpenForInvalid(t *testing.T) {
-	for _, input := range []string{"todo", "", "  ", "unknown", "garbage"} {
-		got := DefaultOpen(input)
-		if got != Open {
-			t.Fatalf("DefaultOpen(%q) = %q, want %q", input, got, Open)
-		}
+	if got, want := tree.Progress(), (Progress{NotStarted: 1, Active: 2, Total: 3}); got != want {
+		t.Fatalf("Progress() = %#v, want %#v", got, want)
 	}
 }
 
@@ -541,6 +587,7 @@ func TestParseActionRoundTrips(t *testing.T) {
 	all := []ActionName{
 		ActionStart, ActionDone, ActionClose, ActionReopen,
 		ActionArchive, ActionUnarchive, ActionDelete, ActionRestore,
+		ActionMove,
 	}
 	for _, a := range all {
 		got, err := ParseAction(string(a))
@@ -564,15 +611,17 @@ func TestParseActionRejectsUnknown(t *testing.T) {
 
 // TestActionSumEncodings pins the persistence encodings of the sealed action
 // sum: each variant's Name (the events-table verb) and, for the status subset,
-// its Target — the one forward action→state map. The retention variants are
-// deliberately absent from the status table: they act on the Retention axis
-// and are not StatusActions.
+// its Target — the one forward action→category map. Move's target is the
+// category of the status it names, so it is read under a set. The retention
+// variants are deliberately absent from the status table: they act on the
+// Retention axis and are not StatusActions.
 func TestActionSumEncodings(t *testing.T) {
 	names := map[ActionName]Action{
 		ActionStart:     Start{},
 		ActionDone:      Done{},
 		ActionClose:     Close{Outcome: Wontfix{}},
 		ActionReopen:    Reopen{},
+		ActionMove:      Move{To: "review"},
 		ActionArchive:   Archive{},
 		ActionUnarchive: Unarchive{},
 		ActionDelete:    Delete{},
@@ -583,18 +632,30 @@ func TestActionSumEncodings(t *testing.T) {
 			t.Fatalf("%T.Name() = %q, want %q", action, got, want)
 		}
 	}
-	targets := map[State]StatusAction{
-		InProgress: Start{},
-		Open:       Reopen{},
+	set := DefaultStatuses()
+	custom := customSet(t)
+	targets := []struct {
+		action StatusAction
+		set    StatusSet
+		want   Category
+	}{
+		{Start{}, set, Active},
+		{Reopen{}, set, NotStarted},
+		{Done{}, set, Finished},
+		{Close{Outcome: Wontfix{}}, set, Finished},
+		{Move{To: "review"}, set, Active},
+		{Move{To: "closed"}, set, Finished},
+		{Move{To: "icebox"}, custom, NotStarted},
+		{Move{To: "dropped"}, custom, Finished},
 	}
-	for want, action := range targets {
-		if got := action.Target(); got != want {
-			t.Fatalf("%T.Target() = %q, want %q", action, got, want)
+	for _, tc := range targets {
+		if got, err := tc.action.Target(tc.set); err != nil || got != tc.want {
+			t.Fatalf("%#v.Target() = %q, %v; want %q", tc.action, got, err, tc.want)
 		}
 	}
-	// Done and Close both target Closed — the two closing actions.
-	if (Done{}).Target() != Closed || (Close{Outcome: Wontfix{}}).Target() != Closed {
-		t.Fatal("Done/Close must target Closed")
+	var unknown UnknownStatusError
+	if _, err := (Move{To: "gone"}).Target(set); !errors.As(err, &unknown) || unknown.Name != "gone" {
+		t.Fatalf("Move{gone}.Target() error = %v, want UnknownStatusError for gone: an undefined status has no category", err)
 	}
 	for _, retention := range []Action{Archive{}, Unarchive{}, Delete{}, Restore{}} {
 		if _, ok := retention.(StatusAction); ok {
@@ -635,18 +696,18 @@ func TestOutcomeEncodingsAgreeWithRedirectPredicate(t *testing.T) {
 	}
 }
 
-func TestStateDisplay(t *testing.T) {
+func TestCategoryDisplay(t *testing.T) {
 	tests := []struct {
-		state State
-		want  string
+		category Category
+		want     string
 	}{
-		{Open, "open"},
-		{InProgress, "in progress"},
-		{Closed, "closed"},
+		{NotStarted, "not started"},
+		{Active, "active"},
+		{Finished, "finished"},
 	}
 	for _, tt := range tests {
-		if got := tt.state.Display(); got != tt.want {
-			t.Fatalf("State(%q).Display() = %q, want %q", tt.state, got, tt.want)
+		if got := tt.category.Display(); got != tt.want {
+			t.Fatalf("Category(%q).Display() = %q, want %q", tt.category, got, tt.want)
 		}
 	}
 }
@@ -724,4 +785,74 @@ func TestVerbRefusesAnActionOutsideTheSealedSet(t *testing.T) {
 		}
 	}()
 	_ = ActionName("bogus").Verb()
+}
+
+// testAt is the instant a test transition lands at, which a close stamps.
+var testAt = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+
+// A close stamps the instant the write lands at, which the caller passes: the
+// machine reads no clock, so one action on one state always yields one state.
+func TestCloseStampsTheInstantItIsGiven(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2025, 7, 4, 9, 30, 0, 0, time.FixedZone("x", -6*3600))
+	for _, action := range []StatusAction{Done{}, Close{Outcome: Wontfix{}}} {
+		next, err := NewStatus("plan", DefaultStatuses(), nil, nil, nil).Apply(action, DefaultStatuses(), at)
+		if err != nil {
+			t.Fatalf("Apply(%T) error = %v", action, err)
+		}
+		got := next.(StatusPrimitive).ClosedAt()
+		if got == nil || !got.Equal(at) || got.Location() != time.UTC {
+			t.Errorf("Apply(%T) ClosedAt() = %v, want %v in UTC", action, got, at.UTC())
+		}
+	}
+}
+
+// A status the set does not define reads in the category its row's close
+// gives it, and a move out of it stays in that category, as from any other:
+// a closed one moves among finished statuses with its close, and an unclosed
+// one cannot reach finished without a verb.
+func TestApplyMoveFromAnUndefinedStatusStaysInItsCategory(t *testing.T) {
+	set := DefaultStatuses()
+	closedAt := testAt.Add(-time.Hour)
+	resolution := ResolutionWontfix
+	shipped := NewStatus("shipped", set, &closedAt, &resolution, nil)
+	closed := mustApply(t, shipped, Move{To: "closed"}, set)
+	if closed.Category() != Finished || closed.ClosedAt() == nil || !closed.ClosedAt().Equal(closedAt) || closed.Resolution() == nil || *closed.Resolution() != resolution {
+		t.Fatalf("move shipped->closed = %s %v %v, want finished with the row's close", closed.Category(), closed.ClosedAt(), closed.Resolution())
+	}
+	var crossing CategoryMoveError
+	if _, err := shipped.Apply(Move{To: "review"}, set, testAt); !errors.As(err, &crossing) {
+		t.Fatalf("move closed shipped->review error = %v, want CategoryMoveError", err)
+	}
+	qa := NewStatus("qa", set, nil, nil, nil)
+	if _, err := qa.Apply(Move{To: "closed"}, set, testAt); !errors.As(err, &crossing) {
+		t.Fatalf("move unclosed qa->closed error = %v, want CategoryMoveError: only a verb finishes a ticket", err)
+	}
+	if got := mustApply(t, qa, Move{To: "open"}, set); got.Category() != NotStarted || got.Name() != "open" {
+		t.Fatalf("move unclosed qa->open = %q %s, want open, not started", got.Name(), got.Category())
+	}
+	var unknown UnknownStatusError
+	if _, err := qa.Apply(Move{To: "gone"}, set, testAt); !errors.As(err, &unknown) || unknown.Name != "gone" {
+		t.Fatalf("move qa->gone error = %v, want UnknownStatusError for gone", err)
+	}
+}
+
+// A carry keeps a ticket's category, and a ticket in a status the set does not
+// define has the one its row's close gives it: the carry takes it to the
+// status the set renames from it in that category, or that category's first.
+func TestCarriedByCarriesAnUndefinedStatusInItsRowsCategory(t *testing.T) {
+	closedAt := testAt
+	renames := mustSet(t, []string{"open", "triage"}, []string{"plan", "review"}, []string{"closed", "shipped"}, map[string][]string{"triage": {"qa"}, "shipped": {"done-elsewhere"}})
+	if got := NewStatus("qa", DefaultStatuses(), nil, nil, nil).CarriedBy(renames.Carry); got != "triage" {
+		t.Fatalf("carry of unclosed qa = %q, want triage, the not-started status renamed from it", got)
+	}
+	if got := NewStatus("done-elsewhere", DefaultStatuses(), &closedAt, nil, nil).CarriedBy(renames.Carry); got != "shipped" {
+		t.Fatalf("carry of closed done-elsewhere = %q, want shipped, the finished status renamed from it", got)
+	}
+	if got := NewStatus("gone", DefaultStatuses(), &closedAt, nil, nil).CarriedBy(renames.Carry); got != "closed" {
+		t.Fatalf("carry of closed gone = %q, want closed, the first finished status", got)
+	}
+	if got := NewStatus("gone", DefaultStatuses(), nil, nil, nil).CarriedBy(renames.Carry); got != "open" {
+		t.Fatalf("carry of unclosed gone = %q, want open, the first not-started status", got)
+	}
 }

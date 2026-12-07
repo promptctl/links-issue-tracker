@@ -68,9 +68,9 @@ ticket inside an epic, the epic plan with siblings in rank order.
 lit start <id>
 ```
 
-This moves the ticket to `in_progress` and assigns it to you. Claiming is what keeps two
-people (or two agents) from silently working the same ticket; an `in_progress` ticket that
-goes quiet shows up in `lit orphaned` so the work is never lost.
+This moves the ticket to the first active status, `plan` by default, and assigns it to
+you. Claiming is what keeps two people (or two agents) from silently working the same
+ticket; an active ticket that goes quiet shows up in `lit orphaned` so the work is never lost.
 
 Leave a trail as you work:
 

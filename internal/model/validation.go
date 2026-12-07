@@ -122,3 +122,8 @@ var (
 	_ StateRequestError = ContainerActionError{}
 	_ StateRequestError = lifecycle.RetentionError{}
 )
+
+var (
+	_ Refusal = lifecycle.UnknownStatusError{}
+	_ Refusal = lifecycle.CategoryMoveError{}
+)

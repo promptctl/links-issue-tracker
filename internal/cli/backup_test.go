@@ -102,7 +102,7 @@ func TestRestoreRefusesAnUnreadablePathBeforeTheWorkspaceOpens(t *testing.T) {
 func TestGuardRestoreVerdicts(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
-	issue, err := model.HydrateStatus(model.Issue{ID: "ws-1", Title: "Home", IssueType: "task", CreatedAt: at, UpdatedAt: at}, model.StatusView{Value: model.StateOpen})
+	issue, err := model.HydrateStatus(model.Issue{ID: "ws-1", Title: "Home", IssueType: "task", CreatedAt: at, UpdatedAt: at}, model.StatusView{Value: "open"}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}

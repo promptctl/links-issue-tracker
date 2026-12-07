@@ -182,15 +182,15 @@ func TestEachStatuslineWriteRecordsItsFactsOnTheEvent(t *testing.T) {
 	file := filepath.Join(dir, ".lit", "statusline.json")
 
 	type step struct {
-		args                   []string
-		changed, rollup, phase string
-		created, excludeAdded  bool
+		args                    []string
+		changed, rollup, status string
+		created, excludeAdded   bool
 	}
 	check := func(s step) {
 		t.Helper()
 		runCLIInDir(t, dir, s.args...)
 		facts, bytes := statuslineEvent(t)
-		want := decodeJSON(t, fmt.Sprintf(`{"statusline.changed": %s, "statusline.rollup_progress": %s, "statusline.phase": %s, "statusline.created": %t, "statusline.exclude_added": %t, "statusline.replaced": null, "statusline.error": null}`, s.changed, s.rollup, s.phase, s.created, s.excludeAdded))
+		want := decodeJSON(t, fmt.Sprintf(`{"statusline.changed": %s, "statusline.rollup_progress": %s, "statusline.status": %s, "statusline.created": %t, "statusline.exclude_added": %t, "statusline.replaced": null, "statusline.error": null}`, s.changed, s.rollup, s.status, s.created, s.excludeAdded))
 		if !reflect.DeepEqual(facts, want) {
 			t.Fatalf("lit %v event facts = %v\nwant %v", s.args, facts, want)
 		}
@@ -210,7 +210,7 @@ func TestEachStatuslineWriteRecordsItsFactsOnTheEvent(t *testing.T) {
 		{[]string{"next"}, `["next"]`, `null`, `null`, true, true},
 		{[]string{"start", first, "--by", "agent"}, `["working_on"]`, `{"rollup_completed_count": 0, "rollup_total_count": 2}`, `"plan"`, false, false},
 		{[]string{"update", first, "--title", "First, renamed"}, `["working_on", "next"]`, `{"rollup_completed_count": 0, "rollup_total_count": 2}`, `"plan"`, false, false},
-		{[]string{"phase", first, "--to", "impl"}, `["working_on"]`, `{"rollup_completed_count": 0, "rollup_total_count": 2}`, `"impl"`, false, false},
+		{[]string{"move", first, "--to", "impl"}, `["working_on"]`, `{"rollup_completed_count": 0, "rollup_total_count": 2}`, `"impl"`, false, false},
 	} {
 		check(s)
 	}
@@ -359,33 +359,36 @@ func TestTheStatuslineRollupProgressMatchesTheClaimLine(t *testing.T) {
 	matches("starting the closed ticket", statusline.RollupProgress{CompletedCount: 0, TotalCount: 2})
 }
 
-// After each command that records the work, the file's phase is the phase lit
-// show prints for the ticket it names — through a start, a phase move, a move
-// of a ticket the file does not name, lit next handing work back, and a
-// reclaim that keeps the phase the work had reached.
-func TestTheStatuslinePhaseMatchesTheTicketsPhase(t *testing.T) {
+// After each command that records the work, the file's status is the status
+// lit show prints for the ticket it names, and its phase is null — through a
+// start, a move, a move of a ticket the file does not name, lit next handing
+// work back, and a reclaim that keeps the status the work had reached.
+func TestTheStatuslineStatusMatchesTheTicketsStatus(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
 	dir, first, second := statuslineCheckout(t)
 	matches := func(after, id, want string) {
 		t.Helper()
 		got := readStatusline(t, dir)
-		if workingOnID(got) != id || got.WorkingOn.Phase == nil {
-			t.Fatalf("after %s: working_on = %+v; want %s with a phase", after, got.WorkingOn, id)
+		if workingOnID(got) != id || got.WorkingOn.Status == nil {
+			t.Fatalf("after %s: working_on = %+v; want %s with a status", after, got.WorkingOn, id)
 		}
-		shown := strings.TrimSpace(runCLIInDir(t, dir, "show", id, "--field", "phase"))
-		if *got.WorkingOn.Phase != shown || shown != want {
-			t.Fatalf("after %s: file phase = %q, lit show %q; want both %q", after, *got.WorkingOn.Phase, shown, want)
+		if got.WorkingOn.Phase != nil {
+			t.Fatalf("after %s: file phase = %q; want null", after, *got.WorkingOn.Phase)
+		}
+		shown := strings.TrimSpace(runCLIInDir(t, dir, "show", id, "--field", "status"))
+		if *got.WorkingOn.Status != shown || shown != want {
+			t.Fatalf("after %s: file status = %q, lit show %q; want both %q", after, *got.WorkingOn.Status, shown, want)
 		}
 	}
 
 	runCLIInDir(t, dir, "start", first, "--by", "agent")
 	matches("starting the first ticket", first, "plan")
-	runCLIInDir(t, dir, "phase", first, "--to", "impl")
+	runCLIInDir(t, dir, "move", first, "--to", "impl")
 	matches("moving it to impl", first, "impl")
 	runCLIInDir(t, dir, "start", second, "--by", "agent")
 	matches("starting the second ticket", second, "plan")
-	runCLIInDir(t, dir, "phase", first, "--to", "review")
+	runCLIInDir(t, dir, "move", first, "--to", "review")
 	matches("moving the first ticket, which the file does not name", second, "plan")
 	runCLIInDir(t, dir, "done", second)
 	runCLIInDir(t, dir, "next")
@@ -395,9 +398,9 @@ func TestTheStatuslinePhaseMatchesTheTicketsPhase(t *testing.T) {
 }
 
 // A checkout that takes over a ticket another checkout moved to review records
-// review, the phase lit show prints there: the takeover keeps the phase the
+// review, the status lit show prints there: the takeover keeps the status the
 // work had reached rather than starting it over in plan.
-func TestATakeoverRecordsThePhaseTheWorkHadReached(t *testing.T) {
+func TestATakeoverRecordsTheStatusTheWorkHadReached(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "")
 	setRunEnv(t, "HOME", t.TempDir())
@@ -416,7 +419,7 @@ func TestATakeoverRecordsThePhaseTheWorkHadReached(t *testing.T) {
 	epic := newEpicInDir(t, alpha, "statusline epic")
 	ticket := extractTicketID(t, runCLIInDir(t, alpha, "new", "--title", "First", "--topic", "demo", "--type", "task", "--parent", epic))
 	runCLIInDir(t, alpha, "start", ticket, "--by", "alpha-agent")
-	runCLIInDir(t, alpha, "phase", ticket, "--to", "review")
+	runCLIInDir(t, alpha, "move", ticket, "--to", "review")
 	runCLIInDir(t, alpha, "sync", "push", "--set-upstream")
 
 	bravo := filepath.Join(base, "bravo")
@@ -429,9 +432,9 @@ func TestATakeoverRecordsThePhaseTheWorkHadReached(t *testing.T) {
 	}
 
 	got := readStatusline(t, bravo)
-	shown := strings.TrimSpace(runCLIInDir(t, bravo, "show", ticket, "--field", "phase"))
-	if workingOnID(got) != ticket || got.WorkingOn.Phase == nil || *got.WorkingOn.Phase != "review" || shown != "review" {
-		t.Fatalf("after the takeover: working_on = %+v, lit show phase %q; want %s in review in both", got.WorkingOn, shown, ticket)
+	shown := strings.TrimSpace(runCLIInDir(t, bravo, "show", ticket, "--field", "status"))
+	if workingOnID(got) != ticket || got.WorkingOn.Status == nil || *got.WorkingOn.Status != "review" || shown != "review" {
+		t.Fatalf("after the takeover: working_on = %+v, lit show status %q; want %s in review in both", got.WorkingOn, shown, ticket)
 	}
 }
 
@@ -571,13 +574,13 @@ func TestDocumentedStatuslineRendersTheFileWithNoLitProcess(t *testing.T) {
 	}{
 		{"no file yet", func() {}, ""},
 		{"after start", func() { runCLIInDir(t, dir, "start", first, "--by", "agent") }, "working: " + first + " First (0/2 done) [plan]\n"},
-		{"after a phase move", func() { runCLIInDir(t, dir, "phase", first, "--to", "impl") }, "working: " + first + " First (0/2 done) [impl]\n"},
+		{"after a move", func() { runCLIInDir(t, dir, "move", first, "--to", "impl") }, "working: " + first + " First (0/2 done) [impl]\n"},
 		{"after done", func() { runCLIInDir(t, dir, "done", first) }, ""},
 		{"after next", func() { runCLIInDir(t, dir, "next") }, "next: " + second + "\n"},
 		{"after start of the pick", func() { runCLIInDir(t, dir, "start", second, "--by", "agent") }, "working: " + second + " Second (1/2 done) [plan]  |  next: " + second + "\n"},
 		{"after done of the pick", func() { runCLIInDir(t, dir, "done", second) }, ""},
 		{"after next on an empty backlog", func() { runCLIInDirAllowError(t, dir, "next") }, "next: nothing ready\n"},
-		{"a record with no rollup progress or phase, as an older lit writes", func() {
+		{"a record with no rollup progress or status, as an older lit writes", func() {
 			if err := os.WriteFile(file, []byte(`{"schema_version": 1, "working_on": {"ticket": {"id": "x-1", "title": "X"}, "recorded_at": "2026-10-15T09:30:00Z"}, "next": null}`), 0o644); err != nil {
 				t.Fatal(err)
 			}

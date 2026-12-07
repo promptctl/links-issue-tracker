@@ -177,16 +177,19 @@ func TestApplyIssueTypeFlagMatrix(t *testing.T) {
 				// computed on status-axis premises — a retention combo needs its
 				// own expectations, so refuse it with the reason rather than
 				// panicking on the assertion.
-				var target model.State
+				var target model.Category
 				if carriesTransition {
 					statusAction, ok := in.Action.(model.StatusAction)
 					if !ok {
 						t.Fatalf("combo %s carries non-status action %T: this matrix covers the status axis only — retention combos need their own expected-outcome model", combo.name, in.Action)
 					}
-					target = statusAction.Target()
+					var err error
+					if target, err = statusAction.Target(model.DefaultStatuses()); err != nil {
+						t.Fatalf("combo %s: %T.Target() error = %v", combo.name, in.Action, err)
+					}
 				}
-				if carriesTransition && updated.Issue.State() != target {
-					t.Fatalf("Apply(%s, %s) state = %q, want %q", issueType, combo.name, updated.Issue.State(), target)
+				if carriesTransition && updated.Issue.Category() != target {
+					t.Fatalf("Apply(%s, %s) category = %q, want %q", issueType, combo.name, updated.Issue.Category(), target)
 				}
 
 				// A field-only cell records zero transition events on every
@@ -195,7 +198,7 @@ func TestApplyIssueTypeFlagMatrix(t *testing.T) {
 				// likewise records nothing; only a transition that mutates the
 				// row earns an event.
 				wantTransitions := 0
-				if carriesTransition && target != created.State() {
+				if carriesTransition && target != created.Category() {
 					wantTransitions = 1
 				}
 				if n := transitionActionCount(added); n != wantTransitions {

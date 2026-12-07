@@ -5,12 +5,14 @@ import "github.com/promptctl/links-issue-tracker/internal/model"
 // Landing is what a write that lands an export whole — a sync, a restore — had
 // to change on the way in so the store's rules hold over what it landed: the
 // parent edges it cut because they closed a loop, the tickets it moved into an
-// epic, and the tickets it gave a rank key of their own. All are empty when the
+// epic, the tickets it gave a rank key of their own, and the tickets it carried
+// onto the statuses the landed config puts in force. All are empty when the
 // export already kept the rules.
 type Landing struct {
-	Unlooped []Unlooped `json:"unlooped,omitempty"`
-	Rehomed  []Rehomed  `json:"rehomed,omitempty"`
-	Rekeyed  []Rekeyed  `json:"rekeyed,omitempty"`
+	Unlooped []Unlooped           `json:"unlooped,omitempty"`
+	Rehomed  []Rehomed            `json:"rehomed,omitempty"`
+	Rekeyed  []Rekeyed            `json:"rekeyed,omitempty"`
+	Settled  []model.StatusSettle `json:"settled,omitempty"`
 }
 
 // Replacement is what a restore's replace did: the tickets it removed, what

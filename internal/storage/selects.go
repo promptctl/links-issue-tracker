@@ -59,7 +59,7 @@ func (c IssueCriteria) Selects(issue model.Issue) bool {
 			return false
 		}
 	}
-	if !matchesStates(issue, c.filter.Statuses) {
+	if !matchesStatuses(issue, c.filter.Statuses) {
 		return false
 	}
 	if !matchesResolutions(issue, c.filter.Resolutions) {
@@ -103,15 +103,16 @@ func matchesAny[T comparable](value T, criteria []T) bool {
 	return len(criteria) == 0 || slices.Contains(criteria, value)
 }
 
-// matchesStates compares against the DERIVED state, never a stored one: a
-// container's state is a reading of its children, so filtering on anything
-// else would answer about an epic with a value nothing derives.
-func matchesStates(issue model.Issue, wanted []model.State) bool {
+// matchesStatuses compares a category against the DERIVED category, never a
+// stored one: a container's category is a reading of its children, so
+// filtering on anything else would answer about an epic with a value nothing
+// derives.
+func matchesStatuses(issue model.Issue, wanted []StatusCriterion) bool {
 	if len(wanted) == 0 {
 		return true
 	}
-	for _, state := range wanted {
-		if model.DefaultOpen(string(state)) == issue.State() {
+	for _, criterion := range wanted {
+		if criterion.matches(issue) {
 			return true
 		}
 	}
@@ -199,4 +200,10 @@ func ParseNames(refusal string, inputs ...string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// FilterByStatus keeps the issues that meet any of criteria, read off their
+// hydrated lifecycle; no criteria keeps every issue.
+func FilterByStatus(issues []model.Issue, criteria []StatusCriterion) []model.Issue {
+	return slices.DeleteFunc(slices.Clone(issues), func(issue model.Issue) bool { return !matchesStatuses(issue, criteria) })
 }

@@ -280,15 +280,20 @@ func TestAWriterUnseenForFourWeeksDropsOut(t *testing.T) {
 		t.Fatalf("Open = %v", err)
 	}
 	defer func() { _ = st.Close() }()
-	now := time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)
+	// The reader's day is the real one, read after Open wrote this store's own
+	// entry by the real clock, so that entry is never dated ahead of it; every
+	// planted day is counted from it.
+	today := time.Now().UTC()
+	now := time.Date(today.Year(), today.Month(), today.Day(), 23, 59, 0, 0, time.UTC)
+	day := func(offset int) string { return now.AddDate(0, 0, offset).Format(time.DateOnly) }
 	plant := map[string]string{
-		"writer:inside":   `{"lit_version":"0.29.0","schema_max":12,"seen":"2026-10-31"}`,
-		"writer:outside":  `{"lit_version":"0.29.0","schema_max":12,"seen":"2026-10-30"}`,
-		"writer:newer":    `{"lit_version":"0.40.0","schema_max":20,"seen":"2026-12-05","host":"a field a later lit added"}`,
-		"writer:skewed":   `{"lit_version":"0.29.0","schema_max":12,"seen":"2026-12-06"}`,
-		"writer:ahead":    `{"lit_version":"0.29.0","schema_max":12,"seen":"2026-12-07"}`,
+		"writer:inside":   `{"lit_version":"0.29.0","schema_max":12,"seen":"` + day(-35) + `"}`,
+		"writer:outside":  `{"lit_version":"0.29.0","schema_max":12,"seen":"` + day(-36) + `"}`,
+		"writer:newer":    `{"lit_version":"0.40.0","schema_max":20,"seen":"` + day(0) + `","host":"a field a later lit added"}`,
+		"writer:skewed":   `{"lit_version":"0.29.0","schema_max":12,"seen":"` + day(1) + `"}`,
+		"writer:ahead":    `{"lit_version":"0.29.0","schema_max":12,"seen":"` + day(2) + `"}`,
 		"writer:garbled":  `not json`,
-		"writer:unnamed":  `{"schema_max":12,"seen":"2026-12-01"}`,
+		"writer:unnamed":  `{"schema_max":12,"seen":"` + day(-4) + `"}`,
 		"writer:unparsed": `{"lit_version":"0.29.0","schema_max":12,"seen":"December 1"}`,
 	}
 	for key, value := range plant {

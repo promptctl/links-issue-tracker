@@ -268,8 +268,8 @@ func TestCommandErrorReason(t *testing.T) {
 			"container action already satisfied",
 			model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionDone,
-				Target: model.StateClosed, State: model.StateClosed,
-				Progress: model.Progress{Total: 3, Closed: 3},
+				Target: model.CategoryFinished, Category: model.CategoryFinished,
+				Progress: model.Progress{Total: 3, Finished: 3},
 			},
 			"state_already_holds",
 		},
@@ -277,8 +277,8 @@ func TestCommandErrorReason(t *testing.T) {
 			"container action refused",
 			model.ContainerActionError{
 				ID: "links-epic-abcd", Action: model.ActionDone,
-				Target: model.StateClosed, State: model.StateOpen,
-				Progress: model.Progress{Total: 3, Closed: 1},
+				Target: model.CategoryFinished, Category: model.CategoryNotStarted,
+				Progress: model.Progress{Total: 3, Finished: 1},
 			},
 			"validation_refused",
 		},
@@ -484,7 +484,7 @@ func TestWriteCommandErrorUninitializedWorkspace(t *testing.T) {
 // schemaAheadError is the ticket's reproduction: a workspace at schema 999
 // whose baseline is broken, opened by a binary that supports up to 5.
 func schemaAheadError() *store.UnsupportedSchemaVersionError {
-	return &store.UnsupportedSchemaVersionError{WorkspaceVersion: 999, MaxSupported: 5, MissingBaseline: []string{"issues.title"}}
+	return &store.UnsupportedSchemaVersionError{WorkspaceVersion: 999, MaxSupported: 5, MissingShape: []string{"issues.title"}}
 }
 
 // remoteSchemaAheadError is a push or reconcile against a remote whose head is

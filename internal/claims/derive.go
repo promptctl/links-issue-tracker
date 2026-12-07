@@ -121,11 +121,13 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 // lastActivityOf is when the establisher's checkout last did anything in the
 // lane: its newest event, which is never older than the establishing one. The
 // events are ordered oldest first, so the last of the checkout's own is its
-// latest. Any session's activity in the checkout keeps the checkout's hold fresh.
+// latest. Any session's activity in the checkout keeps the checkout's hold
+// fresh; an event nobody decided (IssueEvent.Decided) is no activity, so it
+// keeps no hold fresh and revives none that expired.
 func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent) time.Time {
 	last := establisher.CreatedAt
 	for _, event := range events {
-		if event.Attribution == establisher.Attribution {
+		if event.Attribution == establisher.Attribution && event.Decided() {
 			last = event.CreatedAt
 		}
 	}

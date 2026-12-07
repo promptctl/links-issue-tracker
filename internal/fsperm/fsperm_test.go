@@ -27,9 +27,12 @@ func TestDenyWriteRefusesANewEntryUntilRestored(t *testing.T) {
 
 // A denied tree the code under test renamed away is still cleared at the end:
 // Deny's restore finds nothing at the old path, RestoreTree finds the tree.
+// The tree moves by its writable top, since macOS refuses to rename a
+// directory whose own write permission is off.
 func TestRestoreTreeReachesATreeRenamedAfterItWasDenied(t *testing.T) {
 	root := t.TempDir()
-	denied := filepath.Join(root, "denied")
+	tree := filepath.Join(root, "tree")
+	denied := filepath.Join(tree, "denied")
 	if err := os.MkdirAll(denied, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +41,7 @@ func TestRestoreTreeReachesATreeRenamedAfterItWasDenied(t *testing.T) {
 	}
 	RestoreTree(t, root)
 	Deny(t, denied, RemoveAll)
-	if err := os.Rename(denied, filepath.Join(root, "moved")); err != nil {
+	if err := os.Rename(tree, filepath.Join(root, "moved")); err != nil {
 		t.Fatal(err)
 	}
 	// t.TempDir's own cleanup runs after the cleanups registered here, and

@@ -10,9 +10,9 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// --status is validated once, at the shared flag seam
-// (parseWorkableStatus), so one table over every workable command is the
-// whole contract: each rejects the same inputs with the same validation
+// --status is parsed once, at the shared flag seam (parseStatusFlag, the
+// grammar `lit ls --status` uses), so one table over every workable command is
+// the whole contract: each rejects the same inputs with the same validation
 // refusal, exit 3 as `lit ls --status` gives, whether it runs through the
 // workableView preset (backlog) or its own runner (next).
 // [LAW:single-enforcer]
@@ -33,9 +33,10 @@ func (h readyTestHarness) runViewErr(view workableView, args ...string) error {
 	return runWorkable(h.t, h.ctx, &stdout, h.ap, args, view)
 }
 
-// An unrecognized status is rejected rather than coerced to open, which would
-// answer a different question than asked; closed is rejected too because a
-// workable row is never closed — the result would be empty by construction.
+// A status the workspace does not define is rejected rather than coerced to
+// not started, which would answer a different question than asked; the
+// finished category and a finished status are rejected too because a workable
+// row is never finished — the result would be empty by construction.
 func TestWorkableStatusRejectsInvalidValues(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
@@ -43,7 +44,14 @@ func TestWorkableStatusRejectsInvalidValues(t *testing.T) {
 	h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Open leaf"), Lane: storage.SharedLane, Topic: "status", IssueType: "task", Priority: 1, ParentID: epic.ID})
 
 	for _, cmd := range workableCmds {
-		for _, value := range []string{"weird", "closed", "CLOSED", "done"} {
+		for value, names := range map[string]string{
+			"weird":       "is not a status of this workspace",
+			"done":        "is not a status of this workspace",
+			"CLOSED":      "must be lowercase",
+			"closed":      "matches only finished tickets",
+			"finished":    "matches only finished tickets",
+			"open,closed": "matches only finished tickets",
+		} {
 			err := cmd.run(h, "--status", value)
 			var validationErr model.ValidationError
 			if !errors.As(err, &validationErr) {
@@ -52,10 +60,10 @@ func TestWorkableStatusRejectsInvalidValues(t *testing.T) {
 			if got := ExitCode(err); got != ExitValidation {
 				t.Fatalf("lit %s --status %s exit code = %d, want %d", cmd.name, value, got, ExitValidation)
 			}
-			if !strings.Contains(err.Error(), "open, in_progress") {
-				t.Fatalf("lit %s --status %s error = %q, want the legal values named", cmd.name, value, err)
+			if !strings.Contains(err.Error(), names) {
+				t.Fatalf("lit %s --status %s error = %q, want it to say %q", cmd.name, value, err, names)
 			}
-			if !strings.Contains(err.Error(), value) {
+			if term := value[strings.LastIndex(value, ",")+1:]; !strings.Contains(err.Error(), term) {
 				t.Fatalf("lit %s --status %s error = %q, want the rejected value echoed", cmd.name, value, err)
 			}
 		}
@@ -68,19 +76,30 @@ func TestWorkableStatusAcceptsLegalValues(t *testing.T) {
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home epic"), Lane: storage.SharedLane, Topic: "status", IssueType: "epic", Priority: 1})
 	issue := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Open leaf"), Lane: storage.SharedLane, Topic: "status", IssueType: "task", Priority: 1, ParentID: epic.ID})
 
-	text := h.runWorkableText("--status", "open")
+	text := h.runWorkableText("--status", "not_started")
 	if !strings.Contains(text, issue.ID.Raw()) {
-		t.Fatalf("backlog --status open output = %q, want %q listed", text, issue.ID)
+		t.Fatalf("backlog --status not_started output = %q, want %q listed", text, issue.ID)
 	}
 
-	// in_progress matches nothing here; the point is it parses (no usage
-	// error) and narrows honestly instead of coercing.
-	err := h.runViewErr(backlogView, "--status", "in_progress")
+	// active matches nothing here; the point is it parses (no usage error)
+	// and narrows honestly instead of coercing.
+	err := h.runViewErr(backlogView, "--status", "active")
 	if err != nil {
-		t.Fatalf("backlog --status in_progress error = %v, want nil", err)
+		t.Fatalf("backlog --status active error = %v, want nil", err)
 	}
-	text = h.runWorkableText("--status", "in_progress")
+	text = h.runWorkableText("--status", "active")
 	if strings.Contains(text, issue.ID.Raw()) {
-		t.Fatalf("backlog --status in_progress output = %q, want %q filtered out", text, issue.ID)
+		t.Fatalf("backlog --status active output = %q, want %q filtered out", text, issue.ID)
+	}
+
+	// A status name takes the grammar `lit ls --status` takes: a name, a comma
+	// list, a repeated flag.
+	for _, args := range [][]string{{"--status", "open"}, {"--status", "plan,open"}, {"--status", "plan", "--status", "open"}} {
+		if text := h.runWorkableText(args...); !strings.Contains(text, issue.ID.Raw()) {
+			t.Fatalf("backlog %v output = %q, want %q listed", args, text, issue.ID)
+		}
+	}
+	if text := h.runWorkableText("--status", "plan"); strings.Contains(text, issue.ID.Raw()) {
+		t.Fatalf("backlog --status plan output = %q, want %q filtered out", text, issue.ID)
 	}
 }

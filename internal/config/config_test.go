@@ -704,3 +704,40 @@ func TestTheDefaultsAreAConfigThisLitRunsOn(t *testing.T) {
 		t.Fatalf("Defaults() = %+v, want every setting at its built-in value", cfg)
 	}
 }
+
+// TestCheckJudgesStatuses pins that a project config's [statuses] is judged
+// by the one statuses parser, folded into Check's faults, and that its keys
+// are read, never unknown.
+func TestCheckJudgesStatuses(t *testing.T) {
+	good := "[statuses]\nnot_started = [\"todo\"]\nactive = [\"doing\"]\nfinished = [\"done\"]\n[statuses.renamed_from]\ndoing = [\"wip\"]\n"
+	checked, faults := Check([]byte(good))
+	if faults != nil {
+		t.Fatalf("Check(valid [statuses]) faults = %s", faults)
+	}
+	if unknown := checked.UnknownKeys(); len(unknown) != 0 {
+		t.Errorf("Check(valid [statuses]) unknown keys = %v, want none", unknown)
+	}
+	_, faults = Check([]byte("[statuses]\nnot_started = [\"todo\"]\nfinished = [\"done\"]\n"))
+	if faults == nil || !strings.Contains(faults.String(), "active holds no status") {
+		t.Fatalf("Check([statuses] with no active status) faults = %v, want the empty category named", faults)
+	}
+}
+
+// TestLoadRefusesStatusesInTheGlobalFile pins that statuses are the
+// workspace's: a person's global file cannot set them.
+func TestLoadRefusesStatusesInTheGlobalFile(t *testing.T) {
+	dir := t.TempDir()
+	configDir := filepath.Join(dir, "links-issue-tracker")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[statuses]\nactive = [\"doing\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", dir)
+
+	_, err := Load(testEnv(), Checked{})
+	if err == nil || !strings.Contains(err.Error(), "sets [statuses]") || !strings.Contains(err.Error(), ProjectPath) {
+		t.Fatalf("Load(global [statuses]) error = %v, want a refusal naming %s", err, ProjectPath)
+	}
+}

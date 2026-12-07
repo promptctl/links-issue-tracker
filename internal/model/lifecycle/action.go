@@ -19,14 +19,16 @@ type Action interface {
 }
 
 // StatusAction is the subset of actions that drive the status state machine,
-// and Target is the one forward action→state map the machine consumes.
+// and Target is the one forward action→category map the machine consumes.
 // Retention actions (archive/unarchive/delete/restore) act on the orthogonal
 // Retention axis and have no status target, so they are deliberately not
 // StatusActions — "apply a retention action to the status machine" is
 // unrepresentable rather than runtime-rejected. [LAW:one-source-of-truth]
 type StatusAction interface {
 	Action
-	Target() State
+	// Target is the category the action moves a ticket into, under the
+	// status set in force, or why set gives it none.
+	Target(set StatusSet) (Category, error)
 }
 
 // RetentionAction is the subset of actions that drive the retention state
@@ -54,30 +56,50 @@ type Start struct {
 	Reclaim  bool
 }
 
-func (Start) Name() ActionName { return ActionStart }
-func (Start) Target() State    { return InProgress }
-func (Start) isAction()        {}
+func (Start) Name() ActionName                   { return ActionStart }
+func (Start) Target(StatusSet) (Category, error) { return Active, nil }
+func (Start) isAction()                          {}
 
 // Done is the neutral success close: the work finished, no resolution recorded.
 type Done struct{}
 
-func (Done) Name() ActionName { return ActionDone }
-func (Done) Target() State    { return Closed }
-func (Done) isAction()        {}
+func (Done) Name() ActionName                   { return ActionDone }
+func (Done) Target(StatusSet) (Category, error) { return Finished, nil }
+func (Done) isAction()                          {}
 
 // Close ends the work unfinished; the Outcome says why, and carries the
 // redirect target exactly when the outcome redirects.
 type Close struct{ Outcome Outcome }
 
-func (Close) Name() ActionName { return ActionClose }
-func (Close) Target() State    { return Closed }
-func (Close) isAction()        {}
+func (Close) Name() ActionName                   { return ActionClose }
+func (Close) Target(StatusSet) (Category, error) { return Finished, nil }
+func (Close) isAction()                          {}
 
 type Reopen struct{}
 
-func (Reopen) Name() ActionName { return ActionReopen }
-func (Reopen) Target() State    { return Open }
-func (Reopen) isAction()        {}
+func (Reopen) Name() ActionName                   { return ActionReopen }
+func (Reopen) Target(StatusSet) (Category, error) { return NotStarted, nil }
+func (Reopen) isAction()                          {}
+
+// Move moves a ticket to another status of the category it is in: the status
+// moves between the steps of one stage of work, never across stages, so the
+// verbs that cross a category (start, done, close, open) stay its one door and
+// keep their claims and close fields. Its target category is the category of
+// the status it names; a status set does not define has none, and the move is
+// refused.
+// [LAW:single-enforcer] The one refusal of a move to an undefined status, for
+// a ticket and an epic alike.
+type Move struct{ To StatusName }
+
+func (Move) Name() ActionName { return ActionMove }
+func (m Move) Target(set StatusSet) (Category, error) {
+	c, defined := set.CategoryOf(m.To)
+	if !defined {
+		return "", UnknownStatusError{Name: m.To, Set: set}
+	}
+	return c, nil
+}
+func (Move) isAction() {}
 
 type Archive struct{}
 

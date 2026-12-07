@@ -2,6 +2,7 @@ package claims
 
 import (
 	"strings"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -125,10 +126,11 @@ type StatusPlan struct {
 	reclaims         bool
 }
 
-// PlanStatus runs action against issue, whose own history is events, as
-// taken by taker — the checkout the event it would record will name.
-func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.StatusAction, taker model.Attribution) (StatusPlan, error) {
-	updated, err := issue.Apply(action)
+// PlanStatus runs action against issue, whose own history is events, under
+// the status set in force, at the instant at the write would land, as taken by
+// taker — the checkout the event it would record will name.
+func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.StatusAction, set model.StatusSet, at time.Time, taker model.Attribution) (StatusPlan, error) {
+	updated, err := issue.Apply(action, set, at)
 	if err != nil {
 		return StatusPlan{}, err
 	}
@@ -140,9 +142,9 @@ func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.Statu
 }
 
 // Records reports that the transition writes: it moves the status, the
-// claimant, or the lane's hold. A call whose target state and claimant both
+// claimant, or the lane's hold. A call whose target status and claimant both
 // already hold is the documented no-op — history records mutations that
-// happened, not calls that were made. A same-state start that moves the
+// happened, not calls that were made. A same-category start that moves the
 // claimant records who took the ticket. So does a start that takes back a
 // lane a sibling's start moved away (model.Start.Reclaim), even though this
 // ticket's own claimant has not changed.

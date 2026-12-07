@@ -558,7 +558,7 @@ func commandErrorRemediation(reason commandReason) string {
 		// ways out are named and neither is urged, and the envelope says whose
 		// call the takeover is — an agent acts on this line, and --take
 		// overrides another checkout's live work.
-		return "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit phase` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. " + agentInstructionsOpen + "Taking over a lane another checkout holds right now overrides that checkout's work: pass `--take` only when the user directs the takeover." + agentInstructionsClose
+		return "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit move` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. " + agentInstructionsOpen + "Taking over a lane another checkout holds right now overrides that checkout's work: pass `--take` only when the user directs the takeover." + agentInstructionsClose
 	case reasonPurgeUnconfirmed:
 		// The reversible way out is named beside the flag, and the envelope says
 		// whose call a purge is: it cannot be undone and reaches every store.

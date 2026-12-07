@@ -15,7 +15,7 @@ import (
 )
 
 // testdata/render.txt is what cc-candybar 1.136.0 printed for a checkout
-// working on t-1 with no phase, whose last lit next found nothing: a solid
+// working on t-1 with no status read, whose last lit next found nothing: a solid
 // arrow after the menu, then lit's one cell.
 func TestCellsReadsTheBarCandybarPrints(t *testing.T) {
 	printed, err := os.ReadFile(filepath.Join("testdata", "render.txt"))
@@ -79,13 +79,13 @@ func TestCellsRefusesAPrintItCannotRead(t *testing.T) {
 	}
 }
 
-// The no-phase-key case is a file an older lit wrote: working_on as this lit
-// writes it, less the phase key. A null phase and a missing one hide the cell
-// alike, so the render cannot tell the case did not drop it; this does.
-func TestOlderLitWritesWorkingOnWithoutAPhaseKey(t *testing.T) {
-	i := slices.IndexFunc(cases, func(c renderCase) bool { return c.name == "no-phase-key" })
+// The no-status-key case is a file an older lit wrote: working_on as this lit
+// writes it, less the status key. A null status and a missing one hide the
+// part alike, so the render cannot tell the case did not drop it; this does.
+func TestOlderLitWritesWorkingOnWithoutAStatusKey(t *testing.T) {
+	i := slices.IndexFunc(cases, func(c renderCase) bool { return c.name == "no-status-key" })
 	if i < 0 {
-		t.Fatal("no no-phase-key case")
+		t.Fatal("no no-status-key case")
 	}
 	dir := t.TempDir()
 	loc := statusline.LocationOf(dir, filepath.Join(dir, ".git"))
@@ -104,7 +104,7 @@ func TestOlderLitWritesWorkingOnWithoutAPhaseKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := slices.Sorted(maps.Keys(file.WorkingOn))
-	want := []string{"recorded_at", "rollup_progress", "ticket"}
+	want := []string{"phase", "recorded_at", "rollup_progress", "ticket"}
 	if file.SchemaVersion != 1 || !slices.Equal(got, want) {
 		t.Fatalf("schema_version %d, working_on keys %q; want 1 and %q", file.SchemaVersion, got, want)
 	}

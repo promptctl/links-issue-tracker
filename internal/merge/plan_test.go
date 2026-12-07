@@ -14,7 +14,7 @@ import (
 // still recorded after a sync with another.
 func TestThreeWayHoldsAConcurrentPlanAndKeepsEveryPlanReview(t *testing.T) {
 	now := time.Now().UTC()
-	issue := issueWithStatus(t, model.Issue{ID: "i1", Title: "issue", IssueType: "task", Plan: "add a retry", CreatedAt: now, UpdatedAt: now}, model.StateOpen)
+	issue := issueWithStatus(t, model.Issue{ID: "i1", Title: "issue", IssueType: "task", Plan: "add a retry", CreatedAt: now, UpdatedAt: now}, "open")
 	review := func(id model.ID) model.PlanReview {
 		return model.PlanReview{ID: id, IssueID: "i1", PlanDigest: model.DigestPlan("add a retry"), Verdict: model.PlanPass, Laws: []model.Law{}, CreatedAt: now, CreatedBy: "grace"}
 	}
@@ -25,7 +25,7 @@ func TestThreeWayHoldsAConcurrentPlanAndKeepsEveryPlanReview(t *testing.T) {
 	local.Issues[0].Plan = "drop the retry"
 	remote.Issues[0].Plan = "bound the retry"
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 {
 		t.Fatalf("pending = %#v, want the plan held", result.Pending)
 	}

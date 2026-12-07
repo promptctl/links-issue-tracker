@@ -60,19 +60,17 @@ Activation
                - {name: closed, when: exit}  # fires EXITING closed
 
            A bare name means enter. State names are open strings, not a
-           closed enum: the built-in states and any custom stage a
-           project adopts are the same shape here. The built-in states
-           are open, in_progress and closed, and the phases plan, impl,
-           review and merge inside in_progress (see lit phase). A
-           transition is exit-of-some plus enter-of-others; there is no
-           separate transition concept. A state inside another moves
-           with it: lit start from open enters in_progress and plan,
-           lit done exits the ticket's phase along with in_progress,
-           and lit phase exits one phase and enters another without
-           leaving in_progress. A call that leaves the ticket where it
-           was, such as a move to the phase it is in, enters and exits
-           nothing. A moment carrying no transition never satisfies a
-           state binding.
+           closed enum: a ticket's states are the statuses its
+           workspace puts in force (by default open; plan, impl,
+           review, merge; closed), and a custom stage a definition
+           names is the same shape here. A transition is exit-of-one
+           plus enter-of-another; there is no separate transition
+           concept: lit start from open exits open and enters plan,
+           lit done from review exits review and enters closed, and
+           lit move exits one status and enters another. A call that
+           leaves the ticket where it was, such as a move to the
+           status it is in, enters and exits nothing. A moment carrying
+           no transition never satisfies a state binding.
 
   events   Fires when a listed semantic event is dispatched. Commands
            dispatch events and definitions bind to events, never to
@@ -97,7 +95,7 @@ Event catalog
     next_pulled        lit next, when it has a ticket to hand back
     show_ticket        lit show
     work_started       lit start
-    phase_set          lit phase, whether or not the phase moves
+    status_moved       lit move, whether or not the status changes
     work_finished      lit done
     ticket_closed      lit close
     ticket_reopened    lit open
@@ -108,7 +106,7 @@ Event catalog
 The subcommands
 
   Bare lit workflows prints the lifecycle spine — every catalog event; the
-  built-in states, with the phases after in_progress, plus any custom stage
+  statuses the workspace puts in force, in order, plus any custom stage
   a loaded definition binds to, each with its enter and exit sides; and
   every label a loaded definition binds to — annotated with the
   definitions active at each point and the layer each resolved from, then
@@ -149,7 +147,7 @@ The subcommands
   and the body that would be injected, with <id> interpolated from --issue.
   Pass --event to exercise an event-bound definition and --enter or --exit
   for a state-bound one; both repeat, since one transition can enter or
-  exit several states (--enter in_progress --enter plan is a start). A
+  exit several states (--exit open --enter plan is a start). A
   dimension left unset satisfies no definition that declares it. A
   hypothetical matching nothing exits cleanly with Fired (0). dry-run
   writes nothing and reads no ticket data.

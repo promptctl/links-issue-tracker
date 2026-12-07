@@ -15,15 +15,15 @@ import (
 // certificates.
 func plantCollision(t *testing.T) (base, local, remote model.Export) {
 	t.Helper()
-	shared := leaf(t, "epic.1", model.StatusView{Value: model.StateClosed}, func(i *model.Issue) {
+	shared := leaf(t, "epic.1", model.StatusView{Value: "closed"}, func(i *model.Issue) {
 		i.Title = "a child both stores already had"
 	})
-	ourSixteen := leaf(t, "epic.16", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	ourSixteen := leaf(t, "epic.16", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "Wire the release watchdog"
 		i.Description = "alarm when a pending release sits past its window"
 		i.CreatedAt = time.Date(2026, 8, 27, 9, 14, 2, 118_000_000, time.UTC)
 	})
-	theirSixteen := leaf(t, "epic.16", model.StatusView{Value: model.StateInProgress}, func(i *model.Issue) {
+	theirSixteen := leaf(t, "epic.16", model.StatusView{Value: "plan"}, func(i *model.Issue) {
 		i.Title = "Adaptive id length for large backlogs"
 		i.Description = "hash ids grow a character past 4k issues"
 		i.CreatedAt = time.Date(2026, 8, 27, 16, 40, 55, 907_000_000, time.UTC)
@@ -39,7 +39,7 @@ func plantCollision(t *testing.T) (base, local, remote model.Export) {
 // committed.
 func TestThreeWayReportsIDCollisionInsteadOfFusing(t *testing.T) {
 	base, local, remote := plantCollision(t)
-	got := ThreeWay(model.Declared(), base, local, remote)
+	got := mustThreeWay(t, model.Declared(), base, local, remote)
 
 	if len(got.Collisions) != 1 {
 		t.Fatalf("collisions = %d, want 1; a collision reported as a merge is the fusion defect", len(got.Collisions))
@@ -91,7 +91,7 @@ func TestThreeWayReportsIDCollisionInsteadOfFusing(t *testing.T) {
 // birth certificates differ.
 func TestThreeWayReportsIDCollisionWithNoProseDivergence(t *testing.T) {
 	twin := func(born time.Time) model.Issue {
-		return leaf(t, "epic.16", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+		return leaf(t, "epic.16", model.StatusView{Value: "open"}, func(i *model.Issue) {
 			i.Title = "Fix the flaky sync test"
 			i.Description = "TestSyncPull times out under load on CI"
 			i.CreatedAt = born
@@ -100,7 +100,7 @@ func TestThreeWayReportsIDCollisionWithNoProseDivergence(t *testing.T) {
 	ours := twin(time.Date(2026, 8, 27, 9, 14, 2, 118_000_000, time.UTC))
 	theirs := twin(time.Date(2026, 8, 27, 16, 40, 55, 907_000_000, time.UTC))
 
-	got := ThreeWay(model.Declared(), model.Export{},
+	got := mustThreeWay(t, model.Declared(), model.Export{},
 		model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
 		model.Export{WorkspaceID: "wsB", Issues: []model.Issue{theirs}})
 
@@ -121,19 +121,19 @@ func TestThreeWayReportsIDCollisionWithNoProseDivergence(t *testing.T) {
 // are genuinely one ticket must still merge there.
 func TestClassifySharedRowsAcrossUnrelatedHistories(t *testing.T) {
 	born := time.Date(2026, 5, 4, 12, 0, 0, 0, time.UTC)
-	mk := func(status model.State, title string) model.Issue {
+	mk := func(status model.StatusName, title string) model.Issue {
 		return leaf(t, "epic.7", model.StatusView{Value: status}, func(i *model.Issue) {
 			i.Title = model.Text(title)
 			i.CreatedAt = born
 		})
 	}
-	ours, theirs := mk(model.StateInProgress, "one ticket"), mk(model.StateClosed, "one ticket")
+	ours, theirs := mk("plan", "one ticket"), mk("closed", "one ticket")
 
 	if _, collision := Classify(nil, ours, theirs, "wsA", "wsB"); collision != nil {
 		t.Fatalf("one ticket replicated to two unrelated histories reported as a collision; the combine path merges every shared row with no base")
 	}
 
-	got := ThreeWay(model.Declared(), model.Export{}, model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
+	got := mustThreeWay(t, model.Declared(), model.Export{}, model.Export{WorkspaceID: "wsA", Issues: []model.Issue{ours}},
 		model.Export{WorkspaceID: "wsB", Issues: []model.Issue{theirs}})
 	if len(got.Collisions) != 0 {
 		t.Fatalf("collisions = %#v, want none for a replicated row", got.Collisions)
@@ -150,12 +150,12 @@ func TestClassifySharedRowsAcrossUnrelatedHistories(t *testing.T) {
 // ticket and field-merge two jobs — and one-sided is the common shape, since two
 // stores independently dropping the same id is the rare one.
 func TestClassifyRefusesAReMintBesideASurvivingRow(t *testing.T) {
-	base := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t0 })
-	ours := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	base := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t0 })
+	ours := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "ship the exporter"
 		i.CreatedAt = t0
 	})
-	theirs := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	theirs := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "rewrite the parser"
 		i.CreatedAt = t2
 	})
@@ -171,12 +171,12 @@ func TestClassifyRefusesAReMintBesideASurvivingRow(t *testing.T) {
 // twoTier call diffs against a stranger's fields, so the base is dropped and the
 // merge falls back to the two rows that do agree.
 func TestClassifyDropsABaseFromAReusedID(t *testing.T) {
-	stranger := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	stranger := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "the ticket that used to wear this id"
 		i.CreatedAt = t0
 	})
-	ours := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t1 })
-	theirs := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t1 })
+	ours := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t1 })
+	theirs := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t1 })
 
 	same, collision := Classify(&stranger, ours, theirs, "wsA", "wsB")
 	if collision != nil {
@@ -191,9 +191,9 @@ func TestClassifyDropsABaseFromAReusedID(t *testing.T) {
 // the birth instant is the real ancestor and must reach the three-way, or every
 // ordinary merge silently demotes itself to a two-way.
 func TestClassifyKeepsATrueAncestor(t *testing.T) {
-	base := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t1 })
-	ours := leaf(t, "i1", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) { i.CreatedAt = t1 })
-	theirs := leaf(t, "i1", model.StatusView{Value: model.StateInProgress}, func(i *model.Issue) { i.CreatedAt = t1 })
+	base := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t1 })
+	ours := leaf(t, "i1", model.StatusView{Value: "open"}, func(i *model.Issue) { i.CreatedAt = t1 })
+	theirs := leaf(t, "i1", model.StatusView{Value: "plan"}, func(i *model.Issue) { i.CreatedAt = t1 })
 
 	same, collision := Classify(&base, ours, theirs, "wsA", "wsB")
 	if collision != nil {
@@ -212,15 +212,15 @@ func TestClassifyKeepsATrueAncestor(t *testing.T) {
 // short-circuit would hand ResolveIssue two unrelated jobs to field-merge, which
 // is the defect this package exists to refuse, reached the other way round.
 func TestClassifyRefusesTwoTicketsMintedIntoAReusedID(t *testing.T) {
-	deleted := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	deleted := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "the ticket that used to wear this id"
 		i.CreatedAt = t0
 	})
-	ours := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	ours := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "ship the exporter"
 		i.CreatedAt = t1
 	})
-	theirs := leaf(t, "epic.3", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+	theirs := leaf(t, "epic.3", model.StatusView{Value: "open"}, func(i *model.Issue) {
 		i.Title = "rewrite the parser"
 		i.CreatedAt = t2
 	})
@@ -242,7 +242,7 @@ func TestClassifyRefusesTwoTicketsMintedIntoAReusedID(t *testing.T) {
 func TestThreeWayDoesNotFuseCollidingChildRows(t *testing.T) {
 	born := func(hour int) time.Time { return time.Date(2026, 8, 27, hour, 0, 0, 0, time.UTC) }
 	sixteen := func(hour int, title string) model.Issue {
-		return leaf(t, "epic.16", model.StatusView{Value: model.StateOpen}, func(i *model.Issue) {
+		return leaf(t, "epic.16", model.StatusView{Value: "open"}, func(i *model.Issue) {
 			i.Title = model.Text(title)
 			i.CreatedAt = born(hour)
 		})
@@ -261,7 +261,7 @@ func TestThreeWayDoesNotFuseCollidingChildRows(t *testing.T) {
 	local := side("wsA", 9, "Wire the release watchdog", "ours", "epic.a")
 	remote := side("wsB", 16, "Adaptive id length for large backlogs", "theirs", "epic.b")
 
-	got := ThreeWay(model.Declared(), model.Export{WorkspaceID: "wsA", Issues: endpoints}, local, remote)
+	got := mustThreeWay(t, model.Declared(), model.Export{WorkspaceID: "wsA", Issues: endpoints}, local, remote)
 	if len(got.Collisions) != 1 {
 		t.Fatalf("collisions = %d, want 1; this fixture's premise is a collided id", len(got.Collisions))
 	}

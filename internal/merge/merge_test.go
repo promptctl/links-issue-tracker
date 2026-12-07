@@ -8,36 +8,52 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
 
-func issueWithStatus(t *testing.T, issue model.Issue, status model.State) model.Issue {
+func issueWithStatus(t *testing.T, issue model.Issue, status model.StatusName) model.Issue {
 	t.Helper()
-	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status})
+	hydrated, err := model.HydrateStatus(issue, model.StatusView{Value: status}, model.DefaultStatuses())
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
 	return hydrated
 }
 
+// defaultRule is the status rule of a merge on the default set with no side's
+// status history deciding.
+var defaultRule = statusRule{set: model.DefaultStatuses()}
+
+// mustThreeWay is ThreeWay, failing the test when the merge cannot run.
+func mustThreeWay(t *testing.T, records model.Registry, base, local, remote model.Export) MergeResult {
+	t.Helper()
+	result, err := ThreeWay(records, base, local, remote)
+	if err != nil {
+		t.Fatalf("ThreeWay() error = %v", err)
+	}
+	return result
+}
+
+// jsonRoundTripIssue is issue marshaled inside a current export and decoded
+// back, the one path an issue decodes by.
 func jsonRoundTripIssue(t *testing.T, issue model.Issue) model.Issue {
 	t.Helper()
-	data, err := json.Marshal(issue)
+	data, err := json.Marshal(model.Export{Version: model.ExportVersion, Issues: []model.Issue{issue}})
 	if err != nil {
 		t.Fatalf("Marshal() error = %v", err)
 	}
-	var decoded model.Issue
+	var decoded model.Export
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	return decoded
+	return decoded.Issues[0]
 }
 
 func TestThreeWayEmitsProsePendingForConcurrentTitleRewrite(t *testing.T) {
-	base := model.Export{Issues: []model.Issue{issueWithStatus(t, model.Issue{ID: "i1", Title: "issue", Priority: 0, IssueType: "task", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}, model.StateOpen)}}
+	base := model.Export{Issues: []model.Issue{issueWithStatus(t, model.Issue{ID: "i1", Title: "issue", Priority: 0, IssueType: "task", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}, "open")}}
 	local := model.Export{Issues: append([]model.Issue(nil), base.Issues...)}
 	remote := model.Export{Issues: append([]model.Issue(nil), base.Issues...)}
 	local.Issues[0].Title = "local-change"
 	remote.Issues[0].Title = "remote-change"
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 1 {
 		t.Fatalf("pending = %#v", result.Pending)
 	}
@@ -57,12 +73,12 @@ func TestThreeWayEmitsProsePendingForConcurrentTitleRewrite(t *testing.T) {
 func TestThreeWayEmptyBaseUnionsUnrelatedSides(t *testing.T) {
 	now := time.Now().UTC()
 	mk := func(id model.ID, title string) model.Issue {
-		return issueWithStatus(t, model.Issue{ID: id, Title: model.Text(title), IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen)
+		return issueWithStatus(t, model.Issue{ID: id, Title: model.Text(title), IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open")
 	}
 	local := model.Export{WorkspaceID: "wsB", Issues: []model.Issue{mk("only-local", "L"), mk("shared", "from-B")}}
 	remote := model.Export{WorkspaceID: "wsA", Issues: []model.Issue{mk("only-remote", "R"), mk("shared", "from-A")}}
 
-	result := ThreeWay(model.Declared(), model.Export{}, local, remote)
+	result := mustThreeWay(t, model.Declared(), model.Export{}, local, remote)
 	settled := provisional(t, result)
 
 	// The union carries every unique id AND the shared id — nothing dropped.
@@ -103,7 +119,7 @@ func TestThreeWayComparesJSONUnmarshaledEpicData(t *testing.T) {
 	remote := model.Export{Issues: []model.Issue{baseIssue}}
 	remote.Issues[0].Title = "remote"
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}
@@ -114,7 +130,7 @@ func TestThreeWayComparesJSONUnmarshaledEpicData(t *testing.T) {
 
 func TestIssueEqualTreatsNilAndEmptyLabelsAsEquivalent(t *testing.T) {
 	now := time.Now().UTC()
-	base := issueWithStatus(t, model.Issue{ID: "i1", Title: "label test", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen)
+	base := issueWithStatus(t, model.Issue{ID: "i1", Title: "label test", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open")
 	withNil := base
 	withNil.Labels = nil
 	withEmpty := base
@@ -133,7 +149,8 @@ func issueClosedWith(t *testing.T, id model.ID, closedAt time.Time, resolution m
 	res := resolution
 	hydrated, err := model.HydrateStatus(
 		model.Issue{ID: id, Title: model.Text(id), Priority: 0, IssueType: "task", CreatedAt: fixed, UpdatedAt: fixed},
-		model.StatusView{Value: model.StateClosed, ClosedAt: &closedAt, Resolution: &res},
+		model.StatusView{Value: "closed", ClosedAt: &closedAt, Resolution: &res},
+		model.DefaultStatuses(),
 	)
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
@@ -162,7 +179,7 @@ func TestThreeWayPreservesResolutionOnlyReClose(t *testing.T) {
 	remote := model.Export{WorkspaceID: "ws", Issues: []model.Issue{baseIssue}}
 	local := model.Export{WorkspaceID: "ws", Issues: []model.Issue{issueClosedWith(t, "i1", closedAt, model.ResolutionDuplicate)}}
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}
@@ -181,8 +198,8 @@ func TestThreeWayMergesNonConflictingIssueChanges(t *testing.T) {
 	base := model.Export{
 		WorkspaceID: "ws",
 		Issues: []model.Issue{
-			issueWithStatus(t, model.Issue{ID: "i1", Title: "one", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen),
-			issueWithStatus(t, model.Issue{ID: "i2", Title: "two", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, model.StateOpen),
+			issueWithStatus(t, model.Issue{ID: "i1", Title: "one", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open"),
+			issueWithStatus(t, model.Issue{ID: "i2", Title: "two", Priority: 0, IssueType: "task", CreatedAt: now, UpdatedAt: now}, "open"),
 		},
 	}
 	local := model.Export{WorkspaceID: base.WorkspaceID, Issues: append([]model.Issue(nil), base.Issues...)}
@@ -190,7 +207,7 @@ func TestThreeWayMergesNonConflictingIssueChanges(t *testing.T) {
 	remote := model.Export{WorkspaceID: base.WorkspaceID, Issues: append([]model.Issue(nil), base.Issues...)}
 	remote.Issues[1].Title = "remote i2"
 
-	result := ThreeWay(model.Declared(), base, local, remote)
+	result := mustThreeWay(t, model.Declared(), base, local, remote)
 	if len(result.Pending) != 0 {
 		t.Fatalf("unexpected pending = %#v", result.Pending)
 	}

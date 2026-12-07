@@ -68,7 +68,7 @@ func TestBulkOpenReopensTheRestAndFailsTheTicketOpenRefuses(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", out.String(), want)
 	}
 	for _, id := range []model.ID{first, second} {
-		if got := h.issueDetail(id).StatusValue(); got != string(model.StateOpen) {
+		if got := h.issueDetail(id).StatusValue(); got != "open" {
 			t.Errorf("%s status = %s, want open", id, got)
 		}
 	}
@@ -133,7 +133,7 @@ func TestBulkStartRefusesAHeldLaneUnlessTaken(t *testing.T) {
 	if !strings.Contains(out.String(), free.ID.Raw()+" ok\n") || strings.Contains(out.String(), taken.ID.Raw()) {
 		t.Errorf("stdout = %q, want %s ok and no mention of %s", out.String(), free.ID, taken.ID)
 	}
-	if got := h.issueDetail(taken.ID).StatusValue(); got != string(model.StateOpen) {
+	if got := h.issueDetail(taken.ID).StatusValue(); got != "open" {
 		t.Errorf("%s status = %s after a refused takeover, want open", taken.ID, got)
 	}
 
@@ -141,15 +141,15 @@ func TestBulkStartRefusesAHeldLaneUnlessTaken(t *testing.T) {
 	if err := runLeaf(t, bulkTransitionLeaf(startSpec)(), h.ctx, &out, h.ap, []string{"--ids", taken.ID.Raw(), "--take"}); err != nil {
 		t.Fatalf("bulk start --take error = %v", err)
 	}
-	if got := h.issueDetail(taken.ID).StatusValue(); got != string(model.StateInProgress) {
-		t.Errorf("%s status = %s after --take, want in_progress", taken.ID, got)
+	if got := h.issueDetail(taken.ID).StatusValue(); got != "plan" {
+		t.Errorf("%s status = %s after --take, want plan", taken.ID, got)
 	}
 }
 
 // Each bulk item's facts land on its own bulk.items entry, in id order, and
 // none of them on the event itself, where the last item would replace the
 // others'.
-func TestBulkPhaseRecordsEachItemsFactsOnItsOwnEntry(t *testing.T) {
+func TestBulkMoveRecordsEachItemsFactsOnItsOwnEntry(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	recorder := telemetry.Begin(telemetry.Event{})
@@ -159,31 +159,31 @@ func TestBulkPhaseRecordsEachItemsFactsOnItsOwnEntry(t *testing.T) {
 	building := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("building"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: epic}).ID
 	h.transition(planning, model.Start{Assignee: "agent"})
 	h.transition(building, model.Start{Assignee: "agent"})
-	h.transition(building, model.SetPhase{Phase: model.PhaseImpl})
+	h.transition(building, model.Move{To: "impl"})
 	const missing = "test-missing"
 
 	// runLeaf's phases under this test's own recorder, which runLeaf would
 	// replace with a fresh one.
 	var out bytes.Buffer
-	phase := bulkTransitionLeaf(phaseSpec)()
-	positional, err := parseLeaf(h.ctx, phase, []string{"--to", string(model.PhaseImpl), "--ids", planning.Raw() + "," + building.Raw() + "," + missing}, dirInvocation(t, t.TempDir(), &out, &out, nil))
+	move := bulkTransitionLeaf(moveSpec)()
+	positional, err := parseLeaf(h.ctx, move, []string{"--to", "impl", "--ids", planning.Raw() + "," + building.Raw() + "," + missing}, dirInvocation(t, t.TempDir(), &out, &out, nil))
 	if err != nil {
-		t.Fatalf("parse bulk phase error = %v", err)
+		t.Fatalf("parse bulk move error = %v", err)
 	}
-	if err := phase.work(h.ctx, dirInvocation(t, t.TempDir(), &out, &out, nil), h.ap, positional); err == nil {
-		t.Fatalf("bulk phase with %s returned nil, want its failure", missing)
+	if err := move.work(h.ctx, dirInvocation(t, t.TempDir(), &out, &out, nil), h.ap, positional); err == nil {
+		t.Fatalf("bulk move with %s returned nil, want its failure", missing)
 	}
 
-	// A phase's notice prints as `lit phase` prints it, ahead of the item's ok
+	// A move's notice prints as `lit move` prints it, ahead of the item's ok
 	// line.
-	notice := "phase: plan → impl\n"
+	notice := "status: plan → impl\n"
 	if n, ok := strings.Index(out.String(), notice), strings.Index(out.String(), planning.Raw()+" ok\n"); n < 0 || ok < 0 || n > ok {
 		t.Errorf("stdout = %q, want %q ahead of %q", out.String(), notice, planning.Raw()+" ok")
 	}
 
 	ev := writtenEvent(t, recorder.Finish(telemetry.End{}))
-	if _, leaked := ev.Facts["phase.from"]; leaked {
-		t.Errorf("event facts carry phase.from = %v; each item's belongs on its own entry", ev.Facts["phase.from"])
+	if _, leaked := ev.Facts["move.from"]; leaked {
+		t.Errorf("event facts carry move.from = %v; each item's belongs on its own entry", ev.Facts["move.from"])
 	}
 	type item struct {
 		id     string
@@ -194,11 +194,11 @@ func TestBulkPhaseRecordsEachItemsFactsOnItsOwnEntry(t *testing.T) {
 	for _, raw := range ev.Occurrences["bulk.items"] {
 		entry := raw.(map[string]any)
 		facts := entry["bulk.item.facts"].(map[string]any)
-		got = append(got, item{id: entry["bulk.item.id"].(string), from: facts["phase.from"], failed: entry["bulk.item.error"] != nil})
+		got = append(got, item{id: entry["bulk.item.id"].(string), from: facts["move.from"], failed: entry["bulk.item.error"] != nil})
 	}
 	want := []item{
-		{id: planning.Raw(), from: string(model.PhasePlan)},
-		{id: building.Raw(), from: string(model.PhaseImpl)},
+		{id: planning.Raw(), from: "plan"},
+		{id: building.Raw(), from: "impl"},
 		{id: missing, from: nil, failed: true},
 	}
 	if !reflect.DeepEqual(got, want) {

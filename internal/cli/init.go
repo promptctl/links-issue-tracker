@@ -289,11 +289,11 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file co
 	case initKept:
 		lines = append(lines, keptByInit(d.held))
 	case initContent:
-		var line string
-		if held, line, err = applyInitContent(ctx, inv, ws, d.content); err != nil {
+		var applied []string
+		if held, applied, err = applyInitContent(ctx, inv, ws, d.content); err != nil {
 			return nil, err
 		}
-		lines = append(lines, line)
+		lines = append(lines, applied...)
 	default:
 		// [LAW:types-are-the-program] exception: Go has no closed sum;
 		// decideInit and decideInitOver return only the arms above, and
@@ -315,29 +315,31 @@ func applyOnInit(ctx context.Context, inv Invocation, ws workspace.Info, file co
 }
 
 // applyInitContent puts content in force over the defaults, and says what is
-// in force after and the report's line for it: the apply, or the apply the
-// write found the store already holding, which it keeps.
-func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, content config.Checked) (model.ConfigInForce, string, error) {
+// in force after and the report's lines for it: the apply and the tickets it
+// carried, or the apply the write found the store already holding, which it
+// keeps.
+func applyInitContent(ctx context.Context, inv Invocation, ws workspace.Info, content config.Checked) (model.ConfigInForce, []string, error) {
 	ap, err := app.Open(ctx, inv.Env, inv.Stderr, ws, app.AccessWriteRoutine)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	var held model.ConfigInForce
-	var line string
+	var lines []string
 	err = runThenMeasure(ctx, ws.DatabasePath, ap.Close, func() error {
-		applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Against: model.ConfigDefaults{}})
+		applied, settled, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: content, By: resolveIdentity(inv.Env, ""), Against: model.ConfigDefaults{}})
 		var changed storage.ConfigChangedError
 		switch {
 		case errors.As(err, &changed):
-			held, line = changed.Held, keptByInit(changed.Held)
+			held, lines = changed.Held, []string{keptByInit(changed.Held)}
 		case err != nil:
 			return err
 		default:
-			held, line = applied, config.ProjectPath+" is in force ("+applied.Fact()+")"
+			recordSettled(ctx, settled)
+			held, lines = applied, append([]string{config.ProjectPath + " is in force (" + applied.Fact() + ")"}, settledLines(settled)...)
 		}
 		return nil
 	})
-	return held, line, err
+	return held, lines, err
 }
 
 // keptByInit is the report's line for a store whose config in force init

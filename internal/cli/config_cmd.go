@@ -51,19 +51,39 @@ func configApplyLeaf() appLeaf {
 			_, err := fmt.Fprintf(inv.Stdout, "%s is already in force (%s); nothing changed\n", config.ProjectPath, held.Fact())
 			return err
 		case applyContent:
-			applied, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Against: held})
+			applied, settled, err := ap.Store.ApplyConfig(ctx, storage.ApplyConfigInput{Content: d.content, By: resolveActor(inv.Env), Against: held})
 			if err != nil {
 				return err
 			}
 			telemetry.Set(ctx, "config.applied", true)
 			telemetry.Set(ctx, "config.digest", string(applied.Apply.Digest()))
-			_, err = fmt.Fprintf(inv.Stdout, "%s is in force (%s), over %s\n", config.ProjectPath, applied.Fact(), held.Fact())
+			recordSettled(ctx, settled)
+			lines := append([]string{fmt.Sprintf("%s is in force (%s), over %s", config.ProjectPath, applied.Fact(), held.Fact())}, settledLines(settled)...)
+			_, err = fmt.Fprintln(inv.Stdout, strings.Join(lines, "\n"))
 			return err
 		}
 		// [LAW:types-are-the-program] exception: Go has no closed sum;
 		// decideApply returns only the arms above, and another stops here.
 		panic(fmt.Sprintf("lit config apply: no arm for %T", decision))
 	}}
+}
+
+// recordSettled records on the command's event the tickets an apply carried
+// onto the statuses it puts in force: how many, zero included, and which, as
+// a landing records its settles (landingMetadata). [LAW:nothing-unseen]
+func recordSettled(ctx context.Context, settled []model.StatusSettle) {
+	telemetry.Set(ctx, "config.settled", len(settled))
+	telemetry.Set(ctx, "config.settled_moves", strings.Join(describeSettles(settled, model.ID.Raw), ", "))
+}
+
+// settledLines reports the tickets an apply carried onto the statuses it puts
+// in force, one line each (describeSettles).
+func settledLines(settled []model.StatusSettle) []string {
+	lines := describeSettles(settled, model.ID.Raw)
+	for i, line := range lines {
+		lines[i] = "  " + line
+	}
+	return lines
 }
 
 // configStatusLeaf is `lit config status`: the config in force, whether the

@@ -141,7 +141,7 @@ func TestRunOrphanedExcludesContainerEpics(t *testing.T) {
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "topic", IssueType: "epic"})
 	leaf := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Leaf"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: epic.ID})
 	startIssueForTest(t, h, leaf.ID)
-	// Epic's State() derives from the leaf and is in_progress, but its
+	// Epic's category derives from the leaf and is active, but its
 	// own UpdatedAt is irrelevant — orphan is a leaf-only concept.
 	h.backdateUpdatedAt(epic.ID, 48*time.Hour)
 	h.backdateUpdatedAt(leaf.ID, 7*time.Hour)

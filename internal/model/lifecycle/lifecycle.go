@@ -13,32 +13,30 @@ package lifecycle
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
-type State string
-
-const (
-	Open       State = "open"
-	InProgress State = "in_progress"
-	Closed     State = "closed"
-)
-
-// Display renders the state for human-readable error messages and CLI output.
-// Wire formats and storage continue to use the underscored State value.
-func (s State) Display() string {
-	switch s {
-	case InProgress:
-		return "in progress"
-	default:
-		return string(s)
-	}
+// Progress counts leaves by category: how many of a container's tickets have
+// not started, are active, and have finished.
+type Progress struct {
+	NotStarted int `json:"not_started"`
+	Active     int `json:"active"`
+	Finished   int `json:"finished"`
+	Total      int `json:"total"`
 }
 
-type Progress struct {
-	Open       int `json:"open"`
-	InProgress int `json:"in_progress"`
-	Closed     int `json:"closed"`
-	Total      int `json:"total"`
+// progressOf is one leaf's progress: a one in its category's bucket.
+func progressOf(c Category) Progress {
+	p := Progress{Total: 1}
+	switch c {
+	case NotStarted:
+		p.NotStarted = 1
+	case Active:
+		p.Active = 1
+	case Finished:
+		p.Finished = 1
+	}
+	return p
 }
 
 type ActionName string
@@ -56,8 +54,8 @@ const (
 	ActionDelete    ActionName = "delete"
 	ActionRestore   ActionName = "restore"
 
-	// ActionPhase moves an in-progress ticket's phase (phase.go).
-	ActionPhase ActionName = "phase"
+	// ActionMove moves a ticket to another status of its category.
+	ActionMove ActionName = "move"
 )
 
 // actionVerbs pairs each action's persisted event encoding with the word a
@@ -83,7 +81,7 @@ var actionVerbs = map[ActionName]string{
 	ActionUnarchive: "unarchive",
 	ActionDelete:    "delete",
 	ActionRestore:   "restore",
-	ActionPhase:     "phase",
+	ActionMove:      "move",
 }
 
 // Verb is the word a caller types to invoke this action: the name to use in
@@ -107,7 +105,7 @@ func (n ActionName) Verb() string {
 }
 
 type Lifecycle interface {
-	State() State
+	Category() Category
 	Progress() Progress
 }
 
@@ -118,14 +116,15 @@ type Container interface {
 	Children() []Lifecycle
 }
 
-// Actionable marks lifecycle expressions a status action can be applied to.
-// Apply is total: StatusAction's Target names a real state, a same-state call
-// returns the receiver, so there is no error to return. The actor/reason of a
-// transition are event provenance owned by the store's write boundary — the
-// machine computes the next state and nothing else. [LAW:effects-at-boundaries]
+// Actionable marks lifecycle expressions a status action can be applied to,
+// under the status set in force, which names the status each category's verb
+// enters, at the instant at the write lands, which a close stamps. The
+// actor/reason of a transition are event provenance owned by the store's write
+// boundary, and the instant is the write's own — the machine computes the next
+// state and nothing else. [LAW:effects-at-boundaries]
 type Actionable interface {
 	Lifecycle
-	Apply(action StatusAction) Lifecycle
+	Apply(action StatusAction, set StatusSet, at time.Time) (Lifecycle, error)
 }
 
 // Walk visits the lifecycle tree depth-first. Recursion is the substrate;
@@ -144,68 +143,8 @@ func Walk(l Lifecycle, visit func(Lifecycle) bool) {
 	}
 }
 
-func ParseState(value string) (State, error) {
-	normalized := strings.TrimSpace(strings.ToLower(value))
-	if normalized == "in-progress" {
-		normalized = "in_progress"
-	}
-	switch State(normalized) {
-	case Open, InProgress, Closed:
-		return State(normalized), nil
-	default:
-		return "", fmt.Errorf("invalid status %q (valid: open, in_progress, closed)", value)
-	}
-}
-
-// ParseStates turns however a caller spelled a set of states into the set the
-// storage filter ORs together: a comma list (`--status closed,in_progress`,
-// `status:closed,in_progress`), a repeated flag, or both at once. No inputs is
-// the empty set — the shape an absent flag already has — so "no narrowing"
-// needs no encoding of its own.
-//
-// [LAW:single-enforcer] Comma-splitting a status set lives here and nowhere
-// else. The `--status` flag and the query grammar's `status:` term are two
-// spellings of one question, and the day they own separate splitters is the day
-// they disagree about what a set looks like.
-// [LAW:dataflow-not-control-flow] Widening is a longer slice, never a second
-// code path: one state and three states leave here as the same type, and every
-// stage downstream already ORs whatever it is handed.
-// [LAW:no-silent-failure] Every fragment goes through the sealed ParseState
-// gate and nothing is skipped, so `status:`, `--status ,` and `--status open,`
-// stay loud errors rather than degrading into "no status filter" and handing
-// back the default listing wearing the shape of an answer.
-func ParseStates(inputs ...string) ([]State, error) {
-	var out []State
-	for _, input := range inputs {
-		for _, field := range strings.Split(input, ",") {
-			state, err := ParseState(field)
-			if err != nil {
-				return nil, err
-			}
-			// No dedup: the store builds an allow-map from this slice, so a
-			// repeat is already absorbed, and query.Merge dedups across the two
-			// grammars. A third copy of that rule here would be one more thing
-			// to keep in agreement.
-			out = append(out, state)
-		}
-	}
-	return out, nil
-}
-
-// DefaultOpen parses a state, defaulting to Open for blank or unrecognized
-// input. Use this for lenient boundaries (import, hydration, storage) where
-// the data may be absent or legacy. Strict boundaries (CLI flags, query
-// language) should use ParseState directly.
-func DefaultOpen(value string) State {
-	state, err := ParseState(value)
-	if err != nil {
-		return Open
-	}
-	return state
-}
-
 // Actions returns the sealed set of transition verbs in canonical order — the
-// status four, the retention four, then the phase move. It exists so that consumers which
+// status four, the retention four, then the move. It exists so that consumers which
 // must decide something for *every* action can assert they have covered the set
 // rather than hoping: claim derivation classifies each verb as establishing or
 // not, and an action added here without a claims decision fails that
@@ -220,7 +159,7 @@ func Actions() []ActionName {
 	return []ActionName{
 		ActionStart, ActionDone, ActionClose, ActionReopen,
 		ActionArchive, ActionUnarchive, ActionDelete, ActionRestore,
-		ActionPhase,
+		ActionMove,
 	}
 }
 

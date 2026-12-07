@@ -125,18 +125,19 @@ Rules:
 - A **bare empty scalar** entry (`states: ['', '  open ']`) is dropped without warning by
   `compactStates` (`internal/workflows/parse.go`; pinned normalization test
   `internal/workflows/parse_test.go`).
-- **State names are open strings, deliberately not a closed enum** (`internal/workflows/workflows.go`).
-  Custom stage names are legal and require no code change. A state name may contain a colon or a
-  comma (`internal/cli/workflows_test.go` scaffolds a state literally named `foo,bar`).
-- The built-in states are `open`, `in_progress`, `closed`
-  (`internal/model/lifecycle/lifecycle.go`) and the phases `plan`, `impl`, `review`, `merge`,
-  states inside `in_progress` (`internal/model/lifecycle/phase.go`), surfaced in that lifecycle
-  order — `open`, `in_progress`, the phases, `closed` — as `builtinStates` at
-  `internal/cli/workflows.go`.
+- **A state is a status name, held as text; loading checks it against no set** (`internal/workflows/workflows.go`):
+  one definition file can serve more than one workspace. A binding to a name the workspace's set
+  does not define never fires there; `Set.StatusWarnings(statuses)` reports each one, as
+  `its <when> binding never fires: <UnknownStatusError>`.
+- The built-in states are the statuses of the workspace's status set in force, in its order
+  (`StatusSet.Names()`: not started, then active, then finished, each category in declared order;
+  by default `open`, `plan`, `impl`, `review`, `merge`, `closed`), as `builtinStates(statuses)` at
+  `internal/cli/workflows.go`. `workspaceStatuses` reads the set through
+  `engine.PeekConfigInForce`, without migrating or waiting; a failure →
+  `read the config in force: %w`.
 
 Duplicate activations for the same state with different `when` are allowed and preserved as two
-entries (`internal/workflows/parse_test.go`: `open(enter)`, `in_progress(enter)`,
-`in_progress(exit)`).
+entries (`internal/workflows/parse_test.go` pins one state bound on both `enter` and `exit`).
 
 ### 1.7 `events` — activation dimension 3
 
@@ -210,9 +211,9 @@ Ticket <id> has been closed. Before moving on, take a moment to review related t
    paths identical to the other two layers → `templates.SourceEmbedded`
    (`internal/templates/templates.go`). Today the tree contains five files: `done.md`
    (`events: [work_finished]`), and `phase-plan.md`, `phase-impl.md`, `phase-review.md` and
-   `phase-merge.md`, each bound to entering its phase (`states: [plan]` and so on), whose
-   bodies name the command that records the next move — `lit phase <id> --to impl`,
-   `lit phase <id> --to review`, `lit phase <id> --to merge`, and `lit done <id>`.
+   `phase-merge.md`, each bound to entering the default status of the same name (`states: [plan]`
+   and so on), whose bodies name the command that records the next move — `lit move <id> --to impl`,
+   `lit move <id> --to review`, `lit move <id> --to merge`, and `lit done <id>`.
 
 ### 2.2 Discovery within a layer
 
@@ -281,7 +282,7 @@ Eleven events, defined as string constants at `internal/workflows/events.go`:
 | `EventShowTicket` | `show_ticket` | agent views one ticket's details | `lit show` — `internal/workflows/events.go` |
 | `EventNextPulled` | `next_pulled` | agent asks for the next workable ticket | `lit next` — `internal/workflows/events.go` |
 | `EventWorkStarted` | `work_started` | a ticket is claimed and work begins | `lit start` — `internal/workflows/events.go` |
-| `EventPhaseSet` | `phase_set` | an in-progress ticket's phase is set, whether or not it moves | `lit phase` — `internal/workflows/events.go` |
+| `EventStatusMoved` | `status_moved` | a ticket is moved to another status of its category, whether or not the status changes | `lit move` — `internal/workflows/events.go` |
 | `EventWorkFinished` | `work_finished` | claimed work finishes on the success path | `lit done` — `internal/workflows/events.go` |
 | `EventTicketClosed` | `ticket_closed` | a ticket is closed without finishing (wontfix/obsolete/duplicate) | `lit close` — `internal/workflows/events.go` |
 | `EventTicketReopened` | `ticket_reopened` | a closed ticket is reopened | `lit open` — `internal/workflows/events.go` |
@@ -290,7 +291,7 @@ Eleven events, defined as string constants at `internal/workflows/events.go`:
 | `EventCommentAdded` | `comment_added` | a comment lands on a ticket | `lit comment` — `internal/workflows/events.go` |
 
 `Catalog()` returns them in **display order**, which differs from declaration order:
-`show_backlog, next_pulled, show_ticket, work_started, phase_set, work_finished, ticket_closed,
+`show_backlog, next_pulled, show_ticket, work_started, status_moved, work_finished, ticket_closed,
 ticket_reopened, ticket_created, ticket_updated, comment_added`
 (`internal/workflows/events.go`). This is the order `lit workflows` prints the Events spine
 in (`internal/cli/workflows.go`).
@@ -327,15 +328,13 @@ Builders live in `internal/cli/workflow_events.go`:
 | `ticket_created` | `ticketCreatedOccasion` `internal/cli/workflow_events.go` | Event, IssueID, Labels (the labels it was created with). |
 | `ticket_updated` | `ticketUpdatedOccasion` `internal/cli/workflow_events.go` | Event, IssueID, Labels. **Never carries a transition** — `lit update` rejects `--status` (`internal/cli/workflow_events.go`; pinned `internal/cli/workflow_events_test.go`). |
 | `comment_added` | `commentAddedOccasion` `internal/cli/workflow_events.go` | Event, IssueID, Labels. |
-| `work_started` / `work_finished` / `ticket_closed` / `ticket_reopened` / `phase_set` | `transitionOccasion` `internal/cli/workflow_events.go` | Event (from the action), IssueID, Labels (post-transition), `Entered` = `difference(after, before)`, `Exited` = `difference(before, after)`, over `ticketState.states` (the status, then its phase if any), each in that order. A reclaim or a move to the current phase yields `[]` for both. |
+| `work_started` / `work_finished` / `ticket_closed` / `ticket_reopened` / `status_moved` | `transitionOccasion` `internal/cli/workflow_events.go` | Event (from the action), IssueID, Labels (post-transition), `Entered` = `difference(after, before)`, `Exited` = `difference(before, after)`, over `ticketState.states` (the ticket's status, none for a ticket with no status). A start from `open` exits `[open]` and enters `[plan]`; a reclaim or a move to the current status yields `[]` for both. |
 
 Lifecycle-action → event mapping, `transitionEvents` (`internal/cli/workflow_events.go`):
-`ActionStart→work_started`, `ActionPhase→phase_set`, `ActionDone→work_finished`,
+`ActionStart→work_started`, `ActionMove→status_moved`, `ActionDone→work_finished`,
 `ActionClose→ticket_closed`, `ActionReopen→ticket_reopened`. A non-retention action with no map
 entry **panics**: `workflow_events: no event mapped for lifecycle action %q`
 (`internal/cli/workflow_events.go`).
-The phase on each side is `model.PhaseOf` over the issue's events, read by `readTicketState`
-before and after `Store.Apply` (`internal/cli/cli.go`).
 
 Retention actions (archive/unarchive/delete/restore) fire **no event at all** — `transitionOccasion`
 returns `fires = false` for a `RetentionAction` (`internal/cli/workflow_events.go`; pinned
@@ -349,7 +348,7 @@ returns `fires = false` for a `RetentionAction` (`internal/cli/workflow_events.g
 | `internal/cli/cli.go` (`followupLeaf`) | `ticket_created` | after create, before summary/breadcrumb (`internal/cli/cli.go`) |
 | `internal/cli/cli.go` (`showLeaf`) | `show_ticket` | after `GetIssueDetail`, **before** either the `--field` output or the full detail view — fires for both (`internal/cli/cli.go`) |
 | `internal/cli/cli.go` (`updateLeaf`) | `ticket_updated` | after `Store.Apply`, before summary/breadcrumb |
-| `internal/cli/cli.go` (`transitionLeaf`) | one of the four status transition events, or `phase_set` | after `Store.Apply` and after `authorize`; **before** the claim-transfer notice at `internal/cli/cli.go`. Guarded by `transitionOccasion`'s `fires` (`internal/cli/cli.go`) |
+| `internal/cli/cli.go` (`transitionLeaf`) | one of the four category transition events, or `status_moved` | after `Store.Apply` and after `authorize`; **before** the claim-transfer notice at `internal/cli/cli.go`. Guarded by `transitionOccasion`'s `fires` (`internal/cli/cli.go`) |
 | `internal/cli/cli.go` (`commentAddLeaf`) | `comment_added` | after `AddComment`, before `printComment` |
 | `internal/cli/next.go` (`nextLeaf`) | `next_pulled` | **last** — after the start advice and `printNextSummary` (`internal/cli/next.go`). Only reached when a row was actually served; `Exhausted`/`NoWork` return an error before any occasion is built (`internal/cli/next.go`) |
 | `internal/cli/workable.go` (`workableLeaf`) | `show_backlog` | **last** — after the table render (`internal/cli/workable.go`) |
@@ -502,7 +501,7 @@ plus a trailing newline (`internal/workflows/trace.go`):
   "issue_id": "lit-42",          // omitempty
   "labels": ["needs-design"],    // omitempty
   "entered": ["closed"],                // omitempty
-  "exited": ["in_progress", "review"],  // omitempty
+  "exited": ["review"],                 // omitempty
   "fired": [
     { "id": "needs-design-note", "source": "project", "path": "needs-design.md",
       "reasons": ["event:show_ticket", "label:needs-design"] }
@@ -572,10 +571,9 @@ nothing is bound there, else `<label>  [<ref>, <ref>, …]` where each ref is `f
 
 Spine composition:
 
-- **States spine** = the built-in states in lifecycle order (`open`, `in_progress`, `plan`, `impl`,
-  `review`, `merge`, `closed` — `internal/cli/workflows.go`), followed by any **custom** state a loaded definition binds to,
-  sorted alphabetically (`internal/cli/workflows.go`; pinned
-  `internal/cli/workflows_test.go`).
+- **States spine** = the built-in states — the workspace's statuses in its set's order (by default
+  `open`, `plan`, `impl`, `review`, `merge`, `closed` — `internal/cli/workflows.go`), and nothing
+  else: a binding to another name is a warning (§7.4).
 - **Labels spine** = every label any loaded definition binds to, deduped and sorted — not every label
   ever used on a ticket (`internal/cli/workflows.go`).
 - **Events spine** = the full catalog, always, whether bound or not
@@ -618,7 +616,7 @@ events: <comma-space joined, or ->
 |---|---|---|
 | `--event <name>` | string | "Semantic event the hypothetical occasion fires (see the event catalog in 'lit workflows')" |
 | `--label <name>` | **string array, repeatable** | "Label the hypothetical ticket carries (repeatable)" |
-| `--enter <state>` | **string array, repeatable** | "State the hypothetical ticket enters (repeatable: a start enters in_progress and plan)" |
+| `--enter <state>` | **string array, repeatable** | "State the hypothetical ticket enters (repeatable: a start from open exits open and enters plan)" |
 | `--exit <state>` | **string array, repeatable** | "State the hypothetical ticket exits (repeatable)" |
 | `--issue <id>` | string | "Issue id to interpolate into `<id>` in previewed bodies" |
 
@@ -627,7 +625,9 @@ Any stray positional after `dry-run` is a `UsageError` with `workflowsUsage`
 (`internal/cli/workflows_test.go`).
 
 The flags build an `Occasion` **verbatim, with no canonicalization** — `--event`, `--label`,
-`--enter`, `--exit` values are used exactly as typed (`internal/cli/workflows_dryrun.go`).
+`--enter`, `--exit` values are used exactly as typed (`internal/cli/workflows_dryrun.go`). An
+`--enter` or `--exit` state the status set in force (`workspaceStatuses`) does not define →
+`model.ValidationError{"dry-run: " + UnknownStatusError}` → exit 3.
 (Definitions were canonicalized at parse time; dry-run inputs are not, so a mixed-case `--label
 Needs-Design` will not match a canonicalized definition label.)
 
@@ -658,8 +658,9 @@ Concrete pinned example (`internal/cli/workflows_test.go`): with a project file
 
 ### 7.4 Warnings display
 
-`printWorkflowWarnings` (`internal/cli/workflows.go`) — appended to the overview only
-(`internal/cli/workflows.go`); prints nothing when there are no warnings
+`printWorkflowWarnings` (`internal/cli/workflows.go`) — appended to the overview only, over the
+load warnings by layer followed by `set.StatusWarnings(statuses)` (`internal/cli/workflows.go`);
+prints nothing when there are no warnings
 (`internal/cli/workflows.go`). Otherwise:
 
 ```
@@ -715,9 +716,9 @@ order**:
 2. **A name in the event catalog** (`workflows.Event(point).Known()`) → dimension `events`, live
    line `events: ["<point>"]` (`internal/cli/workflows_edit.go`; pinned
    `internal/cli/workflows_test.go`).
-3. **One of the built-in states or phases, bare** → dimension `states`, defaulting to `enter`
-   (`internal/cli/workflows_edit.go`, `isBuiltinState` at compares
-   lowercased+trimmed against `builtinStates`).
+3. **One of the workspace's statuses, bare** → dimension `states`, defaulting to `enter`
+   (`internal/cli/workflows_edit.go`, `isBuiltinState` compares
+   lowercased+trimmed against `builtinStates(statuses)`).
 4. **Anything else** → dimension `labels`, live line `labels: ["<point>"]`
    (`internal/cli/workflows_edit.go`; pinned `internal/cli/workflows_test.go`).
 
@@ -835,7 +836,7 @@ is the word "hook" and the sibling trace-kind comment at `internal/cli/sync_trac
 ## 10. Summary of things a workflow author can and cannot do
 
 **Can:** bind on any subset of {labels, states, events}; use `enter`/`exit` sides independently;
-bind to custom (non-lifecycle) state names; nest files arbitrarily; override a nearer layer by ID
+bind to a state name the workspace does not define (it never fires there, and the overview warns of it); nest files arbitrarily; override a nearer layer by ID
 or by matching relative path; use `<id>` in the body; author for a future `lit` (unknown events and
 unknown YAML keys both load).
 

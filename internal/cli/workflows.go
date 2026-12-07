@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/workflows"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -62,8 +63,12 @@ func workflowsDispatch(ctx context.Context, args []string) (wsLeaf, []string, er
 // error instead of a silently ignored token.
 func workflowsOverviewLeaf() wsLeaf {
 	fs := newCobraFlagSet("workflows")
-	return wsLeaf{fs: fs, positionals: 0, usage: workflowsUsage, work: func(_ context.Context, inv Invocation, ws workspace.Info, _ []string) error {
-		return renderWorkflowsOverview(inv.Stdout, workflows.Load(inv.Env, ws.RootDir))
+	return wsLeaf{fs: fs, positionals: 0, usage: workflowsUsage, work: func(ctx context.Context, inv Invocation, ws workspace.Info, _ []string) error {
+		statuses, err := workspaceStatuses(ctx, inv, ws)
+		if err != nil {
+			return err
+		}
+		return renderWorkflowsOverview(inv.Stdout, workflows.Load(inv.Env, ws.RootDir), statuses)
 	}}
 }
 
@@ -79,49 +84,39 @@ func workflowsShowLeaf() wsLeaf {
 
 func workflowsEditLeaf() wsLeaf {
 	fs := newCobraFlagSet("workflows edit")
-	return wsLeaf{fs: fs, positionals: 1, usage: workflowsUsage, work: func(_ context.Context, inv Invocation, ws workspace.Info, positional []string) error {
+	return wsLeaf{fs: fs, positionals: 1, usage: workflowsUsage, work: func(ctx context.Context, inv Invocation, ws workspace.Info, positional []string) error {
 		if len(positional) != 1 {
 			return UsageError{Message: workflowsUsage}
 		}
-		return runWorkflowsEdit(inv, ws, positional[0])
+		statuses, err := workspaceStatuses(ctx, inv, ws)
+		if err != nil {
+			return err
+		}
+		return runWorkflowsEdit(inv, ws, positional[0], statuses)
 	}}
 }
 
-// builtinStates is the lifecycle's own state order — the spine every
+// builtinStates is the workspace's own state order — the spine every
 // workspace has, with or without a single workflow file authored against it:
-// the statuses, with the phases in work order inside in_progress, where the
-// work passes through them. [LAW:one-source-of-truth] the phases are
-// model.Phases(), never a second list.
-var builtinStates = func() []string {
-	states := []string{string(model.StateOpen), string(model.StateInProgress)}
-	for _, phase := range model.Phases() {
-		states = append(states, string(phase))
+// the statuses its config puts in force, in the order work passes through
+// them. [LAW:one-source-of-truth] the set is the status set in force, never a
+// second list.
+func builtinStates(statuses model.StatusSet) []string {
+	var states []string
+	for _, name := range statuses.Names() {
+		states = append(states, string(name))
 	}
-	return append(states, string(model.StateClosed))
-}()
+	return states
+}
 
-// spineStates returns the states the overview walks: the built-in states, in
-// lifecycle order, followed by any custom stage a loaded definition binds to
-// that isn't one of them, alphabetically. Custom stages are first-class by
-// design (states are open strings, never a closed enum — see workflows.go),
-// so a definition authored against one is what puts it on the spine at all.
-func spineStates(set workflows.Set) []string {
-	seen := map[string]bool{}
-	states := append([]string{}, builtinStates...)
-	for _, s := range states {
-		seen[s] = true
+// workspaceStatuses is the status set ws's config in force puts in force, read
+// without migrating or waiting, as the guidance readers read it.
+func workspaceStatuses(ctx context.Context, inv Invocation, ws workspace.Info) (model.StatusSet, error) {
+	held, err := engine.PeekConfigInForce(ctx, inv.Env, inv.Stderr, ws.DatabasePath, ws.WorkspaceID)
+	if err != nil {
+		return model.StatusSet{}, fmt.Errorf("read the config in force: %w", err)
 	}
-	var custom []string
-	for _, def := range set.Definitions {
-		for _, activation := range def.States {
-			if !seen[activation.State] {
-				seen[activation.State] = true
-				custom = append(custom, activation.State)
-			}
-		}
-	}
-	sort.Strings(custom)
-	return append(states, custom...)
+	return held.Statuses()
 }
 
 // spineLabels returns every label any loaded definition binds to, sorted, so
@@ -145,7 +140,7 @@ func spineLabels(set workflows.Set) []string {
 // renderWorkflowsOverview prints the lifecycle spine annotated with the
 // definitions active at each point, then any loaded-but-never-fires files so
 // "why isn't my file firing" is answerable from this one view.
-func renderWorkflowsOverview(w io.Writer, set workflows.Set) error {
+func renderWorkflowsOverview(w io.Writer, set workflows.Set, statuses model.StatusSet) error {
 	// Every point lists its definitions least specific first, so a project
 	// file reads last at the point it shares with the defaults.
 	defs := set.DefinitionsByLayer()
@@ -174,7 +169,7 @@ func renderWorkflowsOverview(w io.Writer, set workflows.Set) error {
 	if _, err := fmt.Fprintln(w, "\nStates"); err != nil {
 		return err
 	}
-	for _, state := range spineStates(set) {
+	for _, state := range builtinStates(statuses) {
 		if _, err := fmt.Fprintf(w, "  %s\n", state); err != nil {
 			return err
 		}
@@ -218,7 +213,7 @@ func renderWorkflowsOverview(w io.Writer, set workflows.Set) error {
 		}
 	}
 
-	return printWorkflowWarnings(w, set.WarningsByLayer())
+	return printWorkflowWarnings(w, append(set.WarningsByLayer(), set.StatusWarnings(statuses)...))
 }
 
 // printSpinePoint renders one lifecycle point's label followed by every

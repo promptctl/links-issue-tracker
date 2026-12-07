@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/promptctl/links-issue-tracker/internal/merge"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -109,7 +108,7 @@ func TestALoopTwoClonesMergeIntoIsCutOnLanding(t *testing.T) {
 	base := model.Export{WorkspaceID: "wsA", Issues: issues}
 	local := model.Export{WorkspaceID: "wsA", Issues: issues, Relations: []model.Relation{under("a", "b")}}
 	remote := model.Export{WorkspaceID: "wsB", Issues: issues, Relations: []model.Relation{under("b", "a")}}
-	merged, ok := merge.ThreeWay(model.Declared(), base, local, remote).Provisional()
+	merged, ok := mergeSides(t, base, local, remote).Provisional()
 	if !ok {
 		t.Fatal("ThreeWay() held no provisional export")
 	}

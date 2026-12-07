@@ -182,7 +182,7 @@ func sortInTreeOrder(ctx context.Context, q rowQueryer, groups ...[]model.Issue)
 // its query has run, and the listing that reaches most of the store pays less
 // for the whole read than for a climb from every row, so it reads every framing
 // edge.
-func (s *Store) listingOrdering(ctx context.Context, specs []storage.SortSpec, selected []model.ID, restricted bool) (func(a, b model.Issue) int, error) {
+func (s *Store) listingOrdering(ctx context.Context, specs []storage.SortSpec, selected []model.ID, restricted bool, set model.StatusSet) (func(a, b model.Issue) int, error) {
 	var ancestry storage.RankAncestry
 	var err error
 	if restricted {
@@ -193,7 +193,7 @@ func (s *Store) listingOrdering(ctx context.Context, specs []storage.SortSpec, s
 	if err != nil {
 		return nil, err
 	}
-	return storage.IssueOrdering(specs, ancestry)
+	return storage.IssueOrdering(specs, ancestry, set)
 }
 
 // rankEdge is one end of a frame's keyspace as the query and the key algebra
@@ -1380,7 +1380,7 @@ type rowQueryer interface {
 // [LAW:one-source-of-truth] State classification rides the lifecycle here,
 // the same predicate ready uses for its rank_inversion annotations.
 func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error) {
-	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen, model.StateInProgress}})
+	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}

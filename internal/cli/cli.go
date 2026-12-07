@@ -684,9 +684,9 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 	// [LAW:no-silent-failure] [LAW:types-are-the-program]
 	// StringArray rather than StringSlice deliberately: pflag's slice flag would
 	// split on commas itself, leaving two splitters for one grammar. Handing the
-	// raw occurrences to model.ParseStates keeps that rule in one place, shared
+	// raw occurrences to storage.ParseStatusCriteria keeps that rule in one place, shared
 	// with the query term. [LAW:single-enforcer]
-	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: open|in_progress|closed")
+	status := fs.StringArray("status", "Filter by status, comma-separated or repeated: a status of the workspace, or a category: not_started|active|finished")
 	// Every set-valued filter below is a StringArray for the reason --status is
 	// one: a second occurrence widens the set rather than replacing the first.
 	// [LAW:no-silent-failure]
@@ -703,7 +703,7 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 	includeDeleted := fs.Bool("include-deleted", false, "Include deleted issues")
 	updatedAfter := fs.String("updated-after", "", "Only include issues updated at or after RFC3339 timestamp")
 	updatedBefore := fs.String("updated-before", "", "Only include issues updated at or before RFC3339 timestamp")
-	queryExpr := fs.String("query", "", "Query language: status:closed,in_progress resolution:wontfix type:task has:comments sort:rank:asc limit:5 archived deleted text")
+	queryExpr := fs.String("query", "", "Query language: status:closed,active resolution:wontfix type:task has:comments sort:rank:asc limit:5 archived deleted text")
 	sortExpr := fs.String("sort", "", "Sort fields, e.g. rank:asc,updated_at:desc")
 	columnsExpr := fs.String("columns", "", columnsFlagUsage())
 	format := fs.String("format", "lines", "Output format: "+strings.Join(sortedListFormatNames(), "|"))
@@ -731,9 +731,9 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		fs.Visit(func(f *pflag.Flag) { visited[f.Name] = true })
 		// A bad member of a set filter is a validation refusal: it repeats on
 		// every retry, so it must not draw retry advice. [LAW:no-silent-failure]
-		statuses, err := model.ParseStates(*status...)
+		statuses, err := parseStatusFlag(*status)
 		if err != nil {
-			return model.ValidationError{Message: "parse --status: " + err.Error()}
+			return err
 		}
 		issueTypes, err := parseIssueTypeSet(*issueType)
 		if err != nil {
@@ -827,11 +827,17 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 		// resolutions exist ONLY on closed issues, so `--query resolution:wontfix` is a
 		// request to see closed work.
 		// [LAW:no-silent-failure] Without the resolution guard a closed-only filter
-		// clamps to open+in_progress and returns silently empty.
+		// clamps to not started and active and returns silently empty.
 		if len(filter.Statuses) == 0 && len(filter.Resolutions) == 0 {
-			filter.Statuses = []model.State{model.StateOpen, model.StateInProgress}
+			filter.Statuses = storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)
 		}
 		issues, err := st.ListIssues(ctx, filter)
+		// The listing judges every status a --status flag or a status: term
+		// named (storage.CheckStatusCriteria); its refusal names both inputs
+		// that spell one.
+		if unknown := (model.UnknownStatusError{}); errors.As(err, &unknown) {
+			return model.ValidationError{Message: "parse --status or status: term: " + unknown.Error()}
+		}
 		if err != nil {
 			return err
 		}
@@ -846,6 +852,41 @@ func listLeaf(surface listSurface) (leaf[listScope], *pathFlag) {
 // must not draw retry advice. [LAW:single-enforcer] [LAW:no-silent-failure]
 
 const assigneeFlagUsage = "Filter by assignee, comma-separated or repeated"
+
+// parseStatusFlag is --status's criteria, each a category or a status name.
+// Whether a name is a status of the workspace is the listing's to judge, as
+// it judges every criterion a query term adds (storage.CheckStatusCriteria).
+// [LAW:single-enforcer] one grammar for every --status.
+func parseStatusFlag(values []string) ([]storage.StatusCriterion, error) {
+	statuses, err := storage.ParseStatusCriteria(values...)
+	if err != nil {
+		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
+	}
+	return statuses, nil
+}
+
+// parseUnfinishedStatusFlag is --status for a listing of unfinished work, the
+// backlog and next: it refuses as well a criterion only a finished ticket
+// meets under the set in force (storage.CheckUnfinishedCriteria).
+func parseUnfinishedStatusFlag(ctx context.Context, st storage.Store, values []string) ([]storage.StatusCriterion, error) {
+	statuses, err := parseStatusFlag(values)
+	if err != nil {
+		return nil, err
+	}
+	if len(statuses) == 0 {
+		// No criterion to judge, so no set to read: an absent flag reaches the
+		// command's own read of the config in force, which names its refusal.
+		return nil, nil
+	}
+	set, err := storage.StatusesInForce(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if err := storage.CheckUnfinishedCriteria(set, statuses); err != nil {
+		return nil, model.ValidationError{Message: "parse --status: " + err.Error()}
+	}
+	return statuses, nil
+}
 
 func parseIssueTypeSet(raw []string) ([]model.IssueType, error) {
 	types, err := model.ParseIssueTypes(raw...)
@@ -962,7 +1003,7 @@ func parentIDOf(rel storage.IssueRelations) model.ID {
 
 // workableFilter carries the user-supplied narrowing options for the
 // shared workable pipeline. Empty fields mean "no narrowing"; the
-// workable definition (open/in_progress, leaves only) is layered on top
+// workable definition (not started or active, leaves only) is layered on top
 // by gatherWorkableAnnotated. Every field is an already-parsed value, never
 // a raw flag string — workableFilterFlags.parse is the one seam that builds
 // it, so unvalidated input cannot reach the query.
@@ -972,13 +1013,13 @@ func parentIDOf(rel storage.IssueRelations) model.ID {
 type workableFilter struct {
 	Assignees  []string
 	IssueTypes []model.IssueType
-	Status     model.State
+	Statuses   []storage.StatusCriterion
 	Labels     []string
 }
 
 // narrows reports whether any filter flag was given.
 func (f workableFilter) narrows() bool {
-	return len(f.Assignees) > 0 || len(f.IssueTypes) > 0 || f.Status != "" || len(f.Labels) > 0
+	return len(f.Assignees) > 0 || len(f.IssueTypes) > 0 || len(f.Statuses) > 0 || len(f.Labels) > 0
 }
 
 // criteria expresses this filter in the storage layer's own selection
@@ -997,7 +1038,7 @@ func (f workableFilter) narrows() bool {
 // before a single row is read. [LAW:parse-dont-validate]
 func (f workableFilter) criteria() (storage.IssueCriteria, error) {
 	return storage.ParseIssueCriteria(storage.ListIssuesFilter{
-		Statuses:   toSlice(f.Status),
+		Statuses:   f.Statuses,
 		IssueTypes: f.IssueTypes,
 		Assignees:  f.Assignees,
 		LabelsAll:  f.Labels,
@@ -1134,7 +1175,7 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 	// default sort is it: tree order, so every epic's leaves arrive together at
 	// the epic's own place in the queue.
 	listFilter := storage.ListIssuesFilter{
-		Statuses:        []model.State{model.StateOpen, model.StateInProgress},
+		Statuses:        storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive),
 		IncludeArchived: false,
 		IncludeDeleted:  false,
 		Limit:           0,
@@ -1253,7 +1294,7 @@ type annotatedRows struct {
 	loaded map[model.ID]storage.IssueRelations
 }
 
-// runOrphaned lists in_progress issues whose last update is older than
+// runOrphaned lists active issues whose last update is older than
 // orphanedThreshold — the same definition `lit backlog` uses for the
 // "(ORPHANED)" marker, surfaced as a focused command for reclamation
 // workflows.
@@ -1271,7 +1312,7 @@ func orphanedLeaf() appLeaf {
 			return err
 		}
 		listFilter := storage.ListIssuesFilter{
-			Statuses:        []model.State{model.StateInProgress},
+			Statuses:        storage.CategoryCriteria(model.CategoryActive),
 			Assignees:       assignees,
 			IncludeArchived: false,
 			IncludeDeleted:  false,
@@ -1433,7 +1474,7 @@ func historyLeaf() appLeaf {
 // second, divergent face of the same mutation. The break is deliberate and
 // documented: the capability is fully reachable, just under the verbs.
 // [LAW:no-silent-failure]
-const statusViaVerbsGuidance = "lit update no longer changes status — the transition verbs are the single enforcer of the transition guardrails. Use: `lit start <id>` (claim → in_progress), `lit done <id>` (finish → closed), `lit close <id> --resolution <duplicate|superseded|obsolete|wontfix>` (close with an outcome), `lit open <id>` (reopen)"
+const statusViaVerbsGuidance = "lit update no longer changes status — the transition verbs are the single enforcer of the transition guardrails. Use: `lit start <id>` (claim → the first active status), `lit done <id>` (finish → the first finished status), `lit close <id> --resolution <duplicate|superseded|obsolete|wontfix>` (close with an outcome), `lit open <id>` (reopen)"
 
 func updateLeaf() appLeaf {
 	fs := newCobraFlagSet("update").Detail(helpText("update"))
@@ -1837,7 +1878,7 @@ type transitionSpec struct {
 	// line. [LAW:one-source-of-truth]
 	registerFlags func(fs *cobraFlagSet, usage string) func(actor string) (model.Action, error)
 	// authorize, when set, runs after the action is built and before Apply,
-	// and may abort the transition by returning an error. `start`, `phase`
+	// and may abort the transition by returning an error. `start`, `move`
 	// and `done` run the hold gate (withHoldGate, claims_takeover.go) ahead
 	// of their own hooks; every other transition supplies noAuthorize.
 	// [LAW:single-enforcer] one hook point
@@ -1865,7 +1906,7 @@ type authorizeFunc = func(ctx context.Context, inv Invocation, ap *app.App, issu
 // afterApply is what a transition owes once Apply has written the issue: the
 // line it prints and the facts it tells the statusline file. The authorize hook
 // decides both on the state it read; what the write did completes them — where
-// it left the ticket, its row and its phase, and the claim it handed over, as
+// it left the ticket, its row, and the claim it handed over, as
 // Apply reported it. An empty notice and no facts are the identity values for
 // "nothing owed", so runTransition prints and records the result
 // unconditionally. [LAW:dataflow-not-control-flow]
@@ -1924,21 +1965,21 @@ var (
 		},
 		authorize: noAuthorize,
 	}
-	openSpec  = transitionSpec{name: "open", registerFlags: fixedAction(model.Reopen{}), authorize: noAuthorize}
-	phaseSpec = transitionSpec{
-		name:     "phase",
-		synopsis: " --to <" + model.JoinPhases("|") + "> [--take]",
+	openSpec = transitionSpec{name: "open", registerFlags: fixedAction(model.Reopen{}), authorize: noAuthorize}
+	moveSpec = transitionSpec{
+		name:     "move",
+		synopsis: " --to <status> [--take]",
 		registerFlags: func(fs *cobraFlagSet, usage string) func(string) (model.Action, error) {
-			to := fs.String("to", "", "Phase to move the ticket to (required): "+model.JoinPhases(", "))
+			to := fs.String("to", "", "Status to move the ticket to (required): another status of the category it is in")
 			return func(string) (model.Action, error) {
-				phase, err := model.ParsePhase(*to)
+				name, err := model.ParseStatusName(*to)
 				if err != nil {
 					return nil, UsageError{Message: fmt.Sprintf("%s\n%v", usage, err)}
 				}
-				return model.SetPhase{Phase: phase}, nil
+				return model.Move{To: name}, nil
 			}
 		},
-		authorize: withHoldGate(authorizePhase),
+		authorize: withHoldGate(authorizeMove),
 	}
 	archiveSpec   = transitionSpec{name: "archive", registerFlags: fixedAction(model.Archive{}), authorize: noAuthorize}
 	unarchiveSpec = transitionSpec{name: "unarchive", registerFlags: fixedAction(model.Unarchive{}), authorize: noAuthorize}
@@ -1946,26 +1987,20 @@ var (
 	restoreSpec   = transitionSpec{name: "restore", registerFlags: fixedAction(model.Restore{}), authorize: noAuthorize}
 )
 
-// authorizePhase gates nothing beyond the hold gate ahead of it —
-// Issue.PlanPhase, which both engines run, is the phase rule — and owes the move it made: the line saying where the
-// ticket's phase now stands, and on the command's event the phase left, the
-// phase entered, and whether anything changed. The statusline file hears of
-// the move from the store's change observer, as it hears of every change but a
-// start. A refused move fails Apply, so its event carries the refusal instead.
-// The phase left is the one transitionLeaf read before Apply on the same write
-// Store the move is planned on, whose engine holds Dolt's LOCK for the whole
-// command, so both reads answer from one history. [LAW:nothing-unseen]
-func authorizePhase(ctx context.Context, _ Invocation, _ *app.App, _ model.ID, prior ticketState, action model.Action, _ holdReading) (afterApply, error) {
-	set, ok := action.(model.SetPhase)
-	if !ok {
-		return nil, fmt.Errorf("phase: authorize hook received a %T action", action)
-	}
-	move := model.PhaseChange{From: prior.phase, To: set.Phase}
-	return func(ticketState, *claims.Handover) (string, statusline.Facts) {
-		telemetry.Set(ctx, "phase.from", string(move.From))
-		telemetry.Set(ctx, "phase.to", string(move.To))
-		telemetry.Set(ctx, "phase.changed", move.Changed())
-		return phaseNotice(move), nil
+// authorizeMove gates nothing beyond the hold gate ahead of it — the status
+// machine, which both engines run, is the move rule — and owes the move it
+// made: the line saying the status the ticket left and entered, and on the
+// command's event the two statuses and whether anything changed. The
+// statusline file hears of the move from the store's change observer, as it
+// hears of every change but a start. A refused move fails Apply, so its event
+// carries the refusal instead. [LAW:nothing-unseen]
+func authorizeMove(ctx context.Context, _ Invocation, _ *app.App, _ model.ID, prior ticketState, _ model.Action, _ holdReading) (afterApply, error) {
+	return func(written ticketState, _ *claims.Handover) (string, statusline.Facts) {
+		from, to := prior.issue.StatusName(), written.issue.StatusName()
+		telemetry.Set(ctx, "move.from", string(from))
+		telemetry.Set(ctx, "move.to", string(to))
+		telemetry.Set(ctx, "move.changed", from != to)
+		return moveNotice(from, to), nil
 	}, nil
 }
 
@@ -1975,13 +2010,13 @@ func authorizeDone(context.Context, Invocation, *app.App, model.ID, ticketState,
 	return func(ticketState, *claims.Handover) (string, statusline.Facts) { return "", nil }, nil
 }
 
-// phaseNotice is the line `lit phase` prints before the ticket's summary: the
-// move as history records it, or the phase the ticket was already in.
-func phaseNotice(move model.PhaseChange) string {
-	if !move.Changed() {
-		return fmt.Sprintf("phase: %s (unchanged)\n", move.To)
+// moveNotice is the line `lit move` prints before the ticket's summary: the
+// move as history records it, or the status the ticket was already in.
+func moveNotice(from, to model.StatusName) string {
+	if from == to {
+		return fmt.Sprintf("status: %s (unchanged)\n", to)
 	}
-	return fmt.Sprintf("phase: %s → %s\n", move.From, move.To)
+	return fmt.Sprintf("status: %s → %s\n", from, to)
 }
 
 // registerCloseOutcomeFlags declares the close-outcome flags shared by `lit
@@ -2029,9 +2064,8 @@ func closeOutcomeFromFlags(resolution, target, usage string) (model.Outcome, err
 	return nil, fmt.Errorf("resolution %q has no close outcome", parsed)
 }
 
-// readTicketState reads where issue stands: the phase its history puts it in,
-// beside the row already read. [LAW:one-source-of-truth] the phase is never
-// stored, so every reader derives it through model.PhaseOf from the events.
+// readTicketState reads where issue stands: its history, beside the row
+// already read.
 func readTicketState(ctx context.Context, st storage.Store, issue model.Issue) (ticketState, error) {
 	events, err := st.ListEvents(ctx, issue.ID)
 	if err != nil {
@@ -2040,11 +2074,9 @@ func readTicketState(ctx context.Context, st storage.Store, issue model.Issue) (
 	return ticketStateOf(issue, events), nil
 }
 
-// ticketStateOf is where issue stands given its history: the row, and the
-// phase events put it in, empty when it is not in progress.
+// ticketStateOf is where issue stands given its history.
 func ticketStateOf(issue model.Issue, events []model.IssueEvent) ticketState {
-	phase, _ := model.PhaseOf(issue, events)
-	return ticketState{issue: issue, events: events, phase: phase}
+	return ticketState{issue: issue, events: events}
 }
 
 // transitionDone is what one transition did to one ticket: where it found
@@ -2061,8 +2093,8 @@ type transitionDone struct {
 // [LAW:single-enforcer]
 func applyTransition(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, action model.Action, actor, reason string, authorize authorizeFunc) (transitionDone, error) {
 	// The pre-transition read is the state `authorize` gates on and the
-	// before-half of the caller's workflow occasion: the row, and the phase
-	// the ticket's history puts it in.
+	// before-half of the caller's workflow occasion: the row, and the history
+	// read beside it.
 	priorIssue, err := ap.Store.GetIssue(ctx, issueID)
 	if err != nil {
 		return transitionDone{}, err
@@ -2073,7 +2105,7 @@ func applyTransition(ctx context.Context, inv Invocation, ap *app.App, issueID m
 	}
 
 	// [LAW:single-enforcer] The one gate every transition's authorization
-	// passes through, ahead of Apply — the hold gate for `start`, `phase` and
+	// passes through, ahead of Apply — the hold gate for `start`, `move` and
 	// `done`. See transitionSpec.authorize and withHoldGate
 	// (claims_takeover.go). What it owes is decided on pre-Apply state and
 	// completed after Apply, so a failed Apply announces and records
@@ -2144,7 +2176,7 @@ func transitionLeaf(spec transitionSpec) appLeaf {
 		prior, written, issue := did.prior, did.written, did.written.issue
 
 		// What the transition did is said first, ahead of any guidance about
-		// what to do next: a hand-off and a phase move say it out loud, every
+		// what to do next: a hand-off and a move say it out loud, every
 		// other transition says it as the empty string, so this write always
 		// runs and only its value varies. The authorize hook holds the rule.
 		// [LAW:dataflow-not-control-flow]
@@ -2153,7 +2185,7 @@ func transitionLeaf(spec transitionSpec) appLeaf {
 		}
 
 		// [LAW:single-enforcer] transitionLeaf is the one lifecycle-transition
-		// path (start/done/close/open and phase all arrive here), so it is the
+		// path (start/done/close/open and move all arrive here), so it is the
 		// one place that dispatches their events — no per-command
 		// re-derivation. transitionOccasion decides which actions fire;
 		// retention actions (archive/unarchive/delete/restore) fire nothing.
@@ -2173,10 +2205,12 @@ func transitionLeaf(spec transitionSpec) appLeaf {
 		// tickets just became actionable or stale" — a relationship question the
 		// one-line summary above answers with nothing. Render the live neighborhood
 		// from the canonical graph, in the command already running.
-		// [LAW:one-source-of-truth] "Closes the issue" is the variant's Target fact
-		// (done and close both target Closed), not a re-enumerated action list here,
-		// so a future closing action inherits this block for free.
-		if statusAction, ok := action.(model.StatusAction); ok && statusAction.Target() == model.StateClosed {
+		// [LAW:one-source-of-truth] "Closes the issue" is the write moving it into
+		// finished from another category (done and close both do), not a
+		// re-enumerated action list here, so a future finishing action inherits
+		// this block, and a move between finished statuses or a re-close, which
+		// change no ticket's readiness, prints nothing.
+		if prior.issue.Category() != model.CategoryFinished && issue.Category() == model.CategoryFinished {
 			adjacency, err := ap.Store.GetIssueAdjacency(ctx, issueID)
 			if err != nil {
 				return err

@@ -52,103 +52,153 @@ func TestRunTransitionDoneClosesAndPrintsPostGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssueDetail() error = %v", err)
 	}
-	if detail.Issue.State() != model.StateClosed {
-		t.Fatalf("issue should be closed after done, got %q", detail.Issue.State())
+	if got := detail.Issue.StatusName(); got != "closed" {
+		t.Fatalf("issue should be closed after done, got %q", got)
 	}
 }
 
-// TestRunTransitionTargetStateMatrix drives every (verb, from-state) cell of
-// the target-state model through the CLI verb path. Each verb is sugar for
-// "set target state to X": every cell succeeds and lands on the verb's target
-// state; diagonal cells (target == current state) are no-ops that record
-// nothing; off-diagonal cells record exactly one event named after the verb's
-// action. Assertions are behavioral — resulting state and event-log content —
-// never output wording.
+// TestRunTransitionTargetStateMatrix drives every (verb, from-status) cell of
+// the target-category model through the CLI verb path, under the default set
+// and under a custom one. Each verb is sugar for "put the ticket in category
+// X": every cell succeeds; a ticket already in the verb's category stays in
+// the status it holds and records nothing, even when that status is not the
+// category's first; any other ticket lands on the category's first status and
+// records exactly one event named after the verb's action. Assertions are
+// behavioral — resulting status and event-log content — never output wording.
 func TestRunTransitionTargetStateMatrix(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "")
 	ctx := context.Background()
 
 	const owner = "matrix-owner"
-	fromStates := []model.State{model.StateOpen, model.StateInProgress, model.StateClosed}
-	verbs := []struct {
+	type from struct {
+		status   model.StatusName
+		category model.Category
+		// setup drives a freshly created ticket to status.
+		setup []model.Action
+	}
+	type verb struct {
 		spec   transitionSpec
-		target model.State
+		target model.Category
+		// lands is the status a ticket outside target lands on.
+		lands model.StatusName
+	}
+	start := model.Start{Assignee: owner}
+	sets := []struct {
+		name   string
+		config string
+		froms  []from
+		verbs  []verb
 	}{
-		{spec: startSpec, target: model.StateInProgress},
-		{spec: doneSpec, target: model.StateClosed},
-		{spec: closeSpec, target: model.StateClosed},
-		{spec: openSpec, target: model.StateOpen},
+		{
+			name: "default",
+			froms: []from{
+				{"open", model.CategoryNotStarted, nil},
+				{"plan", model.CategoryActive, []model.Action{start}},
+				{"review", model.CategoryActive, []model.Action{start, model.Move{To: "review"}}},
+				{"closed", model.CategoryFinished, []model.Action{model.Done{}}},
+			},
+			verbs: []verb{
+				{startSpec, model.CategoryActive, "plan"},
+				{doneSpec, model.CategoryFinished, "closed"},
+				{closeSpec, model.CategoryFinished, "closed"},
+				{openSpec, model.CategoryNotStarted, "open"},
+			},
+		},
+		{
+			name:   "custom",
+			config: customStatusesConfig,
+			froms: []from{
+				{"todo", model.CategoryNotStarted, nil},
+				{"icebox", model.CategoryNotStarted, []model.Action{model.Move{To: "icebox"}}},
+				{"qa", model.CategoryActive, []model.Action{start, model.Move{To: "qa"}}},
+				{"dropped", model.CategoryFinished, []model.Action{model.Done{}, model.Move{To: "dropped"}}},
+			},
+			verbs: []verb{
+				{startSpec, model.CategoryActive, "doing"},
+				{doneSpec, model.CategoryFinished, "shipped"},
+				{closeSpec, model.CategoryFinished, "shipped"},
+				{openSpec, model.CategoryNotStarted, "todo"},
+			},
+		},
 	}
 
-	for _, verb := range verbs {
-		for _, from := range fromStates {
-			t.Run(verb.spec.name+"_from_"+string(from), func(t *testing.T) {
-				t.Parallel()
-				ap := newTestCLIApp(t)
-				issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
-					Prefix: "test", Title: storage.MustParseTitle("matrix " + verb.spec.name),
-					Lane: storage.SharedLane, Topic: "lifecycle", IssueType: "task", Priority: 0,
-					ParentID: seedEpicRaw(t, ctx, ap, "Epic", "lifecycle"),
+	for _, set := range sets {
+		for _, verb := range set.verbs {
+			for _, from := range set.froms {
+				t.Run(set.name+"/"+verb.spec.name+"_from_"+string(from.status), func(t *testing.T) {
+					t.Parallel()
+					h := newReadyTestHarness(t)
+					if set.config != "" {
+						h.useProjectConfig(set.config)
+					}
+					ap := h.ap
+					issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
+						Prefix: "test", Title: storage.MustParseTitle("matrix " + verb.spec.name),
+						Lane: storage.SharedLane, Topic: "lifecycle", IssueType: "task", Priority: 0,
+						ParentID: seedEpicRaw(t, ctx, ap, "Epic", "lifecycle"),
+					})
+					if err != nil {
+						t.Fatalf("CreateIssue() error = %v", err)
+					}
+					// Drive the issue to the from-status. The claim is always held by
+					// `owner` so the start diagonal (start on active work by the same
+					// owner) is a pure no-op rather than a claim transfer.
+					for _, action := range from.setup {
+						if _, err := ap.Store.Apply(ctx, issue.ID, storage.Change{Action: action, Actor: owner}); err != nil {
+							t.Fatalf("setup %T error = %v", action, err)
+						}
+					}
+					before, err := ap.Store.GetIssueDetail(ctx, issue.ID)
+					if err != nil {
+						t.Fatalf("GetIssueDetail(before) error = %v", err)
+					}
+					if got := before.Issue.StatusName(); got != from.status {
+						t.Fatalf("setup left the ticket in %q, want %q", got, from.status)
+					}
+
+					var extra []string
+					if verb.spec.name == "start" || verb.spec.name == "done" {
+						extra = []string{"--by", owner}
+					}
+					// `lit close` requires a resolution at its command boundary; supply
+					// a valid one so the cell exercises the transition, not the parse
+					// rejection (which has its own dedicated test).
+					if verb.spec.name == "close" {
+						extra = []string{"--resolution", "wontfix"}
+					}
+					driveTransition(t, ctx, ap, issue.ID, verb.spec, extra...)
+
+					after, err := ap.Store.GetIssueDetail(ctx, issue.ID)
+					if err != nil {
+						t.Fatalf("GetIssueDetail(after) error = %v", err)
+					}
+					want := verb.lands
+					if from.category == verb.target {
+						want = from.status
+					}
+					if got := after.Issue.StatusName(); got != want {
+						t.Fatalf("status after %s from %s = %q, want %q", verb.spec.name, from.status, got, want)
+					}
+					added := after.Events[len(before.Events):]
+					wantVerb := verb.spec.name
+					if verb.spec.name == "open" {
+						wantVerb = "reopen"
+					}
+					if from.category == verb.target {
+						if len(added) != 0 {
+							t.Fatalf("diagonal cell %s from %s recorded %d events, want 0 (no-ops record nothing): %#v", verb.spec.name, from.status, len(added), added)
+						}
+						return
+					}
+					if len(added) != 1 {
+						t.Fatalf("cell %s from %s recorded %d events, want exactly 1: %#v", verb.spec.name, from.status, len(added), added)
+					}
+					if added[0].Action != wantVerb {
+						t.Fatalf("cell %s from %s recorded action %q, want %q (done-vs-close distinction lives in event history)", verb.spec.name, from.status, added[0].Action, wantVerb)
+					}
 				})
-				if err != nil {
-					t.Fatalf("CreateIssue() error = %v", err)
-				}
-				// Drive the issue to the from-state. The claim is always held by
-				// `owner` so the start diagonal (start on an in_progress issue by
-				// the same owner) is a pure no-op rather than a claim transfer.
-				switch from {
-				case model.StateInProgress:
-					if _, err := ap.Store.Apply(ctx, issue.ID, storage.Change{Action: model.Start{Assignee: owner}, Actor: owner}); err != nil {
-						t.Fatalf("setup start error = %v", err)
-					}
-				case model.StateClosed:
-					if _, err := ap.Store.Apply(ctx, issue.ID, storage.Change{Action: model.Done{}, Actor: owner}); err != nil {
-						t.Fatalf("setup close error = %v", err)
-					}
-				}
-				before, err := ap.Store.GetIssueDetail(ctx, issue.ID)
-				if err != nil {
-					t.Fatalf("GetIssueDetail(before) error = %v", err)
-				}
-
-				var extra []string
-				if verb.spec.name == "start" || verb.spec.name == "done" {
-					extra = []string{"--by", owner}
-				}
-				// `lit close` requires a resolution at its command boundary; supply
-				// a valid one so the cell exercises the transition, not the parse
-				// rejection (which has its own dedicated test).
-				if verb.spec.name == "close" {
-					extra = []string{"--resolution", "wontfix"}
-				}
-				driveTransition(t, ctx, ap, issue.ID, verb.spec, extra...)
-
-				after, err := ap.Store.GetIssueDetail(ctx, issue.ID)
-				if err != nil {
-					t.Fatalf("GetIssueDetail(after) error = %v", err)
-				}
-				if got := after.Issue.State(); got != verb.target {
-					t.Fatalf("state after %s from %s = %q, want %q", verb.spec.name, from, got, verb.target)
-				}
-				added := after.Events[len(before.Events):]
-				wantVerb := verb.spec.name
-				if verb.spec.name == "open" {
-					wantVerb = "reopen"
-				}
-				if from == verb.target {
-					if len(added) != 0 {
-						t.Fatalf("diagonal cell %s from %s recorded %d events, want 0 (no-ops record nothing): %#v", verb.spec.name, from, len(added), added)
-					}
-					return
-				}
-				if len(added) != 1 {
-					t.Fatalf("cell %s from %s recorded %d events, want exactly 1: %#v", verb.spec.name, from, len(added), added)
-				}
-				if added[0].Action != wantVerb {
-					t.Fatalf("cell %s from %s recorded action %q, want %q (done-vs-close distinction lives in event history)", verb.spec.name, from, added[0].Action, wantVerb)
-				}
-			})
+			}
 		}
 	}
 }
@@ -272,8 +322,8 @@ func TestRunTransitionRefusesEpicAndStartsLeaf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue(leaf) error = %v", err)
 	}
-	if started.State() != model.StateInProgress {
-		t.Fatalf("started.State() = %q, want in_progress", started.State())
+	if started.Category() != model.CategoryActive {
+		t.Fatalf("started.Category() = %q, want active", started.Category())
 	}
 }
 
@@ -299,7 +349,7 @@ func TestRunUpdateRejectsStatusFlag(t *testing.T) {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
 
-	for _, status := range []string{"in_progress", "closed", "open"} {
+	for _, status := range []string{"plan", "closed", "open", "active"} {
 		var stdout bytes.Buffer
 		err := runUpdate(t, ctx, &stdout, ap, []string{created.ID.Raw(), "--status", status})
 		if err == nil {
@@ -315,8 +365,8 @@ func TestRunUpdateRejectsStatusFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetIssue() error = %v", err)
 		}
-		if got.State() != model.StateOpen {
-			t.Fatalf("after rejected --status %s, State() = %q — update must not touch status", status, got.State())
+		if got.Category() != model.CategoryNotStarted {
+			t.Fatalf("after rejected --status %s, status = %q — update must not touch status", status, got.StatusName())
 		}
 		detail, err := ap.Store.GetIssueDetail(ctx, created.ID)
 		if err != nil {
@@ -558,8 +608,8 @@ func TestRunTransitionStartWithoutAssigneeSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetIssue() error = %v", err)
 	}
-	if started.State() != model.StateInProgress {
-		t.Fatalf("started.State() = %q, want in_progress", started.State())
+	if started.Category() != model.CategoryActive {
+		t.Fatalf("started.Category() = %q, want active", started.Category())
 	}
 	if got := started.AssigneeValue(); got != "" {
 		t.Fatalf("started.AssigneeValue() = %q, want empty (no env, no flag)", got)
@@ -690,8 +740,8 @@ func TestRunUpdateClearAssigneeLeavesOpenIssueUnassigned(t *testing.T) {
 	if got := updated.AssigneeValue(); got != "" {
 		t.Fatalf("updated.AssigneeValue() = %q, want empty: explicit clear must never self-assign", got)
 	}
-	if got := updated.State(); got != model.StateOpen {
-		t.Fatalf("updated.State() = %q, want open", got)
+	if got := updated.StatusName(); got != "open" {
+		t.Fatalf("updated.StatusName() = %q, want open", got)
 	}
 }
 

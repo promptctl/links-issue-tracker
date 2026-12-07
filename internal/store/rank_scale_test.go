@@ -42,7 +42,7 @@ func seedCommit(t *testing.T, ctx context.Context, st *Store) {
 }
 
 const (
-	seedIssuesHead    = `INSERT INTO issues(id,title,description,status,priority,issue_type,topic,assignee,item_rank,lane,created_at,updated_at) VALUES `
+	seedIssuesHead    = `INSERT INTO issues(id,title,description,status_name,priority,issue_type,topic,assignee,item_rank,lane,created_at,updated_at) VALUES `
 	seedRelationsHead = `INSERT INTO relations(src_id,dst_id,type,created_at,created_by) VALUES `
 )
 

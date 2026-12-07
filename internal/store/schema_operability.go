@@ -20,16 +20,17 @@ const minWriterSchemaKey = "min_writer_schema"
 // operability is what a lit whose registry tops out at maxSupported may do
 // with a workspace at workspaceSchema. A schema at or below maxSupported is one
 // the lit's own registry produced, so nothing restricts it; one ahead of it is
-// readable while its baseline shape is intact, and writable while the lit
-// also supports the store's minimum writer schema.
+// readable while it still holds every table and column this lit reads
+// (convergedSchema), and writable while the lit also supports the store's
+// minimum writer schema.
 type operability struct {
 	workspaceSchema, maxSupported int64
-	// missingBaseline names the baseline tables and columns the live schema
-	// lacks, the shape every lit operates against.
-	missingBaseline []string
+	// missingShape names the tables and columns this lit reads that the live
+	// schema lacks: a newer migration renamed or dropped them.
+	missingShape []string
 	// minWriterSchema is the store's meta.min_writer_schema, 0 when no
-	// migration set it. It is read only from a schema ahead of the lit with its
-	// baseline intact: below that, no migration the lit lacks could have set it.
+	// migration set it. It is read only from a schema ahead of the lit that it
+	// can read: below that, no migration the lit lacks could have set it.
 	minWriterSchema int64
 	// minWriterSchemaErr is why the row is not a schema version. The minimum
 	// is then unknown, so the lit may not write; reading obeys no write rule,
@@ -47,7 +48,7 @@ type operability struct {
 
 func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
 
-func (o operability) readable() bool { return len(o.missingBaseline) == 0 }
+func (o operability) readable() bool { return len(o.missingShape) == 0 }
 
 func (o operability) writable() bool {
 	return o.readable() && o.minWriterSchemaErr == nil && o.minWriterSchema <= o.maxSupported
@@ -77,11 +78,11 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 	if !op.ahead() {
 		return op, nil
 	}
-	_, missing, err := s.verifyBaselineShape(ctx)
+	missing, err := s.verifyConvergedShape(ctx)
 	if err != nil {
 		return operability{}, err
 	}
-	op.missingBaseline = missing
+	op.missingShape = missing
 	if !op.readable() {
 		return op, nil
 	}
@@ -147,11 +148,11 @@ func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {
 // says it may not use, with the newest migration snapshot it may use offered
 // as a lossy rollback.
 func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *UnsupportedSchemaVersionError {
-	search := s.searchRollbackSnapshot(ctx, op.maxSupported)
+	search := s.searchRollbackSnapshot(ctx)
 	return &UnsupportedSchemaVersionError{
 		WorkspaceVersion:    op.workspaceSchema,
 		MaxSupported:        op.maxSupported,
-		MissingBaseline:     op.missingBaseline,
+		MissingShape:        op.missingShape,
 		MinWriterSchema:     op.minWriterSchema,
 		MinWriterSchemaErr:  op.minWriterSchemaErr,
 		LockingContract:     op.lockingContract,

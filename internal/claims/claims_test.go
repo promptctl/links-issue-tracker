@@ -50,18 +50,38 @@ func unlocked(streams ...string) []claims.LiveCheckout {
 
 func ago(d time.Duration) time.Time { return now.Add(-d) }
 
-// leaf builds a hydrated ticket. Claim derivation reads lifecycle state, so an
-// unhydrated issue would panic rather than answer.
-func leaf(t *testing.T, id model.ID, lane string, state model.State) model.Issue {
+// leaf builds a hydrated ticket in status under the default set. Claim
+// derivation reads the lifecycle, so an unhydrated issue would panic rather
+// than answer.
+func leaf(t *testing.T, id model.ID, lane string, status model.StatusName) model.Issue {
+	t.Helper()
+	return leafUnder(t, id, lane, status, model.DefaultStatuses())
+}
+
+// leafUnder builds a hydrated ticket in status under set.
+func leafUnder(t *testing.T, id model.ID, lane string, status model.StatusName, set model.StatusSet) model.Issue {
 	t.Helper()
 	issue, err := model.HydrateStatus(
 		model.Issue{ID: id, Lane: model.Text(lane), IssueType: model.TypeTask},
-		model.StatusView{Value: state},
+		model.StatusView{Value: status},
+		set,
 	)
 	if err != nil {
 		t.Fatalf("hydrate %s: %v", id, err)
 	}
 	return issue
+}
+
+// customSet is a workspace's own statuses, two per category, so a test that
+// passes under it proves its rule reads the category and not the default
+// names.
+func customSet(t *testing.T) model.StatusSet {
+	t.Helper()
+	set, err := model.NewStatusSet([]string{"todo", "icebox"}, []string{"doing", "qa"}, []string{"shipped", "dropped"}, nil)
+	if err != nil {
+		t.Fatalf("NewStatusSet() error = %v", err)
+	}
+	return set
 }
 
 func container(t *testing.T, id model.ID, children ...model.Issue) model.Issue {
@@ -123,7 +143,7 @@ func held(by model.Attribution, since, last time.Time) claims.Held {
 // changes is the leg it is dropping.
 func TestPredicateGrid(t *testing.T) {
 	twoOpen := func(t *testing.T) []model.Issue {
-		return []model.Issue{leaf(t, "T1", "", model.StateOpen), leaf(t, "T2", "", model.StateOpen)}
+		return []model.Issue{leaf(t, "T1", "", "open"), leaf(t, "T2", "", "open")}
 	}
 
 	cases := []struct {
@@ -145,7 +165,7 @@ func TestPredicateGrid(t *testing.T) {
 		{
 			name: "leg 1 dropped — the lane is finished, so there is nothing to hold",
 			children: func(t *testing.T) []model.Issue {
-				return []model.Issue{leaf(t, "T1", "", model.StateClosed), leaf(t, "T2", "", model.StateClosed)}
+				return []model.Issue{leaf(t, "T1", "", "closed"), leaf(t, "T2", "", "closed")}
 			},
 			events: []model.IssueEvent{
 				event("e1", "T1", model.ActionStart, ago(2*time.Hour), streamA),
@@ -157,7 +177,7 @@ func TestPredicateGrid(t *testing.T) {
 		{
 			name: "leg 1 dropped — the one ticket left is archived out of the flow",
 			children: func(t *testing.T) []model.Issue {
-				open := leaf(t, "T1", "", model.StateOpen)
+				open := leaf(t, "T1", "", "open")
 				open.SetRetention(model.Archived{})
 				return []model.Issue{open}
 			},
@@ -226,7 +246,7 @@ func TestPredicateGrid(t *testing.T) {
 // event would report it as the HOLDER; one that stops reports the public
 // checkout here instead, and the two answers cannot be confused for each other.
 func TestUnattributedLatestStopsRatherThanScanning(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateClosed), leaf(t, "T2", "", model.StateInProgress))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "closed"), leaf(t, "T2", "", "plan"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(3*time.Hour), streamA),
 		event("e2", "T1", model.ActionDone, ago(2*time.Hour), streamA),
@@ -243,7 +263,7 @@ func TestUnattributedLatestStopsRatherThanScanning(t *testing.T) {
 // proven-dead checkout's evidence is disproven rather than unknown, so the lane
 // reverts to whoever else has standing instead of stopping at the dead one.
 func TestVoidEvidenceFallsThroughToTheNextEstablisher(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateOpen), leaf(t, "T2", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "open"), leaf(t, "T2", "", "open"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(4*time.Hour), streamB),
 		event("e2", "T2", model.ActionStart, ago(time.Hour), streamA),
@@ -303,7 +323,7 @@ func TestExpiredClaimPresenceGrid(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress))
+			issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
 			standings := derive(t, issues, parents, expired, tc.local)
 			assertStanding(t, standings.Of(laneIn(epicID, "")), tc.want)
 		})
@@ -318,7 +338,7 @@ func TestExpiredClaimPresenceGrid(t *testing.T) {
 // Read the other way, a lock would be an unkillable claim — set it once, delete
 // the tree, and the lane could never be taken again.
 func TestLockDoesNotOutrankProvenAbsence(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
 	// streamB is enumerated and locked; streamA, the holder, is not listed at all.
 	local := claims.NewLocalCheckouts(workspaceID, []claims.LiveCheckout{{Stream: streamB.Stream().Raw(), Locked: true}})
 	standings := derive(t, issues, parents, []model.IssueEvent{
@@ -332,7 +352,7 @@ func TestLockDoesNotOutrankProvenAbsence(t *testing.T) {
 // different clone on this machine carries a different workspace id, and this
 // machine's worktree enumeration says nothing about it.
 func TestForeignWorkspaceIsNeverPruned(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "open"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(time.Hour), foreign),
 	}, claims.NewLocalCheckouts(workspaceID, nil))
@@ -344,7 +364,7 @@ func TestForeignWorkspaceIsNeverPruned(t *testing.T) {
 // commentary keeps a claim alive through a long stretch on one ticket, even
 // though the establishing event itself has aged well out of the window.
 func TestAnyMutationRefreshes(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(80*time.Hour), streamA),
 		event("e2", "T1", "", ago(30*time.Minute), streamA),
@@ -353,10 +373,30 @@ func TestAnyMutationRefreshes(t *testing.T) {
 	assertStanding(t, standings.Of(laneIn(epicID, "")), held(streamA, ago(80*time.Hour), ago(30*time.Minute)))
 }
 
+// TestASettleIsNotActivity: a settle is lit carrying the lane's tickets onto a
+// changed status set, not work in the lane, so even one attributed to the
+// holder's own checkout keeps no hold fresh — an expired hold stays expired —
+// and the activity it would have stamped is the holder's last real event.
+func TestASettleIsNotActivity(t *testing.T) {
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
+	expired := derive(t, issues, parents, []model.IssueEvent{
+		event("e1", "T1", model.ActionStart, ago(80*time.Hour), streamA),
+		event("e2", "T1", model.ActionSettle, ago(30*time.Minute), streamA),
+	}, bothLive)
+	assertStanding(t, expired.Of(laneIn(epicID, "")), claims.Unclaimed{})
+
+	live := derive(t, issues, parents, []model.IssueEvent{
+		event("e1", "T1", model.ActionStart, ago(3*time.Hour), streamA),
+		event("e2", "T1", "", ago(2*time.Hour), streamA),
+		event("e3", "T1", model.ActionSettle, ago(30*time.Minute), streamA),
+	}, bothLive)
+	assertStanding(t, live.Of(laneIn(epicID, "")), held(streamA, ago(3*time.Hour), ago(2*time.Hour)))
+}
+
 // TestCompletingEstablishes pins `done` as an establishing verb: a checkout that
 // finished a ticket and is halfway through the lane still holds it.
 func TestCompletingEstablishes(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateClosed), leaf(t, "T2", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "closed"), leaf(t, "T2", "", "open"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionDone, ago(time.Hour), streamA),
 	}, bothLive)
@@ -367,7 +407,7 @@ func TestCompletingEstablishes(t *testing.T) {
 // TestDriveByEditsDoNotEstablish is the rule the design names outright: a comment
 // or a grooming edit from another checkout must not capture an epic.
 func TestDriveByEditsDoNotEstablish(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(3*time.Hour), streamA),
 		// B edits a field, archives something, and closes a duplicate — all
@@ -384,7 +424,7 @@ func TestDriveByEditsDoNotEstablish(t *testing.T) {
 // one lane, as an offline race leaves it, and the lane is held by the one whose
 // establishing event is latest.
 func TestLatestEstablisherHoldsAcrossCheckouts(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress), leaf(t, "T2", "", model.StateInProgress))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"), leaf(t, "T2", "", "plan"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(3*time.Hour), streamA),
 		event("e2", "T2", model.ActionStart, ago(time.Hour), streamB),
@@ -398,8 +438,8 @@ func TestLatestEstablisherHoldsAcrossCheckouts(t *testing.T) {
 // monopolize the independent work beside it.
 func TestLaneGranularity(t *testing.T) {
 	issues, parents := epicOf(t,
-		leaf(t, "T1", "bugs", model.StateInProgress),
-		leaf(t, "T2", "docs", model.StateOpen),
+		leaf(t, "T1", "bugs", "plan"),
+		leaf(t, "T2", "docs", "open"),
 	)
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(time.Hour), streamA),
@@ -413,11 +453,11 @@ func TestLaneGranularity(t *testing.T) {
 // stream's path produces evidence in that ticket's lane, never in the
 // neighbouring epic that happens to contain it.
 func TestCrossEpicDependencyClaimsOnlyItsOwnLane(t *testing.T) {
-	dependency := leaf(t, "D1", "", model.StateInProgress)
-	neighbour := leaf(t, "D2", "", model.StateOpen)
+	dependency := leaf(t, "D1", "", "plan")
+	neighbour := leaf(t, "D2", "", "open")
 	other := container(t, "E2", dependency, neighbour)
 
-	mine := leaf(t, "T1", "", model.StateOpen)
+	mine := leaf(t, "T1", "", "open")
 	epic := container(t, epicID, mine)
 
 	issues := []model.Issue{epic, other, mine, dependency, neighbour}
@@ -435,8 +475,8 @@ func TestCrossEpicDependencyClaimsOnlyItsOwnLane(t *testing.T) {
 
 // TestParentlessTicketIsItsOwnLane covers the third lane shape.
 func TestParentlessTicketIsItsOwnLane(t *testing.T) {
-	solo := leaf(t, "S1", "", model.StateInProgress)
-	other := leaf(t, "S2", "", model.StateOpen)
+	solo := leaf(t, "S1", "", "plan")
+	other := leaf(t, "S2", "", "open")
 	standings := derive(t, []model.Issue{solo, other}, nil, []model.IssueEvent{
 		event("e1", "S1", model.ActionStart, ago(time.Hour), streamA),
 	}, bothLive)
@@ -452,7 +492,7 @@ func TestParentlessTicketIsItsOwnLane(t *testing.T) {
 // those lanes are Unclaimed — available to everyone, with nothing said about
 // the history behind them.
 func TestColdStartDerivesThePublicCheckout(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress), leaf(t, "T2", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"), leaf(t, "T2", "", "open"))
 	lane := laneIn(epicID, "")
 
 	recent := derive(t, issues, parents, []model.IssueEvent{
@@ -472,7 +512,7 @@ func TestColdStartDerivesThePublicCheckout(t *testing.T) {
 // holder can sit on a closed ticket, so a caller that filtered its issue list
 // must be told rather than handed a plausible "unclaimed".
 func TestEvidenceRefusesAPartialRead(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T2", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T2", "", "open"))
 	if _, err := claims.NewEvidence(issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionDone, ago(time.Hour), streamA),
 	}); err == nil {
@@ -484,7 +524,7 @@ func TestEvidenceRefusesAPartialRead(t *testing.T) {
 // so a parent missing from the issues would place its children as solo lanes —
 // a plausible partition, and a wrong one.
 func TestEvidenceRefusesAnUnsuppliedParent(t *testing.T) {
-	child := leaf(t, "T1", "", model.StateOpen)
+	child := leaf(t, "T1", "", "open")
 	if _, err := claims.NewEvidence([]model.Issue{child}, map[model.ID]model.ID{child.ID: epicID}, nil); err == nil {
 		t.Fatal("NewEvidence() with a parent that was not supplied = nil error, want a refusal")
 	}
@@ -494,7 +534,7 @@ func TestEvidenceRefusesAnUnsuppliedParent(t *testing.T) {
 // another lane of the same epic.
 func familyOf(t *testing.T, events []model.IssueEvent) claims.Family {
 	t.Helper()
-	issues, parents := epicOf(t, leaf(t, "T1", "here", model.StateOpen), leaf(t, "T2", "here", model.StateClosed), leaf(t, "T3", "there", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "here", "open"), leaf(t, "T2", "here", "closed"), leaf(t, "T3", "there", "open"))
 	return claims.Family{
 		Issues:        issues[1:],
 		ParentByChild: parents,
@@ -547,7 +587,7 @@ func TestNewLaneRefusesWhatNewEvidenceRefuses(t *testing.T) {
 // predicate reads, so a caller handing events over shuffled gets the same claims
 // as one handing them over sorted.
 func TestDeriveIsOrderIndependent(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateInProgress), leaf(t, "T2", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"), leaf(t, "T2", "", "open"))
 	ascending := []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(5*time.Hour), streamA),
 		event("e2", "T2", model.ActionStart, ago(2*time.Hour), streamB),
@@ -568,7 +608,7 @@ func TestDeriveIsOrderIndependent(t *testing.T) {
 // leave the second call reading a backlog quietly missing the events the first
 // one decided to ignore.
 func TestDeriveDoesNotConsumeItsEvidence(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", model.StateOpen))
+	issues, parents := epicOf(t, leaf(t, "T1", "", "open"))
 	evidence, err := claims.NewEvidence(issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(time.Hour), streamA),
 	})

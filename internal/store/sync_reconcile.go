@@ -239,6 +239,35 @@ func (s *Store) landProse(export model.Export, texts map[model.ID]merge.ProseTex
 	return settlement{export: export, proseRecorded: recorded}, nil
 }
 
+// statusSettleActor is who a settle event a sync records names: no person
+// chose the move, lit sync made it (the event's attribution still names the
+// checkout).
+const statusSettleActor = "lit sync"
+
+// landStatusSettles appends the event recording each ticket the merge carried
+// off the status its winning side stored (model.Settle), stamped past its lane
+// family's events in the merged history, so the ticket's history holds every
+// status it stood in. The export's event slice is copied.
+func (s *Store) landStatusSettles(export model.Export, settles []model.Settle) model.Export {
+	events := append([]model.IssueEvent(nil), export.Events...)
+	for _, settle := range settles {
+		family := model.LaneFamily(settle.After.ID, export.Relations)
+		var seen []model.IssueEvent
+		for _, event := range events {
+			if family[event.IssueID] {
+				seen = append(seen, event)
+			}
+		}
+		at := s.stamps.Stamp(s.clock, model.NewestInstant(seen))
+		events = append(events, s.newEvent(settle.After.ID, model.ActionSettle, statusSettleReason, statusSettleActor, at, storage.StatusChanges(settle.Before, settle.After)))
+	}
+	export.Events = events
+	return export
+}
+
+// statusSettleReason is the reason a sync's settle event records.
+const statusSettleReason = "lit sync landed a status written under another config onto the statuses in force"
+
 // SyncReconcile reconciles a DIVERGED local branch into LINEAR history using the
 // pure field-aware merge engine. It reads the three-way state (base = the plan's
 // base, ours = local head, theirs = remote head) from Dolt, runs the engine, and — when
@@ -738,7 +767,10 @@ func (f foldStepper) step(ctx context.Context, i int) (replayStep, error) {
 	// mergeAndReplay's refusal classified ours@localHead; a row a folded commit
 	// still held and localHead no longer does reaches Classify only here, so the
 	// step refuses rather than landing a fused row in committed history.
-	projected := merge.ThreeWay(f.store.records, f.base, at, f.theirs)
+	projected, err := merge.ThreeWay(f.store.records, f.base, at, f.theirs)
+	if err != nil {
+		return replayStep{}, fmt.Errorf("replay folded commit %s: %w", c.hash, err)
+	}
 	if len(projected.Collisions) > 0 {
 		return replayStep{}, foldCollisionError{commit: c.hash, collisions: projected.Collisions}
 	}
@@ -919,7 +951,10 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		return err
 	}
 
-	merged := merge.ThreeWay(s.records, base, ours, theirs)
+	merged, err := merge.ThreeWay(s.records, base, ours, theirs)
+	if err != nil {
+		return err
+	}
 	if len(merged.Collisions) > 0 {
 		// An id names a different ticket on each side. This is checked ahead of the
 		// prose hold because it is not the same KIND of thing: held prose is one
@@ -945,6 +980,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 	if err != nil {
 		return err
 	}
+	settled.export = s.landStatusSettles(settled.export, merged.StatusSettles)
 	if len(settled.pending) > 0 {
 		// Prose still diverges on both sides: commit nothing. The data branch is still
 		// at localHead (only the scratch branch moved), so the clone keeps working on
@@ -979,6 +1015,7 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 	}
 	result.State = settledState
 	result.Pending = nil
+	landing.landing.Settled = model.SettleRecords(merged.StatusSettles)
 	landing.report(result)
 	result.ProseRecorded = settled.proseRecorded
 	return nil

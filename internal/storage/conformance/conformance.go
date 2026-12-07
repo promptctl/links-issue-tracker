@@ -171,7 +171,10 @@ var cases = []engineCase{
 	{"apply_to_frozen_names_the_thaw", applyToFrozenNamesTheThaw},
 	{"container_state_follows_live_children", containerStateFollowsLiveChildren},
 	{"history_records_mutations", historyRecordsMutations},
-	{"a_phase_move_records_its_event", aPhaseMoveRecordsItsEvent},
+	{"a_move_records_its_event", aMoveRecordsItsEvent},
+	{"verbs_follow_categories_under_a_custom_set", verbsFollowCategoriesUnderACustomSet},
+	{"an_apply_carries_tickets_onto_its_statuses", anApplyCarriesTicketsOntoItsStatuses},
+	{"an_apply_refuses_a_rename_across_categories", anApplyRefusesARenameAcrossCategories},
 	{"every_editable_field_records_history", everyEditableFieldRecordsHistory},
 	{"a_new_checkout_taking_a_ticket_records", takeoverByANewCheckoutRecords},
 	{"a_reported_handover_is_the_one_recorded", aReportedHandoverIsTheOneRecorded},
@@ -341,7 +344,7 @@ func createReadRoundtrip(t *testing.T, ctx context.Context, st storage.Store, cl
 		{"Assignee", read.Assignee.Raw(), created.Assignee.Raw()},
 		{"Lane", read.Lane.Raw(), created.Lane.Raw()},
 		{"IssueType", string(read.IssueType), string(model.TypeBug)},
-		{"State", string(read.State()), string(model.StateOpen)},
+		{"State", string(read.StatusName()), "open"},
 	} {
 		if field.got != field.want {
 			t.Errorf("GetIssue %s = %q, want %q", field.name, field.got, field.want)
@@ -368,8 +371,8 @@ func createDefaults(t *testing.T, ctx context.Context, st storage.Store, clk *cl
 	if issue.IssueType != model.TypeTask {
 		t.Errorf("IssueType = %q, want task for an unspecified type", issue.IssueType)
 	}
-	if issue.State() != model.StateOpen {
-		t.Errorf("State = %q, want open", issue.State())
+	if issue.StatusName() != "open" {
+		t.Errorf("State = %q, want open", issue.StatusName())
 	}
 	if issue.Priority != model.PriorityNormal {
 		t.Errorf("Priority = %v, want normal", issue.Priority)
@@ -540,8 +543,8 @@ func anAssigneeNoFilterCanSelectIsRefused(t *testing.T, ctx context.Context, st 
 	if err != nil {
 		t.Fatalf("GetIssue error = %v", err)
 	}
-	if read.Assignee != "ada" || read.State() != model.StateOpen {
-		t.Errorf("after the refused update and start: assignee %q, state %q; want ada, open", read.Assignee, read.State())
+	if read.Assignee != "ada" || read.StatusName() != "open" {
+		t.Errorf("after the refused update and start: assignee %q, state %q; want ada, open", read.Assignee, read.StatusName())
 	}
 }
 
@@ -553,8 +556,8 @@ func applyStatusTransition(t *testing.T, ctx context.Context, st storage.Store, 
 	if err != nil {
 		t.Fatalf("Apply start error = %v", err)
 	}
-	if started.Issue.State() != model.StateInProgress {
-		t.Errorf("State after start = %q, want in_progress", started.Issue.State())
+	if started.Issue.StatusName() != "plan" {
+		t.Errorf("State after start = %q, want in_progress", started.Issue.StatusName())
 	}
 	// Start is the one action that rewrites ownership, which is why it is the
 	// one variant carrying an assignee.
@@ -566,16 +569,16 @@ func applyStatusTransition(t *testing.T, ctx context.Context, st storage.Store, 
 	if err != nil {
 		t.Fatalf("Apply done error = %v", err)
 	}
-	if done.Issue.State() != model.StateClosed {
-		t.Errorf("State after done = %q, want closed", done.Issue.State())
+	if done.Issue.StatusName() != "closed" {
+		t.Errorf("State after done = %q, want closed", done.Issue.StatusName())
 	}
 
 	reopened, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Reopen{}, Actor: "ada"})
 	if err != nil {
 		t.Fatalf("Apply reopen error = %v", err)
 	}
-	if reopened.Issue.State() != model.StateOpen {
-		t.Errorf("State after reopen = %q, want open", reopened.Issue.State())
+	if reopened.Issue.StatusName() != "open" {
+		t.Errorf("State after reopen = %q, want open", reopened.Issue.StatusName())
 	}
 }
 
@@ -649,125 +652,128 @@ func containerStateFollowsLiveChildren(t *testing.T, ctx context.Context, st sto
 	if _, err := st.Apply(ctx, finished.ID, storage.Change{Action: model.Done{}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply done error = %v", err)
 	}
-	assertState(t, ctx, st, epic.ID, model.StateInProgress, "one of two children done")
+	assertState(t, ctx, st, epic.ID, model.CategoryActive, "one of two children done")
 
 	// Archiving the unfinished child takes it out of the epic's reading, so
 	// what is left is all done.
 	if _, err := st.Apply(ctx, unfinished.ID, storage.Change{Action: model.Archive{}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply archive child error = %v", err)
 	}
-	assertState(t, ctx, st, epic.ID, model.StateClosed, "the only live child is done")
+	assertState(t, ctx, st, epic.ID, model.CategoryFinished, "the only live child is done")
 
 	// Archiving the epic freezes its reading: every child counts again, so
 	// the state it leaves with is the state it had.
 	if _, err := st.Apply(ctx, epic.ID, storage.Change{Action: model.Archive{}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply archive epic error = %v", err)
 	}
-	assertState(t, ctx, st, epic.ID, model.StateInProgress, "an archived epic keeps its whole child set")
+	assertState(t, ctx, st, epic.ID, model.CategoryActive, "an archived epic keeps its whole child set")
 }
 
-// aPhaseMoveRecordsItsEvent: a phase lives in an in-progress ticket's history.
-// A start enters plan; a move records one `phase` event naming the phase left
-// and the phase entered, and stamps updated_at; a move to the phase the ticket
-// is already in records nothing; a ticket with no phase refuses the move; and
-// a fresh start after a reopen enters plan again, whatever phase the earlier
-// run reached.
-func aPhaseMoveRecordsItsEvent(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	// Pinned from the start on: a phase is the newest event that set one, and
-	// a write is stamped past the history it was planned against, so every
-	// event here, the creates included, is stamped on the one clock the case
-	// controls.
+// aMoveRecordsItsEvent: a move takes a ticket to another status of its
+// category under the default set. A start enters plan; a move records one
+// `move` event naming the status left and the status entered, and stamps
+// updated_at; a move to the status the ticket is already in records nothing;
+// a move across categories, to a status the set does not define, or on an
+// epic is refused; and a fresh start after a reopen enters plan again,
+// whatever status the earlier run reached.
+func aMoveRecordsItsEvent(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	// Pinned from the start on: a write is stamped past the history it was
+	// planned against, so every event here, the creates included, is stamped
+	// on the one clock the case controls.
 	clk.Pin(earlierInstant)
 	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	issue := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("phased"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	phaseOf := func() (model.Phase, bool) {
+	issue := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("moved"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	statusOf := func() model.StatusName {
 		t.Helper()
-		detail, err := st.GetIssueDetail(ctx, issue.ID)
+		read, err := st.GetIssue(ctx, issue.ID)
 		if err != nil {
-			t.Fatalf("GetIssueDetail error = %v", err)
+			t.Fatalf("GetIssue error = %v", err)
 		}
-		return model.PhaseOf(detail.Issue, detail.Events)
+		return read.StatusName()
 	}
-	move := func(to model.Phase) (storage.Applied, error) {
-		return st.Apply(ctx, issue.ID, storage.Change{Action: model.SetPhase{Phase: to}, Actor: "ada"})
+	move := func(to model.StatusName) (storage.Applied, error) {
+		return st.Apply(ctx, issue.ID, storage.Change{Action: model.Move{To: to}, Actor: "ada"})
 	}
-	var refused model.ValidationError
+	var crossing model.CategoryMoveError
 
-	if _, err := move(model.PhaseImpl); !errors.As(err, &refused) {
-		t.Fatalf("phase move on an open ticket error = %v, want a ValidationError", err)
+	if _, err := move("impl"); !errors.As(err, &crossing) {
+		t.Fatalf("move from open to impl error = %v, want a CategoryMoveError", err)
 	}
-	if phase, ok := phaseOf(); ok {
-		t.Errorf("open ticket has phase %q, want none", phase)
+	if status := statusOf(); status != "open" {
+		t.Errorf("a refused move left the ticket in %q, want open", status)
 	}
 	if _, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply start error = %v", err)
 	}
-	if phase, ok := phaseOf(); !ok || phase != model.PhasePlan {
-		t.Errorf("phase after start = %q (%v), want plan", phase, ok)
+	if status := statusOf(); status != "plan" {
+		t.Errorf("status after start = %q, want plan", status)
 	}
 
 	clk.Pin(laterInstant)
 	before := len(mustEvents(t, ctx, st))
-	moved, err := move(model.PhaseReview)
+	moved, err := move("review")
 	if err != nil {
-		t.Fatalf("phase move error = %v", err)
+		t.Fatalf("move error = %v", err)
 	}
 	events := mustEvents(t, ctx, st)
 	if len(events) != before+1 {
-		t.Fatalf("phase move wrote %d events, want 1", len(events)-before)
+		t.Fatalf("move wrote %d events, want 1", len(events)-before)
 	}
 	var recorded *model.IssueEvent
 	for i := range events {
-		if events[i].Action == string(model.ActionPhase) {
+		if events[i].Action == string(model.ActionMove) {
 			recorded = &events[i]
 		}
 	}
 	if recorded == nil {
-		t.Fatalf("no %q event among %+v", model.ActionPhase, events)
+		t.Fatalf("no %q event among %+v", model.ActionMove, events)
 	}
-	want := []model.FieldChange{{Field: model.PhaseField, From: string(model.PhasePlan), To: string(model.PhaseReview)}}
+	want := []model.FieldChange{{Field: "status", From: "plan", To: "review"}}
 	if !slices.Equal(recorded.Changes, want) {
-		t.Errorf("phase event changes = %+v, want %+v", recorded.Changes, want)
+		t.Errorf("move event changes = %+v, want %+v", recorded.Changes, want)
 	}
 	if !moved.Issue.UpdatedAt.Equal(laterInstant) {
-		t.Errorf("UpdatedAt after phase move = %v, want %v", moved.Issue.UpdatedAt, laterInstant)
+		t.Errorf("UpdatedAt after move = %v, want %v", moved.Issue.UpdatedAt, laterInstant)
 	}
-	if phase, _ := phaseOf(); phase != model.PhaseReview {
-		t.Errorf("phase after move = %q, want review", phase)
+	if status := statusOf(); status != "review" {
+		t.Errorf("status after move = %q, want review", status)
 	}
 
 	before = len(mustEvents(t, ctx, st))
-	if _, err := move(model.PhaseReview); err != nil {
-		t.Fatalf("repeated phase move error = %v", err)
+	if _, err := move("review"); err != nil {
+		t.Fatalf("repeated move error = %v", err)
 	}
 	if after := len(mustEvents(t, ctx, st)); after != before {
-		t.Errorf("a phase move that changed nothing wrote %d events, want none", after-before)
+		t.Errorf("a move that changed nothing wrote %d events, want none", after-before)
 	}
 
 	// A move on a clock that has not moved since the review move still lands:
 	// it is stamped past the review move it was planned against.
-	if _, err := move(model.PhaseImpl); err != nil {
-		t.Errorf("a phase move on an unmoved clock error = %v, want it to land", err)
+	if _, err := move("impl"); err != nil {
+		t.Errorf("a move on an unmoved clock error = %v, want it to land", err)
 	}
 
-	if _, err := st.Apply(ctx, epic.ID, storage.Change{Action: model.SetPhase{Phase: model.PhaseImpl}, Actor: "ada"}); !errors.As(err, &refused) {
-		t.Errorf("phase move on an epic error = %v, want a ValidationError", err)
+	var unknown model.UnknownStatusError
+	if _, err := move("bogus"); !errors.As(err, &unknown) {
+		t.Errorf("move to an undefined status error = %v, want an UnknownStatusError", err)
+	}
+	var container model.ContainerActionError
+	if _, err := st.Apply(ctx, epic.ID, storage.Change{Action: model.Move{To: "impl"}, Actor: "ada"}); !errors.As(err, &container) {
+		t.Errorf("move on an epic error = %v, want a ContainerActionError", err)
 	}
 
 	if _, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Reopen{}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply reopen error = %v", err)
 	}
-	if _, err := move(model.PhaseImpl); !errors.As(err, &refused) {
-		t.Errorf("phase move on a reopened ticket error = %v, want a ValidationError", err)
+	if _, err := move("impl"); !errors.As(err, &crossing) {
+		t.Errorf("move on a reopened ticket error = %v, want a CategoryMoveError", err)
 	}
-	// Later than every event above: on a tie the newer of two events is the one
-	// with the greater id, which no case can choose.
 	clk.Pin(laterInstant.Add(time.Second))
 	if _, err := st.Apply(ctx, issue.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply restart error = %v", err)
 	}
-	if phase, _ := phaseOf(); phase != model.PhasePlan {
-		t.Errorf("phase after a fresh start = %q, want plan", phase)
+	if status := statusOf(); status != "plan" {
+		t.Errorf("status after a fresh start = %q, want plan", status)
 	}
 }
 
@@ -1042,15 +1048,15 @@ func aWriteOnASlowClockSortsAfterTheHistoryItSaw(t *testing.T, ctx context.Conte
 
 	clk.Pin(earlierInstant)
 	before := st.StampCorrections()
-	if _, err := st.Apply(ctx, held.ID, storage.Change{Action: model.SetPhase{Phase: model.PhaseImpl}, Actor: "ada"}); err != nil {
-		t.Fatalf("Apply phase move error = %v", err)
+	if _, err := st.Apply(ctx, held.ID, storage.Change{Action: model.Move{To: "impl"}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply move error = %v", err)
 	}
-	detail, err := st.GetIssueDetail(ctx, held.ID)
+	read, err := st.GetIssue(ctx, held.ID)
 	if err != nil {
-		t.Fatalf("GetIssueDetail error = %v", err)
+		t.Fatalf("GetIssue error = %v", err)
 	}
-	if phase, _ := model.PhaseOf(detail.Issue, detail.Events); phase != model.PhaseImpl {
-		t.Errorf("phase after a move on a slow clock = %q, want impl: the move sorts before the start it was planned against", phase)
+	if status := read.StatusName(); status != "impl" {
+		t.Errorf("status after a move on a slow clock = %q, want impl", status)
 	}
 
 	st.AttributeTo("checkout-b")
@@ -1325,7 +1331,7 @@ func listFiltersSelect(t *testing.T, ctx context.Context, st storage.Store, clk 
 		filter storage.ListIssuesFilter
 		want   []model.ID
 	}{
-		{"by status", storage.ListIssuesFilter{Statuses: []model.State{model.StateInProgress}}, []model.ID{epic.ID, task.ID}},
+		{"by status", storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryActive)}, []model.ID{epic.ID, task.ID}},
 		{"by type", storage.ListIssuesFilter{IssueTypes: []model.IssueType{model.TypeBug}}, []model.ID{bug.ID}},
 		{"excluding a type", storage.ListIssuesFilter{ExcludeIssueTypes: []model.IssueType{model.TypeBug}}, []model.ID{epic.ID, task.ID}},
 		{"by assignee", storage.ListIssuesFilter{Assignees: []string{"grace"}}, []model.ID{task.ID}},
@@ -1376,7 +1382,7 @@ func listByParent(t *testing.T, ctx context.Context, st storage.Store, clk *cloc
 		{"a child can itself be a parent", storage.ListIssuesFilter{ParentIDs: []model.ID{second.ID}}, []model.ID{grandchild.ID}},
 		{"a leaf parent has no children", storage.ListIssuesFilter{ParentIDs: []model.ID{cousin.ID}}, nil},
 		{"parents union", storage.ListIssuesFilter{ParentIDs: []model.ID{epic.ID, other.ID}}, []model.ID{first.ID, second.ID, cousin.ID}},
-		{"parent intersects another axis", storage.ListIssuesFilter{ParentIDs: []model.ID{epic.ID}, Statuses: []model.State{model.StateInProgress}}, []model.ID{first.ID}},
+		{"parent intersects another axis", storage.ListIssuesFilter{ParentIDs: []model.ID{epic.ID}, Statuses: storage.CategoryCriteria(model.CategoryActive)}, []model.ID{first.ID}},
 	} {
 		assertIssueIDs(t, tc.name, mustList(t, ctx, st, tc.filter), tc.want)
 	}
@@ -1546,7 +1552,7 @@ func listSortsStatusByDerivedState(t *testing.T, ctx context.Context, st storage
 	if _, err := st.Apply(ctx, child.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply start error = %v", err)
 	}
-	assertState(t, ctx, st, epic.ID, model.StateInProgress, "its only child is in progress")
+	assertState(t, ctx, st, epic.ID, model.CategoryActive, "its only child is in progress")
 
 	// The child is excluded from the listing so the epic shares its bucket with
 	// nothing: every row here derives a DIFFERENT state, so the epic's position
@@ -1557,15 +1563,16 @@ func listSortsStatusByDerivedState(t *testing.T, ctx context.Context, st storage
 	// passing either way.
 	onlyLeavesAndEpic := []model.ID{closedLeaf.ID, openLeaf.ID, epic.ID}
 
-	// "closed" < "in_progress" < "open" as tokens, and the epic derives
-	// in_progress, so it sorts BETWEEN the two leaves in both directions.
+	// Status sorts by category as work moves through them — not started,
+	// active, finished — and the epic derives active, so it sorts BETWEEN the
+	// two leaves in both directions.
 	assertIssueIDs(t, "container sorts among the leaves ascending",
 		mustList(t, ctx, st, storage.ListIssuesFilter{IDs: onlyLeavesAndEpic, SortBy: []storage.SortSpec{{Field: "status"}}}),
-		[]model.ID{closedLeaf.ID, epic.ID, openLeaf.ID})
+		[]model.ID{openLeaf.ID, epic.ID, closedLeaf.ID})
 
 	assertIssueIDs(t, "container sorts among the leaves descending",
 		mustList(t, ctx, st, storage.ListIssuesFilter{IDs: onlyLeavesAndEpic, SortBy: []storage.SortSpec{{Field: "status", Desc: true}}}),
-		[]model.ID{openLeaf.ID, epic.ID, closedLeaf.ID})
+		[]model.ID{closedLeaf.ID, epic.ID, openLeaf.ID})
 }
 
 // stampsComeFromTheClock states the clock seam itself: an engine stamps what
@@ -2569,8 +2576,8 @@ func closeRedirectsToCanonical(t *testing.T, ctx context.Context, st storage.Sto
 	if err != nil {
 		t.Fatalf("Apply close-as-duplicate error = %v", err)
 	}
-	if closed.Issue.State() != model.StateClosed {
-		t.Errorf("State after close = %q, want closed", closed.Issue.State())
+	if closed.Issue.StatusName() != "closed" {
+		t.Errorf("State after close = %q, want closed", closed.Issue.StatusName())
 	}
 	// The outcome travels through the state machine into the closed leaf, so
 	// both halves come back off the issue rather than out of a second write.
@@ -4205,16 +4212,16 @@ func assertOrder(t *testing.T, ctx context.Context, st storage.Store, what strin
 	assertIssueIDs(t, what, mustList(t, ctx, st, storage.ListIssuesFilter{}), want)
 }
 
-// assertState reads an issue back and pins its derived state, including the
-// out-of-flow issues a default listing would not show.
-func assertState(t *testing.T, ctx context.Context, st storage.Store, id model.ID, want model.State, why string) {
+// assertState reads an issue back and pins its derived category, including
+// the out-of-flow issues a default listing would not show.
+func assertState(t *testing.T, ctx context.Context, st storage.Store, id model.ID, want model.Category, why string) {
 	t.Helper()
 	issue, err := st.GetIssue(ctx, id)
 	if err != nil {
 		t.Fatalf("GetIssue(%q) error = %v", id, err)
 	}
-	if issue.State() != want {
-		t.Errorf("State of %s = %q, want %q — %s", id, issue.State(), want, why)
+	if issue.Category() != want {
+		t.Errorf("Category of %s = %q, want %q — %s", id, issue.Category(), want, why)
 	}
 }
 

@@ -34,6 +34,28 @@ func (t *StampTally) Stamp(clock Clock, newest time.Time) time.Time {
 	return at
 }
 
+// StampEach is the instant each of a batch of writes landing in one
+// transaction takes, newest[i] being the newest instant in the history write i
+// was planned against: each stamped past that history and past the write
+// before it, so the batch reads in history in the order it was made, though
+// no write of it is in the history the next was planned against.
+func (t *StampTally) StampEach(clock Clock, newest []time.Time) []time.Time {
+	stamps := make([]time.Time, len(newest))
+	var prior time.Time
+	for i, at := range newest {
+		stamps[i] = t.Stamp(clock, latest(at, prior))
+		prior = stamps[i]
+	}
+	return stamps
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
 // StampCorrections reports every clock reading this tally has taken that
 // history held back.
 func (t *StampTally) StampCorrections() StampCorrections {

@@ -80,6 +80,10 @@ func (e *Engine) BulkApply(ctx context.Context, prefix, actor string, specs []st
 // whole, with its parent set and its blocked-by set, each in id order as the
 // Dolt engine reads them. An id it no longer holds is absent.
 func (e *Engine) currentState(ids []model.ID) (storage.CurrentState, error) {
+	set, err := e.statuses()
+	if err != nil {
+		return storage.CurrentState{}, err
+	}
 	pos := e.positions()
 	now := storage.CurrentState{Issues: map[model.ID]model.Issue{}, Parents: map[model.ID][]model.ID{}, BlockedBy: map[model.ID][]model.ID{}}
 	for _, id := range ids {
@@ -87,7 +91,7 @@ func (e *Engine) currentState(ids []model.ID) (storage.CurrentState, error) {
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos)
+		issue, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return storage.CurrentState{}, err
 		}

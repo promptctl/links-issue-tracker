@@ -49,7 +49,7 @@ func doctorWaitLoops(ctx context.Context, st storage.Store, report storage.Healt
 // next. A loop named here is one those commands enforce.
 func findWaitLoops(ctx context.Context, st storage.Store) ([]waitLoop, error) {
 	issues, err := st.ListIssues(ctx, storage.ListIssuesFilter{
-		Statuses: []model.State{model.StateOpen, model.StateInProgress},
+		Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive),
 	})
 	if err != nil {
 		return nil, err

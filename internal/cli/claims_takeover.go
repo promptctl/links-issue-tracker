@@ -11,6 +11,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/statusline"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
@@ -133,8 +134,8 @@ func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 // reclaim, so taking the lane back records the event that does it.
 func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, take bool, gather func() (checkoutFacts, error)) (model.Action, holdReading, string, error) {
 	// A takeover is worth confirming only for a transition that can land. The
-	// issue's own rules refuse a frozen issue, a container, and a phase move
-	// off in-progress work whoever holds the lane, so their refusal answers
+	// issue's own rules refuse a frozen issue, a container, and a move across
+	// categories whoever holds the lane, so their refusal answers
 	// first; gating first would send the caller to --take and then to this
 	// same refusal. Store.Apply runs them again on the row it writes.
 	// [LAW:single-enforcer]
@@ -145,7 +146,12 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// cannot see: its lane may have been taken through a sibling since, and
 	// only the lane read below can tell.
 	self := ownAttribution(ap)
-	records, err := landable(prior, action, self)
+	now := time.Now()
+	set, err := storage.StatusesInForce(ctx, ap.Store)
+	if err != nil {
+		return nil, holdReading{}, "", err
+	}
+	records, err := landable(prior, action, self, set, now)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
@@ -192,7 +198,7 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	takeover := ""
 	if relation == laneHeldForeign {
 		// relationOf answers laneHeldForeign for a Held standing and nothing else.
-		line := heldByLine(issueID, standing.(claims.Held), checkouts.addresses, time.Now())
+		line := heldByLine(issueID, standing.(claims.Held), checkouts.addresses, now)
 		if takeover, err = confirmFreshTakeover(inv.Stdin, inv.Stdout, line, crossingOf(action.Name()), take); err != nil {
 			return nil, holdReading{}, "", err
 		}
@@ -201,22 +207,19 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 }
 
 // landable runs the issue's own refusal of action on the state the gate read —
-// Issue.PlanPhase for a phase move, claims.PlanStatus for a status action, the
-// same plans both engines run inside Apply — and reports whether the
-// transition records anything when taken by self.
-func landable(prior ticketState, action model.Action, self model.Attribution) (records bool, err error) {
+// claims.PlanStatus, the plan both engines run inside Apply — under the status
+// set in force, at the gate's instant, and reports whether the transition
+// records anything when taken by self.
+func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (records bool, err error) {
 	switch action := action.(type) {
-	case model.SetPhase:
-		move, err := prior.issue.PlanPhase(prior.events, action.Phase)
-		return move.Changed(), err
 	case model.StatusAction:
-		plan, err := claims.PlanStatus(prior.issue, prior.events, action, self)
+		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
 		if err != nil {
 			return false, err
 		}
 		return plan.Records(), nil
 	}
-	// withHoldGate wraps only start, phase and done, so anything else is a
+	// withHoldGate wraps only start, move and done, so anything else is a
 	// wiring error, not a caller's mistake. [LAW:no-silent-failure]
 	return false, fmt.Errorf("hold gate: %T is neither a status action nor a phase move", action)
 }
@@ -243,7 +246,7 @@ func authorizeStart(ctx context.Context, _ Invocation, _ *app.App, _ model.ID, _
 		transfer := transferNotice(hold.standing, handover, hold.addresses)
 		telemetry.Set(ctx, "start.handover", handover != nil)
 		telemetry.Set(ctx, "start.transfer_announced", transfer != "")
-		return transfer, statusline.Facts{started(hold.lane.ProgressWith(written.issue), written.issue), phaseRead(written)}
+		return transfer, statusline.Facts{started(hold.lane.ProgressWith(written.issue), written.issue), statusRead(written)}
 	}, nil
 }
 

@@ -8,12 +8,18 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/workflows"
 )
 
-// hydratedIssue builds a model.Issue with a real lifecycle (State() works)
-// without a store — model.HydrateStatus is the pure boundary the model
-// package itself exposes for exactly this. [LAW:effects-at-boundaries]
-func hydratedIssue(t *testing.T, id model.ID, labels []string, state model.State) model.Issue {
+// hydratedIssue builds a model.Issue with a real lifecycle under the default
+// status set without a store — model.HydrateStatus is the pure boundary the
+// model package itself exposes for exactly this. [LAW:effects-at-boundaries]
+func hydratedIssue(t *testing.T, id model.ID, labels []string, status model.StatusName) model.Issue {
 	t.Helper()
-	issue, err := model.HydrateStatus(model.Issue{ID: id, IssueType: model.TypeTask, Labels: model.Texts(labels)}, model.StatusView{Value: state})
+	return hydratedIssueIn(t, model.DefaultStatuses(), id, labels, status)
+}
+
+// hydratedIssueIn is hydratedIssue under the status set set.
+func hydratedIssueIn(t *testing.T, set model.StatusSet, id model.ID, labels []string, status model.StatusName) model.Issue {
+	t.Helper()
+	issue, err := model.HydrateStatus(model.Issue{ID: id, IssueType: model.TypeTask, Labels: model.Texts(labels)}, model.StatusView{Value: status}, set)
 	if err != nil {
 		t.Fatalf("HydrateStatus() error = %v", err)
 	}
@@ -22,7 +28,7 @@ func hydratedIssue(t *testing.T, id model.ID, labels []string, state model.State
 
 func TestShowTicketOccasion(t *testing.T) {
 	t.Parallel()
-	issue := hydratedIssue(t, "lit-1", []string{"need-design"}, model.StateOpen)
+	issue := hydratedIssue(t, "lit-1", []string{"need-design"}, "open")
 	got := showTicketOccasion(issue)
 	want := workflows.Occasion{Event: workflows.EventShowTicket, IssueID: "lit-1", Labels: []string{"need-design"}}
 	if got.Event != want.Event || got.IssueID != want.IssueID || !slices.Equal(got.Labels, want.Labels) {
@@ -46,7 +52,7 @@ func TestBacklogOccasionCarriesNoSingleTicket(t *testing.T) {
 
 func TestNextPulledOccasion(t *testing.T) {
 	t.Parallel()
-	issue := hydratedIssue(t, "lit-2", []string{"epic-child"}, model.StateOpen)
+	issue := hydratedIssue(t, "lit-2", []string{"epic-child"}, "open")
 	got := nextPulledOccasion(issue)
 	if got.Event != workflows.EventNextPulled || got.IssueID != "lit-2" || !slices.Equal(got.Labels, []string{"epic-child"}) {
 		t.Fatalf("nextPulledOccasion() = %+v", got)
@@ -55,7 +61,7 @@ func TestNextPulledOccasion(t *testing.T) {
 
 func TestTicketCreatedOccasion(t *testing.T) {
 	t.Parallel()
-	issue := hydratedIssue(t, "lit-3", []string{"needs-triage"}, model.StateOpen)
+	issue := hydratedIssue(t, "lit-3", []string{"needs-triage"}, "open")
 	got := ticketCreatedOccasion(issue)
 	if got.Event != workflows.EventTicketCreated || got.IssueID != "lit-3" || !slices.Equal(got.Labels, []string{"needs-triage"}) {
 		t.Fatalf("ticketCreatedOccasion() = %+v", got)
@@ -64,7 +70,7 @@ func TestTicketCreatedOccasion(t *testing.T) {
 
 func TestTicketUpdatedOccasionCarriesNoTransition(t *testing.T) {
 	t.Parallel()
-	issue := hydratedIssue(t, "lit-4", []string{"blocked"}, model.StateInProgress)
+	issue := hydratedIssue(t, "lit-4", []string{"blocked"}, "plan")
 	got := ticketUpdatedOccasion(issue)
 	if got.Event != workflows.EventTicketUpdated || got.IssueID != "lit-4" || !slices.Equal(got.Labels, []string{"blocked"}) {
 		t.Fatalf("ticketUpdatedOccasion() = %+v", got)
@@ -76,22 +82,25 @@ func TestTicketUpdatedOccasionCarriesNoTransition(t *testing.T) {
 
 func TestCommentAddedOccasion(t *testing.T) {
 	t.Parallel()
-	issue := hydratedIssue(t, "lit-5", []string{"discuss"}, model.StateOpen)
+	issue := hydratedIssue(t, "lit-5", []string{"discuss"}, "open")
 	got := commentAddedOccasion(issue)
 	if got.Event != workflows.EventCommentAdded || got.IssueID != "lit-5" || !slices.Equal(got.Labels, []string{"discuss"}) {
 		t.Fatalf("commentAddedOccasion() = %+v", got)
 	}
 }
 
-// TestTransitionOccasionMovesBothLevels: every lifecycle transition fires its
-// event with the states it moved the ticket out of and into. A status action
-// exits and enters the phase inside in_progress along with in_progress
-// itself; a phase move exits and enters phases alone; a call that leaves the
-// ticket where it was exits and enters nothing.
-func TestTransitionOccasionMovesBothLevels(t *testing.T) {
+// TestTransitionOccasionExitsAndEntersOneStatus: every lifecycle transition
+// fires its event with the status it moved the ticket out of and the one it
+// moved it into; a call that leaves the ticket where it was exits and enters
+// nothing.
+func TestTransitionOccasionExitsAndEntersOneStatus(t *testing.T) {
 	t.Parallel()
-	at := func(state model.State, phase model.Phase) ticketState {
-		return ticketState{issue: hydratedIssue(t, "lit-9", []string{"tracked"}, state), phase: phase}
+	at := func(status model.StatusName) ticketState {
+		return ticketState{issue: hydratedIssue(t, "lit-9", []string{"tracked"}, status)}
+	}
+	custom := customStatusSet(t)
+	inCustom := func(status model.StatusName) ticketState {
+		return ticketState{issue: hydratedIssueIn(t, custom, "lit-9", []string{"tracked"}, status)}
 	}
 	cases := []struct {
 		name        string
@@ -102,20 +111,26 @@ func TestTransitionOccasionMovesBothLevels(t *testing.T) {
 		wantExited  []string
 		wantEntered []string
 	}{
-		{"start", model.Start{Assignee: "claude"}, at(model.StateOpen, ""), at(model.StateInProgress, model.PhasePlan),
-			workflows.EventWorkStarted, []string{"open"}, []string{"in_progress", "plan"}},
-		{"reclaim", model.Start{Assignee: "claude"}, at(model.StateInProgress, model.PhaseReview), at(model.StateInProgress, model.PhaseReview),
+		{"start", model.Start{Assignee: "claude"}, at("open"), at("plan"),
+			workflows.EventWorkStarted, []string{"open"}, []string{"plan"}},
+		{"reclaim", model.Start{Assignee: "claude"}, at("review"), at("review"),
 			workflows.EventWorkStarted, nil, nil},
-		{"done", model.Done{}, at(model.StateInProgress, model.PhaseMerge), at(model.StateClosed, ""),
-			workflows.EventWorkFinished, []string{"in_progress", "merge"}, []string{"closed"}},
-		{"close", model.Close{Outcome: model.Wontfix{}}, at(model.StateOpen, ""), at(model.StateClosed, ""),
+		{"done", model.Done{}, at("merge"), at("closed"),
+			workflows.EventWorkFinished, []string{"merge"}, []string{"closed"}},
+		{"close", model.Close{Outcome: model.Wontfix{}}, at("open"), at("closed"),
 			workflows.EventTicketClosed, []string{"open"}, []string{"closed"}},
-		{"reopen", model.Reopen{}, at(model.StateClosed, ""), at(model.StateOpen, ""),
+		{"reopen", model.Reopen{}, at("closed"), at("open"),
 			workflows.EventTicketReopened, []string{"closed"}, []string{"open"}},
-		{"phase", model.SetPhase{Phase: model.PhaseReview}, at(model.StateInProgress, model.PhaseImpl), at(model.StateInProgress, model.PhaseReview),
-			workflows.EventPhaseSet, []string{"impl"}, []string{"review"}},
-		{"phase unchanged", model.SetPhase{Phase: model.PhaseReview}, at(model.StateInProgress, model.PhaseReview), at(model.StateInProgress, model.PhaseReview),
-			workflows.EventPhaseSet, nil, nil},
+		{"move", model.Move{To: "review"}, at("impl"), at("review"),
+			workflows.EventStatusMoved, []string{"impl"}, []string{"review"}},
+		{"move unchanged", model.Move{To: "review"}, at("review"), at("review"),
+			workflows.EventStatusMoved, nil, nil},
+		{"start under a custom set", model.Start{Assignee: "claude"}, inCustom("icebox"), inCustom("doing"),
+			workflows.EventWorkStarted, []string{"icebox"}, []string{"doing"}},
+		{"move under a custom set", model.Move{To: "qa"}, inCustom("doing"), inCustom("qa"),
+			workflows.EventStatusMoved, []string{"doing"}, []string{"qa"}},
+		{"done under a custom set", model.Done{}, inCustom("qa"), inCustom("shipped"),
+			workflows.EventWorkFinished, []string{"qa"}, []string{"shipped"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,7 +158,7 @@ func TestTransitionOccasionMovesBothLevels(t *testing.T) {
 // fire no occasion, whatever state the ticket is in.
 func TestRetentionActionsFireNothing(t *testing.T) {
 	t.Parallel()
-	inReview := ticketState{issue: hydratedIssue(t, "lit-9", nil, model.StateInProgress), phase: model.PhaseReview}
+	inReview := ticketState{issue: hydratedIssue(t, "lit-9", nil, "review")}
 	for _, action := range []model.Action{model.Archive{}, model.Unarchive{}, model.Delete{}, model.Restore{}} {
 		if got, fires := transitionOccasion(action, inReview, inReview); fires {
 			t.Errorf("transitionOccasion(%T) = %+v, want no occasion", action, got)

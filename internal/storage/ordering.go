@@ -3,6 +3,7 @@ package storage
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -30,11 +31,11 @@ import (
 // drift and no proof. What each key reads is pinned instead by the conformance
 // suite, against literal orders. internal/storage/memory's package doc states
 // where this falls from the engines' side.
-func sortKeys(ancestry RankAncestry) map[string]func(a, b model.Issue) int {
+func sortKeys(ancestry RankAncestry, set model.StatusSet) map[string]func(a, b model.Issue) int {
 	return map[string]func(a, b model.Issue) int{
 		"id":         func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) },
 		"title":      func(a, b model.Issue) int { return cmp.Compare(a.Title.Raw(), b.Title.Raw()) },
-		"status":     func(a, b model.Issue) int { return cmp.Compare(string(a.State()), string(b.State())) },
+		"status":     func(a, b model.Issue) int { return compareStatus(set, a, b) },
 		"priority":   func(a, b model.Issue) int { return cmp.Compare(a.Priority, b.Priority) },
 		"rank":       ancestry.Compare,
 		"type":       func(a, b model.Issue) int { return cmp.Compare(string(a.IssueType), string(b.IssueType)) },
@@ -59,11 +60,11 @@ func sortKeys(ancestry RankAncestry) map[string]func(a, b model.Issue) int {
 // An unsupported field is an error rather than an ordering nobody asked for,
 // and what comes back is a comparator — a value that cannot exist until the
 // specs have been checked. [LAW:parse-dont-validate]
-func IssueOrdering(specs []SortSpec, ancestry RankAncestry) (func(a, b model.Issue) int, error) {
+func IssueOrdering(specs []SortSpec, ancestry RankAncestry, set model.StatusSet) (func(a, b model.Issue) int, error) {
 	if len(specs) == 0 {
 		specs = []SortSpec{{Field: "rank"}}
 	}
-	keys := sortKeys(ancestry)
+	keys := sortKeys(ancestry, set)
 	compares := make([]func(a, b model.Issue) int, 0, len(specs)+1)
 	for _, spec := range specs {
 		field := strings.ToLower(strings.TrimSpace(spec.Field))
@@ -103,4 +104,15 @@ func RelationOrdering(a, b model.Relation) int {
 		cmp.Compare(a.DstID, b.DstID),
 		cmp.Compare(string(a.Type), string(b.Type)),
 	)
+}
+
+// compareStatus orders by category as work moves through them, then by the
+// status set's declared order within a category; an epic, which holds no
+// status, sorts first within its derived category.
+func compareStatus(set model.StatusSet, a, b model.Issue) int {
+	categories := model.Categories()
+	if c := cmp.Compare(slices.Index(categories, a.Category()), slices.Index(categories, b.Category())); c != 0 {
+		return c
+	}
+	return cmp.Compare(set.Order(a.StatusName()), set.Order(b.StatusName()))
 }

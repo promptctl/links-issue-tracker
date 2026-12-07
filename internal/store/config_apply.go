@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -34,33 +36,79 @@ const (
 	appliesHeld
 )
 
-// ApplyConfig records the apply storage.ConfigApplyOf decides against the
-// config in force this write reads, inside the write, so two applies decided
-// against one config cannot both land.
-func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (model.ConfigApplied, error) {
-	standing, err := s.appliesStanding(ctx)
-	if err != nil {
-		return model.ConfigApplied{}, err
-	}
+// ApplyConfig records the apply storage.PlanApply decides against the config
+// in force this write reads, and in the same write carries every ticket the
+// plan settles, each move a settle event in that ticket's history, so no reader sees the apply beside a ticket
+// in a status it renamed or removed, and two applies decided against one
+// config cannot both land.
+// [LAW:no-ambient-temporal-coupling] every read the write plans against — the
+// store's schema standing, the config in force, the tickets, each moved
+// ticket's lane family — runs under the one commit-lock hold the write lands
+// in, on s.db before the tx opens, since the pool's one connection is the tx's
+// once it does.
+func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (model.ConfigApplied, []model.StatusSettle, error) {
 	var applied model.ConfigApplied
-	err = s.withMutation(ctx, "apply project config", func(ctx context.Context, tx *sql.Tx) error {
-		held, heads, err := appliesInForce(ctx, tx, standing)
+	var records []model.StatusSettle
+	err := s.withCommitLock(ctx, func(ctx context.Context) error {
+		standing, err := s.appliesStanding(ctx)
 		if err != nil {
 			return err
 		}
-		apply, err := storage.ConfigApplyOf(held, heads, in)
+		held, heads, err := appliesInForce(ctx, s.db, standing)
 		if err != nil {
 			return err
 		}
+		plan, err := storage.PlanApply(held, heads, in, func(prior model.StatusSet) ([]model.Issue, error) {
+			return s.listIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true}, prior)
+		})
+		if err != nil {
+			return err
+		}
+		apply, settles := plan.Apply, plan.Settles
+		newest := make([]time.Time, len(settles))
+		for i, settle := range settles {
+			if newest[i], err = s.newestInLaneFamily(ctx, settle.After.ID); err != nil {
+				return err
+			}
+		}
+		stamps := s.stamps.StampEach(s.clock, newest)
 		apply.ID = storage.NewConfigApplyID()
 		apply.CreatedAt = s.clock.Now()
+		reason := storage.ConfigApplySettleReason(apply.ID)
+		actor := storage.Actor(in.By)
+		if err := s.withMutation(ctx, "apply project config", func(ctx context.Context, tx *sql.Tx) error {
+			if err := insertRecord(ctx, tx, model.ConfigApplies(), apply); err != nil {
+				return err
+			}
+			for i, settle := range settles {
+				if err := s.settleTx(ctx, tx, settle, stamps[i], reason, actor); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		applied = model.ConfigApplied{Apply: apply}
-		return insertRecord(ctx, tx, model.ConfigApplies(), apply)
+		records = model.SettleRecords(settles)
+		return nil
 	})
 	if err != nil {
-		return model.ConfigApplied{}, err
+		return model.ConfigApplied{}, nil, err
 	}
-	return applied, nil
+	return applied, records, nil
+}
+
+// settleTx writes one ticket an apply carried: its status and close payload
+// as they land, and the settle event recording the move, at instant at.
+func (s *Store) settleTx(ctx context.Context, tx *sql.Tx, settle model.Settle, at time.Time, reason, actor string) error {
+	post := settle.After
+	closedAt, resolution, redirectTarget := closeColumns(post)
+	if _, err := tx.ExecContext(ctx, `UPDATE issues SET status_name = ?, closed_at = ?, resolution = ?, redirect_target = ?, updated_at = ? WHERE id = ?`,
+		statusForStorage(post), closedAt, resolution, redirectTarget, at.Format(time.RFC3339Nano), post.ID); err != nil {
+		return fmt.Errorf("settle the status of %s: %w", post.ID, err)
+	}
+	return s.recordEvent(ctx, tx, post.ID, string(model.ActionSettle), reason, actor, at, storage.StatusChanges(settle.Before, settle.After))
 }
 
 // ConfigInForce is the config this store's decisions run on now.

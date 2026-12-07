@@ -223,22 +223,15 @@ func printIssueDetail(w io.Writer, detail model.IssueDetail) error {
 	// answer to leaf-vs-container; the printer dispatches once on that single
 	// shape signal rather than asking IsContainer or comparing issue types.
 	if caps := issue.Capabilities(); caps.Status != nil {
-		if _, err := fmt.Fprintf(w, "status: %s\n", caps.Status.Value); err != nil {
+		if _, err := fmt.Fprintf(w, "status: %s\n", statusWord(issue)); err != nil {
 			return err
-		}
-		// Only an in-progress ticket has a phase, so the line appears exactly
-		// then, derived from the history the detail already carries.
-		if phase, ok := model.PhaseOf(issue, detail.Events); ok {
-			if _, err := fmt.Fprintf(w, "phase: %s\n", phase); err != nil {
-				return err
-			}
 		}
 		if _, err := fmt.Fprintf(w, "assignee: %s\n", emptyDash(fmt.Sprint(issue.AssigneeValue()))); err != nil {
 			return err
 		}
-		// Resolution is closed-only optional data; the line appears exactly when a
-		// close recorded one (absent for open/in_progress and for a `done`/legacy
-		// close). [LAW:dataflow-not-control-flow] presence of the value, not a mode.
+		// Resolution is finished-only optional data; the line appears exactly when
+		// a close recorded one (absent for unfinished tickets and for a
+		// `done`/legacy close). [LAW:dataflow-not-control-flow] presence of the value, not a mode.
 		if caps.Status.Resolution != nil {
 			if _, err := fmt.Fprintf(w, "resolution: %s\n", *caps.Status.Resolution); err != nil {
 				return err
@@ -246,7 +239,7 @@ func printIssueDetail(w io.Writer, detail model.IssueDetail) error {
 		}
 	} else {
 		progress := issue.Progress()
-		if _, err := fmt.Fprintf(w, "children: %d closed, %d in_progress, %d open (%d total)\n", progress.Closed, progress.InProgress, progress.Open, progress.Total); err != nil {
+		if _, err := fmt.Fprintf(w, "children: %d finished, %d active, %d not started (%d total)\n", progress.Finished, progress.Active, progress.NotStarted, progress.Total); err != nil {
 			return err
 		}
 	}
@@ -357,8 +350,7 @@ var issueFieldNames = map[string]func(model.IssueDetail) string{
 	"type":        func(d model.IssueDetail) string { return string(d.Issue.IssueType) },
 	"topic":       func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.Topic) },
 	"priority":    func(d model.IssueDetail) string { return d.Issue.Priority.String() },
-	"status":      func(d model.IssueDetail) string { return string(d.Issue.State()) },
-	"phase":       detailPhase,
+	"status":      func(d model.IssueDetail) string { return statusWord(d.Issue) },
 	"assignee":    func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.AssigneeValue()) },
 	"labels":      func(d model.IssueDetail) string { return joinTexts(d.Issue.Labels, ",") },
 	"rank":        func(d model.IssueDetail) string { return model.HoldRow(d.Issue.Rank) },
@@ -368,12 +360,14 @@ var issueFieldNames = map[string]func(model.IssueDetail) string{
 	"updated_at":  func(d model.IssueDetail) string { return d.Issue.UpdatedAt.Format(time.RFC3339) },
 }
 
-// detailPhase is the ticket's phase as its own history puts it, empty when
-// the ticket has none: a bare --field value has no "-" placeholder, the same
-// as an unassigned assignee.
-func detailPhase(d model.IssueDetail) string {
-	phase, _ := model.PhaseOf(d.Issue, d.Events)
-	return string(phase)
+// statusWord is the one word every surface shows for where an issue stands: a
+// ticket's status, and an epic's derived category token, the word a status
+// filter takes for it.
+func statusWord(issue model.Issue) string {
+	if issue.IsContainer() {
+		return string(issue.Category())
+	}
+	return string(issue.StatusName())
 }
 
 // sortedIssueFieldNames lists the valid --field names for the unknown-field
@@ -690,7 +684,7 @@ func issueStanding(issue model.Issue) string {
 	if model.Frozen(issue.Retention()) {
 		return model.RetentionName(issue.Retention())
 	}
-	return string(issue.State()) + resolutionSuffix(issue.ResolutionValue())
+	return statusWord(issue) + resolutionSuffix(issue.ResolutionValue())
 }
 
 // resolutionSuffix renders a recorded close reason as the tail of a standing
@@ -883,13 +877,13 @@ func printCloseAdjacency(w io.Writer, adjacency storage.IssueAdjacency) error {
 }
 
 func formatIssueState(issue model.Issue) string {
-	// State() is shape-agnostic: leaves return their owned status, containers
-	// return the state derived from children. The close reason refines the
-	// status word exactly as it does in issueStanding ("closed:wontfix"), for
+	// statusWord is shape-agnostic: leaves give their status, containers the
+	// category derived from children. The close reason refines the status word
+	// exactly as it does in issueStanding ("closed:wontfix"), for
 	// the same directional reason: a bare "closed" reads a declination as
 	// finished work. [LAW:one-source-of-truth] resolutionSuffix owns that
 	// notation for both composers.
-	parts := []string{string(issue.State()) + resolutionSuffix(issue.ResolutionValue())}
+	parts := []string{statusWord(issue) + resolutionSuffix(issue.ResolutionValue())}
 	// [LAW:types-are-the-program] Retention is a sum, so at most one tag applies.
 	// [LAW:one-source-of-truth] Frozen owns the predicate and RetentionName the
 	// word; this surface picks only the composition — it appends where

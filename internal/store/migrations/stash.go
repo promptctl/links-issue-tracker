@@ -341,6 +341,42 @@ var Restores = map[int64][]Stash{
 		Rows{Table: "plan_reviews", Columns: []string{"id", "issue_id", "plan_digest", "verdict", "laws", "created_at", "created_by"}, Key: []string{"id"}, Refs: []string{"issue_id"}, Unit: undisputed()},
 	},
 	12: {Rows{Table: "config_applies", Columns: []string{"id", "content", "over_ids", "created_at", "created_by"}, Key: []string{"id"}, Unit: undisputed()}},
+	13: namedStatuses(),
+}
+
+// legacyStatusValues is every status value v13's Down writes or its Up reads
+// as a marker: the one in_progress status and the phases it stood for.
+const legacyStatusValues = "('in_progress','plan','impl','review','merge')"
+
+// namedStatuses is v13's stash. Its Down folds a ticket's status name onto
+// open, in_progress or closed, and history's status values onto in_progress;
+// the Up rederives both from phase history, which cannot return a custom
+// name or a status the history does not explain.
+// A ticket in open or closed keeps its name both ways, and an epic holds none,
+// so neither is stashed. A move's status values the Down only renames, so
+// they are not stashed either.
+func namedStatuses() []Stash {
+	changes := []string{"event_id", "field", "from_value", "to_value"}
+	changeKey := []string{"event_id", "field"}
+	return []Stash{
+		Column{Table: "issues", Column: "status_name", Key: []string{"id"},
+			Where: "t.issue_type <> 'epic' AND t.status_name NOT IN ('open','closed')",
+			Unit:  statusAndPhases("s.row_key")},
+		Rows{Table: "issue_event_changes", Columns: changes, Key: changeKey,
+			Where: fmt.Sprintf("t.field = 'status' AND (t.from_value IN %[1]s OR t.to_value IN %[1]s) AND t.event_id NOT IN (SELECT v.id FROM issue_events v WHERE v.action = 'move')", legacyStatusValues),
+			Slice: "status",
+			Unit:  row("issue_event_changes", changeKey, changes)},
+	}
+}
+
+// statusAndPhases is a ticket's status and close time at v12, and the events
+// of its history that carry a status or phase change: what v13's Up places a
+// ticket from. A start, a close or a phase written below changes it; a title
+// edit does not.
+func statusAndPhases(key string) Unit {
+	return Unit{key: key, image: func(k string) string {
+		return fmt.Sprintf("JSON_ARRAY((SELECT JSON_ARRAY(SUBSTRING(u.status, 1), SUBSTRING(u.closed_at, 1)) FROM issues u WHERE u.id = %[1]s), (SELECT GROUP_CONCAT(v.id ORDER BY v.id SEPARATOR ',') FROM issue_events v WHERE v.issue_id = %[1]s AND v.id IN (SELECT c.event_id FROM issue_event_changes c WHERE c.field IN ('status','phase'))))", k)
+	}}
 }
 
 // unfiledEpic is v7's stash: the unfiled epic its Up minted, whole, with

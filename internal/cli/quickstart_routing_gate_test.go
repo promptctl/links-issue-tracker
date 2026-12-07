@@ -109,8 +109,8 @@ func TestCapacityForEachLaneRelation(t *testing.T) {
 	issue := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ready leaf"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epic.ID})
 	rows, _, _ := h.gather()
 	row := rowByID(t, rows, issue.ID)
-	if row.State() != model.StateOpen || !ClassifyReadiness(row.Annotations).IsReady() {
-		t.Fatalf("fixture row is state=%v ready=%v, want an open ready row — the table below reads the lane relation only, so the row must contribute nothing", row.State(), ClassifyReadiness(row.Annotations).IsReady())
+	if row.Category() != model.CategoryNotStarted || !ClassifyReadiness(row.Annotations).IsReady() {
+		t.Fatalf("fixture row is category=%v ready=%v, want a not-started ready row — the table below reads the lane relation only, so the row must contribute nothing", row.Category(), ClassifyReadiness(row.Annotations).IsReady())
 	}
 
 	for _, tc := range laneRoutingTable {

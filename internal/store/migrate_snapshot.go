@@ -161,8 +161,7 @@ type rollbackSearch struct {
 }
 
 // searchRollbackSnapshot finds the newest migration snapshot holding a
-// workspace a lit whose registry tops out at maxSupported writes
-// (snapshotWritable). A snapshot that cannot be read is passed over and counted,
+// workspace this binary writes (snapshotWritable). A snapshot that cannot be read is passed over and counted,
 // and why is kept: whether it was a closer rollback than the one offered is
 // unknown. [LAW:no-silent-failure] A canceled ctx ends the search; it is not a
 // fact about the snapshot being read.
@@ -170,7 +169,7 @@ type rollbackSearch struct {
 // [LAW:one-source-of-truth] what a snapshot holds is read from the snapshot
 // itself, so every migration snapshot answers alike whichever lit minted it,
 // and its name is left in the shape every released lit classifies.
-func (s *Store) searchRollbackSnapshot(ctx context.Context, maxSupported int64) rollbackSearch {
+func (s *Store) searchRollbackSnapshot(ctx context.Context) rollbackSearch {
 	snaps, err := dbsnapshot.List(s.doltRootDir)
 	if err != nil {
 		return rollbackSearch{err: fmt.Errorf("list snapshots: %w", err)}
@@ -181,7 +180,7 @@ func (s *Store) searchRollbackSnapshot(ctx context.Context, maxSupported int64) 
 		if !IsMigrationSnapshotName(snap.Name) {
 			continue
 		}
-		writable, err := snapshotWritable(ctx, s.env, s.stderr, snap.Path, s.workspaceID, maxSupported)
+		writable, err := snapshotWritable(ctx, s.env, s.stderr, snap.Path, s.workspaceID)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			errs = append(errs, fmt.Errorf("stopped looking for a rollback snapshot: %w", ctxErr))
 			break
@@ -201,16 +200,17 @@ func (s *Store) searchRollbackSnapshot(ctx context.Context, maxSupported int64) 
 	return search
 }
 
-// snapshotWritable reports whether a lit whose registry tops out at
-// maxSupported writes the workspace a snapshot holds, by the rule its write
-// open applies (operability). The empty workspace the fresh-open snapshot
+// snapshotWritable reports whether this binary writes the workspace a snapshot
+// holds, by the rule its write open applies (operability): judged against the
+// schema this binary carries, since a store ahead of it is readable only while
+// it holds the shape this binary reads. The empty workspace the fresh-open snapshot
 // captured holds no data, so it is never a rollback.
 //
 // The snapshot is read in place by a read engine, which opens Dolt read-only
 // and writes nothing to the snapshot's chunk store, so reading it costs no
 // copy. The one entry it adds is Dolt's empty .dolt/temptf directory, which a
 // snapshot omits and every engine open recreates.
-func snapshotWritable(ctx context.Context, env environ.Env, stderr io.Writer, snapshotPath, workspaceID string, maxSupported int64) (_ bool, err error) {
+func snapshotWritable(ctx context.Context, env environ.Env, stderr io.Writer, snapshotPath, workspaceID string) (_ bool, err error) {
 	snap, err := openStoreConnection(ctx, env, stderr, snapshotPath, workspaceID, engineRead)
 	if err != nil {
 		return false, err
@@ -223,6 +223,6 @@ func snapshotWritable(ctx context.Context, env environ.Env, stderr io.Writer, sn
 	if state.phase == phaseFresh {
 		return false, nil
 	}
-	op, err := snap.operability(ctx, state.appliedVersion, maxSupported)
+	op, err := snap.operability(ctx, state.appliedVersion, state.support.Max)
 	return op.writable(), err
 }

@@ -97,8 +97,10 @@ func TestCloseWithNoAdjacencyPrintsNothing(t *testing.T) {
 	}
 }
 
-// TestCloseAdjacencyOnlyOnFinish pins the gate: a non-closing transition
-// (reopen) renders no adjacency block even when the ticket has live neighbors.
+// TestCloseAdjacencyOnlyOnFinish pins the gate: only a write that moves the
+// ticket into finished renders the adjacency block. A reopen, and a done on a
+// ticket already finished, render none even when the ticket has live
+// neighbors: neither changes any neighbor's readiness.
 func TestCloseAdjacencyOnlyOnFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -119,5 +121,15 @@ func TestCloseAdjacencyOnlyOnFinish(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "siblings:") {
 		t.Fatalf("reopen emitted an adjacency block; got:\n%s", out.String())
+	}
+	if err := runTransition(t, ctx, &sink, ap, []string{focal.Raw()}, doneSpec); err != nil {
+		t.Fatalf("runTransition(done focal) error = %v", err)
+	}
+	var again bytes.Buffer
+	if err := runTransition(t, ctx, &again, ap, []string{focal.Raw()}, doneSpec); err != nil {
+		t.Fatalf("runTransition(done focal again) error = %v", err)
+	}
+	if strings.Contains(again.String(), "siblings:") {
+		t.Fatalf("a done on a finished ticket emitted an adjacency block; got:\n%s", again.String())
 	}
 }

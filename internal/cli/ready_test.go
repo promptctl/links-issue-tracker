@@ -500,8 +500,8 @@ func TestRunReadyShowsInProgressSection(t *testing.T) {
 	if got[0].ID != issue.ID {
 		t.Fatalf("got[0].ID = %q, want %q", got[0].ID, issue.ID)
 	}
-	if got[0].State() != model.StateInProgress {
-		t.Fatalf("got[0].State() = %q, want in_progress", got[0].State())
+	if got[0].Category() != model.CategoryActive {
+		t.Fatalf("got[0].Category() = %q, want active", got[0].Category())
 	}
 }
 

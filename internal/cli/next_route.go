@@ -32,8 +32,8 @@ type ServedFromClaim struct{ Row annotation.AnnotatedIssue }
 // ResumedOwnWork is a ticket already in flight in a lane this checkout holds,
 // handed back to its holder — routing step 1 for work that is started rather
 // than startable. Nothing is claimed and nothing is begun, so it reports a
-// state rather than an act. Routing does not gate servability on
-// model.StateOpen: an in_progress row would then be servable to nobody, which
+// state rather than an act. Routing does not gate servability on the not
+// started category: an active row would then be servable to nobody, which
 // would hide every orphan and the very ticket the checkout is working on.
 type ResumedOwnWork struct{ Row annotation.AnnotatedIssue }
 
@@ -347,7 +347,7 @@ func reachOf(row annotation.AnnotatedIssue, standing claims.Standing, self model
 // "No ready work" is an answer-shaped void the moment it carries nothing: one
 // sentence for "the backlog is empty" and for "the backlog is full of work you
 // may not have", two facts a caller can never pull back apart. An agent
-// narrowing `next` to --status in_progress is asking what it was already on —
+// narrowing `next` to --status active is asking what it was already on —
 // the question asked after a crash — and the empty-queue wording would tell it
 // its work is gone. The walk knows every row and every verdict; keeping them is
 // what lets the message name which emptiness this is, instead of the
@@ -414,7 +414,7 @@ const (
 // row it holds is routed around in every state.
 func capacityFor(row annotation.AnnotatedIssue, standing claims.Standing, self model.Attribution) capacity {
 	relation := relationOf(standing, self)
-	started := row.State() == model.StateInProgress
+	started := row.Category() == model.CategoryActive
 	readiness := ClassifyReadiness(row.Annotations)
 	switch {
 	case relation == laneHeldForeign, readiness.AwaitsOutside():
@@ -817,7 +817,7 @@ func blockersOf(deps []gatedDep, workToward map[model.ID][]annotation.AnnotatedI
 	for i, dep := range deps {
 		waitsElsewhere := slices.ContainsFunc(workToward[dep.ID], func(work annotation.AnnotatedIssue) bool {
 			readiness := ClassifyReadiness(work.Annotations)
-			return readiness.AwaitsOutside() || work.State() == model.StateOpen && len(readiness.Prerequisites()) > 0
+			return readiness.AwaitsOutside() || work.Category() == model.CategoryNotStarted && len(readiness.Prerequisites()) > 0
 		})
 		blockers[i] = blockerReach{depReach: dep.depReach, Clearable: !waitsElsewhere}
 	}
@@ -931,7 +931,7 @@ func gatingDependencies(rows []annotation.AnnotatedIssue, laneOf func(annotation
 		chain := []onPath{{row: gated}}
 		for i := 0; i < len(chain); i++ {
 			at := chain[i]
-			if at.row.State() != model.StateOpen {
+			if at.row.Category() != model.CategoryNotStarted {
 				continue
 			}
 			for _, prerequisite := range ClassifyReadiness(at.row.Annotations).Prerequisites() {

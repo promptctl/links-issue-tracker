@@ -278,7 +278,7 @@ func TestBacklogRespectsLimit(t *testing.T) {
 	}
 }
 
-func TestBacklogIncludesInProgressInline(t *testing.T) {
+func TestBacklogIncludesActiveWorkInline(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home epic"), Lane: storage.SharedLane, Topic: "home", IssueType: "epic", Priority: 1})
@@ -301,8 +301,11 @@ func TestBacklogIncludesInProgressInline(t *testing.T) {
 	}
 
 	text := h.runBacklogText()
-	if !strings.Contains(text, "in_progress:") {
-		t.Fatalf("expected 'in_progress:' suffix for started item; got:\n%s", text)
+	if !strings.Contains(text, "plan: ") {
+		t.Fatalf("expected a 'plan:' line naming the started item's status; got:\n%s", text)
+	}
+	if strings.Contains(text, "phase") {
+		t.Fatalf("backlog prints a phase; got:\n%s", text)
 	}
 }
 
@@ -425,7 +428,7 @@ func TestBacklogPhrasesEveryBlockingKind(t *testing.T) {
 	}
 }
 
-// start moves an issue to in_progress, for the --status case below.
+// start moves an issue to the first active status, for the --status case below.
 func (h backlogTestHarness) start(id model.ID) {
 	h.t.Helper()
 	if _, err := h.ap.Store.Apply(h.ctx, id, storage.Change{Action: model.Start{Assignee: "agent"}, Actor: "agent"}); err != nil {
@@ -470,7 +473,7 @@ func TestBacklogUnblocksLinesSurviveTheStoreSideNarrowings(t *testing.T) {
 				h.start(p)
 				return p, d
 			},
-			args: []string{"--status", "in_progress"},
+			args: []string{"--status", "active"},
 		},
 		{
 			name: "--labels",

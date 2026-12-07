@@ -512,6 +512,88 @@ func TestDeterministicMapPreGoose(t *testing.T) {
 	})
 }
 
+// TestALegacyDumpWithNoIssueRowsIsCarriedOntoNamedStatuses: a dump's age is
+// read from its tables, so an issues table that holds the status column and
+// no rows still carries the dump's history onto named statuses.
+func TestALegacyDumpWithNoIssueRowsIsCarriedOntoNamedStatuses(t *testing.T) {
+	t.Parallel()
+	const at = "2026-01-02T00:00:00Z"
+	dump := RawDump{WorkspaceID: "legacy-ws", Tables: []RawTable{
+		{Name: "issues", Columns: []string{"id", "title", "description", "status", "priority", "issue_type", "created_at", "updated_at", "closed_at"}, Rows: [][]any{}},
+		{Name: "issue_events", Columns: []string{"id", "issue_id", "action", "reason", "actor", "created_at"},
+			Rows: [][]any{{"e1", "gone", "done", "finished", "claude", at}}},
+		{Name: "issue_event_changes", Columns: []string{"event_id", "field", "from_value", "to_value"},
+			Rows: [][]any{{"e1", "status", "in_progress", "closed"}}},
+	}}
+	mapping, ok := DeterministicMap(dump)
+	if !ok {
+		t.Fatal("DeterministicMap declined a legacy dump with no issue rows")
+	}
+	export, err := Apply(dump, mapping)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	want := []model.FieldChange{{Field: "status", From: "plan", To: "closed"}}
+	if len(export.Events) != 1 || !slices.Equal(export.Events[0].Changes, want) {
+		t.Fatalf("events = %+v, want one event with changes %v", export.Events, want)
+	}
+}
+
+// TestStatusVocabularyOfReadsTheDumpsAge: a dump's issues hold their status in
+// exactly one column, which says the store's age, and a shape no store had is
+// refused rather than read as one age or the other.
+func TestStatusVocabularyOfReadsTheDumpsAge(t *testing.T) {
+	t.Parallel()
+	issues := func(columns ...string) RawTable {
+		return RawTable{Name: "issues", Columns: append([]string{"id", "title"}, columns...)}
+	}
+	history := RawTable{Name: "issue_history", Columns: []string{"id"}}
+	for _, tc := range []struct {
+		name    string
+		tables  []RawTable
+		want    statusVocabulary
+		refused string
+	}{
+		{"status", []RawTable{issues("status")}, legacyStatuses, ""},
+		{"status beside issue_history", []RawTable{issues("status"), history}, legacyStatuses, ""},
+		{"status_name", []RawTable{issues("status_name")}, namedStatuses, ""},
+		{"both", []RawTable{issues("status", "status_name")}, "", "both status and status_name"},
+		{"neither", []RawTable{issues()}, "", "neither status nor status_name"},
+		{"status_name beside issue_history", []RawTable{issues("status_name"), history}, "", "status_name beside issue_history"},
+		{"history and no issues table", []RawTable{history}, legacyStatuses, ""},
+		{"no issues table", nil, namedStatuses, ""},
+	} {
+		got, err := statusVocabularyOf(RawDump{Tables: tc.tables})
+		switch {
+		case tc.refused == "" && (err != nil || got != tc.want):
+			t.Errorf("%s: statusVocabularyOf() = %q, %v; want %q", tc.name, got, err, tc.want)
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s: statusVocabularyOf() error = %v, want it to say %q", tc.name, err, tc.refused)
+		}
+	}
+}
+
+// TestApplyRefusesALeafWithNoStatus: every leaf holds a status, so a dump row
+// whose status cell is empty is damaged, and the fold names it rather than
+// land a ticket that reads as not started.
+func TestApplyRefusesALeafWithNoStatus(t *testing.T) {
+	t.Parallel()
+	dump := RawDump{WorkspaceID: "w", Tables: []RawTable{
+		{Name: "issues",
+			Columns: []string{"id", "title", "description", "status", "priority", "issue_type", "closed_at", "created_at", "updated_at"},
+			Rows: [][]any{
+				{"i1", "T", "", nil, int64(0), "task", nil, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"},
+			}},
+	}}
+	mapping, ok := DeterministicMap(dump)
+	if !ok {
+		t.Fatal("DeterministicMap declined a known shape")
+	}
+	if _, err := Apply(dump, mapping); err == nil || !strings.Contains(err.Error(), `issue i1: status: status name ""`) {
+		t.Fatalf("Apply error = %v, want the leaf with no status named", err)
+	}
+}
+
 // --- The NULL-vs-"" distinction is load-bearing and preserved ---
 
 func TestApplyTransformPreservesNull(t *testing.T) {

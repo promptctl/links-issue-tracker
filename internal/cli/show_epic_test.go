@@ -51,7 +51,7 @@ func TestRunShowChildRendersEpicBlockWithFocus(t *testing.T) {
 	if !strings.Contains(out, want.Raw()) {
 		t.Errorf("focused child should be marked you-are-here, want %q in:\n%s", want, out)
 	}
-	if !strings.Contains(out, "    [ready]       "+sibling.Raw()+"  Sibling first") {
+	if !strings.Contains(out, "    [ready]  "+sibling.Raw()+"  Sibling first") {
 		t.Errorf("sibling should appear as an unfocused row:\n%s", out)
 	}
 }
@@ -71,7 +71,7 @@ func TestRunShowEpicRendersChildrenNoFocus(t *testing.T) {
 	// One lane, so B waits on A — the epic-level view answers exactly as the
 	// leaf-level one above does.
 	for _, want := range []string{
-		"    [ready]       " + a.Raw() + "  Child A",
+		"    [ready]  " + a.Raw() + "  Child A",
 		"    [blocked: earlier sibling " + a.Raw() + " still open] " + b.Raw() + "  Child B",
 	} {
 		if !strings.Contains(out, want) {
@@ -172,18 +172,19 @@ func TestRunShowEpicMemberFailsBeforeWritingBodyOnUnreadableConfig(t *testing.T)
 	}
 }
 
-// An in_progress child inside an epic renders the in_progress marker in the
+// An active child inside an epic renders its status as its marker in the
 // block — the show path classifies status from live state, same as the renderer.
-func TestRunShowInProgressChildRendersInProgressMarker(t *testing.T) {
+func TestRunShowActiveChildRendersItsStatusMarker(t *testing.T) {
 	t.Parallel()
 	f := newEpicFixture(t, "Active epic", "work underway")
 	working := f.addChild("In flight")
 	f.transition(working, model.Start{Assignee: "test"})
+	f.transition(working, model.Move{To: "review"})
 
 	out := showOutput(t, f.ap, working)
 
-	want := "  ▶ [in_progress] " + working + "  In flight   (you are here)"
+	want := "  ▶ [review] " + working + "  In flight   (you are here)"
 	if !strings.Contains(out, want.Raw()) {
-		t.Errorf("in_progress child should render in_progress marker, want %q in:\n%s", want, out)
+		t.Errorf("active child should render its status marker, want %q in:\n%s", want, out)
 	}
 }

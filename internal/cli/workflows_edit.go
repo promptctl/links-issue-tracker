@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/templates"
 	"github.com/promptctl/links-issue-tracker/internal/workflows"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -32,12 +33,12 @@ import (
 // only under the project's `.lit/workflows/`, never into the global or
 // embedded layers, and never clobbers unrelated project content silently.
 // [LAW:no-silent-failure]
-func runWorkflowsEdit(inv Invocation, ws workspace.Info, target string) error {
+func runWorkflowsEdit(inv Invocation, ws workspace.Info, target string, statuses model.StatusSet) error {
 	set := workflows.Load(inv.Env, ws.RootDir)
 	if def, ok := set.Lookup(target); ok {
 		return editExistingDefinition(inv, ws, def)
 	}
-	return editFreshDefinition(inv, ws, target)
+	return editFreshDefinition(inv, ws, target, statuses)
 }
 
 func editExistingDefinition(inv Invocation, ws workspace.Info, def workflows.Definition) error {
@@ -61,8 +62,8 @@ func editExistingDefinition(inv Invocation, ws workspace.Info, def workflows.Def
 	return openOrPrintWorkflowFile(inv, projectPath)
 }
 
-func editFreshDefinition(inv Invocation, ws workspace.Info, point string) error {
-	dimension, liveLine, slug := classifyWorkflowPoint(point)
+func editFreshDefinition(inv Invocation, ws workspace.Info, point string, statuses model.StatusSet) error {
+	dimension, liveLine, slug := classifyWorkflowPoint(point, statuses)
 	projectPath := projectWorkflowPath(ws, slug+".md")
 	if err := refuseExistingFile(projectPath, point); err != nil {
 		return err
@@ -173,8 +174,9 @@ func scaffoldFilenameSlug(input string) string {
 // loaded definition into the activation dimension it names, in one
 // deterministic order, the one `lit workflows --help` documents:
 //
-//  1. Explicit `<state>:enter` / `<state>:exit` — states are open strings by
-//     design, so this needs no validation against a known set.
+//  1. Explicit `<state>:enter` / `<state>:exit` — any state: a definition file
+//     can serve more than one workspace, and `lit workflows` flags a binding
+//     this workspace's statuses never reach.
 //  2. A name in the event catalog — an event.
 //  3. One of the built-in lifecycle states or phases, bare (defaults to enter).
 //  4. Anything else — a label; labels are open vocabulary too.
@@ -182,14 +184,14 @@ func scaffoldFilenameSlug(input string) string {
 // [LAW:dataflow-not-control-flow] one function, one ordered set of checks;
 // which branch fires is decided entirely by the input, never by a caller
 // flag.
-func classifyWorkflowPoint(point string) (dimension string, liveLine string, filenameSlug string) {
+func classifyWorkflowPoint(point string, statuses model.StatusSet) (dimension string, liveLine string, filenameSlug string) {
 	if state, when, ok := parseStatePointSuffix(point); ok {
 		return "states", stateActivationLine(state, when), stateFilenameSlug(state, when)
 	}
 	if workflows.Event(point).Known() {
 		return "events", fmt.Sprintf("events: [%s]", yamlDoubleQuoted(point)), scaffoldFilenameSlug(point)
 	}
-	if isBuiltinState(point) {
+	if isBuiltinState(point, statuses) {
 		return "states", stateActivationLine(point, workflows.WhenEnter), stateFilenameSlug(point, workflows.WhenEnter)
 	}
 	return "labels", fmt.Sprintf("labels: [%s]", yamlDoubleQuoted(point)), scaffoldFilenameSlug(point)
@@ -229,9 +231,9 @@ func parseStatePointSuffix(point string) (state string, when workflows.When, ok 
 	}
 }
 
-func isBuiltinState(point string) bool {
+func isBuiltinState(point string, statuses model.StatusSet) bool {
 	normalized := strings.ToLower(strings.TrimSpace(point))
-	for _, state := range builtinStates {
+	for _, state := range builtinStates(statuses) {
 		if state == normalized {
 			return true
 		}

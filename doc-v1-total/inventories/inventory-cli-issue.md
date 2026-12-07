@@ -289,7 +289,7 @@ empty string means no `remediation:` line is printed:
 - `scope_exhausted`: "Do not retry unchanged — routing is deterministic and repeats this answer until the work named above moves. Act on what the message names — the route it offers, or the rows off your focus path — or finish or hand off what you already hold."
 - `no_ready_work`: "Do not retry unchanged — routing is deterministic and repeats this answer until something in the backlog moves. That is the backlog's state, not a fault. If `--type`, `--labels`, `--assignee`, or `--status` narrowed this run, drop the filter and ask again. If a `focus` label narrowed it, `lit next --all` routes over the whole queue for one run and `lit label rm <id> focus` lifts the scope. Otherwise `lit backlog --all` shows the whole queue and who holds what, and `lit new` adds work if it is genuinely empty."
 - `state_already_holds`: "No action is needed — the command asked for a state the workspace is already in. Do not retry: running it again cannot change the answer, and `lit doctor` has nothing to diagnose because nothing is broken."
-- `takeover_unconfirmed`: "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit phase` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. \<agent-instructions>Taking over a lane another checkout holds right now overrides that checkout's work: pass `--take` only when the user directs the takeover.\</agent-instructions>"
+- `takeover_unconfirmed`: "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit move` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. \<agent-instructions>Taking over a lane another checkout holds right now overrides that checkout's work: pass `--take` only when the user directs the takeover.\</agent-instructions>"
 - `purge_unconfirmed`: "Rerun with `--yes` to purge it, or run `lit delete <id>` to remove it reversibly. \<agent-instructions>A purge cannot be undone and reaches every store lit syncs with: pass `--yes` only when the user directs the purge.\</agent-instructions>"
 - `outside_git_workspace`: "Run the command inside a git repository/worktree with links initialized."
 - `workspace_not_initialized`: "" (empty — the `store.ErrWorkspaceNotInitialized` message names `lit init` and what it does)
@@ -365,11 +365,13 @@ Occasion builders (`workflow_events.go`):
   because `update` rejects `--status`
 - `commentAddedOccasion` → `EventCommentAdded`
 - `transitionOccasion(action, before, after)` → looks up
-  `transitionEvents` (`start`→`EventWorkStarted`, `phase`→`EventPhaseSet`,
+  `transitionEvents` (`start`→`EventWorkStarted`, `move`→`EventStatusMoved`,
   `done`→`EventWorkFinished`, `close`→`EventTicketClosed`,
-  `open`→`EventTicketReopened`), sets `Entered` to the states after that were not
-  states before and `Exited` to the reverse, a phase counting as a state inside
-  `in_progress`; **panics** on a non-retention action with no entry.
+  `reopen`→`EventTicketReopened`), sets `Entered` to the status after when it
+  differs from the status before and `Exited` to the status before when it
+  differs from the one after (`ticketState.states`: the ticket's status;
+  only a leaf transitions, and every leaf holds one); **panics** on a
+  non-retention action with no entry.
 
 Retention actions (archive/unarchive/delete/restore) fire no event:
 `transitionOccasion` returns `fires = false` for them (`workflow_events.go`). `purge` fires none either (`purge.go`), nor does `verdict` (`verdict.go`).
@@ -401,7 +403,8 @@ prefix (`cli.go`).
   `"%s [%s/%s/%s/%s] %s%s\n"` = `id [state/type/topic/priority] title[labels]`,
   the row through `singleLine` (`output.go`). Labels render as `" [a,b]"` or
   empty (`output.go`).
-- `formatIssueState(issue)` = `issue.State()`, then `":" + resolution` when
+- `formatIssueState(issue)` = `statusWord(issue)` (a leaf's status name, an
+  epic's derived category token), then `":" + resolution` when
   the close recorded one (`resolutionSuffix`, shared with `issueStanding`),
   then `"+archived"` or `"+deleted"` when retention says so — never both
   (`output.go`). The list `state` column renders this cell (`columns.go`).
@@ -445,12 +448,15 @@ prefix (`cli.go`).
   lowercasing and trimming, then taking the display word or the decimal. Both
   reject anything else with the shared
   `"priority must be normal (0) or urgent (1)"` (`priority.go`).
-- States: `open, in_progress, closed`; `in-progress` is normalized to
-  `in_progress`; error `invalid status "<x>" (valid: open, in_progress, closed)`
-  (`internal/model/lifecycle/lifecycle.go`).
-- Phases: `plan, impl, review, merge`, in work order; `ParsePhase` lowercases
-  and trims; error `invalid phase "<x>" (valid: plan, impl, review, merge)`
-  (`internal/model/lifecycle/phase.go`).
+- Status categories: `not_started, active, finished`; error
+  `unknown status category "<x>" (valid: not_started, active, finished)`
+  (`internal/model/lifecycle/status_set.go`).
+- Statuses: the workspace's status set (`model.StatusesOf`,
+  `internal/model/statuses.go`), by default `open` (not started), `plan`,
+  `impl`, `review`, `merge` (active), `closed` (finished). A name is spelled
+  `[a-z][a-z0-9_-]*`, at most 32 characters, never a category token
+  (`ParseStatusName`, `internal/model/lifecycle/status_set.go`); a name the set
+  does not define → `"<x>" is not a status of this workspace (statuses: <names>)`.
 - Resolutions: `duplicate, superseded, obsolete, wontfix`; error
   `"resolution must be one of: duplicate, superseded, obsolete, wontfix"`
   (`internal/model/lifecycle/resolution.go`).
@@ -464,8 +470,8 @@ prefix (`cli.go`).
   a bare error that fell through to the default "Retry the command"
   (links-cli-bvko).
   The read path (`lit ls`) parses `--type` with `model.ParseIssueTypes`
-  (`internal/model/issue_type.go`) and `--status` with `model.ParseStates`
-  (`internal/model/lifecycle/lifecycle.go`), and wraps either failure in
+  (`internal/model/issue_type.go`) and `--status` with
+  `storage.ParseStatusCriteria` (`internal/storage/status_criteria.go`), and wraps either failure in
   `model.ValidationError` → exit 3 (`listLeaf`, `cli.go`).
 - `issueTypeChoices()` renders `task|feature|bug|chore|epic` into flag help
   (`cli.go`), and `priorityChoices()` renders `normal|urgent` the same
@@ -477,14 +483,14 @@ prefix (`cli.go`).
 ### 1.18 Readiness / workability — the exact predicate
 
 **Step 1 — candidate set** (`classifyWorkable`, `cli.go`):
-`ListIssues` with `Statuses = [open, in_progress]` (or the single `--status`
-value if given), `IssueTypes`/`Assignees`/`LabelsAll` from the CLI filter,
-`IncludeArchived=false`, `IncludeDeleted=false`, `Limit=0` (`cli.go`).
+`ListIssues` with `Statuses` = the categories `not_started` and `active`
+(`storage.CategoryCriteria`), `IncludeArchived=false`, `IncludeDeleted=false`,
+`Limit=0`, and nothing a caller narrowed (`cli.go`).
 The store's default ordering is `item_rank ASC` (`cli.go`).
 
 **Step 2 — leaves only**: `filterWorkableIssues` keeps issues whose
-`Capabilities().Status != nil` (i.e. leaves, not containers) and whose status is
-not `closed` (`cli.go`). Epics are therefore never workable rows.
+`Capabilities().Status != nil` (i.e. leaves, not containers) and that are
+`InPlay()` — not finished, not archived or deleted (`cli.go`). Epics are therefore never workable rows.
 
 **Step 3 — annotators** applied via `annotation.Annotate` (`cli.go`):
 1. `newFieldAnnotator(requiredFields)` — from `config.Load(...).Ready.RequiredFields`
@@ -536,9 +542,9 @@ not `closed` (`cli.go`). Epics are therefore never workable rows.
    `InPlay()` children (`pendingSiblingsByEpic`, `ready_state.go`), fetched
    via `fetchHeldAncestry(ctx, memo, details)` (`cli.go`), so siblings
    hidden by `--assignee/--type/--labels` still gate.
-4. `newOrphanedAnnotator(orphanedThreshold)` — only for `in_progress` issues with
-   `time.Since(UpdatedAt) >= 6h`; message
-   `"in_progress for <dur truncated to minute> with no update"`
+4. `newOrphanedAnnotator(orphanedThreshold)` — only for issues in the `active`
+   category with `time.Since(UpdatedAt) >= 6h`; message
+   `"<status> for <dur truncated to minute> with no update"`, the ticket's status name
    (`ready_state.go`; threshold constant `orphanedThreshold = 6 * time.Hour`
    at `ready_state.go`).
 5. `newBlockingLabelAnnotator()` — emits `NeedsDesign` for any issue carrying
@@ -560,7 +566,7 @@ annotation, to each row on a focused goal's prerequisite closure, and returns
 through unchanged (`cli.go`).
 
 **Focus path derivation** (`fetchFocusPathGoals`, `ready_state.go`):
-goals are issues with `Statuses=[open,in_progress]` and label `focus`
+goals are issues in the `not_started` or `active` category with label `focus`
 (`FocusLabel = "focus"`, `ready_state.go`). BFS over the
 prerequisite DAG, one `fetchWaitLinks` expansion per level. The
 `path` map doubles as the visited set, so shared prerequisites attribute to the
@@ -608,7 +614,7 @@ annotation is read as a scope (`focusScope.onPath`, `ready_state.go`), never as
 a sort key.
 
 **Partition used by rollups**: `partitionWorkable` (`ready_state.go`):
-`in_progress` state wins first (even if also blocked); else not-ready → blocked;
+the `active` category wins first (even if also blocked); else not-ready → blocked;
 else ready.
 
 `applyLimit(issues, limit)` truncates when `limit > 0` (`ready_state.go`).
@@ -729,7 +735,7 @@ else ready.
 | Flag | Type | Default | Effect |
 |---|---|---|---|
 | `--at` | string | `""` | Declared so the parse accepts it (`cli.go`); `listLeaf` returns its value pointer to `runList` (`cli.go`), which routes on it. The work closure does not read it |
-| `--status` | string array | `nil` | State set via `model.ParseStates` — comma-separated and/or repeated, every fragment parsed; refusal → `ValidationError{"parse --status: " + err}` → exit 3 (`cli.go`) |
+| `--status` | string array | `nil` | Status criteria via `storage.ParseStatusCriteria` — comma-separated and/or repeated, each trimmed fragment a category token (`not_started`, `active`, `finished`) or a status name; a misspelled name → `ValidationError{"parse --status: " + err}` → exit 3 (`cli.go`). A name the workspace's set does not define is refused by the store's read (`CheckStatusCriteria`, `internal/storage/status_criteria.go`). A category matches tickets and epics in it; a name matches only tickets in that status. Help: "Filter by status, comma-separated or repeated: a status of the workspace, or a category: not_started|active|finished" |
 | `--type` | string array | `nil` | Type set via `model.ParseIssueTypes` — comma-separated and/or repeated, every fragment parsed, so a blank or unknown member is refused and named; refusal → `ValidationError{"parse --type: " + err}` → exit 3 (`cli.go`) |
 | `--assignee` | string array | `nil` | Assignees, comma-separated and/or repeated, read by `storage.ParseNames` (`parseAssigneeSet`) → `Assignees` (ORed); a blank slot → `model.ValidationError{"--assignee needs a user in every slot, e.g. --assignee <user>"}` → exit 3 (`cli.go`) |
 | `--search` | string array | `nil` | One `SearchTerms` entry per occurrence, trimmed and **never comma-split** (`parseSearchTerms`), so every term must match; a blank occurrence → `model.ValidationError{"--search needs text in every occurrence, e.g. --search <text>"}` → exit 3 (`cli.go`) |
@@ -747,7 +753,7 @@ else ready.
 | `--format` | string | `lines` | `lines` or `table` via `parseListFormat` (`cli.go`) |
 | `--limit` | int | `0` | `filter.Limit`, read by `query.ParseLimit` before the query merge; a negative value → `limit must be non-negative, got %d` wrapped `parse --limit: %w` → exit 3 (`cli.go`, `query.go`) |
 
-- Flag help for `--query` (verbatim): "Query language: status:closed,in_progress
+- Flag help for `--query` (verbatim): "Query language: status:closed,active
   resolution:wontfix type:task has:comments sort:rank:asc limit:5 archived deleted
   text" (`cli.go`).
 - `--sort` help: "Sort fields, e.g. rank:asc,updated_at:desc" (`cli.go`).
@@ -770,8 +776,8 @@ else ready.
   strips; an unterminated quote → `"unterminated quote in query"`
   (`query.go`). `Parse` returns every refusal as a `model.ValidationError`
   carrying the underlying message, so each exits 3 (`query.go`).
-- Terms (`applyTerm`, `query.go`): `status:<state>[,<state>...]` (via
-  `model.ParseStates`), `resolution:<res>` (via `model.ParseResolution`),
+- Terms (`applyTerm`, `query.go`): `status:<status-or-category>[,...]` (via
+  `storage.ParseStatusCriteria`, as `--status`), `resolution:<res>` (via `model.ParseResolution`),
   `type:<type>[,<type>...]` (via `model.ParseIssueTypes`),
   `assignee:<v>[,<v>...]`, `id:<v>[,<v>...]`, `parent:<v>[,<v>...]`,
   `label:<v>[,<v>...]` (the last four via `storage.ParseNames`, the reader the matching flag uses; a blank
@@ -802,7 +808,7 @@ else ready.
 
 **Default active-work filter** (`cli.go`): if after all merging both
 `filter.Statuses` and `filter.Resolutions` are empty, statuses default to
-`[open, in_progress]`. A resolution filter alone therefore *does not* get clamped
+the categories `not_started` and `active`. A resolution filter alone therefore *does not* get clamped
 (so `--query resolution:wontfix` reaches closed issues).
 
 **Relation columns**: after `ListIssues` (`cli.go`), `listDerivedColumns`
@@ -859,8 +865,8 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
 **`--field` mode** (`printIssueFields`, `output.go`):
 - Accepted field names and their renderings (`issueFieldNames`, `output.go`):
   `id`, `title`, `description`, `prompt`, `plan`, `type`, `topic`,
-  `priority` (`Priority.String()`), `status` (`i.State()`), `phase`
-  (`detailPhase`), `assignee` (raw, may be empty), `labels` (comma-joined, no
+  `priority` (`Priority.String()`), `status` (`statusWord`: a leaf's status
+  name, an epic's derived category token), `assignee` (raw, may be empty), `labels` (comma-joined, no
   spaces), `rank`, `lane`, `follows_up`, `created_at` (RFC3339), `updated_at`
   (RFC3339).
 - Names are lowercased and trimmed (`output.go`).
@@ -880,9 +886,9 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
    `type: …`, `topic: …`, `priority: …`, `labels: …` (comma-space joined, `-` if
    none), `archived: …` (RFC3339 or `-`), `deleted: …` (`output.go`).
 2. If the issue is a **leaf** (`Capabilities().Status != nil`):
-   `status: <state>` and `assignee: <value or ->`; plus `resolution: <res>` only
+   `status: <statusWord>` and `assignee: <value or ->`; plus `resolution: <res>` only
    when a close recorded one (`output.go`).
-   If it is a **container**: `children: %d closed, %d in_progress, %d open (%d total)`
+   If it is a **container**: `children: %d finished, %d active, %d not started (%d total)`
    (`output.go`).
 3. `unblocks: <ids>` — the IDs from `detail.Blocks` that are still `InPlay()`;
    omitted when empty (`output.go`, `openUnblockIDs` at `output.go`).
@@ -951,12 +957,11 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
   the workable pipeline uses — seeded with the epic's relations, which batches
   their relations; a child listed but absent → `storage.NotFoundError`.
 - Per child, `classifyChildStatus(child, ClassifyReadiness(row.Annotations))`:
-  any child that is frozen or not `open` renders the word `issueStanding`
-  composes, bracketed — archived/deleted → `[archived]` / `[deleted]`;
-  `in_progress` → `[in_progress]`; `closed` → `[closed]` for a close that
-  recorded no resolution, else `[closed:<resolution>]`
-  (`[closed:duplicate]`, `[closed:superseded]`, `[closed:obsolete]`,
-  `[closed:wontfix]`). An `open` child gets the readiness verdict — ready →
+  any child that is frozen or not in the `not_started` category renders the
+  word `issueStanding` composes, bracketed — archived/deleted → `[archived]` /
+  `[deleted]`; otherwise its status name and, for a close that recorded a
+  resolution, `:<resolution>` (`[review]`, `[closed]`, `[closed:wontfix]`). A
+  not-started child gets the readiness verdict — ready →
   `[ready]`, otherwise `[blocked: <reason>[; <reason>…]]` over every blocking
   reason the annotation registry minted, phrased by `BlockingReason.Phrase`
   (`readiness.go`): `blocker <id> still open` (`blocker <id> (via epic) still
@@ -983,7 +988,8 @@ Children:
 - `firstLine` strips whitespace and leading `#` characters (`epic_context.go`).
 - Child line (`renderChildLine`, `epic_context.go`):
   `"    "` gutter (or `"  ▶ "` when focused), the status marker padded to
-  `len("[in_progress]")` = 13 (`epic_context.go`), two spaces, the id, two
+  `statusMarkerWidth` = `len("[closed]")` = 8, a longer marker overflowing it
+  (`epic_context.go`), one space, the id, two
   spaces, the title, then `"  [lane: <lane>]"` when the lane is non-empty
   (`laneTag`, `epic_context.go`), then `"   (you are here)"` when focused.
 - No children → `"  (none)\n"` (`epic_context.go`).
@@ -1072,7 +1078,7 @@ history:
   - `--status` present (detected via `fs.Visit`) → `UsageError{statusViaVerbsGuidance}`
     → exit 2. Verbatim text: "lit update no longer changes status — the transition
     verbs are the single enforcer of the transition guardrails. Use: `lit start
-    <id>` (claim → in_progress), `lit done <id>` (finish → closed), `lit close <id>
+    <id>` (claim → the first active status), `lit done <id>` (finish → the first finished status), `lit close <id>
     --resolution <duplicate|superseded|obsolete|wontfix>` (close with an outcome),
     `lit open <id>` (reopen)" (`cli.go`).
   - No field flag at all → `UsageError{"lit update requires at least one field flag; " + usage}`
@@ -1144,9 +1150,9 @@ history:
   the noun `issue` for one id and `issues` otherwise, the frame by
   `frameLabel`; then the `update` breadcrumb (`cli.go`).
 
-### 2.10 Transition commands — `start`, `done`, `close`, `open`, `archive`, `unarchive`, `delete`, `restore`
+### 2.10 Transition commands — `start`, `done`, `close`, `open`, `move`, `archive`, `unarchive`, `delete`, `restore`
 
-All eight route through one handler `transitionLeaf(spec)`
+All nine route through one handler `transitionLeaf(spec)`
 (`cli.go`), registered via `r.transitionCmd(spec)` with
 `app.AccessWrite` (`register.go`).
 
@@ -1155,6 +1161,10 @@ Registry rows and summaries:
 - `done` — "Finish work (success path; from any non-closed state)" (`register.go`)
 - `close` — "Close without finishing (wontfix / obsolete / duplicate; from any non-closed state)" (`register.go`)
 - `open` — "Reopen issue(s)" (`register.go`)
+- `move` — "Move a ticket to another status of its category" (`register.go`)
+- `phase` is retired: `retiredSpec("phase", …)` keeps it registered and
+  hidden, and running it returns `RetiredCommandError` → exit 3, reason
+  `retired_command`: ``the "phase" command has been retired; a ticket's phase is its status now: move it with `lit move <id> --to <status>` `` (`register.go`, `errors.go`).
 - `archive` — "Archive issue(s)", group `retention` (`register.go`)
 - `unarchive` — "Unarchive issue(s)" (`register.go`)
 - `delete` — "Delete issue(s)" (`register.go`)
@@ -1167,13 +1177,21 @@ route through `transitionLeaf` — §2.29.
 `--reason` (string, `""`, "Transition reason") and `--by`.
 
 **Per-spec flags** (`cli.go`):
-- `start`, `phase` and `done` add `--take` (bool,
+- `start`, `move` and `done` add `--take` (bool,
   `false`, help "Confirm acting on a ticket whose lane another checkout holds
   right now (required for non-interactive callers; without it an interactive
   terminal is prompted instead)"), registered once by `withHoldGate`
   (`claims_takeover.go`). `start`'s action is
   `model.Start{Assignee: actor()}`, `actor` being the `--by` resolver
   `transitionLeaf` passes to `registerFlags` (`cli.go`).
+- `move` adds `--to` (string, `""`, "Status to move the ticket to (required):
+  another status of the category it is in"); the value goes through
+  `model.ParseStatusName`, a refusal (a blank `--to` included) →
+  `UsageError{"<usage>\n<parse error>"}` → exit 2, and the action is
+  `model.Move{To: name}` (`moveSpec`, `cli.go`). A name the workspace's set
+  does not define (`UnknownStatusError`) and one in another category
+  (`CategoryMoveError`, naming `lit start`, `lit done` (or `lit close`), or
+  `lit open`) are refused by `Apply` (`internal/model/lifecycle/status_states.go`).
 - `close` adds `--resolution` (string, `""`, "Close resolution (required):
   duplicate|superseded|obsolete|wontfix") and `--of` (string, `""`, "Canonical
   ticket a duplicate/superseded close redirects to (required for those, rejected
@@ -1210,9 +1228,10 @@ transition row runs per id — §2.21):
    (`cli.go`).
 7. Write the transfer notice string, then `printIssueSummary`
    (`cli.go`).
-8. If the action is a `StatusAction` whose `Target() == model.StateClosed`
-   (i.e. `done` and `close`), re-read `GetIssueAdjacency` and print the close
-   adjacency block (`cli.go`) — §2.12.
+8. If the action is a `StatusAction` and the written issue's category is
+   `model.CategoryFinished` (`done`, `close`, and a `move` between finished
+   statuses), re-read `GetIssueAdjacency` and print the close adjacency block
+   (`cli.go`) — §2.12.
 9. Breadcrumb per `transitionBreadcrumbTopics` (`cli.go`).
 
 **Close outcome validation** — `closeOutcomeFromFlags(resolution, target, usage)`
@@ -1253,17 +1272,22 @@ transition row runs per id — §2.21):
   (`internal/model/lifecycle/retention.go`).
 - **There is no from-state precondition on `done`.** `Store.Apply` performs no
   status-precondition check (`internal/store/store.go`), and
-  `applyStatusAction` is total over the leaf states
-  (`internal/model/lifecycle/status_states.go`). A same-state transition is a no-op that records nothing
+  `applyStatusAction` refuses only a `move` (to an undefined status, by
+  `Move.Target` in `internal/model/lifecycle/action.go`, or across categories)
+  (`internal/model/lifecycle/status_states.go`). A transition into
+  the category the ticket is already in, or a move to its own status, leaves
+  the status unchanged, and one that also leaves the claimant unchanged records nothing
   (`status_states.go`, `internal/store/store.go`).
 - **`done` reads no plan review.** `doneSpec.authorize` → `withHoldGate(authorizeDone)`; past the hold gate, `authorizeDone` owes nothing: it prints no notice and records no fact. Plan reviews are recorded and read by nothing on the done path.
 
-### 2.11 The hold gate on `lit start`, `lit phase` and `lit done`
+### 2.11 The hold gate on `lit start`, `lit move` and `lit done`
 
-`startSpec`, `phaseSpec` and `doneSpec` are built with `withHoldGate`, which
+`startSpec`, `moveSpec` and `doneSpec` are built with `withHoldGate`, which
 runs `authorizeHold(ctx, inv, ap, issueID, prior, action, *take)`
 (`claims_takeover.go`) ahead of the verb's own hook:
-1. `landable(prior, action)`, so a transition that cannot land is refused first.
+1. `landable(prior, action, self, set, at)` — `claims.PlanStatus` under the
+   status set in force, at the gate's instant `at` — so a transition that cannot land is refused first; one that
+   records nothing is not gated, except a `start`.
 2. `LaneFamily(issueID)`, parsed by `claims.NewLane(issueID, family)`, then
    `gatherCheckouts(env, stdout, ap)`.
 3. `relationOf(standing, ownAttribution(ap))` (`claims_takeover.go`), the one
@@ -1351,7 +1375,7 @@ line for `done` and `close`, each group omitted when empty:
 |---|---|---|---|
 | `--assignee` | string array | `nil` | Assignee set, comma-separated and/or repeated, via `parseAssigneeSet` as on `lit ls` |
 | `--type` | string array | `nil` | Type set, comma-separated and/or repeated, via `parseIssueTypeSet` as on `lit ls` |
-| `--status` | string | `""` | "Filter by status: open\|in_progress" |
+| `--status` | string array | `nil` | "Filter by status, comma-separated or repeated: an unfinished status of the workspace, or a category: not_started\|active" |
 | `--labels` | string array | `nil` | Label set (ALL must match), comma-separated and/or repeated, via `parseLabelSet` as on `lit ls` |
 | `--all` | bool | `false` | "Ignore the focus scope and list the whole queue" |
 | `--limit` | int | `0` | "Limit results" — applied **after** ordering; read by `query.ParseLimit`, so a negative value → `parse --limit: %w` → exit 3 (`workable.go`) |
@@ -1360,9 +1384,14 @@ line for `done` and `close`, each group omitted when empty:
 - Refusal: any positional argument → `UsageError{view.usage()}` (`workable.go`).
   `usage()` builds `"usage: lit backlog [--type ...] [--status ...] [--labels ...] [--assignee <user>] [--all] [--limit N] [--columns ...]"`
   (`workable.go`).
-- `--status closed` (or any unparseable state) →
-  `model.ValidationError{"invalid --status \"<x>\" (valid: open, in_progress)"}` → exit 3
-  (`parseWorkableStatus`, `workable.go`).
+- `--status` takes the grammar `lit ls --status` takes, parsed by
+  `parseUnfinishedStatusFlag` (`cli.go`), which parses with `parseStatusFlag`
+  and checks the criteria against the status set in force: a status name the workspace does not define → the
+  `UnknownStatusError` refusal; `finished`, or a status the set puts in
+  finished → `"<x> matches only finished tickets, and this lists unfinished
+  work: name not_started, active, or a status in one"`; both
+  `model.ValidationError` prefixed `parse --status: ` → exit 3
+  (`storage.CheckUnfinishedCriteria`, `status_criteria.go`).
 - A bad member of `--type`, `--assignee` or `--labels` (unknown type, blank
   slot) → `model.ValidationError` → exit 3, the same refusal `lit ls` gives
   (`workableFilterFlags.parse`, `workable.go`; `cli.go`).
@@ -1439,8 +1468,8 @@ Use 'lit next' to pick the top workable item to start.
      open` for `EarlierSiblingPending` (`backlog.go`,
      `nonDependencyBlockingReasons` at `backlog.go`).
    - `    blocked by: <ids joined by ", ">` (`backlog.go`, `output.go`)
-   - `    in_progress: <age truncated to minute>[ (ORPHANED)]` for in-progress
-     rows (`backlog.go`, `inProgressSuffix` at `ready_state.go`);
+   - `    <status>: <age truncated to minute>[ (ORPHANED)]` for rows in the
+     `active` category, `<status>` the row's status name (`backlog.go`, `inProgressSuffix` at `ready_state.go`);
      the `(ORPHANED)` suffix is withdrawn when somebody holds the row's lane
      (`backlog.go`), since the claim line beneath names them
    - `    <claim line>` when the row's lane is Held, or `    unclaimed` when it
@@ -1470,7 +1499,7 @@ Lane for the claim line is `model.LaneOf(entry.Issue, details[entry.ID].Parent)`
 |---|---|---|---|
 | `--assignee` | string array | `nil` | as `backlog` |
 | `--type` | string array | `nil` | as `backlog` |
-| `--status` | string | `""` | "Filter by status: open\|in_progress" |
+| `--status` | string array | `nil` | "Filter by status, comma-separated or repeated: an unfinished status of the workspace, or a category: not_started\|active" |
 | `--labels` | string array | `nil` | as `backlog` |
 | `--all` | bool | `false` | "Ignore the focus scope and route over the whole queue" |
 
@@ -1520,7 +1549,7 @@ are `routeAround`, `serveWork`, `resumeWork` (`next_route.go`). With
 `relation = relationOf(standing, self)` (`claims_takeover.go` —
 `laneOurs` requires `self.Present() && held.By == self`, so a checkout with
 no minted token never reads a lane as its own, even one the public checkout
-itself holds), `started = row.State() == model.StateInProgress` and
+itself holds), `started = row.Category() == model.CategoryActive` and
 `readiness = ClassifyReadiness(row.Annotations)`:
 
 1. `relation == laneHeldForeign` or `readiness.AwaitsOutside()` → `routeAround`.
@@ -1533,7 +1562,7 @@ started it no longer holds a claim there — and is served on that fact alone; t
 orphan annotation does not enter routing. A lane whose claim has expired is
 `Unclaimed` and so `laneUnclaimed`, whoever held it, this checkout included.
 Only `laneHeldForeign` is routed around; a locked worktree past the clock
-derives `Held` and is one of these. Servability is not gated on `model.StateOpen`.
+derives `Held` and is one of these. Servability is not gated on the `not_started` category.
 
 **Routing precedence** — `routeNext(rows, details, epics, standings, self, scope focusScope)`
 (`next_route.go`). `rows` are already in rank order (§1.18).
@@ -1709,7 +1738,7 @@ The ``run `lit start` `` sentence goes through `singleLine`, since `<object>` ca
 name a lane key.
 
 The lead clause says only what the standing proves — routing serves an
-in-progress row from a lane this checkout does not hold only when nobody holds
+active row from a lane this checkout does not hold only when nobody holds
 that lane — and nothing about who left the row or when.
 
 `poolPick.advice(place)` (`next.go`) is `startAdvice(Row, Lane, place)` followed by
@@ -1754,15 +1783,15 @@ empty for `startNoPick` and `startHere`, ``"from a worktree of its own off the t
 (`register.go`). `startAdvice` names what a subsequent `lit start` would
 claim; this command claims nothing.
 
-### 2.15 `lit orphaned` — quiet in-progress issues
+### 2.15 `lit orphaned` — quiet active issues
 
 - Registration `register.go`, `app.AccessRead`. Handler `orphanedLeaf`
-  (`cli.go`). Summary: "List in_progress issues with no recent updates".
+  (`cli.go`). Summary: "List active issues with no recent updates".
 - Flags: `--assignee` (string array, comma-separated and/or repeated, via
   `parseAssigneeSet` as on `lit ls`; a blank slot → exit 3) (`cli.go`).
 - Refusal: any positional → `UsageError{"usage: lit orphaned [--assignee <user>]"}`
   → exit 2 (`cli.go`).
-- Query: `Statuses = [in_progress]`, assignee filter, no archived, no deleted
+- Query: `Statuses` = the `active` category, assignee filter, no archived, no deleted
   (`cli.go`). Containers dropped via `filterWorkableIssues`
   (`cli.go`).
 - Annotates with `newOrphanedAnnotator(orphanedThreshold)` only (`cli.go`) and
@@ -1795,7 +1824,7 @@ claim; this command claims nothing.
 - Filter: the positional is appended to the `--parent` ids (`cli.go`), so
   `lit children <id> [flags]` builds the filter `lit ls --parent <id> [flags]` builds
   and prints the same output. The `ls` defaults apply: statuses default to
-  `[open, in_progress]` when no status or resolution filter is set
+  the categories `not_started` and `active` when no status or resolution filter is set
   (`cli.go`), archived and deleted children are excluded unless
   `--include-archived`/`--include-deleted`, and the default columns are
   `id,state,topic,title`. A parent id naming no issue → `NotFoundError` → exit 4.

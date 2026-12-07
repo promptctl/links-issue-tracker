@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -13,10 +15,24 @@ import (
 type ConfigStore interface {
 	// ApplyConfig records content as an apply decided over the store's heads,
 	// by ConfigApplyOf against the config in force the store holds inside the
-	// write, and returns it in force.
-	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, error)
+	// write, and returns it in force with every ticket the same write carried
+	// onto the statuses it puts in force (SettleOnto), in id order.
+	ApplyConfig(ctx context.Context, in ApplyConfigInput) (model.ConfigApplied, []model.StatusSettle, error)
 	// ConfigInForce is the config the store's decisions run on now.
 	ConfigInForce(ctx context.Context) (model.ConfigInForce, error)
+}
+
+// StatusesInForce is the status set st's config in force puts in force, the
+// set every read hydrates under and every write plans against.
+// [LAW:one-source-of-truth] ConfigInForce.Statuses is the one derivation of
+// the statuses in force: a reader holding no config reads them here, and an
+// apply derives them from the config it holds (PlanApply).
+func StatusesInForce(ctx context.Context, st ConfigStore) (model.StatusSet, error) {
+	held, err := st.ConfigInForce(ctx)
+	if err != nil {
+		return model.StatusSet{}, err
+	}
+	return held.Statuses()
 }
 
 // ApplyConfigInput is an apply as its command decided it: content only
@@ -32,6 +48,43 @@ type ApplyConfigInput struct {
 	// the defaults. The other heads are applies the store does not run on,
 	// and the apply replaces them whether or not its command read them.
 	Against model.ConfigInForce
+}
+
+// ApplyPlan is what an apply writes: the apply ConfigApplyOf decides, and
+// every ticket it carries onto the statuses it puts in force, in id order.
+type ApplyPlan struct {
+	Apply   model.ConfigApply
+	Settles []model.Settle
+}
+
+// PlanApply plans in against held, the config in force, whose heads are
+// heads, over every issue leavesUnder reads under held's statuses.
+// [LAW:single-enforcer] both engines plan an apply here, under the one
+// derivation of held's statuses, so two engines given one store write one
+// history.
+func PlanApply(held model.ConfigInForce, heads []model.ConfigApply, in ApplyConfigInput, leavesUnder func(prior model.StatusSet) ([]model.Issue, error)) (ApplyPlan, error) {
+	apply, err := ConfigApplyOf(held, heads, in)
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	prior, err := held.Statuses()
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	leaves, err := leavesUnder(prior)
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	next, err := model.StatusesOf(in.Content.Content())
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	ordered := slices.SortedFunc(slices.Values(leaves), func(a, b model.Issue) int { return cmp.Compare(a.ID, b.ID) })
+	settles, err := SettleOnto(ordered, prior, next)
+	if err != nil {
+		return ApplyPlan{}, err
+	}
+	return ApplyPlan{Apply: apply, Settles: settles}, nil
 }
 
 // ConfigApplyOf decides the apply a request records into a store whose config

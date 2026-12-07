@@ -249,7 +249,7 @@ type SortSpec struct {
 // parent has no children" and "there is no such parent" are different facts,
 // and an empty listing could only say the first. [LAW:no-silent-failure]
 type ListIssuesFilter struct {
-	Statuses          []model.State
+	Statuses          []StatusCriterion
 	Resolutions       []model.Resolution
 	IssueTypes        []model.IssueType
 	ExcludeIssueTypes []model.IssueType

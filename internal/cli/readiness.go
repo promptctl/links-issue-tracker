@@ -72,7 +72,7 @@ type IssueReadiness struct {
 }
 
 // IsReady reports whether nothing blocks pulling the issue. Status gating
-// (e.g. "don't start an in_progress leaf") stays at the consumer — readiness
+// (e.g. "don't start an active leaf") stays at the consumer — readiness
 // speaks only for the annotation facts.
 func (r IssueReadiness) IsReady() bool { return len(r.blocking) == 0 }
 

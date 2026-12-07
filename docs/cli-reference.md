@@ -137,20 +137,83 @@ shipped as an embedded default today.
 
 ### Lifecycle
 
-Statuses are `open`, `in_progress`, and `closed`, with `archived` and `deleted` as
-recoverable flags on top. Two distinct paths lead to `closed`: `done` (work finished;
-only valid from `in_progress`) and `close` (wontfix / obsolete / duplicate; valid from
-any non-closed state). The distinction is recorded in history.
+A ticket has one status, a name from the workspace's set of statuses. Each
+status belongs to one of three categories: `not_started`, `active` or
+`finished`. lit's own behavior reads only the category: `lit start`, `lit done`,
+`lit next`, `lit backlog`, claims, lane holds and epic progress never look at
+the status name, so a workspace names its statuses freely. `archived` and
+`deleted` are recoverable flags on top of the status.
 
-An `in_progress` issue also has a phase, which says where its work stands:
-`plan`, `impl`, `review` or `merge`, in that order. `lit start` enters `plan`,
-`lit phase` moves it, and leaving `in_progress` ends it. The phase is read off
-the issue's history, so a start or phase move synced from another checkout
-moves it too. As the work enters each phase, `lit start` or `lit phase` prints
-the command that records the next move, `lit phase <id> --to <next>` or, from
-`merge`, `lit done <id>`. That text comes from the [workflow](workflows.md)
-definitions `phase-plan`, `phase-impl`, `phase-review` and `phase-merge` that
-lit ships, so `lit workflows edit phase-impl` overrides one.
+The default set, which every release of lit offers unchanged, is:
+
+| Category | Statuses |
+|---|---|
+| `not_started` | `open` |
+| `active` | `plan`, `impl`, `review`, `merge` |
+| `finished` | `closed` |
+
+The verbs that cross a category enter that category's first status:
+`lit new` and `lit open` enter the first not-started status, `lit start` the
+first active one, and `lit done` and `lit close` the first finished one. A verb
+that names the category the ticket is already in leaves it where it is, so
+`lit start` on active work reclaims it in the status it reached. Two paths lead
+to finished: `done` (the work finished) and `close` (wontfix / obsolete /
+duplicate / superseded). The distinction is recorded in history.
+
+`lit move <id> --to <status>` moves a ticket between the statuses of the
+category it is in: `review` back to `impl` after review findings is one move.
+A move to another category is refused, naming the verb that crosses it. Every
+leaf holds a status. A leaf in a status the statuses in force do not define
+reads as finished, with its close, if its row records a close, and as not
+started otherwise; `lit doctor` names it. `lit move` takes it to a status of
+that category, and a verb moves it as it moves any ticket. An epic has no status of its own and shows the category its
+children give it.
+
+As the work enters each active status of the default set, `lit start` or
+`lit move` prints the command that records the next move, `lit move <id> --to
+<next>` or, from `merge`, `lit done <id>`. That text comes from the
+[workflow](workflows.md) definitions `phase-plan`, `phase-impl`,
+`phase-review` and `phase-merge` that lit ships, bound to the statuses `plan`,
+`impl`, `review` and `merge`, so `lit workflows edit phase-impl` overrides one.
+
+#### Defining a workspace's statuses
+
+A `[statuses]` section in `.lit/config.toml`, applied with
+[`lit config apply`](#lit-config-apply), replaces the default set whole:
+
+```toml
+[statuses]
+not_started = ["todo", "icebox"]
+active = ["doing", "qa"]
+finished = ["shipped", "dropped"]
+
+[statuses.renamed_from]
+qa = ["review"]
+```
+
+Each category needs at least one status. A name is lowercase letters, digits,
+`_` or `-`, starts with a letter, is at most 32 characters, and is never a
+category token. Order matters: the first status of a category is the one its
+verb enters, and listings sorted by status follow the declared order within
+each category. `[statuses]` in the global user config is refused; statuses
+belong to the workspace.
+
+An apply that changes the set moves the tickets it touches, in the same
+transaction: a status listed under `renamed_from` moves its tickets to the new
+name, and a status the new set drops moves its tickets to the new set's first
+status of the same category, so a ticket never changes category without a
+verb: a closed ticket stays closed, with its close time and resolution. A
+rename whose old status the config in force puts in another category than its
+new one is refused. A ticket in a status the config in force does not define
+is carried in the category its row reads in, to the status `renamed_from`
+names for it or that category's first; an apply whose `renamed_from` would take
+it into another category is refused, naming the ticket. Each move is a `settle` event in that ticket's
+history. A
+sync that lands a ticket another clone wrote under an older config carries it
+onto the statuses in force the same way, recording a `settle` event by
+`lit sync` and printing one line per ticket it carried. Settle events never
+count as a checkout's activity on a lane, and never decide which side's status
+a sync keeps.
 
 ---
 
@@ -214,6 +277,11 @@ already in force changes nothing. Every apply is kept: a newer one replaces an o
 one in force, and the store keeps both. Two clones that apply before they sync keep
 both applies and run on the newer. An apply decided against a config that another
 apply replaced while it ran is refused, so one apply never silently undoes another.
+An apply whose `[statuses]` section renames or drops a status moves that status's
+tickets in the same transaction; see [Defining a workspace's
+statuses](#defining-a-workspaces-statuses). `lit config apply`, and `lit init` when
+it puts a config in force, print one indented line per ticket moved under the line saying
+the file is in force, shaped `<id> moved <from> -> <to>`.
 
 `status` prints the config in force (`applied:<digest>`, who applied it and when, or
 the defaults), whether the working file matches HEAD, and whether it matches the
@@ -237,7 +305,7 @@ surviving intent.
 ### `lit backlog`
 
 ```text
-lit backlog [--assignee <csv>]... [--labels <csv>]... [--status open|in_progress] [--type <csv>]... [--all] [--limit <n>] [--columns <csv>]
+lit backlog [--assignee <csv>]... [--labels <csv>]... [--status <csv of unfinished statuses and categories>]... [--type <csv>]... [--all] [--limit <n>] [--columns <csv>]
 ```
 
 Workable items in rank order with blocked items shown **inline**, so the shape of
@@ -246,12 +314,12 @@ rows the view answers over (see `lit label add` / `lit label rm`), and each run 
 what it is listing on its own line, just before the separator that opens the row list
 — so completeness is read there, not assumed here. `--all` lifts the scope for one run.
 
-`--status` accepts exactly one of `open` or `in_progress` on the workable commands
-(`backlog`, `next`); anything else — including `closed`, which could only ever match
-nothing — is a validation error (exit 3) naming the legal values. This is narrower than
-`lit ls --status`, which takes a set, and deliberately: a workable row can only be
-`open` or `in_progress`, so the only set these commands could add is both of them,
-which is already what they list when the flag is absent. `--type`, `--labels` and
+`--status` on the workable commands (`backlog`, `next`) takes what `lit ls --status`
+takes — status names and the categories `not_started` and `active`, comma-separated
+or repeated — so `lit backlog --status review` lists the workable tickets in review.
+A workable row is never finished, so `finished`, or a status in it, could only ever
+match nothing, and is a validation error (exit 3), as is a name the workspace does
+not define. `--type`, `--labels` and
 `--assignee` are sets, as on `lit ls`, and refuse an unknown type or a blank slot the
 same way, exit 3.
 
@@ -279,7 +347,7 @@ none.
 ### `lit next`
 
 ```text
-lit next [--type <csv>]... [--status open|in_progress] [--labels <csv>]... [--assignee <csv>]... [--all]
+lit next [--type <csv>]... [--status <csv of unfinished statuses and categories>]... [--labels <csv>]... [--assignee <csv>]... [--all]
 ```
 
 Prints the single next workable leaf to `lit start`, narrowed by the same filters as
@@ -365,7 +433,7 @@ An empty result says which emptiness it is. A backlog with nothing in it answers
 is not yours to start — held by another checkout, or gated by something unfinished;
 and one whose focus path is stuck says that instead, naming what gates the path
 itself alongside the rows the scope withheld off it, and pointing at
-`lit next --all`, rather than quietly serving one of them as if it were next. So `lit next --status in_progress` can tell "you hold nothing"
+`lit next --all`, rather than quietly serving one of them as if it were next. So `lit next --status active` can tell "you hold nothing"
 from "your work is in another checkout's hands" instead of answering both the same
 way.
 
@@ -375,13 +443,13 @@ way.
 lit orphaned [--assignee <csv>]...
 ```
 
-Lists `in_progress` issues with no recent updates — claimed work that went quiet and
+Lists active issues with no recent updates — claimed work that went quiet and
 needs someone to finish or release it.
 
 ### `lit ls`
 
 ```text
-lit ls [--at <store-dir>] [--ids <csv>]... [--parent <csv>]... [--search <text>]... [--query <q>] [--status <csv of open|in_progress|closed>]...
+lit ls [--at <store-dir>] [--ids <csv>]... [--parent <csv>]... [--search <text>]... [--query <q>] [--status <csv of statuses and categories>]...
        [--type <csv of task|feature|bug|chore|epic>]... [--labels <csv>]... [--assignee <csv>]... [--has-comments]
        [--updated-after <rfc3339>] [--updated-before <rfc3339>]
        [--include-archived] [--include-deleted]
@@ -398,10 +466,10 @@ described with that column below. This is the folded-in
 former `lit ls-at`; an old `lit ls-at <dir>` invocation returns a pointer to
 `lit ls --at <dir>`. `--search` matches title and description
 text; `--query` is a compact query language combining filters and text (e.g.
-`status:in_progress type:task has:comments login`). It is a strict superset of the
+`status:active type:task has:comments login`). It is a strict superset of the
 discrete filter and list-shaping flags: every flag above has an equivalent token, so
 `--query` alone can express any filter. The token spellings are `status:` (e.g.
-`status:closed,in_progress`, comma-separate multiple states),
+`status:closed,active`, comma-separate multiple statuses or categories),
 `resolution:`, `type:`, `assignee:`, `id:`, `parent:`, `label:` (the last four
 comma-separate multiple values, like their flags), `has:comments`,
 `updated>=`/`updated<=`, `sort:` (e.g. `sort:rank:asc`, comma-separate multiple keys),
@@ -428,13 +496,17 @@ names no issue is a not-found error (exit 4) rather than an empty listing, and a
 empty `--parent` or a bare `parent:` is refused rather than ignored.
 `lit children <id>` is this same listing under its own name.
 
-`--status` takes a set, not one state: `--status closed,in_progress` and the
-repeated `--status closed --status in_progress` are the same request, and both
-return one listing spanning both buckets in a single ordering rather than two
+`--status` takes a set, not one status: `--status closed,review` and the
+repeated `--status closed --status review` are the same request, and both
+return one listing spanning both in a single ordering rather than two
 listings the caller merges by hand. The query term widens the same way
-(`--query "status:closed,in_progress"`), because the flag and the token share one
-parser. Every member must be a legal state — a typo anywhere in the set, or an
-empty value, is an error, never a silently narrower listing.
+(`--query "status:closed,review"`), because the flag and the token share one
+parser. Each member is either a status the workspace defines or a category token
+(`not_started`, `active`, `finished`). A category matches every ticket in one of
+its statuses, and an epic whose
+children put it in that category; a status name matches tickets only, never an
+epic. A name the workspace's set does not define, a typo anywhere in the set, or
+an empty value, is an error, never a silently narrower listing.
 
 `--columns` projects a chosen subset, default `id,state,topic,title`. Beyond the
 issue's own fields (`id`, `state`, `type`, `topic`, `priority`, `rank`, `title`,
@@ -489,13 +561,13 @@ one epic is refused whole, so a selection holding one that a reparent left behin
 back in once that blocker is dropped from the file. It prints every editable field, so
 `--columns` with it is a usage error.
 
-The `state` cell names why a closed ticket closed: `closed:duplicate`,
-`closed:superseded`, `closed:obsolete` or `closed:wontfix` for a `lit close`, and a
-bare `closed` when the close recorded no reason: a `lit done`, or a close made
-through the retired `lit update --status closed`. `lit ls --status closed` therefore
-separates every recorded declination from finished work without a `lit show` per
-row. The two
-marks mean different things: `:` refines the closed state, and `+` adds the second
+The `state` cell names why a finished ticket closed: its status followed by
+`:duplicate`, `:superseded`, `:obsolete` or `:wontfix` for a `lit close`
+(`closed:wontfix` in the default set), and the bare status when the close
+recorded no reason: a `lit done`, or a close made through the retired
+`lit update --status closed`. `lit ls --status finished` therefore separates
+every recorded declination from finished work without a `lit show` per row. The
+two marks mean different things: `:` refines the finished status, and `+` adds the second
 axis, so `closed:wontfix+archived` is a declined ticket that was later archived.
 
 ### `lit show`
@@ -504,8 +576,7 @@ axis, so `closed:wontfix+archived` is a declined ticket that was later archived.
 lit show <id>
 ```
 
-Full detail for one issue: description, status, the phase of an `in_progress`
-issue, labels, and comments, each comment in the lines it was written in. A planned
+Full detail for one issue: description, status, labels, and comments, each comment in the lines it was written in. A planned
 issue prints its plan under its version number and digest,
 `plan (v2, digest <64 hex digits>):`, followed by the reviews of that version
 (`lit verdict`); reviews of other versions are not listed there. The change trail is `lit history <id>`, whose entries
@@ -727,6 +798,12 @@ lit update <id> --assignee <new-assignee> [--reason <text>]
 `--assignee` is taken verbatim (no session-identity substitution); `--assignee ""`
 clears the field. An old `lit assign` invocation returns a pointer here (exit 3).
 
+### `lit phase` (retired → `lit move`)
+
+A ticket's work stage is its status, so `lit phase` is retired. An old
+`lit phase` invocation is refused (exit 3) with a pointer to
+`lit move <id> --to <status>`.
+
 ---
 
 ## Lifecycle transitions
@@ -751,11 +828,11 @@ Status lifecycle (Agent Operations):
 
 | Command | Transition | Flags | Notes |
 |---------|-----------|-------|-------|
-| `lit start` | any state → `in_progress` | `[--take]` | Claims the issue and assigns it to you; from `closed` it is a reopen-and-claim. `--take` confirms taking over a lane another checkout holds fresh, and is how a caller with no terminal to prompt does it. |
-| `lit done` | any non-closed → `closed` | | Success path; prints post-close capture guidance. Transitions are target-state: the verb names the destination, whatever the current status. Reads no plan review: a ticket finishes the same way whatever reviews its plan has. An epic is answered by its children. |
-| `lit close` | any non-closed → `closed` | `--resolution <duplicate\|superseded\|obsolete\|wontfix> [--of <canonical-id>]` | Closing without finishing; `--of` names the canonical ticket for the redirecting resolutions (required for those, unrepresentable otherwise). |
-| `lit open` | any non-open → `open` | | Returns the issue to the backlog; ownership (assignee) is untouched — only `start` rewrites it. |
-| `lit phase` | `in_progress` → `in_progress`, phase → the `--to` phase | `--to <plan\|impl\|review\|merge>` | Records where the work stands; the status does not change. Any phase may follow any other, so `review` back to `impl` after review findings is one move. A move to the phase the issue is already in records nothing. Prints `phase: impl → review`, or `phase: review (unchanged)`, before the issue's summary. Refused for an issue that is not `in_progress` and for an epic. |
+| `lit start` | any status → the first active status | `[--take]` | Claims the issue and assigns it to you; from finished it is a reopen-and-claim. A ticket already active stays in the status it reached and is reclaimed there. `--take` confirms taking over a lane another checkout holds fresh, and is how a caller with no terminal to prompt does it. |
+| `lit done` | any unfinished status → the first finished status | | Success path; prints post-close capture guidance. Transitions are target-state: the verb names the destination category, whatever the current status. Reads no plan review: a ticket finishes the same way whatever reviews its plan has. An epic is answered by its children. |
+| `lit close` | any unfinished status → the first finished status | `--resolution <duplicate\|superseded\|obsolete\|wontfix> [--of <canonical-id>]` | Closing without finishing; `--of` names the canonical ticket for the redirecting resolutions (required for those, unrepresentable otherwise). |
+| `lit open` | any started or finished status → the first not-started status | | Returns the issue to the backlog; ownership (assignee) is untouched — only `start` rewrites it. |
+| `lit move` | a status → another status of the same category | `--to <status> [--take]` | Records where the work stands inside its category, such as `review` back to `impl` after review findings. A move to the status the issue is already in records nothing. Prints `status: impl → review`, or `status: review (unchanged)`, before the issue's summary. A status the workspace does not define is refused, naming the workspace's statuses; a status in another category is refused, naming the verb that crosses into it (`lit start`, `lit done` or `lit close`, `lit open`). A ticket in a status the workspace does not define moves to any status it defines. Refused for an epic. |
 
 Retention (Issue Retention):
 
@@ -840,8 +917,8 @@ lit children <parent-id> [any lit ls flag]
 lists the issue's direct children in rank order and takes every `lit ls` flag
 (`--status`, `--query`, `--sort`, `--limit`, `--columns`, `--format`, `--at`, and
 the rest), printing exactly what the matching `lit ls --parent` command prints. It
-therefore applies the same defaults as `ls`: closed children are hidden unless a
-status or resolution filter asks for them (`--status open,in_progress,closed`),
+therefore applies the same defaults as `ls`: finished children are hidden unless a
+status or resolution filter asks for them (`--status not_started,active,finished`),
 archived and deleted children are hidden unless `--include-archived` /
 `--include-deleted` is given, and the columns are `id,state,topic,title`. A parent id
 that names no issue exits 4. `lit dep ls <parent> --type parent-child` reads the same
@@ -972,7 +1049,7 @@ A revert writes nothing, and answers on its reason, when:
   too, or leave it;
 - a named write changed something no update document can put back
   (`validation_refused`, exit 3). This covers lifecycle moves (`lit start`, `done`,
-  `close`, `open`, `phase`, archive and delete), which also decide who holds a lane;
+  `close`, `open`, `move`, archive and delete), which also decide who holds a lane;
   creating or purging a ticket; a rank move (`lit rank`); a related-to edge; a
   comment; a `lit label` or `lit bulk label` write from a lit that did not yet record
   label edits as field changes; a write a sync replay re-landed over a merged value;
@@ -1379,7 +1456,7 @@ lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--labe
 See [Workflows](workflows.md) for what the feature is, and run `lit workflows --help`
 for the definition format, the activation rules, and the event catalog.
 Bare `lit workflows` prints the lifecycle spine (every dispatched event, the
-built-in states and the phases inside `in_progress` with enter/exit, and any bound
+workspace's statuses in their set's order with enter/exit, and any bound
 labels) annotated with the definitions
 active at each point and their source layer; `show <id>` resolves one definition
 fully. `edit <id-or-point>` scaffolds a project-layer override (an existing
@@ -1388,8 +1465,12 @@ suffixed `:enter`/`:exit`, or — falling through — a label), always prints it
 and additionally opens it in `$EDITOR` when stdin and stdout are both terminals and `$EDITOR` is set.
 `dry-run` explains a hypothetical occasion built from flags: which definitions would
 fire, why, and the body each would inject — without anything actually firing.
-`--enter` and `--exit` repeat, because one transition can enter several states:
-`lit start` from open enters `in_progress` and `plan`.
+`--enter` and `--exit` repeat, so an occasion can name several states, each a
+status the workspace defines; any other is refused (exit 3). A transition exits
+the status the ticket was in and enters the one it moved to: `lit start` from
+open exits `open` and enters `plan`. A definition bound to a state the
+workspace does not define never fires there, and bare `lit workflows` lists it
+under Warnings.
 
 ### `lit completion`
 

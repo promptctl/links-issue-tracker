@@ -53,8 +53,12 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
+	set, err := e.statuses()
+	if err != nil {
+		return storage.Change{}, storage.Applied{}, err
+	}
 	pos := e.positions()
-	current, err := e.hydrate(rec, pos)
+	current, err := e.hydrate(rec, pos, set)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
@@ -70,7 +74,7 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	// The field write baselines on the POST-action issue, so a start's new
 	// assignee is what the patch diffs against rather than a second assignee
 	// change row restating what the transition already recorded.
-	afterAction, actionEvents, handover, err := e.planLifecycle(current, actor, strings.TrimSpace(c.Reason), c.Action, now)
+	afterAction, actionEvents, handover, err := e.planLifecycle(current, actor, strings.TrimSpace(c.Reason), c.Action, set, now)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
@@ -86,64 +90,40 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	e.writeIssue(rec, patch.issue)
 	e.setLabels(rec.id, model.RawTexts(patch.issue.Labels), now, patch.actor)
 	e.recordEvents(events)
-	issue, err := e.hydrate(rec, e.positions())
+	issue, err := e.hydrate(rec, e.positions(), set)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
 	return c, storage.Applied{Issue: issue, Handover: handover, Fields: patch.changes}, nil
 }
 
-// planLifecycle plans whichever axis the action drives. The three subsets
+// planLifecycle plans whichever axis the action drives. The two subsets
 // partition the sealed action sum, so a retention action reaching the status
 // machine — or the reverse — is unrepresentable rather than guarded against.
 // A nil action is no transition at all, which the type carries as data. Only
 // the status machine can take a ticket, so it is the one axis that can hand
 // a claim over. [LAW:types-are-the-program]
-func (e *Engine) planLifecycle(current model.Issue, actor, reason string, action model.Action, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
+func (e *Engine) planLifecycle(current model.Issue, actor, reason string, action model.Action, set model.StatusSet, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
 	switch a := action.(type) {
 	case nil:
 		return current, nil, nil, nil
 	case model.StatusAction:
-		return e.planStatus(current, actor, reason, a, now)
+		return e.planStatus(current, actor, reason, a, set, now)
 	case model.RetentionAction:
 		post, events, err := planRetention(current, actor, reason, a, now)
 		return post, events, nil, err
-	case model.SetPhase:
-		post, events, err := e.planPhase(current, actor, reason, a, now)
-		return post, events, nil, err
 	default:
-		// [LAW:no-silent-failure] The sealed sum has no fourth axis; only an
+		// [LAW:no-silent-failure] The sealed sum has no third axis; only an
 		// impostor Action reaches here.
 		panic(fmt.Sprintf("illegal Action value %T", action))
 	}
-}
-
-// planPhase moves an in-progress ticket's phase through Issue.PlanPhase, the
-// rule both engines share; the move's whole record is its event, and the row
-// moves only updated_at. [LAW:single-enforcer]
-func (e *Engine) planPhase(current model.Issue, actor, reason string, action model.SetPhase, now time.Time) (model.Issue, []eventSpec, error) {
-	move, err := current.PlanPhase(e.eventsFor(current.ID), action.Phase)
-	if err != nil {
-		return model.Issue{}, nil, err
-	}
-	if !move.Changed() {
-		return current, nil, nil
-	}
-	updated := current
-	updated.UpdatedAt = now
-	return updated, []eventSpec{{
-		action:  string(action.Name()),
-		reason:  reason,
-		actor:   actor,
-		changes: move.FieldChanges(),
-	}}, nil
 }
 
 // planStatus walks the status state machine. Every rejection it can produce is
 // the machine's own — frozen work is out of the flow, a container's state is
 // its children's — and the engine adds only the claimant rule and the
 // integrity floor under a redirecting close.
-func (e *Engine) planStatus(current model.Issue, actor, reason string, action model.StatusAction, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
+func (e *Engine) planStatus(current model.Issue, actor, reason string, action model.StatusAction, set model.StatusSet, now time.Time) (model.Issue, []eventSpec, *claims.Handover, error) {
 	// Who holds the ticket is the claimant claims owns, read from this issue's
 	// own history — never the assignee alone, because lane ownership is keyed
 	// on the checkout recorded on events rather than on
@@ -155,7 +135,7 @@ func (e *Engine) planStatus(current model.Issue, actor, reason string, action mo
 	// check guards a write and there is no write here to guard. Checking first
 	// would make a call that changes nothing fail on the state of an issue it
 	// was never going to touch.
-	plan, err := claims.PlanStatus(current, e.eventsFor(current.ID), action, e.attribution)
+	plan, err := claims.PlanStatus(current, e.eventsFor(current.ID), action, set, now, e.attribution)
 	if err != nil {
 		return model.Issue{}, nil, nil, err
 	}
@@ -171,7 +151,7 @@ func (e *Engine) planStatus(current model.Issue, actor, reason string, action mo
 		action:  string(action.Name()),
 		reason:  reason,
 		actor:   actor,
-		changes: statusChanges(current, updated),
+		changes: transitionChanges(current, updated),
 	}}, plan.Handover(), nil
 }
 
@@ -192,7 +172,7 @@ func planRetention(current model.Issue, actor, reason string, action model.Reten
 		action:  string(action.Name()),
 		reason:  reason,
 		actor:   actor,
-		changes: retentionChanges(current.Retention(), next),
+		changes: storage.RetentionChanges(current.Retention(), next),
 	}}, nil
 }
 
@@ -258,47 +238,12 @@ func planFields(baseline model.Issue, in storage.UpdateIssueInput, actor string,
 	return patch, nil
 }
 
-// statusChanges reports the status axis's change rows — the whole close
-// payload, so that a reopen's clearing of it is as legible in history as the
-// close that set it.
-func statusChanges(before, after model.Issue) []model.FieldChange {
-	var changes []model.FieldChange
-	if before.StatusValue() != after.StatusValue() {
-		changes = append(changes, model.FieldChange{Field: "status", From: before.StatusValue(), To: after.StatusValue()})
-	}
-	if !timesEqual(before.ClosedAtValue(), after.ClosedAtValue()) {
-		changes = append(changes, model.FieldChange{
-			Field: "closed_at", From: formatTime(before.ClosedAtValue()), To: formatTime(after.ClosedAtValue()),
-		})
-	}
-	if !resolutionsEqual(before.ResolutionValue(), after.ResolutionValue()) {
-		changes = append(changes, model.FieldChange{
-			Field: "resolution", From: formatResolution(before.ResolutionValue()), To: formatResolution(after.ResolutionValue()),
-		})
-	}
-	if !stringsEqual(before.RedirectTargetValue(), after.RedirectTargetValue()) {
-		changes = append(changes, model.FieldChange{
-			Field: "redirect_target", From: formatString(before.RedirectTargetValue()), To: formatString(after.RedirectTargetValue()),
-		})
-	}
+// transitionChanges is a transition's history rows: the status axis
+// (storage.StatusChanges), then the assignee a start rewrites.
+func transitionChanges(before, after model.Issue) []model.FieldChange {
+	changes := storage.StatusChanges(before, after)
 	if before.Assignee != after.Assignee {
 		changes = append(changes, model.FieldChange{Field: "assignee", From: before.Assignee.Raw(), To: after.Assignee.Raw()})
-	}
-	return changes
-}
-
-// retentionChanges reports the retention axis's change rows against the
-// timestamp pair the axis projects to, so the history format is the same
-// encoding an export carries.
-func retentionChanges(before, after model.Retention) []model.FieldChange {
-	priorArchived, priorDeleted := model.RetentionTimestamps(before)
-	nextArchived, nextDeleted := model.RetentionTimestamps(after)
-	var changes []model.FieldChange
-	if !timesEqual(priorArchived, nextArchived) {
-		changes = append(changes, model.FieldChange{Field: "archived_at", From: formatTime(priorArchived), To: formatTime(nextArchived)})
-	}
-	if !timesEqual(priorDeleted, nextDeleted) {
-		changes = append(changes, model.FieldChange{Field: "deleted_at", From: formatTime(priorDeleted), To: formatTime(nextDeleted)})
 	}
 	return changes
 }
@@ -328,7 +273,7 @@ func statusViewOf(issue model.Issue) model.StatusView {
 		return model.StatusView{}
 	}
 	return model.StatusView{
-		Value:          issue.State(),
+		Value:          issue.StatusName(),
 		ClosedAt:       issue.ClosedAtValue(),
 		Resolution:     issue.ResolutionValue(),
 		RedirectTarget: issue.RedirectTargetValue(),

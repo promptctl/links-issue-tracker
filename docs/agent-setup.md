@@ -109,7 +109,7 @@ It prints the current, authoritative workflow. The loop it describes is:
 ```sh
 lit next                  # the top workable ticket, ready to start (or: lit backlog for the ranked queue)
 lit show <id>             # read the full ticket before you touch code
-lit start <id>            # claim it (moves it to in_progress, assigns it to you)
+lit start <id>            # claim it (moves it to its first active status, assigns it to you)
 # ...do the work...
 lit comment add <id> --body "Starting: <plan>"   # leave a trail as you go
 lit done <id>             # finish — closes the ticket and prints follow-up capture guidance
@@ -156,7 +156,7 @@ lit doctor [--fix]        # health check; run --fix yourself before escalating a
 ## 7. Finishing
 
 Always commit your code changes. A ticket is done when the work is validated, reviewed, and
-merged — not merely when the code compiles. When in doubt, leave the ticket `in_progress`
+merged — not merely when the code compiles. When in doubt, leave the ticket active
 and report status rather than closing it prematurely.
 
 ---

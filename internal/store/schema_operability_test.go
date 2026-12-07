@@ -62,8 +62,8 @@ func TestWriteOpenRefusesAWorkspaceWhoseWriteRulesItPredates(t *testing.T) {
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError", err, err)
 	}
-	if unsupported.WorkspaceVersion != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingBaseline) != 0 {
-		t.Errorf("refusal = %+v, want workspace v%d, max v%d, min writer v%d, no missing baseline", unsupported, ahead, registryMax, ahead)
+	if unsupported.WorkspaceVersion != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingShape) != 0 {
+		t.Errorf("refusal = %+v, want workspace v%d, max v%d, min writer v%d, no missing shape", unsupported, ahead, registryMax, ahead)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it", ahead),
@@ -224,35 +224,39 @@ func TestSyncOpenMeetsTheMinimumWriterSchema(t *testing.T) {
 }
 
 // TestRollbackSnapshotIsOneTheOlderLitWrites pins the refusal and the rollback
-// it offers to one rule: across real migrations, a snapshot whose minimum
-// writer schema is above the lit is passed over for the next older one, since
-// restoring it would leave a workspace the lit refuses to write.
+// it offers to one rule: a snapshot ahead of this binary whose minimum writer
+// schema is above it is passed over for the next older one, since restoring it
+// would leave a workspace this binary refuses to write, and one whose write
+// rules it keeps is offered.
 func TestRollbackSnapshotIsOneTheOlderLitWrites(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	doltRoot := filepath.Join(t.TempDir(), "dolt")
-	snaps := rollbackHistory(t, ctx, doltRoot)
-	fromV5, fromV3 := snaps[0], snaps[1]
-
-	snap, err := openStoreConnection(ctx, testEnv(), testStderr(), fromV5.Path, "test-workspace-id", engineWrite)
+	registryMax, err := migrations.MaxVersion()
 	if err != nil {
-		t.Fatalf("open snapshot %s: %v", fromV5.Path, err)
+		t.Fatalf("migrations.MaxVersion() error = %v", err)
 	}
-	declareMinWriterSchema(t, ctx, snap, "5")
-	mustCommit(t, ctx, snap, "test: v5 changed a write rule")
-	if err := snap.Close(); err != nil {
-		t.Fatalf("close snapshot: %v", err)
-	}
-
-	withStore(t, ctx, doltRoot, func(st *Store) {
-		for maxSupported, want := range map[int64]string{
-			2: fromV3.Name,
-			4: fromV3.Name,
-			5: fromV5.Name,
-		} {
-			if got := st.searchRollbackSnapshot(ctx, maxSupported); got.err != nil || got.snapshot != want {
-				t.Errorf("search(max %d) = %q (err %v), want %q", maxSupported, got.snapshot, got.err, want)
+	for name, tc := range map[string]struct {
+		minWriter string
+		offered   bool
+	}{
+		"no write rule declared":   {"", true},
+		"a write rule it keeps":    {fmt.Sprint(registryMax), true},
+		"a write rule it predates": {fmt.Sprint(registryMax + 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			doltRoot := filepath.Join(t.TempDir(), "dolt")
+			snaps := rollbackHistory(t, ctx, doltRoot)
+			ahead := aheadSnapshot(t, ctx, doltRoot, tc.minWriter)
+			want := snaps[0].Name
+			if tc.offered {
+				want = ahead.Name
 			}
-		}
-	})
+			withStore(t, ctx, doltRoot, func(st *Store) {
+				if got := st.searchRollbackSnapshot(ctx); got.err != nil || got.snapshot != want {
+					t.Errorf("search = %q (err %v), want %q", got.snapshot, got.err, want)
+				}
+			})
+		})
+	}
 }

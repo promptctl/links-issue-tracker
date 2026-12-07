@@ -229,26 +229,25 @@ func (e *QuarantineBlockError) EventRecord() (map[string]any, map[string]int) {
 }
 
 // UnsupportedSchemaVersionError is returned when Open finds a workspace whose
-// schema is genuinely incompatible with this binary — the live tables do not
-// match the binary's baseline shape. A workspace whose goose bookkeeping is
-// merely ahead of the registry but whose application tables are intact does
-// NOT yield this error; an ahead goose log is a tolerated no-op (goose treats
-// unknown-ahead rows as nothing-to-apply), so only a missing baseline refuses.
+// schema is ahead of this binary and the binary cannot use it: the live tables
+// lack a table or column this binary reads (convergedSchema), or a newer
+// migration changed a write rule. A workspace whose goose bookkeeping is merely
+// ahead of the registry but whose tables still hold everything this binary
+// reads is readable; goose treats unknown-ahead rows as nothing-to-apply.
 //
 // [LAW:one-source-of-truth] MaxSupported is migrations.MaxVersion() — the same
 // value that bounds "pending". There is no second "max supported" constant to
 // drift from the registry, so no startup assertion is needed to keep them
 // coherent: they are the same number.
 //
-// [LAW:types-are-the-program] MissingBaseline carries the schema gaps that
-// classify the workspace as genuinely incompatible (vs. recoverable). Its
-// presence is the discriminator: empty means the application schema is fine
-// (and the binary should not be returning this error), non-empty names the
-// specific tables/columns the binary cannot operate against.
+// [LAW:types-are-the-program] MissingShape carries the schema gaps that make
+// the workspace unreadable here. Its presence is the discriminator: empty means
+// this binary reads the workspace, non-empty names the specific tables/columns
+// it cannot operate without.
 type UnsupportedSchemaVersionError struct {
 	WorkspaceVersion int64
 	MaxSupported     int64
-	MissingBaseline  []string
+	MissingShape     []string
 	// MinWriterSchema is the workspace's minimum writer schema, 0 when none
 	// was read. Above MaxSupported it is why this binary may read the
 	// workspace but not write to it: a migration this binary lacks changed a
@@ -286,9 +285,9 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 		"please upgrade lit (your workspace is at schema version %d; this binary supports up to %d",
 		e.WorkspaceVersion, e.MaxSupported,
 	)
-	if len(e.MissingBaseline) > 0 {
-		fmt.Fprintf(&b, "; the live schema is also missing baseline shape: %s",
-			strings.Join(e.MissingBaseline, ", "))
+	if len(e.MissingShape) > 0 {
+		fmt.Fprintf(&b, "; the live schema also lacks tables or columns this binary reads: %s",
+			strings.Join(e.MissingShape, ", "))
 	}
 	if e.MinWriterSchema > e.MaxSupported {
 		fmt.Fprintf(&b, "; schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it",
@@ -1934,6 +1933,13 @@ func (s *Store) verifyBaselineShape(ctx context.Context) (present int, missing [
 	if err != nil {
 		return 0, nil, err
 	}
+	return s.shapeGaps(ctx, schema)
+}
+
+// shapeGaps compares the live store against schema: how many of its tables are
+// present, and every gap, a fully-absent table as "<table>" and a present
+// table's missing column as "<table>.<column>".
+func (s *Store) shapeGaps(ctx context.Context, schema map[string][]string) (present int, missing []string, err error) {
 	for _, table := range sortedKeys(schema) {
 		actual, err := s.tableColumns(ctx, table)
 		if err != nil {

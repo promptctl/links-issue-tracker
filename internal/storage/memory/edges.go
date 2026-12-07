@@ -312,6 +312,10 @@ func (e *Engine) ListRelationsForIssue(ctx context.Context, issueID model.ID, ty
 func (e *Engine) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]storage.IssueRelations, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	set, err := e.statuses()
+	if err != nil {
+		return nil, err
+	}
 
 	pos := e.positions()
 	ancestry := e.rankAncestry(pos)
@@ -324,11 +328,11 @@ func (e *Engine) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[mod
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos)
+		issue, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return nil, err
 		}
-		bucketed, err := e.bucketRelations(id, e.incidentRelations(id), pos, ancestry)
+		bucketed, err := e.bucketRelations(id, e.incidentRelations(id), pos, set, ancestry)
 		if err != nil {
 			return nil, err
 		}
@@ -363,6 +367,10 @@ func (e *Engine) parentByChild() map[model.ID]model.ID {
 func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Family, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	set, err := e.statuses()
+	if err != nil {
+		return claims.Family{}, err
+	}
 
 	family := model.LaneFamily(issueID, e.relations)
 	parents := e.parentByChild()
@@ -379,7 +387,7 @@ func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Famil
 			recs = append(recs, rec)
 		}
 	}
-	issues, err := e.hydrateAll(recs, e.positions())
+	issues, err := e.hydrateAll(recs, e.positions(), set)
 	if err != nil {
 		return claims.Family{}, err
 	}
@@ -448,13 +456,13 @@ func (e *Engine) detachParents(childID model.ID) int {
 }
 
 // DependencyOrder reads the blocked-by edges between live issues in tree order:
-// live as the store's open and in-progress listing classifies it, the same
+// live as the store's not-started and active listing classifies it, the same
 // population the SQL engine reads.
 func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	listed, err := e.listIssues(storage.ListIssuesFilter{Statuses: []model.State{model.StateOpen, model.StateInProgress}})
+	listed, err := e.listIssues(storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
 	if err != nil {
 		return storage.DependencyOrder{}, err
 	}
@@ -548,7 +556,7 @@ func (e *Engine) parentsLeftWithout(childID, parentID model.ID) int {
 // (a blocked-by edge reads "src blocked-by dst", which makes BlockedBy and
 // Blocks the two readings of one edge set) lives in exactly one place.
 // [LAW:single-enforcer]
-func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, pos map[model.ID]int, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
+func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, pos map[model.ID]int, set model.StatusSet, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
 	out := storage.IssueRelations{Children: []model.Issue{}, BlockedBy: []model.Issue{}, Blocks: []model.Issue{}}
 	for _, rel := range relations {
 		// Which bucket an edge lands in is a function of its type and which
@@ -573,7 +581,7 @@ func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, p
 		if !present {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos)
+		issue, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return storage.IssueRelations{}, err
 		}
@@ -592,7 +600,7 @@ func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, p
 // relatedIssues returns the hydrated related-to counterparts of focalID. It is
 // GetIssueAdjacency's concern alone — no batch consumer wants peer links, which
 // is why they stay out of the shared IssueRelations shape.
-func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, pos map[model.ID]int, ancestry storage.RankAncestry) ([]model.Issue, error) {
+func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, pos map[model.ID]int, set model.StatusSet, ancestry storage.RankAncestry) ([]model.Issue, error) {
 	out := []model.Issue{}
 	for _, rel := range relations {
 		if rel.Type != model.RelRelatedTo {
@@ -606,7 +614,7 @@ func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, pos
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos)
+		issue, err := e.hydrate(rec, pos, set)
 		if err != nil {
 			return nil, err
 		}

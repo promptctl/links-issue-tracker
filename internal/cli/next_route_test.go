@@ -1755,8 +1755,8 @@ func TestRouteNextServesOpenTicketInAnExpiredForeignLane(t *testing.T) {
 	if served.Row.ID != b1.ID {
 		t.Fatalf("served = %q, want %q — an expired claim must not push a ready ticket behind the lower-ranked %q", served.Row.ID, b1.ID, c1.ID)
 	}
-	if served.Row.State() != model.StateOpen {
-		t.Fatalf("served row state = %v, want open — this pick must rest on the lane being unheld alone, never on an orphan", served.Row.State())
+	if served.Row.Category() != model.CategoryNotStarted {
+		t.Fatalf("served row category = %v, want not_started — this pick must rest on the lane being unheld alone, never on an orphan", served.Row.Category())
 	}
 }
 
@@ -1789,8 +1789,8 @@ func TestRouteNextContinuesEpicIntoAnExpiredForeignLane(t *testing.T) {
 	if served.Row.ID != a2.ID || served.Lane.Epic() != epicA.ID {
 		t.Fatalf("served = %q in epic %q, want %q in %q", served.Row.ID, served.Lane.Epic(), a2.ID, epicA.ID)
 	}
-	if served.Row.State() != model.StateOpen {
-		t.Fatalf("served row state = %v, want open — the pick must rest on the lane being unheld alone, never on an orphan", served.Row.State())
+	if served.Row.Category() != model.CategoryNotStarted {
+		t.Fatalf("served row category = %v, want not_started — the pick must rest on the lane being unheld alone, never on an orphan", served.Row.Category())
 	}
 }
 
@@ -1979,8 +1979,8 @@ func TestRouteNextServesAnAbandonedOnPathDependency(t *testing.T) {
 	if served.Row.ID != dep.ID {
 		t.Fatalf("served = %q, want %q (the dependency gating our own blocked lane)", served.Row.ID, dep.ID)
 	}
-	if served.Row.State() != model.StateInProgress {
-		t.Fatalf("served row state = %v, want in_progress — the point of this path is that step 1b admits abandoned in-flight work", served.Row.State())
+	if served.Row.Category() != model.CategoryActive {
+		t.Fatalf("served row category = %v, want active — the point of this path is that step 1b admits abandoned in-flight work", served.Row.Category())
 	}
 }
 
