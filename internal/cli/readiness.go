@@ -36,75 +36,99 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"
-// line (minus open dependencies, which it gives their own line) and the epic
-// plan's blocked marker.
+// line (minus open dependencies, which it gives their own line), the epic
+// plan's blocked marker, and the refusal of a start.
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
+func (r BlockingReason) Phrase() string { return r.words().phrase }
+
+// clears says what makes this reason stop blocking the issue: the work that
+// discharges it, and the command that does, worded for the refusal of a start.
+func (r BlockingReason) clears(blocked blockedIssue) string { return r.words().clears(blocked) }
+
+// reasonWords is how one blocking reason reads: its phrase, and what clears it
+// on the issue it blocks.
+type reasonWords struct {
+	phrase string
+	clears func(blocked blockedIssue) string
+}
+
+// words is the one per-kind table of how a blocking reason reads.
+// [LAW:one-source-of-truth] A kind's phrase and its clearing act are one entry,
+// so a kind cannot gain the one without the other.
 // [LAW:no-silent-failure] The default panics rather than rendering a blocking
 // kind as empty text: a newly registered kind must fail loudly here instead of
-// arriving on screen as a blank reason or, worse, no reason at all.
-func (r BlockingReason) Phrase() string {
-	if label, ok := r.dependency(); ok {
-		return fmt.Sprintf("blocker %s still open", label)
+// arriving on screen as a blank reason, or at an agent as a reason it cannot
+// act on.
+func (r BlockingReason) words() reasonWords {
+	if dep, ok := r.dependency(); ok {
+		return reasonWords{
+			phrase: fmt.Sprintf("blocker %s still open", dep),
+			clears: func(blocked blockedIssue) string {
+				// Every edge that holds the blocker: the issue's own, unless the
+				// reason is inherited, and each epic above whose gate it is. One
+				// id is named once, as the direct edge, even where an epic gates
+				// on it too, and dropping only that edge would leave the epic's.
+				id := blocked.relations.Issue.ID
+				edges := blocked.ancestry.gatingEpics(blocked.relations, dep.id)
+				if !dep.viaEpic {
+					edges = append([]model.ID{id}, edges...)
+				}
+				drops := make([]string, len(edges))
+				for i, edge := range edges {
+					drops[i] = fmt.Sprintf("`lit dep rm %s --blocked-by %s`", edge, dep.id)
+				}
+				return fmt.Sprintf("clears when %s is done or closed, or when %s drops every edge that holds it", dep.id, strings.Join(drops, " and "))
+			},
+		}
 	}
 	if label, ok := blockingLabelOf(r.Kind); ok {
-		return label
+		return reasonWords{
+			phrase: label,
+			clears: func(blocked blockedIssue) string {
+				return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", blocked.relations.Issue.ID, label)
+			},
+		}
 	}
 	switch r.Kind {
 	case annotation.MissingField:
-		return "missing " + r.Detail
+		return reasonWords{
+			phrase: "missing " + r.Detail,
+			clears: func(blockedIssue) string { return fmt.Sprintf("clears when the ticket's %s is set", r.Detail) },
+		}
 	case annotation.EarlierSiblingPending:
-		return fmt.Sprintf("earlier sibling %s still open", r.ticket())
+		return reasonWords{
+			phrase: fmt.Sprintf("earlier sibling %s still open", r.ticket()),
+			clears: func(blocked blockedIssue) string {
+				id := blocked.relations.Issue.ID
+				return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", r.ticket(), id, id, id, r.ticket())
+			},
+		}
 	default:
-		panic("BlockingReason.Phrase: blocking kind with no phrasing: " + r.Kind.String())
+		panic("BlockingReason.words: blocking kind with no wording: " + r.Kind.String())
 	}
 }
 
-// reasonSite is where a blocked issue sits: its own relations and those of the
-// epics above it. A reason's clearing act can name another ticket — the epic an
-// inherited blocker's edge lives on — and that ticket is read from here.
-type reasonSite struct {
-	subject storage.IssueRelations
-	epics   map[model.ID]storage.IssueRelations
+// blockedIssue is a blocked issue as readiness read it: its own relations, and
+// the epics above it with their gates. A reason's clearing act can name another
+// ticket — the epic an inherited blocker's edge lives on — and reads it here.
+type blockedIssue struct {
+	relations storage.IssueRelations
+	ancestry  epicAncestry
 }
 
-// clears says what makes this reason stop blocking the issue at site: the work
-// that discharges it, and the command that does, worded for the refusal of a
-// start. It is Phrase's companion, keyed by the same kinds.
-// [LAW:one-source-of-truth] The refusal reads every reason through here and
-// never lists kinds of its own, so a kind the registry adds reaches it with no
-// second list to keep current.
-// [LAW:no-silent-failure] The default panics, as Phrase's does: a kind with no
-// clearing act must fail loudly, not reach an agent as a reason it cannot act on.
-func (r BlockingReason) clears(site reasonSite) string {
-	id := site.subject.Issue.ID
-	if label, ok := blockingLabelOf(r.Kind); ok {
-		return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", id, label)
-	}
-	if label, ok := r.dependency(); ok {
-		// Every edge that holds the blocker: the issue's own, unless the reason
-		// is inherited, and each epic above that carries it. One id is named
-		// once, as the direct edge, even where an epic carries it too, and
-		// dropping only that edge would leave the epic's holding.
-		holders := carriersOf(site.subject, site.epics, label.id)
-		if !label.viaEpic {
-			holders = append([]model.ID{id}, holders...)
-		}
-		drops := make([]string, len(holders))
-		for i, holder := range holders {
-			drops[i] = fmt.Sprintf("`lit dep rm %s --blocked-by %s`", holder, label.id)
-		}
-		return fmt.Sprintf("clears when %s is done or closed, or when %s drops every edge that holds it", label.id, strings.Join(drops, " and "))
-	}
-	switch r.Kind {
-	case annotation.EarlierSiblingPending:
-		return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", r.ticket(), id, id, id, r.ticket())
-	case annotation.MissingField:
-		return fmt.Sprintf("clears when the ticket's %s is set", r.Detail)
-	default:
-		panic("BlockingReason.clears: blocking kind with no clearing act: " + r.Kind.String())
-	}
+// blockedBy is every reason readiness holds an issue back for, head plus tail,
+// so a blocked verdict naming no reason cannot be built: its claim is "not
+// startable, and here is why". [LAW:types-are-the-program]
+type blockedBy struct {
+	first BlockingReason
+	more  []BlockingReason
+}
+
+// all is every reason, in annotation order.
+func (b blockedBy) all() []BlockingReason {
+	return append([]BlockingReason{b.first}, b.more...)
 }
 
 // IssueReadiness is the sealed readiness classification of one issue's
@@ -126,6 +150,15 @@ func (r IssueReadiness) IsReady() bool { return len(r.blocking) == 0 }
 
 // BlockingReasons returns the classified blocking facts, in annotation order.
 func (r IssueReadiness) BlockingReasons() []BlockingReason { return r.blocking }
+
+// Blocked returns every reason the issue is held back for, and false when
+// nothing holds it back.
+func (r IssueReadiness) Blocked() (blockedBy, bool) {
+	if len(r.blocking) == 0 {
+		return blockedBy{}, false
+	}
+	return blockedBy{first: r.blocking[0], more: r.blocking[1:]}, true
+}
 
 // IsOrphaned reports whether the issue carries the orphaned staleness fact.
 func (r IssueReadiness) IsOrphaned() bool { return r.orphaned }

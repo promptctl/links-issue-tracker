@@ -62,7 +62,7 @@ git log --oneline HEAD ^<headRefOid> ^origin/master   # or the repo's default br
 
 Nothing listed and a clean tree: nothing is in flight here — detach onto the trunk as "Finishing a ticket" does, and go on to "Open PRs".  A branch rewritten since the merge lists copies of merged commits too; read each and keep only new work.
 
-Otherwise sort the uncommitted changes by the rules in "Uncommitted changes" below — discard the junk, stash what is plainly unrelated — and commit what is left onto this branch, so the work is one list of commits and nothing of it rides the shared stash.  File the follow-up in the merged ticket's epic and lane with `--top`, so no open ticket of its lane ranks ahead of it and blocks its start, `lit start` it, and cut its branch from the trunk as step 3 of "Working the ticket" describes, under "Otherwise, branch from an up-to-date trunk".  Cherry-pick the listed commits, plus the one you just made, onto it in order.  Leave the merged branch where it is, and continue at step 4 of "Working the ticket".
+Otherwise sort the uncommitted changes by the rules in "Uncommitted changes" below — discard the junk, stash what is plainly unrelated — and commit what is left onto this branch, so the work is one list of commits and nothing of it rides the shared stash.  File the follow-up in the merged ticket's epic and lane with `--top`: it carries work already done, so it comes first in its lane. `lit start` it, and cut its branch from the trunk as step 3 of "Working the ticket" describes, under "Otherwise, branch from an up-to-date trunk".  Cherry-pick the listed commits, plus the one you just made, onto it in order.  Leave the merged branch where it is, and continue at step 4 of "Working the ticket".
 
 #### Uncommitted changes
 

@@ -6,77 +6,74 @@ import (
 	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
+	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
 
 // refuseBlockedStart is the readiness gate on a start, the admitFunc startSpec
 // hands the hold gate: it refuses a start that takes an issue lit holds
-// blocked — into in_progress, over from another checkout, or back — naming
-// every reason and what clears each one. A blocked issue is not pullable work,
-// by whatever route an agent names it: `lit next` declines to serve it, and
-// this is what makes declining binding.
+// blocked — into in_progress, over from another holder, or back — naming every
+// reason and what clears each one. A blocked issue is not pullable work, by
+// whatever route an agent names it: `lit next` declines to serve it, and this
+// is what makes declining binding. A start that takes nothing — another session
+// of the holding checkout re-running it — lands, blocked or not.
 //
 // [LAW:single-enforcer] The verdict is the one `lit next`, `lit backlog`, `lit
 // ls --columns blocked` and the epic plan reach: annotateIssues run over this
 // one issue under the same required-fields policy, read by ClassifyReadiness.
 // No rule of its own decides what blocks.
 //
-// The kinds that block are recorded on the command's event before the verdict,
-// an empty list for a start the gate let through, so a refused start's event
-// and a landed one carry the same fact. [LAW:nothing-unseen]
-func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, issue model.Issue) error {
+// Every start records what it takes and every reason that blocks the issue,
+// before the verdict, so a refused start's event and a landed one carry the
+// same facts, and an empty list says the gate found nothing. [LAW:nothing-unseen]
+func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan claims.StatusPlan) error {
 	requiredFields, err := readyRequiredFields(ctx, inv.Env, ap)
 	if err != nil {
 		return err
 	}
-	annotated, err := annotateIssues(ctx, ap.Store, requiredFields, []model.Issue{issue})
+	annotated, err := annotateIssues(ctx, ap.Store, requiredFields, []model.Issue{plan.Current})
 	if err != nil {
 		return err
 	}
-	reasons := ClassifyReadiness(annotated.rows[0].Annotations).BlockingReasons()
-	kinds := make([]string, len(reasons))
-	for i, reason := range reasons {
-		kinds[i] = reason.Kind.String()
-	}
-	telemetry.Set(ctx, "start.blocking_kinds", kinds)
-	if len(reasons) == 0 {
+	readiness := ClassifyReadiness(annotated.rows[0].Annotations)
+	telemetry.Set(ctx, "start.takes", plan.Takes())
+	telemetry.Set(ctx, "start.blocking", blockingFacts(readiness.BlockingReasons()))
+	reasons, blocked := readiness.Blocked()
+	if !blocked || !plan.Takes() {
 		return nil
 	}
-	site := reasonSite{subject: annotated.details[issue.ID], epics: annotated.epics}
-	lines := make([]blockedLine, len(reasons))
+	return blockedStartError{blocked: blockedIssue{relations: annotated.details[plan.Current.ID], ancestry: annotated.ancestry}, reasons: reasons}
+}
+
+// blockingFact is one reason a start's issue is blocked, as the event records
+// it: the annotation kind, and its detail — the blocker or sibling id, the
+// label, or the field.
+type blockingFact struct {
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+}
+
+func blockingFacts(reasons []BlockingReason) []blockingFact {
+	facts := make([]blockingFact, len(reasons))
 	for i, reason := range reasons {
-		lines[i] = blockedLine{reason: reason, clears: reason.clears(site)}
+		facts[i] = blockingFact{Kind: reason.Kind.String(), Detail: reason.Detail}
 	}
-	return blockedStartError{issueID: issue.ID, first: lines[0], more: lines[1:]}
+	return facts
 }
 
-// blockedStartError is the readiness gate's refusal of a start. The reasons are
-// head-plus-tail so a refusal naming no reason cannot be built: its claim is
-// "not startable, and here is why", as statusBlocked's is on the epic plan.
-// [LAW:types-are-the-program]
+// blockedStartError is the readiness gate's refusal of a start: the issue as
+// readiness read it, and every reason it is blocked for.
 type blockedStartError struct {
-	issueID model.ID
-	first   blockedLine
-	more    []blockedLine
-}
-
-// blockedLine is one reason a start was refused for, in the words every surface
-// that names a blocker uses (BlockingReason.Phrase), and what clears it.
-type blockedLine struct {
-	reason BlockingReason
-	clears string
+	blocked blockedIssue
+	reasons blockedBy
 }
 
 func (e blockedStartError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s is blocked and cannot be started until every reason below clears:", e.issueID)
-	for _, line := range e.lines() {
-		fmt.Fprintf(&b, "\n  %s: %s", line.reason.Phrase(), line.clears)
+	fmt.Fprintf(&b, "%s is blocked and cannot be started until every reason below clears:", e.blocked.relations.Issue.ID)
+	for _, reason := range e.reasons.all() {
+		fmt.Fprintf(&b, "\n  %s: %s", reason.Phrase(), reason.clears(e.blocked))
 	}
 	return b.String()
-}
-
-func (e blockedStartError) lines() []blockedLine {
-	return append([]blockedLine{e.first}, e.more...)
 }

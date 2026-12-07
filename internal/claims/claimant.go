@@ -123,7 +123,7 @@ func (h Handover) Live(lane Standing) bool {
 type StatusPlan struct {
 	Current, Updated model.Issue
 	Prior, Post      Claimant
-	reclaims         bool
+	starts, reclaims bool
 }
 
 // PlanStatus runs action against issue, whose own history is events, under
@@ -138,7 +138,17 @@ func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.Statu
 	post := prior.After(action, taker)
 	updated.Assignee = post.Assignee
 	start, isStart := action.(model.Start)
-	return StatusPlan{Current: issue, Updated: updated, Prior: prior, Post: post, reclaims: isStart && start.Reclaim}, nil
+	return StatusPlan{Current: issue, Updated: updated, Prior: prior, Post: post, starts: isStart, reclaims: isStart && start.Reclaim}, nil
+}
+
+// Takes reports that the transition is a start that takes the ticket: into a
+// new status, to a holder that did not hold it — nobody's claim before, or
+// another checkout's — or back with the lane a sibling's start moved away. A
+// new assignee in the holding checkout takes nothing, because the checkout is
+// the holder and every session in it the same one; it still Records.
+func (p StatusPlan) Takes() bool {
+	holderMoves := p.Post.Established != p.Prior.Established || p.Post.Checkout != p.Prior.Checkout
+	return p.starts && (p.Updated.StatusValue() != p.Current.StatusValue() || holderMoves || p.reclaims)
 }
 
 // Records reports that the transition writes: it moves the status, the

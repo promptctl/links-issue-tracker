@@ -105,7 +105,7 @@ func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]st
 	if err != nil {
 		h.t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	return gathered.rows, gathered.details, gathered.epics
+	return gathered.rows, gathered.details, gathered.ancestry.relations
 }
 
 // A checkout's own held lane wins over a higher-ranked, entirely unclaimed

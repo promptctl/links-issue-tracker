@@ -80,8 +80,8 @@ func startRefusalKinds(h readyTestHarness, id model.ID) []annotation.Kind {
 		h.t.Fatalf("start %s: error reason = %v, want %v", id, got, reasonTicketBlocked)
 	}
 	var kinds []annotation.Kind
-	for _, line := range refusal.lines() {
-		kinds = append(kinds, line.reason.Kind)
+	for _, reason := range refusal.reasons.all() {
+		kinds = append(kinds, reason.Kind)
 	}
 	return kinds
 }
@@ -108,7 +108,7 @@ func epicPlanBlockingKinds(h readyTestHarness, epicID, id model.ID) []annotation
 			return nil
 		}
 		var kinds []annotation.Kind
-		for _, reason := range append([]BlockingReason{blocked.reason}, blocked.more...) {
+		for _, reason := range blocked.reasons.all() {
 			kinds = append(kinds, reason.Kind)
 		}
 		return kinds

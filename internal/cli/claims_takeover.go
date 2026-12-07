@@ -72,14 +72,14 @@ type holdReading struct {
 // guards, run after the gate with what it read.
 type heldAuthorizeFunc = func(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, hold holdReading) (afterApply, error)
 
-// admitFunc is what a transition asks of the issue before it may take it: the
-// refusal, or nil. A start asks readiness (refuseBlockedStart); a transition
-// that asks nothing passes admitAll.
-type admitFunc = func(ctx context.Context, inv Invocation, ap *app.App, issue model.Issue) error
+// admitFunc is what a transition asks of the plan it would write before it may
+// write it: the refusal, or nil. A start asks readiness of the ticket it takes
+// (refuseBlockedStart); a transition that asks nothing passes admitAll.
+type admitFunc = func(ctx context.Context, inv Invocation, ap *app.App, plan claims.StatusPlan) error
 
 // admitAll is the admitFunc of a transition that asks nothing of the issue
 // beyond the hold.
-func admitAll(context.Context, Invocation, *app.App, model.Issue) error { return nil }
+func admitAll(context.Context, Invocation, *app.App, claims.StatusPlan) error { return nil }
 
 // withHoldGate is the one wiring of the hold gate onto a transition: it
 // registers the single --take flag, runs authorizeHold ahead of the
@@ -87,8 +87,8 @@ func admitAll(context.Context, Invocation, *app.App, model.Issue) error { return
 // hook owes. `start`, `move` and `done` — the verbs that act on work in
 // flight — are built through it, so the three cannot disagree about who may
 // act or what crossing a hold takes. [LAW:single-enforcer] admit is what the
-// transition asks of the issue it takes, run in the gate's fixed order, so a
-// verb with a precondition of its own supplies it as a value rather than as a
+// transition asks of the plan it would write, run in the gate's fixed order, so
+// a verb with a precondition of its own supplies it as a value rather than as a
 // branch here. [LAW:dataflow-not-control-flow]
 func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 	return func(fs *cobraFlagSet) authorizeFunc {
@@ -145,11 +145,11 @@ func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) 
 // already names this checkout, in a lane somebody took since, comes back as a
 // reclaim, so taking the lane back records the event that does it.
 //
-// admit is asked of every transition that writes, whoever holds the lane, after
-// the issue's own refusals and before the hold is weighed: crossing a hold
-// cannot satisfy it, so a takeover is not worth confirming for what it refuses.
-// A start that writes nothing — a repeat in a lane this checkout took last —
-// takes nothing from anyone, so it is not asked.
+// admit is asked of every transition the gate weighs, whoever holds the lane,
+// after the issue's own refusals and before the hold: crossing a hold cannot
+// satisfy it, so a takeover is not worth confirming for what it refuses. It is
+// handed the plan Apply would write, reclaim included, and what that plan
+// takes decides its verdict. [LAW:dataflow-not-control-flow]
 func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, admit admitFunc, take bool, gather func() (checkoutFacts, error)) (model.Action, holdReading, string, error) {
 	// A takeover is worth confirming only for a transition that can land. The
 	// issue's own rules refuse a frozen issue, a container, and a move across
@@ -169,12 +169,12 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	records, err := landable(prior, action, self, set, now)
+	plan, err := landable(prior, action, self, set, now)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
 	start, starts := action.(model.Start)
-	if !records && !starts {
+	if !plan.Records() && !starts {
 		return action, holdReading{}, "", nil
 	}
 	family, err := ap.Store.LaneFamily(ctx, issueID)
@@ -191,14 +191,15 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// A start the ticket's record calls a repeat is owed a write only when the
 	// lane went to somebody else since; the public checkout re-running its own
 	// start took nothing from anyone.
-	if starts && !records && !(taken && taker == self) {
+	if starts && !plan.Records() && !(taken && taker == self) {
 		start.Reclaim = true
 		action = start
-	}
-	if records || start.Reclaim {
-		if err := admit(ctx, inv, ap, prior.issue); err != nil {
+		if plan, err = landable(prior, action, self, set, now); err != nil {
 			return nil, holdReading{}, "", err
 		}
+	}
+	if err := admit(ctx, inv, ap, plan); err != nil {
+		return nil, holdReading{}, "", err
 	}
 	// This checkout took the lane last, so nobody can hold it but this
 	// checkout: the transition is ours, and needs neither the clock nor the
@@ -231,20 +232,15 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 
 // landable runs the issue's own refusal of action on the state the gate read —
 // claims.PlanStatus, the plan both engines run inside Apply — under the status
-// set in force, at the gate's instant, and reports whether the transition
-// records anything when taken by self.
-func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (records bool, err error) {
+// set in force, at the gate's instant, taken by self, and returns that plan.
+func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (claims.StatusPlan, error) {
 	switch action := action.(type) {
 	case model.StatusAction:
-		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
-		if err != nil {
-			return false, err
-		}
-		return plan.Records(), nil
+		return claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
 	}
 	// withHoldGate wraps only start, move and done, so anything else is a
 	// wiring error, not a caller's mistake. [LAW:no-silent-failure]
-	return false, fmt.Errorf("hold gate: %T is neither a status action nor a phase move", action)
+	return claims.StatusPlan{}, fmt.Errorf("hold gate: %T is neither a status action nor a phase move", action)
 }
 
 // heldByLine names who holds a ticket the caller is about to act on: the

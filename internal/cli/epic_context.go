@@ -48,22 +48,19 @@ type statusReady struct{}
 func (statusReady) marker() string { return "[ready]" }
 
 // statusBlocked is a child the readiness gate holds back, carrying every reason
-// it holds it back FOR. The payload is head-plus-tail rather than a slice so a
-// blocked child with no reason cannot be constructed: the marker's claim is
-// "not startable, and here is why".
+// it holds it back FOR (blockedBy, which cannot be empty).
 //
 // Some of the registry's blocking kinds have no id to name — a missing field,
 // a reserved blocking label — so one phrasing (BlockingReason.Phrase) covers
 // every kind, and the renderer never asks which kind it holds.
 // [LAW:dataflow-not-control-flow]
 type statusBlocked struct {
-	reason BlockingReason   // the witness — a blocked child always has at least one
-	more   []BlockingReason // any further reasons, in annotation order
+	reasons blockedBy
 }
 
 func (s statusBlocked) marker() string {
-	phrases := []string{s.reason.Phrase()}
-	for _, reason := range s.more {
+	var phrases []string
+	for _, reason := range s.reasons.all() {
 		phrases = append(phrases, reason.Phrase())
 	}
 	// Every reason, not the first: naming one of three invites closing it and
@@ -143,18 +140,16 @@ const statusMarkerWidth = len("[closed]")
 // recomputed here. A display deriving its own blocker list from `blocks` edges
 // alone would draw [ready] a child held back by any of the registry's other
 // blocking kinds — a missing required field, a reserved blocking label, an
-// earlier same-lane sibling — while `lit next` refuses to serve it. IsReady is false
-// exactly when BlockingReasons is non-empty, by that type's construction, so
-// the head index below is total.
+// earlier same-lane sibling — while `lit next` refuses to serve it.
 func classifyChildStatus(child model.Issue, readiness IssueReadiness) childStatus {
 	if model.Frozen(child.Retention()) || child.Category() != model.CategoryNotStarted {
 		return statusStanding{standing: issueStanding(child)}
 	}
-	if readiness.IsReady() {
+	reasons, blocked := readiness.Blocked()
+	if !blocked {
 		return statusReady{}
 	}
-	reasons := readiness.BlockingReasons()
-	return statusBlocked{reason: reasons[0], more: reasons[1:]}
+	return statusBlocked{reasons: reasons}
 }
 
 // buildEpicContext resolves an epic and its children into an EpicContext.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,12 +132,12 @@ func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 // refusal as a reason nothing in it says how to clear.
 func TestEveryBlockingKindHasAClearingAct(t *testing.T) {
 	t.Parallel()
-	site := reasonSite{subject: storage.IssueRelations{Issue: model.Issue{ID: "gate-1"}}}
+	blocked := blockedIssue{relations: storage.IssueRelations{Issue: model.Issue{ID: "gate-1"}}}
 	for _, kind := range annotation.Kinds() {
 		if kind.ReadinessRole() != annotation.RoleBlocking {
 			continue
 		}
-		if got := (BlockingReason{Kind: kind, Detail: "gate-2"}).clears(site); got == "" {
+		if got := (BlockingReason{Kind: kind, Detail: "gate-2"}).clears(blocked); got == "" {
 			t.Errorf("clears(%s) is empty", kind)
 		}
 	}
@@ -210,11 +211,11 @@ func TestClearingTheLastReasonMakesTheTicketStartable(t *testing.T) {
 	held := f.task("Held twice", "solo", NeedsDesignLabel)
 	f.addDependency(held.ID, blocker.ID)
 
-	if got := len(f.refusal(held.ID).lines()); got != 2 {
+	if got := len(f.refusal(held.ID).reasons.all()); got != 2 {
 		t.Fatalf("refused for %d reasons, want 2", got)
 	}
 	f.closeIssue(blocker.ID, "")
-	if got := f.refusal(held.ID).lines(); len(got) != 1 || got[0].reason.Kind != annotation.NeedsDesign {
+	if got := f.refusal(held.ID).reasons.all(); len(got) != 1 || got[0].Kind != annotation.NeedsDesign {
 		t.Fatalf("after the blocker closed, refused for %v, want needs-design alone", got)
 	}
 	f.edit(held.ID, storage.RemoveLabel{Name: NeedsDesignLabel, Actor: "tester"})
@@ -244,6 +245,62 @@ func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 	f.started(ours.ID)
 	if _, err := f.runTransitionAs(doneSpec, ours.ID, "agent"); err != nil {
 		t.Fatalf("done of our own blocked work: %v", err)
+	}
+}
+
+// Every session of the checkout that holds a ticket is the same holder, so
+// another session's start of it, blocked in flight, takes nothing and lands —
+// recording the new assignee — as the first session's repeat does. The run
+// clears the inherited session id so each --by is its own identity.
+func TestAnotherSessionOfTheHoldingCheckoutStartsBlockedWorkInFlight(t *testing.T) {
+	t.Parallel()
+	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "")
+	f := newGateFixture(t)
+	blocker := f.loose("Blocker")
+	ours := f.task("Ours", "ours")
+	f.started(ours.ID)
+	f.addDependency(ours.ID, blocker.ID)
+	if _, err := f.runTransitionAs(startSpec, ours.ID, "second-session"); err != nil {
+		t.Fatalf("another session's start of the checkout's own blocked work: %v", err)
+	}
+	if got := f.issueDetail(ours.ID).AssigneeValue(); got != "second-session" {
+		t.Fatalf("assignee after the second session's start = %q, want second-session", got)
+	}
+}
+
+// A start's event says whether it takes the ticket and every reason the ticket
+// is blocked for, with the blocker, label or field each names — a refused
+// start's and a landed one's alike, the landed one's list empty.
+func TestAStartsEventNamesWhatItTakesAndWhatBlocksIt(t *testing.T) {
+	t.Parallel()
+	f := newGateFixture(t)
+	blocker := f.loose("Blocker")
+	held := f.task("Held", "solo", NeedsDesignLabel)
+	f.addDependency(held.ID, blocker.ID)
+	facts := func(id model.ID) map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		event, _ := recordLeaf(transitionLeaf(startSpec), f.ctx, dirInvocation(t, t.TempDir(), &out, &out, nil), f.ap, []string{id.Raw(), "--by", "agent"})
+		got := map[string]any{}
+		for key, value := range writtenFacts(t, event) {
+			if key == "start.takes" || key == "start.blocking" {
+				got[key] = value
+			}
+		}
+		return got
+	}
+
+	refused := map[string]any{"start.takes": true, "start.blocking": []any{
+		map[string]any{"kind": annotation.OpenDependency.String(), "detail": blocker.ID.Raw()},
+		map[string]any{"kind": annotation.NeedsDesign.String(), "detail": NeedsDesignLabel},
+	}}
+	if got := facts(held.ID); !reflect.DeepEqual(got, refused) {
+		t.Fatalf("refused start's facts = %v, want %v", got, refused)
+	}
+	f.closeIssue(blocker.ID, "")
+	f.edit(held.ID, storage.RemoveLabel{Name: NeedsDesignLabel, Actor: "tester"})
+	if got, want := facts(held.ID), map[string]any{"start.takes": true, "start.blocking": []any{}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("landed start's facts = %v, want %v", got, want)
 	}
 }
 

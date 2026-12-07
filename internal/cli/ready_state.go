@@ -187,7 +187,10 @@ func issueRelationsOf(ctx context.Context, st storage.Store, id model.ID) (stora
 // own edge is a fact about the epic, which lit doctor's inversion pass orders.
 func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry heldAncestry, dependencyOrder func() (storage.DependencyOrder, error)) annotation.Annotator {
 	// [LAW:dataflow-not-control-flow] Dependency lookup runs for every issue;
-	// empty blockers list means no annotations, not a skipped operation.
+	// empty blockers list means no annotations, not a skipped operation. The
+	// rank-inversion question is asked of each open direct dependency, and
+	// dependencyOrder answers it from one whole-store read made on the first
+	// ask (dependencyOrderOnce), so a pass that meets none reads nothing.
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		detail := details[issue.ID]
 		// Collect the blocking deps and sort by ID for stable annotation
@@ -263,36 +266,27 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 	}
 	gates := make(map[model.ID][]model.Issue, len(relations))
 	for epicID, epic := range relations {
-		gates[epicID] = epicGates(epic)
+		for _, dep := range epic.BlockedBy {
+			if dep.InPlay() {
+				gates[epicID] = append(gates[epicID], dep)
+			}
+		}
 	}
 	return epicAncestry{relations: relations, gates: gates}, nil
 }
 
-// epicGates returns the unfinished blockers of an epic: the blockers it passes
-// down to every issue under it. [LAW:one-source-of-truth] The ancestry the
-// readiness gates read and the refusal that names an inherited blocker's epic
-// (carriersOf) both read this one rule.
-func epicGates(epic storage.IssueRelations) []model.Issue {
-	var gates []model.Issue
-	for _, dep := range epic.BlockedBy {
-		if dep.InPlay() {
-			gates = append(gates, dep)
-		}
-	}
-	return gates
-}
-
-// carriersOf returns the epics above subject, nearest first, that pass blocker
-// down to it. One blocker can sit on several of them, and removing one edge
+// gatingEpics returns the epics above subject, nearest first, whose gates
+// include blocker. One blocker can gate several of them, and removing one edge
 // leaves the others holding the subject back, so every one is named.
-func carriersOf(subject storage.IssueRelations, epics map[model.ID]storage.IssueRelations, blocker model.ID) []model.ID {
-	var carriers []model.ID
-	for epicID := range epicsAbove(subject, epics) {
-		if slices.ContainsFunc(epicGates(epics[epicID]), func(gate model.Issue) bool { return gate.ID == blocker }) {
-			carriers = append(carriers, epicID)
+// [LAW:one-source-of-truth] It reads the gates inheritedDependencies reads.
+func (a epicAncestry) gatingEpics(subject storage.IssueRelations, blocker model.ID) []model.ID {
+	var epics []model.ID
+	for epicID := range epicsAbove(subject, a.relations) {
+		if slices.ContainsFunc(a.gates[epicID], func(gate model.Issue) bool { return gate.ID == blocker }) {
+			epics = append(epics, epicID)
 		}
 	}
-	return carriers
+	return epics
 }
 
 // climbContainers loads the relations of every epic above the given issues, one

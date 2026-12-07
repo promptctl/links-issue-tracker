@@ -1269,7 +1269,7 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	return annotatedRows{rows: annotated, details: details, epics: held.ancestry.relations, loaded: loaded}, nil
+	return annotatedRows{rows: annotated, details: details, ancestry: held.ancestry, loaded: loaded}, nil
 }
 
 // dependencyOrderOnce reads which open dependencies are rank inversions the
@@ -1287,15 +1287,15 @@ func dependencyOrderOnce(ctx context.Context, st storage.Store) func() (storage.
 }
 
 // annotatedRows is one annotateIssues pass. Named rather than positional
-// because details and epics share a type: as two map results in a row, a
-// caller that crossed them would compile and route on the wrong map.
+// because details and the epics' relations share a type: as two map results in
+// a row, a caller that crossed them would compile and route on the wrong map.
 // [LAW:types-are-the-program]
 type annotatedRows struct {
 	rows    []annotation.AnnotatedIssue
 	details map[model.ID]storage.IssueRelations
-	// epics is the relations of every epic above a row, keyed by epic id — the
-	// chain epicsAbove climbs.
-	epics map[model.ID]storage.IssueRelations
+	// ancestry is every epic above a row — its relations, keyed by epic id, the
+	// chain epicsAbove climbs — and each epic's gates, as readiness read them.
+	ancestry epicAncestry
 	// loaded is every relation the pass read — the subjects, the epics above
 	// them, and the blockers' wait walks — the seed a later walk over the same
 	// graph reuses rather than re-reading.

@@ -319,6 +319,8 @@ func TestClaimantEqualityDistinguishesEveryField(t *testing.T) {
 // already in records nothing from the holder's own checkout — a start on a
 // ticket in `review` keeps it in review — and the same start from another
 // checkout records the takeover. The custom set proves it reads categories.
+// Takes is the narrower question the start gate asks: only a start takes, and
+// a new assignee in the holding checkout records without taking.
 func TestPlanStatusRecordsWhatMoves(t *testing.T) {
 	heldByA := []model.IssueEvent{event("e1", "T", model.ActionStart, ago(time.Hour), streamA)}
 	hydrate := func(status model.StatusName, set model.StatusSet) model.Issue {
@@ -336,17 +338,22 @@ func TestPlanStatusRecordsWhatMoves(t *testing.T) {
 		action  model.StatusAction
 		taker   model.Attribution
 		records bool
+		takes   bool
 		status  model.StatusName
 	}{
-		{"a move inside active", hydrate("plan", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, true, "review"},
-		{"a move to the status held", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, false, "review"},
-		{"a start on active work by its holder", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamA, false, "review"},
-		{"a start on active work from another checkout", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamB, true, "review"},
-		{"a done on finished work", hydrate("closed", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, false, "closed"},
-		{"a done on active work", hydrate("merge", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, true, "closed"},
-		{"custom: a start on active work by its holder", hydrate("qa", custom), custom, model.Start{Assignee: "ada"}, streamA, false, "qa"},
-		{"custom: a reopen on not-started work", hydrate("icebox", custom), custom, model.Reopen{}, streamA, false, "icebox"},
-		{"custom: a done on active work", hydrate("qa", custom), custom, model.Done{}, streamA, true, "shipped"},
+		{"a move inside active", hydrate("plan", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, true, false, "review"},
+		{"a move to the status held", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Move{To: "review"}, streamA, false, false, "review"},
+		{"a start on not-started work", hydrate("open", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamA, true, true, "plan"},
+		{"a start on active work by its holder", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamA, false, false, "review"},
+		{"a start on active work by another session of its holder", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "bob"}, streamA, true, false, "review"},
+		{"a start on active work from another checkout", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamB, true, true, "review"},
+		{"a start that takes its lane back", hydrate("review", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada", Reclaim: true}, streamA, true, true, "review"},
+		{"a start on finished work", hydrate("closed", model.DefaultStatuses()), model.DefaultStatuses(), model.Start{Assignee: "ada"}, streamA, true, true, "plan"},
+		{"a done on finished work", hydrate("closed", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, false, false, "closed"},
+		{"a done on active work", hydrate("merge", model.DefaultStatuses()), model.DefaultStatuses(), model.Done{}, streamA, true, false, "closed"},
+		{"custom: a start on active work by its holder", hydrate("qa", custom), custom, model.Start{Assignee: "ada"}, streamA, false, false, "qa"},
+		{"custom: a reopen on not-started work", hydrate("icebox", custom), custom, model.Reopen{}, streamA, false, false, "icebox"},
+		{"custom: a done on active work", hydrate("qa", custom), custom, model.Done{}, streamA, true, false, "shipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan, err := claims.PlanStatus(tc.issue, heldByA, tc.action, tc.set, testAt, tc.taker)
@@ -355,6 +362,9 @@ func TestPlanStatusRecordsWhatMoves(t *testing.T) {
 			}
 			if plan.Records() != tc.records {
 				t.Errorf("Records() = %v, want %v", plan.Records(), tc.records)
+			}
+			if plan.Takes() != tc.takes {
+				t.Errorf("Takes() = %v, want %v", plan.Takes(), tc.takes)
 			}
 			if got := plan.Updated.StatusName(); got != tc.status {
 				t.Errorf("Updated.StatusName() = %q, want %q", got, tc.status)

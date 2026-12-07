@@ -159,8 +159,8 @@ first active one, and `lit done` and `lit close` the first finished one. A verb
 that names the category the ticket is already in leaves it where it is, so
 `lit start` on active work reclaims it in the status it reached. A start that
 takes a blocked ticket is refused in every status: into active, over from
-another checkout, or back. A repeat start in a lane this checkout holds takes
-nothing, and lands. Two paths lead
+another checkout, or back. A start by any session of the checkout that holds
+the ticket takes nothing, and lands. Two paths lead
 to finished: `done` (the work finished) and `close` (wontfix / obsolete /
 duplicate / superseded). The distinction is recorded in history.
 

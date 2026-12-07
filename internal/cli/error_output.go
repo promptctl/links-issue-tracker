@@ -572,9 +572,9 @@ func commandErrorRemediation(reason commandReason) string {
 		// defers to it rather than restating any. [LAW:one-source-of-truth] The
 		// envelope says whose call it is to clear a reason by editing the plan
 		// rather than finishing the work: an agent acts on this line, and
-		// dropping an edge or a label to get past the gate is pulling blocked
-		// work by another route.
-		return "Do not retry unchanged — `lit start` refuses this ticket until every reason listed above clears. Run `lit next` for work that is startable now. " + agentInstructionsOpen + "Dropping a dependency edge or a blocking label, or moving the ticket's lane or rank, to get past this refusal changes the plan: do it only when the user directs it." + agentInstructionsClose
+		// editing the plan to get past the gate is pulling blocked work by
+		// another route.
+		return "Do not retry unchanged — `lit start` refuses this ticket until every reason listed above clears. Run `lit next` for work that is startable now. " + agentInstructionsOpen + "Every way past this refusal listed above, other than finishing the work a reason names, edits the plan: take it only when the user directs it." + agentInstructionsClose
 	case reasonPurgeUnconfirmed:
 		// The reversible way out is named beside the flag, and the envelope says
 		// whose call a purge is: it cannot be undone and reaches every store.

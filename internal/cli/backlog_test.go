@@ -390,7 +390,7 @@ func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	rows, details, epics := gathered.rows, gathered.details, gathered.epics
+	rows, details, epics := gathered.rows, gathered.details, gathered.ancestry.relations
 	outcome := routeNext(rows, details, epics, claims.Standings{}, evidenceIn(h.t, h.ctx, h.ap), selfAttribution, focusScope{}, storage.IssueCriteria{})
 	served, ok := outcome.(ServedFromNewLane)
 	if !ok {
