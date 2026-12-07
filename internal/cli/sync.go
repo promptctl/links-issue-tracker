@@ -235,17 +235,14 @@ var syncFamily = commandFamily[wsSubcommand]{
 	usage: "usage: lit sync <status|remote|fetch|pull|push|compact|reconcile|forget-writer> ...",
 	subcommands: []subcommandRow[wsSubcommand]{
 		{name: "status", payload: wsSubcommand{declare: withSyncStore(syncStatusLeaf)}},
-		{name: "remote", nestedUsage: syncRemoteFamily.usage, payload: wsSubcommand{nested: &syncRemoteFamily}},
+		nestedWsRow("remote", &syncRemoteFamily, nil),
 		{name: "fetch", payload: wsSubcommand{declare: withSyncStore(syncFetchLeaf)}},
 		{name: "pull", payload: wsSubcommand{declare: withSyncStore(syncPullLeaf)}},
 		{name: "push", payload: wsSubcommand{declare: withSyncStore(syncPushLeaf)}},
 		{name: "compact", payload: wsSubcommand{declare: withSyncStore(syncCompactLeaf)}},
 		// The bare `lit sync reconcile` is the reconcile action itself; a
 		// subcommand name routes into the family instead.
-		{name: "reconcile", nestedUsage: reconcileFamily.usage, payload: wsSubcommand{
-			nested: &reconcileFamily,
-			bare:   withSyncStore(syncReconcileShowLeaf),
-		}},
+		nestedWsRow("reconcile", &reconcileFamily, withSyncStore(syncReconcileShowLeaf)),
 		{name: "forget-writer", payload: wsSubcommand{declare: withSyncStore(syncForgetWriterLeaf)}},
 	},
 }

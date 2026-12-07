@@ -187,9 +187,9 @@ Values both formats enforce
   parent/blocked_by references within the file may not form a cycle (in
   a YAML file, a parent naming an id another document updates is such a
   reference, so an update may not be put under itself),
-  and a record may not be blocked_by an epic it sits under in the file,
-  nor a non-epic record by another non-epic record of the same epic:
-  rank orders the work inside one epic.
+  and no blocked_by edge may join an epic and a record beneath it in
+  the file, either way, nor two non-epic records directly under the same
+  epic: rank orders the work inside one epic.
 
   A file with zero records or zero documents is an error.
 

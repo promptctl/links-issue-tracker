@@ -25,15 +25,20 @@ import (
 var helpTextFS embed.FS
 
 // helpText returns the embedded long-form description for a command. The name
-// is a file under helptext/; a missing one is a wiring bug, not a runtime
-// condition, so it panics at the declaration that names it rather than
-// shipping a command whose help is silently blank. [LAW:no-silent-failure]
+// is a file under helptext/; a missing or empty one is a wiring bug, not a
+// runtime condition, so it panics at the declaration that names it rather than
+// shipping a command whose help is silently blank — helpPage drops an empty
+// description without a word. [LAW:no-silent-failure]
 func helpText(name string) string {
 	body, err := helpTextFS.ReadFile("helptext/" + name + ".txt")
 	if err != nil {
 		panic(fmt.Sprintf("help text %q is not embedded: %v", name, err))
 	}
-	return strings.TrimRight(string(body), "\n")
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		panic(fmt.Sprintf("help text %q is empty", name))
+	}
+	return text
 }
 
 // helpPage composes the one help layout every command renders: the long-form

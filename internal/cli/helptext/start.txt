@@ -1,0 +1,107 @@
+Claim a ticket and begin work on it. The ticket moves to the first active
+status (plan by default) and its lane is claimed for this checkout. A ticket
+already active stays in the status it reached; a finished one is reopened.
+`lit bulk start` makes the same checks for each ticket it names.
+
+A lane is what a claim holds: the tickets under one epic that share a lane
+key (`lit update <id> --lane <key>`), worked one at a time in rank order.
+The tickets of an epic with no lane key share one lane, and a ticket under
+no epic is a lane of its own. A claim belongs to the checkout (the clone or
+worktree), not the session, so every session in one checkout is the same
+holder.
+
+lit start refuses:
+- an epic, whose status follows its children;
+- an archived or deleted ticket (`lit unarchive <id>` or `lit restore <id>`
+  first);
+- a blocked ticket, when the start would take it (see "Taking a ticket");
+- a ticket in a lane another checkout holds, unless --take is passed.
+
+What blocks a ticket
+
+A refused start prints every reason that blocks the ticket, each as the
+first line of an entry below, with <id> standing for the ticket. No start
+takes a blocked ticket until every reason clears (see "Taking a ticket"),
+and `lit next` serves a blocked ticket only to hand back work already
+active in a lane this checkout holds.
+
+  blocker <blocker> still open: clears when <blocker> is done or closed, or when `lit dep rm <id> --blocked-by <blocker>` drops the edge
+    The ticket is blocked by <blocker> (`lit dep add <id> --blocked-by
+    <blocker>`). A blocker that is an epic is done once every ticket under
+    it is finished. Archiving or deleting the blocker also clears it.
+
+  earlier sibling <sibling> still open: clears when <sibling> is done or closed, or when <id> leaves that lane (`lit update <id> --lane <key>`) or is ranked ahead of it (`lit rank <id> --above <sibling>`)
+    <sibling> is the nearest open ticket ranked above this one in its lane,
+    started or not.
+
+  needs-design: clears when `lit label rm <id> needs-design` removes the label, once the work it marks is settled
+    The ticket needs design before anyone builds it.
+
+  external: clears when `lit label rm <id> external` removes the label, once the work it marks is settled
+    The ticket waits on an event outside this repository, which its
+    description names. Once the event has happened, `lit done <id>` closes
+    it.
+
+  missing <field>: clears when <id>'s <field> is set
+    The workspace requires <field> (config ready.required_fields) and the
+    ticket leaves it empty. `lit update <id>` sets a field with the flag of
+    the same name (`lit update --help` lists them); `lit label add` sets
+    labels.
+
+Reasons an epic passes down
+
+Every epic above a ticket, at any depth, passes each of its own reasons
+down to every ticket beneath it. A passed-down reason names the epic that
+holds it, <E> here, and clears as it clears on <E>, or when the ticket
+moves out from under <E>:
+
+  <reason> (via epic <E>)
+  <how it clears on <E>>; or when <id> moves out from under <E> (`lit parent set --child <id> --parent <epic>`)
+
+So `lit dep rm <E> --blocked-by <blocker>` clears a blocker an epic passes
+down, and `lit label rm <E> needs-design` an epic's label. One exception:
+an epic's blocker or earlier sibling is not passed to a ticket that blocker
+itself waits on, directly or through other tickets, so no two tickets wait
+on each other.
+
+Taking a ticket
+
+A start takes the ticket when it moves the ticket into an active status,
+moves the lane over from another checkout, or reclaims a lane whose claim
+has lapsed; a start that takes a blocked ticket is refused. A start that
+takes nothing lands blocked or not: the ticket is already active, its last
+start or done was by this checkout, and this checkout still holds the
+lane. --take never passes a block.
+
+Claims
+
+A checkout holds a lane from the start or done that took it, for as long as
+all of these hold:
+- each start, move or done it runs in the lane falls within
+  claims.freshness_window (6h by default) of the one before, and the last
+  is within the window of now; one longer gap ends the claim for good, and
+  only another start or done takes the lane again;
+- some ticket in the lane is still open;
+- no other checkout has taken the lane with a start or done;
+- the checkout still exists. On its own machine a deleted worktree ends the
+  claim at once; other machines see it end when the window runs out.
+Editing, labelling, commenting on, ranking or closing tickets keeps nothing.
+A ticket's assignee records who started it; it never refuses a start and
+never keeps `lit next` from serving the ticket.
+A claim that has ended is no claim: nothing shows it, and any checkout
+starts the lane without --take.
+
+A lane another checkout holds refuses `lit start`, `lit move` and
+`lit done`, naming the holder and the work that keeps its claim. Work from
+that checkout (`lit backlog` names its path and branch when it is on this
+machine), let `lit next` route around it, wait for the claim to end, or
+pass --take to take the lane over. An interactive terminal is asked
+instead of refused.
+
+Seeing why a ticket is blocked
+
+`lit ls --columns id,blocked` prints every reason each ticket is blocked
+for, in any status. `lit show <id>` prints the claim line of the ticket's
+lane, or none when nobody holds it, and lists the reasons for the
+not-yet-started tickets of its epic. `lit backlog` lays out the whole queue
+(`lit backlog --help`).

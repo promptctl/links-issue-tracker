@@ -26,7 +26,7 @@ import (
 const nextUsage = "usage: lit next [--type ...] [--status ...] [--labels ...] [--assignee <user>] [--all]"
 
 func nextLeaf() appLeaf {
-	fs := newCobraFlagSet("next")
+	fs := newCobraFlagSet("next").Detail(helpText("next"))
 	fs.Retire("continue", "--continue is retired; claim routing already serves your checkout's lanes first in `lit next` — run `lit next` with no flag")
 	fs.Retire("by", "--by is retired here: this command reads no identity, because a lane belongs to the checkout — run it from the checkout that holds your work")
 	filterFlags := registerWorkableFilter(fs)

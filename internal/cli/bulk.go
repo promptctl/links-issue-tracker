@@ -20,7 +20,7 @@ const bulkEditGuidance = "(to edit many issues' fields: `lit import --path <file
 var bulkFamily = commandFamily[appSubcommand]{
 	usage: "usage: lit bulk <label|comment|start|done|close|open|archive|unarchive|delete|restore> ... " + bulkEditGuidance,
 	subcommands: []subcommandRow[appSubcommand]{
-		{name: "label", nestedUsage: bulkLabelFamily.usage, payload: appSubcommand{access: app.AccessWrite, declare: bulkLabelLeaf}},
+		{name: "label", nestedHelp: bulkLabelFamily.help(), payload: appSubcommand{access: app.AccessWrite, declare: bulkLabelLeaf}},
 		{name: "comment", payload: appSubcommand{access: app.AccessWrite, declare: bulkCommentLeaf}},
 		{name: "start", payload: appSubcommand{access: app.AccessWrite, declare: bulkTransitionLeaf(startSpec)}},
 		{name: "done", payload: appSubcommand{access: app.AccessWrite, declare: bulkTransitionLeaf(doneSpec)}},
@@ -290,7 +290,12 @@ func bulkCommentLeaf() appLeaf {
 // words. [LAW:single-enforcer] [LAW:one-type-per-behavior]
 func bulkTransitionLeaf(spec transitionSpec) appLeafFn {
 	return func() appLeaf {
-		fs := newCobraFlagSet("bulk " + spec.name)
+		// The bulk form runs the single verb's checks, so its help names that
+		// verb rather than restating what the verb refuses.
+		// [LAW:one-source-of-truth]
+		fs := newCobraFlagSet("bulk " + spec.name).Detail(fmt.Sprintf(
+			"Run `lit %[1]s` on each ticket --ids names. A ticket `lit %[1]s` would refuse is refused here in the same words, and the rest still land.",
+			spec.name))
 		issueIDsFlag := registerBulkIDs(fs)
 		reason := fs.String("reason", "", "Lifecycle reason")
 		resolveActor := registerActor(fs)

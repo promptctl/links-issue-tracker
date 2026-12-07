@@ -20,11 +20,12 @@ import (
 // first sight. It has to state how the layout says a group's fact, because the
 // layout says it once — an agent that reads an epic's "blocked:" line and then
 // finds no reason under a child must know the line above holds for it.
-// [FRAMING:representation] The preamble is a map of the view and has to be
-// redrawn whenever the view moves.
-const backlogPreamble = `Backlog in rank order, highest first; blocked rows keep their rank, so the order shows why.
+// [LAW:one-source-of-truth] The preamble is a map of the view; its verdict
+// line is drawn from verdicts, the table the rows are judged by, so the two
+// cannot name different verdicts.
+var backlogPreamble = `Backlog by priority, then rank, highest first; blocked rows keep their place, so the order shows why.
 Rows are indented under their epics; a line under an epic holds for every row beneath it.
-ready: nothing blocks it · queued: waits for the row directly above it · blocked: waits for something else. Any other reason a row waits for is under it or on its epics' lines.
+` + verdictLegend() + `. Any other reason a row waits for is under it or on its epics' lines.
 A lane another checkout holds refuses ` + "`lit start`" + ` without --take. Use ` + "`lit next`" + ` to pick work.`
 
 // focusNotice is the one sentence a view owes its reader about WHICH rows it is
@@ -93,7 +94,7 @@ func (n focusNotice) scopeClause() string {
 	case !n.applied:
 		return fmt.Sprintf("Focus is on %s; this run bypassed it and lists the whole queue.", n.scope.describe())
 	}
-	return fmt.Sprintf("Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; %d workable row(s) outside them are not shown (%s for the whole queue).", n.scope.describe(), len(n.offPath), n.escape)
+	return fmt.Sprintf("Focused on %s — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; %d workable row(s) outside them are not shown (%s for the whole queue).", n.scope.describe(), len(n.offPath), n.escape)
 }
 
 // ownClause names the rows the scope kept although they are off the focus path,
@@ -228,17 +229,36 @@ const (
 	verdictBlocked
 )
 
-// verdictNames is each verdict as the row prints it, and the one list the
-// verdicts' count and widest name are read from.
-var verdictNames = [...]string{verdictReady: "ready", verdictQueued: "queued", verdictBlocked: "blocked"}
+// verdictDefinition is a verdict as the row prints it and as the legend
+// defines it.
+type verdictDefinition struct{ name, means string }
 
-func (v rowVerdict) String() string { return verdictNames[v] }
+// verdicts is every verdict's definition: the one table the rows, the legend,
+// the counts and the widest name are read from, and that `lit backlog --help`
+// is held to. [LAW:one-source-of-truth]
+var verdicts = [...]verdictDefinition{
+	verdictReady:   {"ready", "nothing blocks it"},
+	verdictQueued:  {"queued", "waits for the row directly above it"},
+	verdictBlocked: {"blocked", "waits for something else"},
+}
+
+func (v rowVerdict) String() string { return verdicts[v].name }
+
+// verdictLegend is the legend's verdict line: every verdict with what it
+// means, in verdict order.
+func verdictLegend() string {
+	defined := make([]string, len(verdicts))
+	for i, v := range verdicts {
+		defined[i] = v.name + ": " + v.means
+	}
+	return strings.Join(defined, " · ")
+}
 
 // verdictWidth is the widest verdict, so the ids after it line up.
-var verdictWidth = len(slices.MaxFunc(verdictNames[:], func(a, b string) int { return cmp.Compare(len(a), len(b)) }))
+var verdictWidth = len(slices.MaxFunc(verdicts[:], func(a, b verdictDefinition) int { return cmp.Compare(len(a.name), len(b.name)) }).name)
 
 // verdictCounts is how many printed rows were judged each verdict.
-type verdictCounts [len(verdictNames)]int
+type verdictCounts [len(verdicts)]int
 
 // record puts every verdict's count on the command's event, zero included, so
 // a view that judged no row ready says so rather than saying nothing.
@@ -365,8 +385,8 @@ func sharedPassedReasons(epic model.ID, depth int, rest []printedRow) []Blocking
 	return shared
 }
 
-// layoutBacklog lays the rows out under their epics, in rank order, as the
-// lines to print. Pure: the decisions — which headers open, what each states,
+// layoutBacklog lays the rows out under their epics, in the order they arrive
+// (by priority, then rank), as the lines to print. Pure: the decisions — which headers open, what each states,
 // each row's verdict and the reasons left for it to say — are made here, and
 // printBacklogOutput only writes. [LAW:effects-at-boundaries]
 //

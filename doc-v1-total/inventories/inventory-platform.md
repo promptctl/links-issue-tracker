@@ -1296,8 +1296,10 @@ so a missing page or an out-of-tree link fails the merge gate
   "Dependencies & Structure", `data` "Sync & Data", `maintenance` "Setup & Maintenance",
   `retention` "Issue Retention", `guidance` "Guidance & Tooling".
 - A command's long-form description is not a registry field. `CommandSpec` carries no
-  `Long`: a command's help page is rendered by its own leaf, from text embedded under
-  `internal/cli/helptext/` and declared with `newCobraFlagSet(...).Detail(helpText(...))`.
+  `Long`: a leaf's help page is rendered by the leaf, from text embedded under
+  `internal/cli/helptext/` and declared with `newCobraFlagSet(...).Detail(helpText(...))`;
+  a command family's by its `resolve`, from the `detail` field its `commandFamily`
+  sets to `helpText(...)` (`dep`, `label`).
   `init`'s blurb lives in `internal/cli/helptext/init.txt`.
 - The registry is applied by `applyRegistry(root, commandGroups, commandSpecs(ctx, stdout, stderr))`
   (`internal/cli/cli.go`).

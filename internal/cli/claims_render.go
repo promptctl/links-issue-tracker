@@ -71,16 +71,53 @@ func claimEvidence(held claims.Held, now time.Time) string {
 // stream, and the public checkout as itself, since being unaddressable is a
 // fact worth printing rather than a gap.
 func claimPrefix(held claims.Held, self model.Attribution, addresses map[model.Attribution]workspace.Checkout) string {
+	return holderBadges[holderOf(held, self, addresses)](nameCheckout(held.By), checkoutAddress(held.By, addresses))
+}
+
+// claimHolder is who holds a lane, as the reader of the claim line meets it.
+// The set is closed, so `lit backlog --help` can be held to every holder a
+// claim line names. [LAW:types-are-the-program]
+type claimHolder int
+
+const (
+	heldByThisCheckout claimHolder = iota
+	heldOnThisMachine
+	heldElsewhere
+	heldByPublicCheckout
+	claimHolderCount
+)
+
+// holderOf judges who holds the lane, as seen from self. The public checkout
+// is judged first and by its definition, the absent attribution, so the
+// checks after it only ever see an identified holder.
+func holderOf(held claims.Held, self model.Attribution, addresses map[model.Attribution]workspace.Checkout) claimHolder {
+	if !held.By.Present() {
+		return heldByPublicCheckout
+	}
 	if relationOf(held, self) == laneOurs {
-		return "claimed by this checkout"
+		return heldByThisCheckout
 	}
 	if _, ok := addresses[held.By]; ok {
-		return "claimed by another checkout on this machine: " + checkoutAddress(held.By, addresses)
+		return heldOnThisMachine
 	}
-	if held.By.Present() {
-		return "claimed elsewhere: " + nameCheckout(held.By)
-	}
-	return "claimed: " + nameCheckout(held.By) + " (unaddressed)"
+	return heldElsewhere
+}
+
+// holderBadges is each holder's badge, from the holder's name and where this
+// machine has it checked out. Sized by the holder set, so a holder without a
+// badge is a nil entry the help test calls, not a silent gap.
+// [LAW:one-source-of-truth]
+var holderBadges = [claimHolderCount]func(name, address string) string{
+	heldByThisCheckout: func(string, string) string { return "claimed by this checkout" },
+	heldOnThisMachine: func(_, address string) string {
+		return "claimed by another checkout on this machine: " + address
+	},
+	heldElsewhere: func(name, _ string) string { return "claimed elsewhere: " + name },
+	// holderOf judges the public checkout exactly when the attribution is
+	// absent, so it is named as that, not by the name it is handed.
+	heldByPublicCheckout: func(string, string) string {
+		return "claimed: " + nameCheckout(model.Attribution{}) + " (unaddressed)"
+	},
 }
 
 // checkoutAddress names a holder as a reader can find it: its path and branch

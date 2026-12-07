@@ -11,7 +11,8 @@ import (
 )
 
 var labelFamily = commandFamily[appSubcommand]{
-	usage: "usage: lit label <add|rm> ...",
+	usage:  "usage: lit label <add|rm> ...",
+	detail: helpText("label"),
 	subcommands: []subcommandRow[appSubcommand]{
 		{name: "add", payload: appSubcommand{access: app.AccessWriteRoutine, declare: labelAddLeaf}},
 		{name: "rm", payload: appSubcommand{access: app.AccessWriteRoutine, declare: labelRmLeaf}},

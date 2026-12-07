@@ -1598,7 +1598,7 @@ Stated in `internal/storage/memory/doc.go`:
 - A new parentless epic `sibling`: `SetParent{ChildID: leaf, ParentID: sibling}` succeeds; `sibling`'s children become exactly leaf and `mid` has no children.
 
 **`blocks_never_runs_along_the_hierarchy`**
-- Fixture: epic `root`, epic `mid` under `root`, `leaf` under `mid`, `child` under `root`. Each of these `AddRelation{SrcID: dependent, DstID: dependency, Type: RelBlockedBy}` calls is an error that is a `model.ValidationError` and whose message contains `storage.SameEpicBlocksRejectionMessage` (`"Do not set blocked-by relationships between two issues in the same epic.  Use rank to specify that one issue must be completed before another issue"`): (root, leaf), (leaf, root), (root, mid), (mid, root), (mid, leaf), (root, child).
+- Fixture: epic `root`, epic `mid` under `root`, `leaf` under `mid`, `child` under `root`. Each of these `AddRelation{SrcID: dependent, DstID: dependency, Type: RelBlockedBy}` calls is an error that is a `model.ValidationError` and whose message contains `storage.SameEpicBlocksRejectionMessage` (`"Do not set a blocked-by relationship between an epic and any issue beneath it, or between two non-epic issues directly under the same epic.  Use rank to specify that one issue must be completed before another issue"`): (root, leaf), (leaf, root), (root, mid), (mid, root), (mid, leaf), (root, child).
 - Afterwards, `ListRelationsForIssue(id, RelBlockedBy)` is empty for each of root, mid, leaf, child.
 - `AddRelation{SrcID: leaf, DstID: child, Type: RelBlockedBy}` succeeds.
 - With epic `holder` added under `root` and `held` under `holder`, each of these `RelBlockedBy` edges is accepted (each removed again before the next): (holder, mid), (mid, held), (held, mid).

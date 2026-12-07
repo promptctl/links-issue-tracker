@@ -28,7 +28,8 @@ const workflowsUsage = "usage: lit workflows [show <id> | edit <id-or-point> | d
 // legal-name set comes from this table like every other family's, and each
 // shape's flag surface is its own leaf's declaration. [LAW:one-source-of-truth]
 var workflowsFamily = commandFamily[wsSubcommand]{
-	usage: workflowsUsage,
+	usage:  workflowsUsage,
+	detail: helpText("workflows"),
 	subcommands: []subcommandRow[wsSubcommand]{
 		{name: "show", payload: wsSubcommand{declare: workflowsShowLeaf}},
 		{name: "edit", payload: wsSubcommand{declare: workflowsEditLeaf}},
@@ -38,7 +39,7 @@ var workflowsFamily = commandFamily[wsSubcommand]{
 
 // workflowsDispatch turns argv into the leaf that serves it, with nothing open:
 // bare `lit workflows` is the overview, a subcommand name walks the family, and
-// -h/--help is the family's usage — the same answer resolve gives at every
+// -h/--help is the family's help() — the same answer resolve gives at every
 // other level. [LAW:parse-dont-validate] the token is recognized once here and
 // comes back as a wsLeaf, so no shape downstream re-reads argv to learn which
 // one it is.
@@ -49,7 +50,7 @@ var workflowsFamily = commandFamily[wsSubcommand]{
 // pairing is stated here instead. [LAW:dataflow-not-control-flow]
 func workflowsDispatch(ctx context.Context, args []string) (wsLeaf, []string, error) {
 	if len(args) > 0 && isHelpFlag(args[0]) {
-		return wsLeaf{}, nil, HelpRequestedError{Usage: workflowsUsage, Detail: helpText("workflows")}
+		return wsLeaf{}, nil, *workflowsFamily.help()
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return workflowsOverviewLeaf(), args, nil

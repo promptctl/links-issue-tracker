@@ -260,54 +260,12 @@ func TestBacklogNoticeReportsTheLimitTrimNotJustTheScope(t *testing.T) {
 	// what removed them.
 	h.setLabels(goal.ID, FocusLabel)
 	text = h.runWorkableText("--limit", "1")
-	wantScope := "Focused on " + goal.ID + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."
+	wantScope := "Focused on " + goal.ID + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."
 	if !strings.Contains(text, wantScope.Raw()) {
 		t.Fatalf("focused+trimmed backlog missing scope clause %q\n%s", wantScope, text)
 	}
 	if want := "--limit trimmed this run: 2 more workable row(s) are not shown."; !strings.Contains(text, want) {
 		t.Fatalf("focused+trimmed backlog missing trim clause %q\n%s", want, text)
-	}
-}
-
-// The trim count names the --limit narrowing and no other. It is measured
-// across applyLimit alone, not across the whole keep→limit stretch, because the
-// sentence it feeds names --limit as the cause: a count spanning both would
-// report a view's own keep() drops as a trim the reader never asked for and
-// cannot undo by dropping the flag.
-//
-// backlogView keeps every row, so the two spans are equal there and no existing
-// want can tell them apart; this drives a view that filters, which is what keep
-// being a function value is for. Under a count measured from the scope the
-// dropped row surfaces as a phantom --limit trim on a run that passed no
-// --limit at all.
-func TestBacklogTrimCountNamesOnlyTheLimitNarrowing(t *testing.T) {
-	t.Parallel()
-	h := newReadyTestHarness(t)
-
-	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
-	})
-	for _, title := range []string{"Alpha", "Beta", "Gamma", "Delta"} {
-		_ = h.createIssue(storage.CreateIssueInput{Prefix: "test",
-			Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
-		})
-	}
-
-	dropLast := backlogView
-	dropLast.keep = func(rows []annotation.AnnotatedIssue) []annotation.AnnotatedIssue {
-		if len(rows) == 0 {
-			return rows
-		}
-		return rows[:len(rows)-1]
-	}
-
-	var stdout bytes.Buffer
-	if err := runWorkable(t, h.ctx, &stdout, h.ap, nil, dropLast); err != nil {
-		t.Fatalf("runWorkable(dropLast) error = %v", err)
-	}
-	text := stdout.String()
-	if strings.Contains(text, "--limit trimmed this run") {
-		t.Fatalf("no --limit was passed, so the view's own keep() drop must not be reported as a trim\n%s", text)
 	}
 }
 
@@ -349,7 +307,7 @@ func TestFocusedBacklogNamesItsScopeAndItsEscape(t *testing.T) {
 
 	// Focused: scoped, and it says exactly what it withheld and how to get it.
 	text = h.runWorkableText()
-	want := "Focused on " + goal.ID.Raw() + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."
+	want := "Focused on " + goal.ID.Raw() + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."
 	if !strings.Contains(text, want) {
 		t.Fatalf("focused backlog missing notice %q\n%s", want, text)
 	}
@@ -616,7 +574,7 @@ func TestFocusedBacklogListsThisCheckoutsOwnWork(t *testing.T) {
 	if strings.Contains(text, unrelated) {
 		t.Fatalf("focused backlog lists %s, which is neither on the path nor this checkout's work:\n%s", unrelated, text)
 	}
-	if want := "Focused on " + goal + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, in rank order; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."; !strings.Contains(text, want) {
+	if want := "Focused on " + goal + " — listing only its unfinished prerequisite path and this checkout's lanes with the rest of their epics, by priority, then rank; 1 workable row(s) outside them are not shown (`lit backlog --all` for the whole queue)."; !strings.Contains(text, want) {
 		t.Fatalf("focused backlog missing %q — own work counted as withheld?\n%s", want, text)
 	}
 	ownClause := " Off that path but in this checkout's lanes or their epics: "

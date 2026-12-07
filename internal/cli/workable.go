@@ -37,15 +37,15 @@ type workableKnobs struct {
 }
 
 // workableView is the preset that specializes the one workable runner into a
-// named command. The order/keep/render stages are function values so each
-// preset is exactly the existing sort/selection/printer for that command —
-// the runner itself stays branchless.
+// named command. The render stage is a function value so each preset is
+// exactly the existing printer for that command — the runner itself stays
+// branchless. Rows reach it in the gather's order, by priority, then rank.
 type workableView struct {
-	name       string
+	name string
+	// detail is the command's long-form help, printed above its flag table.
+	detail     string
 	hasLimit   bool
 	hasColumns bool
-	order      func(rows []annotation.AnnotatedIssue, details map[model.ID]storage.IssueRelations, knobs workableKnobs)
-	keep       func(rows []annotation.AnnotatedIssue) []annotation.AnnotatedIssue
 	// render receives the relationship cells already derived from the rows and
 	// the graph, so a view that lets its caller NAME a relation column cannot
 	// render one without the data behind it. The runner owns that derivation
@@ -117,20 +117,14 @@ func phrases(reasons []BlockingReason) []string {
 	return out
 }
 
-func orderCanonical([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, workableKnobs) {
-}
-
-func keepAll(rows []annotation.AnnotatedIssue) []annotation.AnnotatedIssue { return rows }
-
 // Each view answers a different question over the same query, and the answer
 // is encoded entirely in its preset values:
-// `backlog` — "why is the queue shaped this way": canonical rank order with
-// blocked items interleaved at their ranked position, full per-row context.
+// `backlog` — "why is the queue shaped this way": the queue by priority, then
+// rank, with blocked items interleaved at their place, full per-row context.
 var backlogView = workableView{
 	name:     "backlog",
+	detail:   helpText("backlog"),
 	hasLimit: true, hasColumns: true,
-	order:  orderCanonical,
-	keep:   keepAll,
 	render: printBacklogOutput,
 	// The epic a row sits under is its header, and the verdict says whether it
 	// is startable, so topic — which mostly restates the epic — is left to
@@ -147,10 +141,10 @@ func workableLeafFn(view workableView) appLeafFn {
 
 // workableLeaf is the single leaf behind every workable command. It declares
 // the shared flags exactly once, marshals the workableFilter exactly once, and
-// executes the fixed pipeline parse → gather → order → keep → limit → render.
+// executes the fixed pipeline parse → gather → scope → limit → render.
 // [LAW:single-enforcer] the flag surface and its marshaling live only here.
 func workableLeaf(view workableView) appLeaf {
-	fs := newCobraFlagSet(view.name)
+	fs := newCobraFlagSet(view.name).Detail(view.detail)
 	fs.Retire("by", "--by is retired here: this command reads no identity, because a lane belongs to the checkout — run it from the checkout that holds your work")
 	filterFlags := registerWorkableFilter(fs)
 	// [LAW:no-mode-explosion] This flag's cap is the focus label: it selects
@@ -208,9 +202,9 @@ func workableLeaf(view workableView) appLeaf {
 		if err != nil {
 			return err
 		}
-		// The scope narrows MEMBERSHIP and nothing else, which is why it runs before
-		// ordering rather than as one more sort: what is left is then in stored rank
-		// order and the preamble that says so is true again. --all resolves to the
+		// The scope narrows MEMBERSHIP and nothing else, which is why it is a
+		// partition rather than one more sort: what is left keeps the gather's
+		// order, by priority, then rank, as the preamble says. --all resolves to the
 		// unfocused scope — the same value an unlabeled workspace produces — so one
 		// partition serves every case and nothing downstream learns the flag exists.
 		// [LAW:dataflow-not-control-flow]
@@ -223,38 +217,28 @@ func workableLeaf(view workableView) appLeaf {
 		// context is read before the partition because the scope needs it.
 		scope := gathered.scope.scopeFor(knobs.all).owning(ownScope(cc.standings, cc.self))
 		scoped, excluded := scope.partition(gathered.rows, gathered.details)
-		view.order(scoped, gathered.details, knobs)
-		kept := view.keep(scoped)
-		rows := applyLimit(kept, knobs.limit)
+		rows := applyLimit(scoped, knobs.limit)
 		// Built AFTER the trim it reports, not beside the partition: --limit cuts
 		// rows the scope kept, so a notice constructed two lines up could only ever
 		// describe half the gap between what was gathered and what is printed —
 		// and would print "Nothing is hidden" over the other half.
 		//
-		// trimmed spans keep → limit, not scope → limit, because the sentence it
-		// feeds names --limit as the cause. keepAll is identity today, so the two
-		// spans are equal and no output changes; they stop being equal the moment a
-		// view keeps a subset, and the wider span would then report that view's own
-		// drops as a --limit trim.
-		// The endpoints say which narrowing is being measured.
-		// [LAW:one-source-of-truth]
-		//
-		// ownOffPath is the scope's decision too, so it is read from kept, before
-		// --limit: an own row the trim cut is still one the scope kept, and the
-		// trim count is what accounts for it.
+		// ownOffPath is the scope's decision too, so it is read from scoped,
+		// before --limit: an own row the trim cut is still one the scope kept, and
+		// the trim count is what accounts for it.
 		notice := focusNotice{
 			scope:      gathered.scope,
 			applied:    !knobs.all,
 			offPath:    excluded,
-			ownOffPath: rowIDs(slices.DeleteFunc(slices.Clone(kept), scope.onPath)),
-			trimmed:    len(kept) - len(rows),
+			ownOffPath: rowIDs(slices.DeleteFunc(slices.Clone(scoped), scope.onPath)),
+			trimmed:    len(scoped) - len(rows),
 			escape:     "`lit " + view.name + " --all`",
 		}
 		notice.record(ctx)
 		// Derived unconditionally from the rows and graph data already gathered
 		// above: no extra query, and no branch deciding whether the renderer gets
 		// its data. [LAW:dataflow-not-control-flow]
-		verdicts, err := view.render(inv.Stdout, viewInput{
+		counts, err := view.render(inv.Stdout, viewInput{
 			columns: knobs.columns,
 			rows:    rows,
 			facts:   gathered.facts,
@@ -268,7 +252,7 @@ func workableLeaf(view workableView) appLeaf {
 		if err != nil {
 			return err
 		}
-		verdicts.record(ctx, view.name)
+		counts.record(ctx, view.name)
 		return dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, view.occasion(rows))
 	}}
 }

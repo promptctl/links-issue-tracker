@@ -610,11 +610,11 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 
 ### 10.2 `claimPrefix(held, self, addresses)`
 
-`claimPrefix` (`internal/cli/claims_render.go`) names whose checkout holds the lane, as seen from the reading checkout `self`, first match wins:
+`claimPrefix` (`internal/cli/claims_render.go`) names whose checkout holds the lane, as seen from the reading checkout `self`. `holderOf` judges the holder, one of the closed `claimHolder` set, first match wins, and `holderBadges`, an array sized by that set, renders the judged holder's badge from `nameCheckout(held.By)` and `checkoutAddress(held.By, addresses)`:
 - `relationOf(held, self) == laneOurs` (`internal/cli/claims_takeover.go`; `self.Present() && held.By == self`): returns `"claimed by this checkout"`. The hold gate asks the same function, so the line and the gate cannot disagree about whose lane it is.
 - Otherwise, if `addresses[held.By]` resolves: returns `"claimed by another checkout on this machine: " + checkoutAddress(held.By, addresses)`. `checkoutAddress` is the one function that formats `<path> (<branch>)` (branch `"detached HEAD"` when empty) for a checkout this machine enumerated and the opaque `nameCheckout(by)` otherwise, so a claim line and a hold-gate refusal name one checkout the same way.
 - Otherwise, if `held.By.Present()`: returns `"claimed elsewhere: " + nameCheckout(held.By)`.
-- Otherwise (the public checkout, the zero Attribution): returns `"claimed: " + nameCheckout(held.By) + " (unaddressed)"`.
+- Otherwise (the public checkout, the zero Attribution): returns `"claimed: " + nameCheckout(model.Attribution{}) + " (unaddressed)"`, i.e. `"claimed: the public checkout (unaddressed)"`.
 - The prefix carries no freshness tag: an expired claim derives `Unclaimed` and renders nothing.
 - **The public checkout never renders as this checkout, whoever is asking.** `relationOf` requires `self.Present()`, so a zero `self` equal to the zero holder proves nothing. Pinned by `TestFormatClaimLinePublicCheckoutIsNeverHere` (`internal/cli/claims_render_test.go`): `"claimed: the public checkout (unaddressed)"` in every row regardless of `cc.self`.
 

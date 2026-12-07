@@ -1180,8 +1180,10 @@ func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFie
 	//
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the graph
 	// lists in it: tree order, so every epic's leaves arrive together at the
-	// epic's own place in the queue. Each row comes with its relations, and the
-	// climb to the epics above the leaves reads the graph too.
+	// epic's own place in the queue. The priority sort below then splits an
+	// epic whose tickets differ in priority, and the backlog opens its header
+	// again for each run. Each row comes with its relations, and the climb to
+	// the epics above the leaves reads the graph too.
 	listed := graph.Live()
 	leaves := slices.DeleteFunc(listed, func(rel storage.IssueRelations) bool { return !isWorkable(rel.Issue) })
 	queue, err := annotateRelations(ctx, graph, requiredFields, leaves)
@@ -1916,6 +1918,9 @@ var transitionBreadcrumbTopics = map[model.ActionName]string{
 // one spec, not nine handlers; variability lives in the spec value.
 type transitionSpec struct {
 	name string
+	// detail is the command's long-form help, printed above its flag table;
+	// empty for a transition whose flags say enough.
+	detail string
 	// synopsis is the command's own arguments between the id and --reason,
 	// each preceded by a space; empty for a transition that takes none. The
 	// command's one usage line is built from it.
@@ -1981,6 +1986,7 @@ func fixedAction(action model.Action) func(*cobraFlagSet, string) func(string) (
 var (
 	startSpec = transitionSpec{
 		name:     "start",
+		detail:   helpText("start"),
 		synopsis: " [--take]",
 		// Start is the claim transition and the only action that carries an
 		// assignee: whoever performs the start is who it assigns.
@@ -2180,7 +2186,7 @@ func applyTransition(ctx context.Context, inv Invocation, ap *app.App, issueID m
 }
 
 func transitionLeaf(spec transitionSpec) appLeaf {
-	fs := newCobraFlagSet(spec.name)
+	fs := newCobraFlagSet(spec.name).Detail(spec.detail)
 	reason := fs.String("reason", "", "Transition reason")
 	resolveActor := registerActor(fs)
 	// The issue id, declared: the declared channel carries it and parseLeaf

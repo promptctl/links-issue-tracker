@@ -1,0 +1,47 @@
+List the workable queue: every ticket not started or in progress, blocked
+or not, highest priority first and in rank order within a priority. A
+blocked row keeps its place, so the order shows why. Rows are indented under
+their epics, and a line printed under an epic's header holds for every row
+beneath it. An epic whose rows the priority order splits apart opens again
+for each run of its rows. `lit next` picks the one ticket to work on.
+
+Each row starts with its verdict:
+- ready: nothing blocks it.
+- queued: waits for the row directly above it, its earlier sibling in its
+  lane, which is still open. It may wait for other reasons too, printed
+  under it.
+- blocked: waits for something else.
+A sibling an epic passes down never makes a row queued. `lit start --help`
+lists every reason a ticket is blocked and what clears each one.
+
+Lines under a row:
+- blocked: <reason>; <reason>  every reason the row waits for other than an
+  open dependency, as `lit start` names them;
+- blocked by: <id>, <id>  the open tickets it depends on, each followed by
+  (via epic <E>) when the edge is on an epic above it;
+- <status>: <age>  for a ticket in progress, how long since it was last
+  updated, marked (ORPHANED) past 6 hours when nobody holds its lane;
+- the claim line, printed once for each run of rows in one lane;
+- unblocks: <id>, <id>  the tickets that wait on it.
+A reason an epic passes down to every row of its run is printed once, under
+the epic's header, and not under each row.
+
+The claim line names who holds the lane, as seen from this checkout:
+- claimed by this checkout: work it from here.
+- claimed by another checkout on this machine: <path> (<branch>): the
+  checkout at <path>, with <branch> checked out, holds it; work it from
+  there.
+- claimed elsewhere: <name>: a checkout this machine does not have holds
+  it, named by its stream.
+- claimed: the public checkout (unaddressed): the holder every write made
+  without a checkout identity shares, which nobody can work from.
+- unclaimed: nobody holds this lane, though a lane printed above is held.
+It continues "· verified: <action> <id> <age> ago", the holder's own last
+work in the lane, which keeps the claim alive, then how far the lane has
+got. A lane with no claim line
+under it and none standing above is unclaimed. `lit start --help` says when
+a claim holds and what to do about one another checkout holds.
+
+A ticket labelled `focus` narrows the list to that goal's prerequisite path,
+plus this checkout's lanes and the rest of their epics; the line above the
+rows says what was left out. --all lifts the focus for one run.

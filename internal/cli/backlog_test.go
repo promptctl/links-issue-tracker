@@ -224,7 +224,7 @@ func TestBacklogTextShowsPreamble(t *testing.T) {
 	h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Anything"), Lane: storage.SharedLane, Topic: "any", IssueType: "task", Priority: 1, ParentID: epic})
 
 	text := h.runBacklogText()
-	if !strings.Contains(text, "Backlog in rank order") {
+	if !strings.Contains(text, "Backlog by priority, then rank") {
 		t.Fatalf("missing preamble; got:\n%s", text)
 	}
 	// The completeness claim is in the notice, so that it can say the other
