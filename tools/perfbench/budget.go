@@ -44,12 +44,28 @@ func (b breach) String() string {
 	}
 }
 
-// breaches judges one store's samples against budget. A completed probe
-// breaches when its min is over budget. A killed one always does, since the
-// kill limit is far above any budget.
+// budgeted splits r's samples into those the latency budget judges at r's
+// size and those it does not (probe.budgetedAt), each in the order measured.
+// [LAW:single-enforcer] The verdict and the report's account of what it did
+// not judge read this one split.
+func (r result) budgeted() (judged, unjudged []sample) {
+	for _, s := range r.samples {
+		if s.probe.budgetedAt(r.size.rows) {
+			judged = append(judged, s)
+		} else {
+			unjudged = append(unjudged, s)
+		}
+	}
+	return judged, unjudged
+}
+
+// breaches judges one store's budgeted samples against budget. A completed
+// probe breaches when its min is over budget. A killed one always does, since
+// the kill limit is far above any budget.
 func breaches(r result, budget time.Duration) []breach {
 	var out []breach
-	for _, s := range r.samples {
+	judged, _ := r.budgeted()
+	for _, s := range judged {
 		if over(s.outcome, budget) {
 			out = append(out, breach{store: r.size, probe: s.probe.name, outcome: s.outcome, budget: budget})
 		}

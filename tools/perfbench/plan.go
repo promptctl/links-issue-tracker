@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/promptctl/links-issue-tracker/internal/store/designstore"
 )
 
 // The measurement plan: which commands are timed, at which store sizes, and
@@ -41,17 +43,20 @@ type probe struct {
 	// data the runner sorts on, not a branch in the runner.
 	// [LAW:dataflow-not-control-flow]
 	mutates bool
-	// maintenance marks a command run when something looks wrong rather than
-	// between tickets. It is timed up to the design size, the store lit is
-	// designed to hold, and not past it: the scale points past the design size
-	// ask after the commands an agent waits on.
-	maintenance bool
+	// occasional marks a command run when something looks wrong rather than
+	// between tickets. It is timed at every size, so its figure is printed and
+	// its exit code checked, and the latency budget judges it up to the design
+	// size, the store lit is designed to hold: past that, the budget asks
+	// after the commands an agent waits on. [LAW:dataflow-not-control-flow] a
+	// value the verdict reads, as the runner reads mutates.
+	occasional bool
 }
 
-// timedAt is whether p is measured against a store of rows rows: every probe
-// is, up to the design size, and past it every probe but maintenance.
-func (p probe) timedAt(rows int) bool {
-	return !p.maintenance || rows <= designSize.rows
+// budgetedAt is whether the latency budget judges p against a store of rows
+// rows: every probe up to the design size, and past it every probe but the
+// occasional ones.
+func (p probe) budgetedAt(rows int) bool {
+	return !p.occasional || rows <= designstore.Rows
 }
 
 // argvRule is the invocation a probe makes against a generated store: its one
@@ -112,17 +117,13 @@ type invocation struct {
 }
 
 // invocationsFor resolves probes against store, in the order given, dropping
-// any probe not timed at the store's size (probe.timedAt) and any the store
-// admits no invocation of. It is the one place a probe meets a store, so every
-// way a store shapes a probe, whether it is timed there, the argv it can name
-// and the codes that prove it at this size, is read here and nowhere else.
+// any probe the store admits no invocation of. It is the one place a probe
+// meets a store, so both ways a store shapes a probe, the argv it can name and
+// the codes that prove it at this size, are read here and nowhere else.
 // [LAW:single-enforcer]
 func invocationsFor(ps []probe, store generatedStore) []invocation {
 	var out []invocation
 	for _, p := range ps {
-		if !p.timedAt(store.rows()) {
-			continue
-		}
 		if args, ok := p.argv(store); ok {
 			out = append(out, invocation{probe: p, args: args, okCodes: p.okCodes(store.rows())})
 		}
@@ -165,7 +166,7 @@ var probes = []probe{
 	// discovery plus a read of the store, over its stores root.
 	{name: "stores", argv: overStoresRoot("stores"), okCodes: exits(0)},
 	{name: "stores --counts", argv: overStoresRoot("stores", "--counts"), okCodes: exits(0)},
-	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0), maintenance: true},
+	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0), occasional: true},
 	{name: "workspace", argv: fixed("workspace"), okCodes: exits(0)},
 	{name: "new (write)", argv: fixed(benchWrite("perfbench write probe")...), okCodes: exits(0), mutates: true},
 	// A phase runs round-robin and records no round 0, so a write repeated alone
@@ -242,9 +243,8 @@ func benchWrite(title string) []string {
 	return []string{"new", "--title", title, "--type", "epic", "--topic", "bench"}
 }
 
-// latencyBudget is the most any probe may take, at every size it is timed at
-// (probe.timedAt): the scale
-// epic's destination, "every lit command returns in under a second", and not
+// latencyBudget is the most any probe may take, at every size it is budgeted
+// at (probe.budgetedAt): the scale epic's destination, "every lit command returns in under a second", and not
 // a figure fitted to what the commands cost today. A probe is judged on its
 // min across rounds, because noise on a shared machine only ever adds time.
 //

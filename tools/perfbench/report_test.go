@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -254,16 +255,47 @@ func verdict(results []result, budget time.Duration) []breach {
 	return out
 }
 
-// A store past the design size is not timed for the maintenance probes, and
-// the BUDGET section says so by name for that store alone, so a green verdict
-// over it never reads as a judgment of a command it did not time.
-func TestTheBudgetNamesTheProbesAStoreWasNotTimedFor(t *testing.T) {
-	results := []result{{size: designSize}, {size: tenfoldStore}}
-	got := renderReport(probes, results, latencyBudget, nil, conditions{goos: "linux", goarch: "amd64", cpus: 2})
-	if want := "not timed at " + tenfoldStore.String() + ", past the design size: doctor (maintenance)"; !strings.Contains(got, want) {
-		t.Errorf("report omits %q:\n%s", want, got)
+// probeNamed is the probe of that name in the table run measures.
+func probeNamed(t *testing.T, name string) probe {
+	t.Helper()
+	i := slices.IndexFunc(probes, func(p probe) bool { return p.name == name })
+	if i < 0 {
+		t.Fatalf("no probe named %q", name)
 	}
-	if strings.Contains(got, "not timed at "+designSize.String()) {
-		t.Errorf("report names probes not timed at the design size, where every probe is:\n%s", got)
+	return probes[i]
+}
+
+// lit doctor, run when something looks wrong rather than between tickets, is
+// held to the budget up to the design size and not past it, where it is still
+// timed: over budget at both sizes, it breaches at the design size alone, and
+// the larger store's report prints its figure and names it as not judged. A
+// command an agent waits on breaches at both.
+func TestDoctorIsJudgedUpToTheDesignSizeAndTimedPastIt(t *testing.T) {
+	doctor, backlog := probeNamed(t, "doctor"), probeNamed(t, "backlog")
+	slow := completed{min: 2520 * time.Millisecond, max: 2640 * time.Millisecond}
+	at := func(s size) result {
+		return result{size: s, samples: []sample{{probe: backlog, outcome: slow}, {probe: doctor, outcome: slow}}}
+	}
+	results := []result{at(designSize), at(tenfoldStore)}
+	var found []breach
+	for _, r := range results {
+		found = append(found, breaches(r, latencyBudget)...)
+	}
+	var got []string
+	for _, br := range found {
+		got = append(got, br.store.name+" "+br.probe)
+	}
+	if want := []string{"design backlog", "design doctor", "10x-store backlog"}; !slices.Equal(got, want) {
+		t.Errorf("breaches = %v, want %v", got, want)
+	}
+	report := renderReport(probes, results, latencyBudget, found, conditions{goos: "linux", goarch: "amd64", cpus: 2})
+	if want := "not judged at " + tenfoldStore.String() + ", past the design size: doctor (occasional, timed above)"; !strings.Contains(report, want) {
+		t.Errorf("report omits %q:\n%s", want, report)
+	}
+	if strings.Contains(report, "not judged at "+designSize.String()) {
+		t.Errorf("report names a probe not judged at the design size, where every probe is:\n%s", report)
+	}
+	if n := strings.Count(report, "2.52s (2.64s)"); n != 4 {
+		t.Errorf("report prints the 2.52s figure %d times, want 4: backlog and doctor at both sizes:\n%s", n, report)
 	}
 }

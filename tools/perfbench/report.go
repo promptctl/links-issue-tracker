@@ -9,7 +9,7 @@ import (
 )
 
 // result is one store's complete measurement: its size, its bytes on disk, and
-// one sample per probe invoked against it.
+// one sample per probe.
 type result struct {
 	size size
 	// imported is how long `lit import` took to build the measured store, one
@@ -51,7 +51,8 @@ type conditions struct {
 // [LAW:types-are-the-program]
 //
 // found is the verdict run exits on, passed in rather than judged again here,
-// so the BUDGET section is the list that set the exit status.
+// so the BUDGET section's OVER lines are the list that set the exit status;
+// beside them it names the figures the budget did not judge (result.budgeted).
 // [LAW:one-source-of-truth]
 func renderReport(ps []probe, results []result, budget time.Duration, found []breach, cond conditions) string {
 	var b strings.Builder
@@ -106,8 +107,12 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 
 	fmt.Fprintf(&b, "\nBUDGET: every probe under %s, judged on its min.\n", budget)
 	for _, r := range results {
-		if untimed := untimedAt(ps, r.size.rows); len(untimed) > 0 {
-			fmt.Fprintf(&b, "  not timed at %s, past the design size: %s (maintenance)\n", r.size, strings.Join(untimed, ", "))
+		if _, unjudged := r.budgeted(); len(unjudged) > 0 {
+			names := make([]string, len(unjudged))
+			for i, s := range unjudged {
+				names[i] = s.probe.name
+			}
+			fmt.Fprintf(&b, "  not judged at %s, past the design size: %s (occasional, timed above)\n", r.size, strings.Join(names, ", "))
 		}
 	}
 	for _, br := range found {
@@ -117,18 +122,6 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 		b.WriteString("  none over budget\n")
 	}
 	return b.String()
-}
-
-// untimedAt is the names of the probes not timed against a store of rows rows
-// (probe.timedAt), in the order given.
-func untimedAt(ps []probe, rows int) []string {
-	var names []string
-	for _, p := range ps {
-		if !p.timedAt(rows) {
-			names = append(names, p.name)
-		}
-	}
-	return names
 }
 
 // measuredRows is the probes to print a row for, in the order they ran (reads,
