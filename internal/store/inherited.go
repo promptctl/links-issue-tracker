@@ -60,7 +60,7 @@ func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]
 
 // inheritedLabels derives what each id inherits: every label of every epic
 // above it, nearest epic first (model.InheritedLabels along epicChains).
-func (s *Store) inheritedLabels(ctx context.Context, ids []model.ID) (map[model.ID][]model.InheritedLabel, error) {
+func (s *Store) inheritedLabels(ctx context.Context, ids []model.ID) (map[model.ID][]model.Inheritance, error) {
 	chains, err := s.epicChains(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -74,7 +74,7 @@ func (s *Store) inheritedLabels(ctx context.Context, ids []model.ID) (map[model.
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[model.ID][]model.InheritedLabel, len(ids))
+	out := make(map[model.ID][]model.Inheritance, len(ids))
 	for id, chain := range chains {
 		out[id] = model.InheritedLabels(chain, func(epic model.ID) []model.Text { return model.Texts(labels[epic]) })
 	}

@@ -309,8 +309,8 @@ func TestACancelDuringACreateIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateIssue() cancelled during its commit error = %v, want nil", err)
 	}
-	if want := []model.InheritedLabel{{Label: "perf", From: epic.ID}}; !slices.Equal(created.Inherited, want) {
-		t.Fatalf("CreateIssue() answered inherited %v, want %v", created.Inherited, want)
+	if len(created.Inherited) != 1 || created.Inherited[0].From != epic.ID || !slices.Equal(created.Inherited[0].Labels, []model.Text{"perf"}) {
+		t.Fatalf("CreateIssue() answered inherited %v, want perf from %s", created.Inherited, epic.ID)
 	}
 }
 

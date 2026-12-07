@@ -104,7 +104,7 @@ type Issue struct {
 	// first, each naming its epic. The store derives it on every read and
 	// writes it nowhere: the issue has an epic's label only while it sits
 	// under that epic. [LAW:one-source-of-truth]
-	Inherited []InheritedLabel `json:"-"`
+	Inherited []Inheritance `json:"-"`
 	// FollowsUp is the id of the ticket this one was filed as a follow-up of
 	// (`lit followup --on`), or empty for every ticket that was not. It is a
 	// birth fact: written once at creation and absent from UpdateIssueInput, so
@@ -678,7 +678,7 @@ type issueJSON struct {
 	Labels    []Text    `json:"labels"`
 	// Inherited is derived on read, like Category; decoding ignores it, and
 	// an export never writes it (Export.MarshalJSON).
-	Inherited  []InheritedLabel      `json:"inherited_labels,omitempty"`
+	Inherited  []Inheritance      `json:"inherited_labels,omitempty"`
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`

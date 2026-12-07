@@ -21,10 +21,10 @@ func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, s
 	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
 	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: inner.ID, Labels: []string{"own"}})
 
-	underBoth := []model.InheritedLabel{{Label: "ui", From: inner.ID}, {Label: "perf", From: outer.ID}}
-	inherits := func(what string, got model.Issue, want []model.InheritedLabel) {
+	underBoth := []model.Inheritance{{From: inner.ID, Labels: []model.Text{"ui"}}, {From: outer.ID, Labels: []model.Text{"perf"}}}
+	inherits := func(what string, got model.Issue, want []model.Inheritance) {
 		t.Helper()
-		if !slices.Equal(got.Inherited, want) {
+		if !slices.EqualFunc(got.Inherited, want, func(a, b model.Inheritance) bool { return a.From == b.From && slices.Equal(a.Labels, b.Labels) }) {
 			t.Errorf("%s: %s inherits %v, want %v", what, got.ID, got.Inherited, want)
 		}
 		if !slices.Equal(model.RawTexts(got.Labels), []string{"own"}) && got.ID == ticket.ID {
@@ -68,7 +68,7 @@ func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, s
 	if _, err := st.Apply(ctx, outer.ID, storage.RemoveLabel{Name: "perf", Actor: "ada"}); err != nil {
 		t.Fatalf("remove perf from the outer epic: %v", err)
 	}
-	inherits("the outer epic's label removed", mustGet(t, ctx, st, ticket.ID), []model.InheritedLabel{{Label: "ui", From: inner.ID}})
+	inherits("the outer epic's label removed", mustGet(t, ctx, st, ticket.ID), []model.Inheritance{{From: inner.ID, Labels: []model.Text{"ui"}}})
 	holders("a label no epic carries now", storage.ListIssuesFilter{LabelsAll: []string{"perf"}})
 
 	if _, err := st.SetParent(ctx, storage.SetParentInput{ChildID: ticket.ID, ParentID: elsewhere.ID, CreatedBy: "ada"}); err != nil {
@@ -78,16 +78,20 @@ func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, s
 	holders("a label the ticket's old epic carries", storage.ListIssuesFilter{LabelsAll: []string{"ui"}}, inner.ID)
 }
 
-// A label a ticket has only from an epic above it is not the ticket's to
-// remove: the refusal names the epic it is carried by.
+// A label a ticket has only from epics above it is not the ticket's to
+// remove: the refusal names the removal on every epic that carries it, since
+// removing it from one leaves the others passing it down.
 func anInheritedLabelIsRemovedFromItsEpic(t *testing.T, ctx context.Context, st storage.Store, _ *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"needs-design"}})
-	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	outer := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outer"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"needs-design"}})
+	inner := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("inner"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, ParentID: outer.ID, Labels: []string{"needs-design"}})
+	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: inner.ID})
 	_, err := st.Apply(ctx, ticket.ID, storage.RemoveLabel{Name: "needs-design", Actor: "ada"})
-	if err == nil || !strings.Contains(err.Error(), "lit label rm "+epic.ID.Raw()+" needs-design") {
-		t.Fatalf("remove an inherited label from the ticket: error = %v, want a refusal naming `lit label rm %s needs-design`", err, epic.ID)
-	}
-	if got := mustGet(t, ctx, st, epic.ID).Labels; !slices.Equal(model.RawTexts(got), []string{"needs-design"}) {
-		t.Errorf("the refused removal changed the epic's labels to %v", got)
+	for _, carrier := range []model.Issue{inner, outer} {
+		if err == nil || !strings.Contains(err.Error(), "`lit label rm "+carrier.ID.Raw()+" needs-design`") {
+			t.Fatalf("remove an inherited label from the ticket: error = %v, want a refusal naming `lit label rm %s needs-design`", err, carrier.ID)
+		}
+		if got := mustGet(t, ctx, st, carrier.ID).Labels; !slices.Equal(model.RawTexts(got), []string{"needs-design"}) {
+			t.Errorf("the refused removal changed %s's labels to %v", carrier.ID, got)
+		}
 	}
 }

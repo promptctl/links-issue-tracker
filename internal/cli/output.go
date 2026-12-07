@@ -827,14 +827,9 @@ func labelSummary(issue model.Issue, sep string) string {
 // inheritedSummary is the labels an issue inherits, one "from <epic>: ..."
 // group per epic, nearest epic first.
 func inheritedSummary(issue model.Issue, sep string) string {
-	var groups []string
-	for i := 0; i < len(issue.Inherited); {
-		epic := issue.Inherited[i].From
-		var labels []model.Text
-		for ; i < len(issue.Inherited) && issue.Inherited[i].From == epic; i++ {
-			labels = append(labels, issue.Inherited[i].Label)
-		}
-		groups = append(groups, fmt.Sprintf("from %s: %s", epic, joinTexts(labels, sep)))
+	groups := make([]string, len(issue.Inherited))
+	for i, from := range issue.Inherited {
+		groups[i] = fmt.Sprintf("from %s: %s", from.From, joinTexts(from.Labels, sep))
 	}
 	return strings.Join(groups, "; ")
 }

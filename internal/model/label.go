@@ -48,27 +48,38 @@ func CanonicalizeLabels(labels []string) ([]string, error) {
 	return out, nil
 }
 
-// InheritedLabel is a label a ticket has because an epic above it carries it:
-// the label, and the epic that carries it. A ticket has it while it sits under
-// that epic and loses it when moved out, so it is derived each time the ticket
-// is read and never stored on the ticket.
-type InheritedLabel struct {
-	Label Text `json:"label"`
-	From  ID   `json:"from"`
+// Inheritance is what one epic above a ticket passes down to it: the epic,
+// and the labels it carries. A ticket has them while it sits under that epic
+// and loses them when moved out, so they are derived each time the ticket is
+// read and never stored on the ticket.
+type Inheritance struct {
+	From   ID     `json:"from"`
+	Labels []Text `json:"labels"`
 }
 
-// InheritedLabels lists, for every epic above a ticket nearest first, each
-// label that epic carries: the store's derivation of what the ticket inherits,
-// from the chain of epics it sits under and each epic's own labels.
+// InheritedLabels lists what a ticket inherits: one Inheritance for every epic
+// above it that carries a label, nearest first, from the chain of epics it
+// sits under and each epic's own labels.
 // [LAW:single-enforcer] Both engines derive through this one rule.
-func InheritedLabels(epicsAbove []ID, ownLabels func(ID) []Text) []InheritedLabel {
-	var out []InheritedLabel
+func InheritedLabels(epicsAbove []ID, ownLabels func(ID) []Text) []Inheritance {
+	var out []Inheritance
 	for _, epic := range epicsAbove {
-		for _, label := range ownLabels(epic) {
-			out = append(out, InheritedLabel{Label: label, From: epic})
+		if labels := ownLabels(epic); len(labels) > 0 {
+			out = append(out, Inheritance{From: epic, Labels: labels})
 		}
 	}
 	return out
+}
+
+// Carriers is the epics, nearest first, that pass label down.
+func Carriers(inherited []Inheritance, label Text) []ID {
+	var carriers []ID
+	for _, from := range inherited {
+		if slices.Contains(from.Labels, label) {
+			carriers = append(carriers, from.From)
+		}
+	}
+	return carriers
 }
 
 // AllLabels is every label the issue has: its own, then each it inherits that
@@ -77,9 +88,11 @@ func InheritedLabels(epicsAbove []ID, ownLabels func(ID) []Text) []InheritedLabe
 // own, the ones it stores and an edit can change.
 func (i Issue) AllLabels() []Text {
 	all := slices.Clone(i.Labels)
-	for _, inherited := range i.Inherited {
-		if !slices.Contains(all, inherited.Label) {
-			all = append(all, inherited.Label)
+	for _, from := range i.Inherited {
+		for _, label := range from.Labels {
+			if !slices.Contains(all, label) {
+				all = append(all, label)
+			}
 		}
 	}
 	return all
