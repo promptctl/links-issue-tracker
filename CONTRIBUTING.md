@@ -218,7 +218,10 @@ worst case 18%. Store bytes come from a single generated store and vary about
 2–3% run to run, so a couple of percent is not a regression.
 
 The table ends with a verdict. Every probe is held to one budget, a second, at
-every size: the scale epic's destination, judged on the min. A run with any
+every size it is timed at: the scale epic's destination, judged on the min. A
+maintenance probe (`lit doctor`, run when something looks wrong rather than
+between tickets) is timed up to the design size and not past it, and the
+`BUDGET` section names it under each larger store. A run with any
 probe over it prints the table, a `BUDGET` section naming each command, its min
 and the ratio, and exits 2. A broken run (a build that fails, a command that
 exits with a code that proves it did not do its job) exits 1. A probe still
@@ -238,8 +241,6 @@ because each one runs alone.
 `--sizes` also takes named scale points. `design` is the store the size ceiling
 is derived to hold. `10x-store` is one store of ten times the largest in a
 census of this machine's stores (`fleetCensus` in `tools/perfbench/plan.go`).
-`lit doctor` is timed up to the design size and not past it: it checks every
-row, so its cost grows with the store by design.
 `--limits <file>` writes each verdict as a JSON line the moment it is reached,
 keyed by the limit it breaks; a ten-times leg that breaks a limit fails, and
 the nightly verdict annotates the run with every key in it.

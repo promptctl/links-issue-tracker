@@ -9,7 +9,7 @@ import (
 )
 
 // result is one store's complete measurement: its size, its bytes on disk, and
-// one sample per probe.
+// one sample per probe invoked against it.
 type result struct {
 	size size
 	// imported is how long `lit import` took to build the measured store, one
@@ -105,6 +105,11 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 	b.WriteString("the store keeps.\n")
 
 	fmt.Fprintf(&b, "\nBUDGET: every probe under %s, judged on its min.\n", budget)
+	for _, r := range results {
+		if untimed := untimedAt(ps, r.size.rows); len(untimed) > 0 {
+			fmt.Fprintf(&b, "  not timed at %s, past the design size: %s (maintenance)\n", r.size, strings.Join(untimed, ", "))
+		}
+	}
 	for _, br := range found {
 		fmt.Fprintf(&b, "  OVER  %s\n", br)
 	}
@@ -112,6 +117,18 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 		b.WriteString("  none over budget\n")
 	}
 	return b.String()
+}
+
+// untimedAt is the names of the probes not timed against a store of rows rows
+// (probe.timedAt), in the order given.
+func untimedAt(ps []probe, rows int) []string {
+	var names []string
+	for _, p := range ps {
+		if !p.timedAt(rows) {
+			names = append(names, p.name)
+		}
+	}
+	return names
 }
 
 // measuredRows is the probes to print a row for, in the order they ran (reads,

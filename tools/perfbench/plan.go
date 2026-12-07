@@ -41,6 +41,17 @@ type probe struct {
 	// data the runner sorts on, not a branch in the runner.
 	// [LAW:dataflow-not-control-flow]
 	mutates bool
+	// maintenance marks a command run when something looks wrong rather than
+	// between tickets. It is timed up to the design size, the store lit is
+	// designed to hold, and not past it: the scale points past the design size
+	// ask after the commands an agent waits on.
+	maintenance bool
+}
+
+// timedAt is whether p is measured against a store of rows rows: every probe
+// is, up to the design size, and past it every probe but maintenance.
+func (p probe) timedAt(rows int) bool {
+	return !p.maintenance || rows <= designSize.rows
 }
 
 // argvRule is the invocation a probe makes against a generated store: its one
@@ -61,17 +72,6 @@ type argvRule func(store generatedStore) (args []string, ok bool)
 // every store.
 func fixed(args ...string) argvRule {
 	return func(generatedStore) ([]string, bool) { return args, true }
-}
-
-// upToDesignSize is rule against a store no larger than the design size, and
-// no invocation past it.
-func upToDesignSize(rule argvRule) argvRule {
-	return func(store generatedStore) ([]string, bool) {
-		if store.rows() > designSize.rows {
-			return nil, false
-		}
-		return rule(store)
-	}
 }
 
 // overStoresRoot is the rule for a command that takes the stores beneath a root:
@@ -112,13 +112,17 @@ type invocation struct {
 }
 
 // invocationsFor resolves probes against store, in the order given, dropping
-// any probe the store admits no invocation of. It is the one place a probe
-// meets a store, so both ways a store shapes a probe, the argv it can name and
-// the codes that prove it at this size, are read here and nowhere else.
+// any probe not timed at the store's size (probe.timedAt) and any the store
+// admits no invocation of. It is the one place a probe meets a store, so every
+// way a store shapes a probe, whether it is timed there, the argv it can name
+// and the codes that prove it at this size, is read here and nowhere else.
 // [LAW:single-enforcer]
 func invocationsFor(ps []probe, store generatedStore) []invocation {
 	var out []invocation
 	for _, p := range ps {
+		if !p.timedAt(store.rows()) {
+			continue
+		}
 		if args, ok := p.argv(store); ok {
 			out = append(out, invocation{probe: p, args: args, okCodes: p.okCodes(store.rows())})
 		}
@@ -161,11 +165,7 @@ var probes = []probe{
 	// discovery plus a read of the store, over its stores root.
 	{name: "stores", argv: overStoresRoot("stores"), okCodes: exits(0)},
 	{name: "stores --counts", argv: overStoresRoot("stores", "--counts"), okCodes: exits(0)},
-	// doctor is maintenance, run when something looks wrong, and it checks
-	// every row exhaustively, so its cost grows with the store by design. It is
-	// timed up to the design size; past that a figure for it measures nothing
-	// an agent waits on between tickets.
-	{name: "doctor", argv: upToDesignSize(fixed("doctor")), okCodes: exits(0)},
+	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0), maintenance: true},
 	{name: "workspace", argv: fixed("workspace"), okCodes: exits(0)},
 	{name: "new (write)", argv: fixed(benchWrite("perfbench write probe")...), okCodes: exits(0), mutates: true},
 	// A phase runs round-robin and records no round 0, so a write repeated alone
@@ -242,7 +242,8 @@ func benchWrite(title string) []string {
 	return []string{"new", "--title", title, "--type", "epic", "--topic", "bench"}
 }
 
-// latencyBudget is the most any probe may take, at any store size: the scale
+// latencyBudget is the most any probe may take, at every size it is timed at
+// (probe.timedAt): the scale
 // epic's destination, "every lit command returns in under a second", and not
 // a figure fitted to what the commands cost today. A probe is judged on its
 // min across rounds, because noise on a shared machine only ever adds time.

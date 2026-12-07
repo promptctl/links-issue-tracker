@@ -253,3 +253,17 @@ func verdict(results []result, budget time.Duration) []breach {
 	}
 	return out
 }
+
+// A store past the design size is not timed for the maintenance probes, and
+// the BUDGET section says so by name for that store alone, so a green verdict
+// over it never reads as a judgment of a command it did not time.
+func TestTheBudgetNamesTheProbesAStoreWasNotTimedFor(t *testing.T) {
+	results := []result{{size: designSize}, {size: tenfoldStore}}
+	got := renderReport(probes, results, latencyBudget, nil, conditions{goos: "linux", goarch: "amd64", cpus: 2})
+	if want := "not timed at " + tenfoldStore.String() + ", past the design size: doctor (maintenance)"; !strings.Contains(got, want) {
+		t.Errorf("report omits %q:\n%s", want, got)
+	}
+	if strings.Contains(got, "not timed at "+designSize.String()) {
+		t.Errorf("report names probes not timed at the design size, where every probe is:\n%s", got)
+	}
+}

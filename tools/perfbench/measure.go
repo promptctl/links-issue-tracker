@@ -47,7 +47,8 @@ type killed struct {
 func (completed) isOutcome() {}
 func (killed) isOutcome()    {}
 
-// measure times every probe against one store and returns one sample per probe.
+// measure times every probe invoked against one store (invocationsFor) and
+// returns one sample per invocation.
 //
 // PHASES, THEN ROUNDS, THEN PROBES. Probes are grouped into phases by whether
 // they write, and a phase finishes all of its rounds before the next phase

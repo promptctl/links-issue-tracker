@@ -367,19 +367,31 @@ func TestShowIsInvokedOnlyAgainstAStoreWithARow(t *testing.T) {
 	}
 }
 
-// doctor is timed at every size up to the design size, the ceiling included,
-// and at no size past it.
-func TestDoctorIsInvokedOnlyUpToTheDesignSize(t *testing.T) {
-	for _, tc := range []struct {
-		rows int
-		want bool
-	}{{0, true}, {designSize.rows, true}, {designSize.rows + 1, false}, {tenfoldStore.rows, false}} {
-		invoked := slices.ContainsFunc(invocationsFor(probes, generatedStore{ids: make([]string, tc.rows)}), func(inv invocation) bool {
-			return inv.probe.name == "doctor"
-		})
-		if invoked != tc.want {
-			t.Errorf("doctor invoked against %d rows = %v, want %v", tc.rows, invoked, tc.want)
+// Every probe is timed up to the design size, the ceiling included; past it,
+// every probe but the maintenance ones, and doctor is one of those.
+func TestMaintenanceProbesAreTimedOnlyUpToTheDesignSize(t *testing.T) {
+	invoked := func(rows int) []string {
+		var names []string
+		for _, inv := range invocationsFor(probes, generatedStore{ids: make([]string, rows)}) {
+			names = append(names, inv.probe.name)
 		}
+		return names
+	}
+	var all, nonMaintenance []string
+	for _, p := range probes {
+		all = append(all, p.name)
+		if !p.maintenance {
+			nonMaintenance = append(nonMaintenance, p.name)
+		}
+	}
+	if got := invoked(designSize.rows); !slices.Equal(got, all) {
+		t.Errorf("at the design size the probes invoked are %v, want every probe %v", got, all)
+	}
+	if got := invoked(designSize.rows + 1); !slices.Equal(got, nonMaintenance) {
+		t.Errorf("past the design size the probes invoked are %v, want every probe but maintenance %v", got, nonMaintenance)
+	}
+	if slices.Contains(nonMaintenance, "doctor") {
+		t.Error("doctor is not a maintenance probe")
 	}
 }
 
