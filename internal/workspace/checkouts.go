@@ -2,7 +2,11 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -48,7 +52,9 @@ type Checkout struct {
 // report a checkout that has been gone for months as alive. Git reports it
 // `prunable`. And a worktree that has been explicitly locked is NOT prunable
 // even while its directory is missing, which is the removable-media case: git
-// declines to call it dead, and so does this. Inheriting git's judgment on both
+// declines to call it dead, and so does this — its identity is in its admin dir
+// under the common dir, which the missing directory does not take with it, so
+// it enumerates live with the token it minted. Inheriting git's judgment on both
 // is what keeps this leg from ever voiding a checkout that is merely out of
 // reach.
 //
@@ -94,9 +100,13 @@ func LiveCheckouts(env environ.Env, ws Info) ([]Checkout, error) {
 	// ago and has no other reader to consume out from under.
 	// [LAW:dataflow-not-control-flow]
 	inhabited := slices.DeleteFunc(records, worktreeRecord.uninhabited)
+	adminDirs, err := indexAdminDirs(ws.GitCommonDir)
+	if err != nil {
+		return nil, err
+	}
 	checkouts := make([]Checkout, 0, len(inhabited))
 	for _, record := range inhabited {
-		privateGitDir, err := record.gitDir(ws.GitCommonDir)
+		privateGitDir, err := record.gitDir(ws.GitCommonDir, adminDirs)
 		if err != nil {
 			return nil, fmt.Errorf("locate the git directory of worktree %q, which git lists as live: %w", record.path, err)
 		}
@@ -136,14 +146,128 @@ func (w worktreeRecord) uninhabited() bool { return w.prunable || w.bare }
 // The main worktree's git dir IS the common dir, and its path cannot be used to
 // find it: git lists the main worktree at the common dir's path with a trailing
 // "/.git" stripped, which in a submodule or a --separate-git-dir clone is the
-// git dir itself, holding no `.git` entry to read. A linked worktree's is named
-// by the gitfile at its root; see checkoutGitDir for how that agrees with the
-// identity Resolve gives the checkout it runs in.
-func (w worktreeRecord) gitDir(commonDir string) (string, error) {
+// git dir itself, holding no `.git` entry to read. A linked worktree's is its
+// admin dir, found by the path git listed it at; see adminDirIndex.
+func (w worktreeRecord) gitDir(commonDir string, adminDirs adminDirIndex) (string, error) {
 	if w.main {
 		return commonDir, nil
 	}
-	return checkoutGitDir(w.path)
+	return adminDirs.adminDirOf(w.path)
+}
+
+// adminDirIndex is every linked worktree's admin dir, keyed by the physical
+// path of the working tree its `gitdir` file names.
+//
+// [LAW:one-source-of-truth] A linked worktree's private git dir is its admin
+// dir, <git-common-dir>/worktrees/<id>/, and the `gitdir` file in it is where
+// git gets the path `git worktree list` prints: git lists linked worktrees by
+// reading these files, not by visiting the working trees. So the join from a
+// listed path to its identity runs through the record git listed it from, and
+// it holds while the working tree is out of reach — a locked worktree on
+// unplugged media — where the gitfile at the working tree's root cannot be read.
+// It reads only files git wrote, never asks rev-parse: a GIT_DIR a git hook
+// exported answers rev-parse in every directory, and would lend the hook's
+// checkout's identity to every checkout asked about.
+// Resolve takes a checkout's identity from the gitfile instead, and in every
+// layout git writes the two name the same directory
+// (TestResolveAndTheEnumerationAgreeOnEveryCheckoutsIdentity).
+type adminDirIndex struct {
+	root   string
+	byPath map[string][]string
+	// unread is every admin dir whose `gitdir` could not be turned into a path.
+	// git lists no worktree from such an entry, so none of them is the one a
+	// listed record needs, and none fails the enumeration by itself: a stray
+	// file under worktrees/ is not a checkout. They are named in the failure of
+	// a record that finds no admin dir, the one place an identity is declared
+	// missing. [LAW:single-enforcer]
+	unread []error
+}
+
+// indexAdminDirs reads every admin dir under commonDir. A repository with no
+// linked worktree has no worktrees/ directory, which is an empty index.
+func indexAdminDirs(commonDir string) (adminDirIndex, error) {
+	index := adminDirIndex{root: filepath.Join(commonDir, "worktrees"), byPath: map[string][]string{}}
+	entries, err := os.ReadDir(index.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return index, nil
+	}
+	if err != nil {
+		return adminDirIndex{}, fmt.Errorf("read the worktree admin dirs in %q: %w", index.root, err)
+	}
+	for _, entry := range entries {
+		adminDir := filepath.Join(index.root, entry.Name())
+		workingTree, err := gitdirWorkingTree(adminDir)
+		if err != nil {
+			index.unread = append(index.unread, err)
+			continue
+		}
+		index.byPath[workingTree] = append(index.byPath[workingTree], adminDir)
+	}
+	return index, nil
+}
+
+// gitdirWorkingTree is the physical path of the working tree an admin dir's
+// `gitdir` file names, derived as git derives the path it lists: trailing
+// whitespace trimmed, the "/.git" suffix stripped, and a relative path (the
+// worktree.useRelativePaths form) anchored at the admin dir.
+func gitdirWorkingTree(adminDir string) (string, error) {
+	gitdirFile := filepath.Join(adminDir, "gitdir")
+	content, err := os.ReadFile(gitdirFile)
+	if err != nil {
+		return "", err
+	}
+	named := strings.TrimSuffix(strings.TrimRight(string(content), " \t\n\r"), "/.git")
+	if named == "" {
+		return "", fmt.Errorf("%q names no working tree", gitdirFile)
+	}
+	return forgivingRealpath(anchorGitPath(adminDir, named))
+}
+
+// adminDirOf is the admin dir of the linked worktree git listed at workingTree.
+//
+// Both sides of the join are physical paths: git prints a relative `gitdir`
+// realpath'd and an absolute one verbatim, so comparing them as written would
+// miss a working tree reached through a symlink.
+//
+// [LAW:no-silent-failure] A listed worktree with no admin dir, or with two, has
+// an identity this cannot name, and the enumeration fails rather than leaving it
+// out — leaving it out would void its claims as if it had been deleted.
+func (index adminDirIndex) adminDirOf(workingTree string) (string, error) {
+	key, err := forgivingRealpath(workingTree)
+	if err != nil {
+		return "", err
+	}
+	switch named := index.byPath[key]; len(named) {
+	case 1:
+		return canonicalGitDir(named[0])
+	case 0:
+		if len(index.unread) == 0 {
+			return "", fmt.Errorf("no admin dir under %q names it", index.root)
+		}
+		return "", fmt.Errorf("no admin dir under %q names it; these could not be read: %w", index.root, errors.Join(index.unread...))
+	default:
+		return "", fmt.Errorf("the admin dirs %q all name it, so its identity is ambiguous", named)
+	}
+}
+
+// forgivingRealpath resolves symlinks along the longest prefix of an absolute
+// path that exists and appends the rest as written, as git's
+// strbuf_realpath_forgiving does: a locked worktree's directory can be missing
+// while its path still has to compare equal to the one git listed.
+func forgivingRealpath(name string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(name)
+	if err == nil {
+		return resolved, nil
+	}
+	parent := filepath.Dir(name)
+	if !errors.Is(err, fs.ErrNotExist) || parent == name {
+		return "", fmt.Errorf("resolve %q: %w", name, err)
+	}
+	head, err := forgivingRealpath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(head, filepath.Base(name)), nil
 }
 
 // parseWorktreeList reads `git worktree list --porcelain -z`. Records are groups

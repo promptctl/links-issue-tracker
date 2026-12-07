@@ -195,29 +195,140 @@ func TestDeletedWorktreeDirectoryIsNotLiveThoughItsTokenSurvives(t *testing.T) {
 	}
 }
 
-// TestLockedWorktreeIsNeverDeclaredDead holds the edge in the safe direction. A
-// locked worktree whose directory is currently missing — removable media,
-// an unmounted share — is one git deliberately refuses to call prunable. This
-// machine cannot reach its identity, and the honest report is a loud failure to
-// enumerate, never a quiet "not in the live set" that would void a claimant
-// whose only offense is being unplugged.
-func TestLockedWorktreeIsNeverDeclaredDead(t *testing.T) {
+// TestLockedWorktreeWhoseDirectoryIsGoneStaysLive is the machine the claim
+// leg has to read correctly: a locked worktree whose directory is gone (an
+// unplugged disk), the same with a relative `gitdir`, a worktree deleted with
+// no lock, and a stray file under the admin dirs. The enumeration succeeds,
+// both locked worktrees keep the identity they minted, at the path git lists
+// them at, and only the deleted worktree's token leaves the live set — so its
+// claims end at once on this machine while the unplugged ones' hold.
+func TestLockedWorktreeWhoseDirectoryIsGoneStaysLive(t *testing.T) {
 	primary := litRepoWithCommit(t)
 	unplugged := filepath.Join(t.TempDir(), "unplugged")
 	run(t, primary, "git", "worktree", "add", unplugged)
-	tokenOf(t, unplugged)
+	relative := filepath.Join(primary, "..", filepath.Base(primary)+"-relative")
+	run(t, primary, "git", "-c", "worktree.useRelativePaths=true", "worktree", "add", relative)
+	deleted := filepath.Join(t.TempDir(), "deleted")
+	run(t, primary, "git", "worktree", "add", deleted)
+	held := map[string]string{tokenOf(t, unplugged): physicalPath(t, unplugged), tokenOf(t, relative): physicalPath(t, relative)}
+	gone := tokenOf(t, deleted)
 
 	run(t, primary, "git", "worktree", "lock", unplugged)
-	if err := os.RemoveAll(unplugged); err != nil {
-		t.Fatalf("RemoveAll(%q) error = %v", unplugged, err)
+	run(t, primary, "git", "worktree", "lock", relative)
+	for _, dir := range []string{unplugged, relative, deleted} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatalf("RemoveAll(%q) error = %v", dir, err)
+		}
+	}
+	info := resolved(t, primary)
+	if err := os.WriteFile(filepath.Join(info.GitCommonDir, "worktrees", ".DS_Store"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
-	_, err := LiveCheckouts(testEnv(), resolved(t, primary))
-	if err == nil {
-		t.Fatal("a checkout git lists as live but whose identity cannot be read must fail the enumeration, not be dropped from it")
+	checkouts, err := LiveCheckouts(testEnv(), info)
+	if err != nil {
+		t.Fatalf("LiveCheckouts() error = %v, want every checkout enumerated", err)
 	}
-	if !strings.Contains(err.Error(), "git lists as live") {
-		t.Fatalf("LiveCheckouts() error = %q, want it to name the unreachable-but-live checkout", err)
+	for token, at := range held {
+		i := slices.IndexFunc(checkouts, func(c Checkout) bool { return c.Stream.Present() && c.Stream.Value() == token })
+		if i < 0 {
+			t.Fatalf("locked worktree's token %q is not live: %+v", token, checkouts)
+		}
+		if got := checkouts[i].Path.Raw(); got != at {
+			t.Fatalf("token %q is enumerated at %q, want %q", token, got, at)
+		}
+	}
+	if slices.ContainsFunc(checkouts, func(c Checkout) bool { return c.Stream.Present() && c.Stream.Value() == gone }) {
+		t.Fatalf("token %q of a worktree deleted with no lock is still live: %+v", gone, checkouts)
+	}
+}
+
+// TestWorktreeReachedThroughASymlinkKeepsItsIdentity covers the join between
+// the path git lists and the admin dir that names it when the two are written
+// differently: a directory above the worktree replaced by a symlink after
+// `git worktree add`. git prints an absolute `gitdir` verbatim and a relative
+// one realpath'd, so in each case one side of the join passes through the
+// symlink and the other does not.
+func TestWorktreeReachedThroughASymlinkKeepsItsIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		add  []string
+	}{
+		{"an absolute gitdir", []string{"worktree", "add"}},
+		{"a relative gitdir", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary := litRepoWithCommit(t)
+			base := filepath.Join(primary, "..", filepath.Base(primary)+"-base")
+			run(t, primary, "git", append(tc.add, filepath.Join(base, "real", "linked"))...)
+			if err := os.Rename(filepath.Join(base, "real"), filepath.Join(base, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("moved", filepath.Join(base, "real")); err != nil {
+				t.Fatal(err)
+			}
+			token := tokenOf(t, filepath.Join(base, "real", "linked"))
+			if live := liveTokens(t, primary); !slices.Contains(live, token) {
+				t.Fatalf("token %q of a worktree behind a symlink is not live: %v", token, live)
+			}
+		})
+	}
+}
+
+// TestDamagedIdentityOfAnUnpluggedWorktreeFailsLoudly is the damaged-identity
+// rule for the worktree whose identity is read from its admin dir because its
+// directory is gone.
+func TestDamagedIdentityOfAnUnpluggedWorktreeFailsLoudly(t *testing.T) {
+	primary := litRepoWithCommit(t)
+	unplugged := filepath.Join(t.TempDir(), "unplugged")
+	run(t, primary, "git", "worktree", "add", unplugged)
+	tokenPath := filepath.Join(resolved(t, unplugged).PrivateGitDir, streamTokenFile)
+	tokenOf(t, unplugged)
+	run(t, primary, "git", "worktree", "lock", unplugged)
+	if err := os.RemoveAll(unplugged); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("not a token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LiveCheckouts(testEnv(), resolved(t, primary)); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("LiveCheckouts() error = %v, want the malformed-token diagnosis", err)
+	}
+}
+
+// TestWorktreeTwoAdminDirsNameFailsLoudly: two admin dirs naming one working
+// tree give it two identities, and picking either would void the other's
+// claims.
+func TestWorktreeTwoAdminDirsNameFailsLoudly(t *testing.T) {
+	primary := litRepoWithCommit(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	run(t, primary, "git", "worktree", "add", linked)
+	admin := filepath.Join(resolved(t, primary).GitCommonDir, "worktrees")
+	if err := os.CopyFS(filepath.Join(admin, "copy"), os.DirFS(filepath.Join(admin, "linked"))); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LiveCheckouts(testEnv(), resolved(t, primary)); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("LiveCheckouts() error = %v, want the ambiguous-identity refusal", err)
+	}
+}
+
+// A listed worktree no admin dir names fails with the admin dirs that could not
+// be read, since one of them is where its identity would have been.
+func TestAdminDirOfNamesTheUnreadAdminDirs(t *testing.T) {
+	commonDir := t.TempDir()
+	admin := filepath.Join(commonDir, "worktrees")
+	if err := os.MkdirAll(filepath.Join(admin, "no-gitdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	index, err := indexAdminDirs(commonDir)
+	if err != nil {
+		t.Fatalf("indexAdminDirs() error = %v", err)
+	}
+	_, err = index.adminDirOf(filepath.Join(t.TempDir(), "listed"))
+	if err == nil || !strings.Contains(err.Error(), "no-gitdir") {
+		t.Fatalf("adminDirOf() error = %v, want it to name the admin dir it could not read", err)
 	}
 }
 

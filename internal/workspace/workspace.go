@@ -539,18 +539,18 @@ func LocationFromGitCommonDir(gitCommonDir string) Location {
 
 // anchorGitPath makes a path git wrote absolute against the directory it is
 // relative to. rev-parse answers relative to the invocation cwd (e.g. "../.git"
-// from a subdirectory) and a gitfile relative to the working tree it sits in, so
-// the caller names that base. Anchoring by hand rather than asking git for
+// from a subdirectory) and an admin dir's `gitdir` file relative to that admin
+// dir, so the caller names that base. Anchoring by hand rather than asking git for
 // absolute paths keeps this working on every git version: the
 // --path-format=absolute flag that would do it is recent, and older git rejects
 // it with a misleading "not a git repository".
 //
 // [LAW:single-enforcer] Every path lit reads out of git — the geometry's two
-// answers and a gitfile's target — anchors through here, so none of them can
+// answers and a linked worktree's `gitdir` — anchors through here, so none of them can
 // drift into resolving a relative path differently.
 //
 // base is absolute: it is the directory gitOutput already ran git in, which
-// gitOutput refuses unless absolute, or a working-tree root git printed.
+// gitOutput refuses unless absolute, or an admin dir under the common dir.
 func anchorGitPath(base string, gitPath string) string {
 	if filepath.IsAbs(gitPath) {
 		return filepath.Clean(gitPath)
@@ -558,80 +558,17 @@ func anchorGitPath(base string, gitPath string) string {
 	return filepath.Clean(filepath.Join(base, gitPath))
 }
 
-// checkoutGitDir is the checkout's own git directory — the per-worktree
-// private area git keeps HEAD and the index in, which `git worktree remove`
-// removes with the worktree. It is the counterpart to the common dir, and the
-// difference between the two is what lets one repository hold one shared
-// backlog and many distinct identities: the common dir is the SAME from every
-// worktree, while this is a DIFFERENT one per checkout.
-//
-// It is read from the `.git` entry git keeps at every working-tree root, in the
-// two forms gitrepository-layout(5) defines: a directory is the git dir itself
-// (a primary clone), and a regular file is a gitfile whose `gitdir: ` line names
-// it (a linked worktree, a submodule, a --separate-git-dir clone). A `.git` at
-// the root is also how Discover recognises a working tree. [LAW:one-source-of-truth]
-// Git owns which directory belongs to which checkout; lit reads git's own record
-// of it and keeps no worktree registry.
-//
-// It is how LiveCheckouts finds every linked worktree's identity without a git
-// subprocess per worktree, and it reads only what git wrote at each root: a
-// GIT_DIR a git hook exported answers rev-parse in every directory, and would
-// lend the hook's checkout's directory to every checkout asked about. Resolve
-// takes the checkout it runs in from git's own --git-dir answer instead, which
-// is the one that honours GIT_DIR and GIT_WORK_TREE for that checkout; in every
-// layout git writes, the two name the same directory
-// (TestResolveAndTheEnumerationAgreeOnEveryCheckoutsIdentity).
-//
-// It is canonicalized through EvalSymlinks, as the common dir is, so the two
-// compare as physical paths: on macOS a checkout under /var is the same
-// directory as /private/var, and Info.PrimaryClone would otherwise call the
-// primary clone a linked worktree.
-func checkoutGitDir(root string) (string, error) {
-	entry := filepath.Join(root, ".git")
-	info, err := os.Stat(entry)
-	if err != nil {
-		return "", fmt.Errorf("read the .git entry of working tree %q: %w", root, err)
-	}
-	gitDir := entry
-	switch {
-	case info.IsDir():
-	case info.Mode().IsRegular():
-		gitDir, err = gitfileTarget(root, entry)
-		if err != nil {
-			return "", err
-		}
-	default:
-		return "", fmt.Errorf("the .git entry of working tree %q is neither a directory nor a gitfile", root)
-	}
-	return canonicalGitDir(gitDir)
-}
-
 // canonicalGitDir is a checkout's git dir as the physical path both Resolve
-// and LiveCheckouts compare it by.
+// and LiveCheckouts compare it by. It is canonicalized through EvalSymlinks, as
+// the common dir is, so the two compare as physical paths: on macOS a checkout
+// under /var is the same directory as /private/var, and Info.PrimaryClone would
+// otherwise call the primary clone a linked worktree.
 func canonicalGitDir(gitDir string) (string, error) {
 	canonical, err := filepath.EvalSymlinks(gitDir)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize git dir %q: %w", gitDir, err)
 	}
 	return filepath.Clean(canonical), nil
-}
-
-// gitfilePrefix opens the one line a gitfile holds.
-const gitfilePrefix = "gitdir: "
-
-// gitfileTarget reads the git dir a gitfile names, as git reads it: the file is
-// `gitdir: <path>`, the trailing line break is not part of the path, and a
-// relative path is relative to the directory the gitfile is in.
-func gitfileTarget(root string, gitfile string) (string, error) {
-	content, err := os.ReadFile(gitfile)
-	if err != nil {
-		return "", fmt.Errorf("read gitfile %q: %w", gitfile, err)
-	}
-	target, ok := strings.CutPrefix(strings.TrimRight(string(content), "\r\n"), gitfilePrefix)
-	if !ok || target == "" {
-		return "", fmt.Errorf("gitfile %q does not name a git dir: it holds %q, not a %q line", gitfile, content, gitfilePrefix+"<path>")
-	}
-	return anchorGitPath(root, target), nil
 }
 
 // LocationFromStorageDir mints the store geometry rooted at an already-resolved
