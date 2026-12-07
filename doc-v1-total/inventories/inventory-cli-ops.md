@@ -589,7 +589,7 @@ The block has no trailing newline after `</agent-instructions>` (`sync_failure.g
 - `resolutionSteps` (`sync_failure.go`):
   - `prose_held` → `lit sync reconcile        # shows base/ours/theirs for each held field and how to merge them inline`
   - `diverged_unresolved` → `lit sync pull …` then `lit sync reconcile …`
-  - `remote_schema_ahead` → `lit upgrade               # install a lit that supports schema v<N>, then retry`, where `<N>` is `RemoteAhead.RemoteVersion` (`sync_failure.go`)
+  - `remote_schema_ahead` → `lit upgrade               # only when the user directs it: install a lit that supports schema v<N>, then retry`, where `<N>` is `RemoteAhead.RemoteVersion` (`sync_failure.go`)
   - `unrelated_histories` → four steps, `combine` first, then `take remote`, `take local` (both marked "DESTRUCTIVE, owner approval required"), then bare `reconcile`
   - `id_collision` → `lit show <id>             # your side of the collision in full (the other side is printed above)`, then `lit new ...               # re-file ONE of the two jobs under a fresh id, so neither piece of work is lost`, then a comment-only line `                          # then surface to the user: retiring the duplicate id is not yet a lit operation` (`sync_failure.go`)
   - `receive_unsettled` → `lit sync pull             # fetches and settles in the foreground and reports the error it stops on`
