@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -145,52 +144,44 @@ func (w *rankWatch) worstRespace() int {
 	return worst
 }
 
-// fastest is the least CPU time this process spends across five runs of read:
-// the work the read does. Wall time would also count every moment another
-// process held the CPU, and `go test ./...` runs packages side by side, so a
-// window of contention during one store's runs would read as that store's
-// cost. The minimum drops what this process's own background work adds.
-func fastest(t *testing.T, read func() error) time.Duration {
-	t.Helper()
-	best := time.Hour
-	for range 5 {
-		began, err := processCPU()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := read(); err != nil {
-			t.Fatal(err)
-		}
-		ended, err := processCPU()
-		if err != nil {
-			t.Fatal(err)
-		}
-		best = min(best, ended-began)
-	}
-	return best
+// The two sizes a scaling test sets a read's cost against each other at.
+const smallStore, largeStore = 1000, 4000
+
+// scalePair is a store seeded at each of the two sizes, small first.
+type scalePair [2]struct {
+	st   *Store
+	rows int
 }
 
-// fastest counts work, not waiting: a read that spends its time off the CPU,
-// as a read does while another process holds it, measures near nothing, and a
-// read that computes measures more than one that waits.
-func TestFastestCountsWorkNotWaiting(t *testing.T) {
-	waiting := fastest(t, func() error {
-		time.Sleep(30 * time.Millisecond)
-		return nil
-	})
-	if waiting >= 10*time.Millisecond {
-		t.Errorf("a read that sleeps 30ms measured %v, want the near-nothing it computed", waiting)
+func seededPair(t *testing.T, ctx context.Context, seed func(st *Store, rows int)) scalePair {
+	t.Helper()
+	var pair scalePair
+	for i, rows := range [2]int{smallStore, largeStore} {
+		pair[i].st, pair[i].rows = openIssueStore(t, ctx), rows
+		seed(pair[i].st, rows)
 	}
-	block := make([]byte, 1<<20)
-	working := fastest(t, func() error {
-		for range 32 {
-			sha256.Sum256(block)
+	return pair
+}
+
+// fastest is the least wall time read takes on each store over ten rounds,
+// the two read in turn within a round and the lead swapped each round. Load
+// only ever adds time, so a minimum is what a busy machine leaves readable,
+// and reading in turn spreads a window of contention over both sides of the
+// ratio instead of one. Wall time counts what a read waits on a lock or the
+// disk as well as what it computes, so a regression of either kind shows.
+func (p scalePair) fastest(t *testing.T, read func(st *Store, rows int) error) (small, large time.Duration) {
+	t.Helper()
+	best := [2]time.Duration{time.Hour, time.Hour}
+	for round := range 10 {
+		for _, side := range [2]int{round % 2, 1 - round%2} {
+			began := time.Now()
+			if err := read(p[side].st, p[side].rows); err != nil {
+				t.Fatal(err)
+			}
+			best[side] = min(best[side], time.Since(began))
 		}
-		return nil
-	})
-	if working <= waiting {
-		t.Errorf("a read that hashes 32 MiB measured %v, no more than one that sleeps (%v)", working, waiting)
 	}
+	return best[0], best[1]
 }
 
 func planOf(t *testing.T, ctx context.Context, st *Store, query string, args ...any) string {
@@ -424,43 +415,36 @@ func TestFrameColumnStaysLinear(t *testing.T) {
 		t.Skip("a timing ratio over two seeded stores")
 	}
 	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	rows, args := frameRowsQuery(storage.TopLevel)
-	slots := func() time.Duration {
-		return fastest(t, func() error {
-			_, err := rankRows(ctx, st.db, rows+` ORDER BY issues.item_rank ASC, issues.id ASC`, args...)
-			return err
-		})
-	}
-	seedRows(t, ctx, st, 0, 1000, false)
-	small := slots()
-	seedRows(t, ctx, st, 1000, 4000, false)
-	if large := slots(); large > 8*small {
-		t.Errorf("the top-level slot read took %v at 1,000 rows and %v at 4,000, past 8x: frameColumn has stopped being linear", small, large)
+	frame, args := frameRowsQuery(storage.TopLevel)
+	slots := seededPair(t, ctx, func(st *Store, rows int) { seedRows(t, ctx, st, 0, rows, false) })
+	small, large := slots.fastest(t, func(st *Store, _ int) error {
+		_, err := rankRows(ctx, st.db, frame+` ORDER BY issues.item_rank ASC, issues.id ASC`, args...)
+		return err
+	})
+	if large > 8*small {
+		t.Errorf("the top-level slot read took %v at %d rows and %v at %d, past 8x: frameColumn has stopped being linear", small, smallStore, large, largeStore)
 	}
 
-	edge := func() time.Duration {
-		return fastest(t, func() error {
-			var id, key string
-			return st.db.QueryRowContext(ctx, rows+` ORDER BY issues.item_rank DESC LIMIT 1`, args...).Scan(&id, &key)
-		})
-	}
-	past := func(from, to int) {
-		var issues, edges []string
-		for i := from; i < to; i++ {
+	// Each store holds the same top level and differs in the child rows the
+	// edge read walks past: their keys sort after every top-level key.
+	edges := seededPair(t, ctx, func(st *Store, rows int) {
+		seedRows(t, ctx, st, 0, smallStore, false)
+		var issues, children []string
+		for i := range rows {
 			id := model.ID(fmt.Sprintf("test-z%06d", i))
 			issues = append(issues, seedTaskRow(id, fmt.Sprintf("Z%06d", i)))
-			edges = append(edges, seedEdge(id, seededRow(0), model.RelParentChild))
+			children = append(children, seedEdge(id, seededRow(0), model.RelParentChild))
 		}
 		seedInsert(t, ctx, st, seedIssuesHead, issues)
-		seedInsert(t, ctx, st, seedRelationsHead, edges)
+		seedInsert(t, ctx, st, seedRelationsHead, children)
 		seedCommit(t, ctx, st)
-	}
-	past(0, 1000)
-	near := edge()
-	past(1000, 4000)
-	if far := edge(); far > 8*near {
-		t.Errorf("the top-level edge read took %v past 1,000 child rows and %v past 4,000, past 8x", near, far)
+	})
+	near, far := edges.fastest(t, func(st *Store, _ int) error {
+		var id, key string
+		return st.db.QueryRowContext(ctx, frame+` ORDER BY issues.item_rank DESC LIMIT 1`, args...).Scan(&id, &key)
+	})
+	if far > 8*near {
+		t.Errorf("the top-level edge read took %v past %d child rows and %v past %d, past 8x", near, smallStore, far, largeStore)
 	}
 }
 
@@ -473,33 +457,32 @@ func TestCycleChecksStayLocal(t *testing.T) {
 		t.Skip("a timing ratio over two seeded stores")
 	}
 	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	check := func(rel model.Relation) time.Duration {
-		return fastest(t, func() error {
+	stores := seededPair(t, ctx, func(st *Store, rows int) { seedRows(t, ctx, st, 0, rows, true) })
+	// An edge from the middle of the store to two hundred rows before it, so
+	// the walk reaches as much at either size.
+	middle := func(rows int) int { return rows / 2 / 10 * 10 }
+	for _, c := range []struct {
+		kind string
+		edge func(rows int) model.Relation
+	}{
+		{"blocked-by", func(rows int) model.Relation {
+			return model.Relation{SrcID: seededRow(middle(rows) + 4), DstID: seededRow(middle(rows) - 195), Type: model.RelBlockedBy}
+		}},
+		{"parent", func(rows int) model.Relation {
+			return model.Relation{SrcID: seededRow(middle(rows) + 7), DstID: seededRow(middle(rows) - 200), Type: model.RelParentChild}
+		}},
+	} {
+		small, large := stores.fastest(t, func(st *Store, rows int) error {
 			tx, err := st.db.BeginTx(ctx, nil)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback()
-			return rejectCycleTx(ctx, tx, rel)
+			return rejectCycleTx(ctx, tx, c.edge(rows))
 		})
-	}
-	edges := func(rows int) (blocked, parent model.Relation) {
-		base := rows / 2 / 10 * 10
-		return model.Relation{SrcID: seededRow(base + 4), DstID: seededRow(base - 195), Type: model.RelBlockedBy},
-			model.Relation{SrcID: seededRow(base + 7), DstID: seededRow(base - 200), Type: model.RelParentChild}
-	}
-	seedRows(t, ctx, st, 0, 1000, true)
-	blocked, parent := edges(1000)
-	smallBlocked, smallParent := check(blocked), check(parent)
-	seedRows(t, ctx, st, 1000, 4000, true)
-	blocked, parent = edges(4000)
-	largeBlocked, largeParent := check(blocked), check(parent)
-	if float64(largeBlocked) > 1.5*float64(smallBlocked) {
-		t.Errorf("a blocked-by check took %v at 1,000 rows and %v at 4,000, past 1.5x: it reads the graph again", smallBlocked, largeBlocked)
-	}
-	if float64(largeParent) > 1.5*float64(smallParent) {
-		t.Errorf("a parent check took %v at 1,000 rows and %v at 4,000, past 1.5x: it reads the graph again", smallParent, largeParent)
+		if float64(large) > 1.5*float64(small) {
+			t.Errorf("a %s check took %v at %d rows and %v at %d, past 1.5x: it reads the graph again", c.kind, small, smallStore, large, largeStore)
+		}
 	}
 }
 
@@ -527,8 +510,13 @@ func TestACycleCheckReadsWhatItReachesInOneRead(t *testing.T) {
 	}
 	const chain = 2000
 	c := blockedChain(t, chain)
-	err, took := c.check(c.link(0), c.link(chain-1))
-	assertCycleRefused(t, err)
+	// The least of three, as load only ever adds time.
+	took := time.Hour
+	for range 3 {
+		err, once := c.check(c.link(0), c.link(chain-1))
+		assertCycleRefused(t, err)
+		took = min(took, once)
+	}
 	if took > time.Second {
 		t.Errorf("a cycle check over %d links took %v, past a second", chain, took)
 	}
