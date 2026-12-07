@@ -75,7 +75,7 @@ func (s statusBlocked) marker() string {
 func (s statusBlocked) clearing(child model.ID) []string {
 	var lines []string
 	for _, reason := range s.reasons.all() {
-		lines = append(lines, reason.Phrase()+": "+reason.clears(child))
+		lines = append(lines, reason.clearing(child))
 	}
 	return lines
 }

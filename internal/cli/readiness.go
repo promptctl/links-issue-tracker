@@ -48,10 +48,13 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 // one nobody notices.
 func (r BlockingReason) Phrase() string { return annotation.PassedPhrase(r.by, r.Detail, r.Via) }
 
-// clears says what makes this reason stop blocking subject: the work that
-// discharges it, and the command that does.
-func (r BlockingReason) clears(subject model.ID) string {
-	return annotation.PassedClears(r.by, r.Detail, subject, r.Via)
+// clearing is the reason as a line that says what makes it stop blocking
+// subject — "<phrase>: <the work that discharges it, and the command that
+// does>" — the line a start's refusal and the epic plan both print, so the
+// two surfaces an agent reads to learn what clears a block read alike.
+// [LAW:one-source-of-truth]
+func (r BlockingReason) clearing(subject model.ID) string {
+	return r.Phrase() + ": " + annotation.PassedClears(r.by, r.Detail, subject, r.Via)
 }
 
 // blockedBy is every reason readiness holds an issue back for, head plus tail:

@@ -33,7 +33,7 @@ type pinnedBlocking struct {
 	heldByItself  bool
 	awaitsOutside bool
 	phrase        string
-	clears        string
+	clearing      string
 }
 
 // Every blocking kind phrases, clears and routes exactly as pinned here, both
@@ -56,12 +56,12 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 			own: pinnedBlocking{
 				heldByItself: true,
 				phrase:       "missing title",
-				clears:       "clears when gate-1's title is set",
+				clearing:     "missing title: clears when gate-1's title is set",
 			},
 			passed: pinnedBlocking{
 				heldByItself: true,
 				phrase:       "missing title (via epic epic-1)",
-				clears:       "clears when epic-1's title is set" + moved,
+				clearing:     "missing title (via epic epic-1): clears when epic-1's title is set" + moved,
 			},
 		},
 		annotation.OpenDependency: {
@@ -69,25 +69,25 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 				dependencies: "gate-2",
 				prerequisite: true,
 				phrase:       "blocker gate-2 still open",
-				clears:       "clears when gate-2 is done or closed, or when `lit dep rm gate-1 --blocked-by gate-2` drops the edge",
+				clearing:     "blocker gate-2 still open: clears when gate-2 is done or closed, or when `lit dep rm gate-1 --blocked-by gate-2` drops the edge",
 			},
 			passed: pinnedBlocking{
 				dependencies: "gate-2 (via epic epic-1)",
 				prerequisite: true,
 				phrase:       "blocker gate-2 still open (via epic epic-1)",
-				clears:       "clears when gate-2 is done or closed, or when `lit dep rm epic-1 --blocked-by gate-2` drops the edge" + moved,
+				clearing:     "blocker gate-2 still open (via epic epic-1): clears when gate-2 is done or closed, or when `lit dep rm epic-1 --blocked-by gate-2` drops the edge" + moved,
 			},
 		},
 		annotation.NeedsDesign: {
 			own: pinnedBlocking{
 				heldByItself: true,
 				phrase:       "needs-design",
-				clears:       "clears when `lit label rm gate-1 needs-design` removes the label, once the work it marks is settled",
+				clearing:     "needs-design: clears when `lit label rm gate-1 needs-design` removes the label, once the work it marks is settled",
 			},
 			passed: pinnedBlocking{
 				heldByItself: true,
 				phrase:       "needs-design (via epic epic-1)",
-				clears:       "clears when `lit label rm epic-1 needs-design` removes the label, once the work it marks is settled" + moved,
+				clearing:     "needs-design (via epic epic-1): clears when `lit label rm epic-1 needs-design` removes the label, once the work it marks is settled" + moved,
 			},
 		},
 		annotation.External: {
@@ -95,13 +95,13 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 				heldByItself:  true,
 				awaitsOutside: true,
 				phrase:        "external",
-				clears:        "clears when `lit label rm gate-1 external` removes the label, once the work it marks is settled",
+				clearing:      "external: clears when `lit label rm gate-1 external` removes the label, once the work it marks is settled",
 			},
 			passed: pinnedBlocking{
 				heldByItself:  true,
 				awaitsOutside: true,
 				phrase:        "external (via epic epic-1)",
-				clears:        "clears when `lit label rm epic-1 external` removes the label, once the work it marks is settled" + moved,
+				clearing:      "external (via epic epic-1): clears when `lit label rm epic-1 external` removes the label, once the work it marks is settled" + moved,
 			},
 		},
 		annotation.EarlierSiblingPending: {
@@ -109,12 +109,12 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 				prerequisite:  true,
 				inWaitersLane: true,
 				phrase:        "earlier sibling gate-2 still open",
-				clears:        "clears when gate-2 is done or closed, or when gate-1 leaves that lane (`lit update gate-1 --lane <key>`) or is ranked ahead of it (`lit rank gate-1 --above gate-2`)",
+				clearing:      "earlier sibling gate-2 still open: clears when gate-2 is done or closed, or when gate-1 leaves that lane (`lit update gate-1 --lane <key>`) or is ranked ahead of it (`lit rank gate-1 --above gate-2`)",
 			},
 			passed: pinnedBlocking{
 				prerequisite: true,
 				phrase:       "earlier sibling gate-2 still open (via epic epic-1)",
-				clears:       "clears when gate-2 is done or closed, or when epic-1 leaves that lane (`lit update epic-1 --lane <key>`) or is ranked ahead of it (`lit rank epic-1 --above gate-2`)" + moved,
+				clearing:     "earlier sibling gate-2 still open (via epic epic-1): clears when gate-2 is done or closed, or when epic-1 leaves that lane (`lit update epic-1 --lane <key>`) or is ranked ahead of it (`lit rank epic-1 --above gate-2`)" + moved,
 			},
 		},
 	}
@@ -154,7 +154,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 					heldByItself:  readiness.HeldByItself(),
 					awaitsOutside: readiness.AwaitsOutside(),
 					phrase:        reason.Phrase(),
-					clears:        reason.clears("gate-1"),
+					clearing:      reason.clearing("gate-1"),
 				}
 				if got != origin.want {
 					t.Errorf("%s (%s) reads and routes as\n  %+v\nwant\n  %+v", kind, origin.name, got, origin.want)

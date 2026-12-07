@@ -57,7 +57,7 @@ func (e blockedStartError) Error() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s is blocked and cannot be started until every reason below clears:", e.blocked)
 	for _, reason := range e.reasons.all() {
-		fmt.Fprintf(&b, "\n  %s: %s", reason.Phrase(), reason.clears(e.blocked))
+		fmt.Fprintf(&b, "\n  %s", reason.clearing(e.blocked))
 	}
 	return b.String()
 }
