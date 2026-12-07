@@ -549,9 +549,9 @@ The store's default ordering is `item_rank ASC` (`cli.go`).
    at `ready_state.go`).
 5. `newBlockingLabelAnnotator()` — emits `NeedsDesign` for any issue carrying
    the label `needs-design` and `External` for any carrying `external`, each
-   with the label as its message, in the order `blockingKinds` declares the
-   two kinds; each kind's `raisedByLabel` holder names its label
-   (`blocking_kinds.go`).
+   with the label as its message, in the order the annotation registry
+   declares the two kinds; each kind's `ReservedLabel` blocker names its label
+   (`internal/annotation/annotation.go`, `internal/annotation/blocker.go`).
 
 `annotateIssues` takes optional relation seeds that prime the memo
 `fetchHeldAncestry` reads through, with `details` copied in last; `buildEpicContext`

@@ -373,10 +373,7 @@ func TestEpicContextMarkerReflectsEveryBlockingKind(t *testing.T) {
 		t.Fatalf("HydrateStatus error = %v", err)
 	}
 	readyMarker := statusReady{}.marker()
-	for _, kind := range annotation.Kinds() {
-		if kind.ReadinessRole() != annotation.RoleBlocking {
-			continue
-		}
+	for _, kind := range blockingKinds() {
 		t.Run(kind.String(), func(t *testing.T) {
 			readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail"}})
 			marker := classifyChildStatus(child, readiness).marker()

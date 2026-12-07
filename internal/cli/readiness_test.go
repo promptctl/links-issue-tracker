@@ -43,15 +43,15 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 		},
 		{
 			name:         "needs_design blocks",
-			ann:          annotation.Annotation{Kind: annotation.NeedsDesign, Message: NeedsDesignLabel},
+			ann:          annotation.Annotation{Kind: annotation.NeedsDesign, Message: annotation.NeedsDesignLabel},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.NeedsDesign, Detail: NeedsDesignLabel}},
+			wantBlocking: []BlockingReason{{Kind: annotation.NeedsDesign, Detail: annotation.NeedsDesignLabel}},
 		},
 		{
 			name:         "external blocks",
-			ann:          annotation.Annotation{Kind: annotation.External, Message: ExternalLabel},
+			ann:          annotation.Annotation{Kind: annotation.External, Message: annotation.ExternalLabel},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.External, Detail: ExternalLabel}},
+			wantBlocking: []BlockingReason{{Kind: annotation.External, Detail: annotation.ExternalLabel}},
 		},
 		{
 			name:         "earlier_sibling_pending blocks",

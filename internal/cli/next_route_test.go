@@ -1226,11 +1226,11 @@ func TestExhaustionReportsAnEpicBlockerByItsTicketHeldByItself(t *testing.T) {
 	}{
 		{name: "through an external ticket", waitOutside: func(h readyTestHarness, waits model.Issue) {
 			epicU := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic U"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
-			upstream := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream release"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epicU.ID, Labels: []string{ExternalLabel}})
+			upstream := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream release"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epicU.ID, Labels: []string{annotation.ExternalLabel}})
 			h.addDependency(waits.ID, upstream.ID)
 		}},
 		{name: "by its own external label", waitOutside: func(h readyTestHarness, waits model.Issue) {
-			h.setLabels(waits.ID, ExternalLabel)
+			h.setLabels(waits.ID, annotation.ExternalLabel)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1239,7 +1239,7 @@ func TestExhaustionReportsAnEpicBlockerByItsTicketHeldByItself(t *testing.T) {
 			ours := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A.1"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicA.ID, Lane: storage.MustParseLane("a")})
 			epicE := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic E"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
 			waits := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("E.1 waits"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicE.ID, Lane: storage.MustParseLane("e1")})
-			held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("E.2 needs design"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicE.ID, Lane: storage.MustParseLane("e2"), Labels: []string{NeedsDesignLabel}})
+			held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("E.2 needs design"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicE.ID, Lane: storage.MustParseLane("e2"), Labels: []string{annotation.NeedsDesignLabel}})
 			h.addDependency(ours.ID, epicE.ID)
 			tc.waitOutside(h, waits)
 
@@ -1488,8 +1488,8 @@ func TestExhaustionNamesTheScopesOwnTicketHeldByALabel(t *testing.T) {
 		label string
 		note  string
 	}{
-		{label: ExternalLabel, note: "on your path but waiting on an event outside this repository"},
-		{label: NeedsDesignLabel, note: "on your path but held by something about the ticket itself"},
+		{label: annotation.ExternalLabel, note: "on your path but waiting on an event outside this repository"},
+		{label: annotation.NeedsDesignLabel, note: "on your path but held by something about the ticket itself"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			h := newReadyTestHarness(t)
@@ -1535,7 +1535,7 @@ func TestAnExternalTicketInFlightIsNeverServed(t *testing.T) {
 			// has to be outside it to be served past the exhaustion rather
 			// than as a sibling lane of the same epic.
 			epicW := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic W"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
-			waiting := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epicW.ID, Labels: []string{ExternalLabel}})
+			waiting := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epicW.ID, Labels: []string{annotation.ExternalLabel}})
 			h.transition(waiting.ID, model.Start{Assignee: "tester"})
 			epicP := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic P"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
 			plain := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Plain work"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", Priority: 0, ParentID: epicP.ID})
@@ -1602,7 +1602,7 @@ func TestExhaustionNeverOffersToClearABlockerAwaitingAnOutsideEvent(t *testing.T
 		{name: "external blocker in a lane another checkout holds", path: direct, heldForeign: true},
 		{name: "external blocker behind a blocker nobody holds", path: through()},
 		{name: "external blocker behind a blocker another checkout holds", path: through(), heldForeign: true},
-		{name: "external blocker behind a blocker a label on itself holds", path: through(NeedsDesignLabel)},
+		{name: "external blocker behind a blocker a label on itself holds", path: through(annotation.NeedsDesignLabel)},
 		{name: "external blocker beside a clearable one", path: direct, alsoPlain: true},
 		{name: "external blocker behind a blocker, beside a clearable one", path: through(), alsoPlain: true},
 	} {
@@ -1614,7 +1614,7 @@ func TestExhaustionNeverOffersToClearABlockerAwaitingAnOutsideEvent(t *testing.T
 			h.transition(a1.ID, model.Done{})
 			a2 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A.2"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicA.ID, Lane: storage.MustParseLane("a2")})
 			epicX := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic X"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
-			upstream := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicX.ID, Lane: storage.MustParseLane("upstream"), Labels: []string{ExternalLabel}})
+			upstream := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epicX.ID, Lane: storage.MustParseLane("upstream"), Labels: []string{annotation.ExternalLabel}})
 			epicY := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic Y"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
 			reached := tc.path(h, a2, upstream, epicY)
 			var foreign []model.ID
@@ -2226,7 +2226,7 @@ func TestNoWorkReportsARowHeldByItself(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
-	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Needs design"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epic.ID, Lane: storage.MustParseLane("held"), Labels: []string{NeedsDesignLabel}})
+	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Needs design"), Topic: "next", IssueType: "task", Priority: 0, ParentID: epic.ID, Lane: storage.MustParseLane("held"), Labels: []string{annotation.NeedsDesignLabel}})
 
 	rows, details, epics := h.gather()
 	outcome := routeNext(rows, details, epics, claims.Standings{}, evidenceIn(h.t, h.ctx, h.ap), selfAttribution, focusScope{}, storage.IssueCriteria{})

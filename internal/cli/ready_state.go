@@ -17,36 +17,23 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// NeedsDesignLabel is the reserved label that flags an issue as awaiting
-// design work.
-// [LAW:one-source-of-truth] Single definition of the needs-design label.
-const NeedsDesignLabel = "needs-design"
-
-// ExternalLabel is the reserved label that flags an issue whose resolution is
-// an event outside this repository — an upstream fix, a vendor release. The
-// issue is correct and open, but no work here can move it; its description
-// names the event and how to re-check it, and whatever waits on it depends on
-// it with an ordinary blocked-by edge.
-// [LAW:one-source-of-truth] Single definition of the external label.
-const ExternalLabel = "external"
-
 // newBlockingLabelAnnotator returns an annotator that emits one annotation per
 // reserved blocking label the issue carries, with the label as its message, in
 // declaration order. The label is a neutral fact on the issue; the kind's
 // registered role is what makes it block, and ClassifyReadiness is where that
 // role is interpreted.
 // [LAW:one-source-of-truth] Which labels are reserved, and which kind each
-// raises, is read off the blocking kinds' declarations.
+// raises, is read off the kinds' declared Blockers.
 // [LAW:dataflow-not-control-flow] The annotator runs unconditionally for
 // every issue; carrying none of the labels produces a nil slice (Annotate
 // normalizes to an empty slice at the row level), not a skipped operation.
 func newBlockingLabelAnnotator() annotation.Annotator {
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		var out []annotation.Annotation
-		for _, declared := range blockingKinds {
-			label, reserved := declared.holds.reservedLabel()
-			if reserved && slices.Contains(issue.Labels, model.Text(label)) {
-				out = append(out, annotation.Annotation{Kind: declared.kind, Message: label})
+		for _, kind := range annotation.Kinds() {
+			reserved, ok := kind.Blocker().(annotation.ReservedLabel)
+			if ok && slices.Contains(issue.Labels, model.Text(reserved.Label)) {
+				out = append(out, annotation.Annotation{Kind: kind, Message: reserved.Label})
 			}
 		}
 		return out, nil
@@ -66,9 +53,9 @@ const orphanedThreshold = 6 * time.Hour
 // newFieldAnnotator validates requiredFields against model.Issue JSON fields,
 // then returns an annotator that checks those fields on each issue.
 func newFieldAnnotator(requiredFields []string) (annotation.Annotator, error) {
-	// [LAW:effects-at-boundaries] With no required fields there is nothing to
-	// check, so skip the per-issue JSON marshal (issueFieldValues) entirely and
-	// return a no-op annotator. Output is identical — the general closure below
+	// [LAW:dataflow-not-control-flow] exception: with no required fields there
+	// is nothing to check, so skip the per-issue JSON marshal
+	// (issueFieldValues) entirely and return a no-op annotator. Output is identical — the general closure below
 	// returns nil for an empty policy anyway — so this is a pure efficiency
 	// short-circuit for the common case (no required_fields configured, and every
 	// store the cross-project rollup opens with a nil policy), and it drops the

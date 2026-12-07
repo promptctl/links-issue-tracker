@@ -11,6 +11,18 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
+// blockingKinds is every kind the registry declares blocking, in declaration
+// order: the set each test that must cover every blocking kind ranges over.
+func blockingKinds() []annotation.Kind {
+	var blocking []annotation.Kind
+	for _, kind := range annotation.Kinds() {
+		if kind.ReadinessRole() == annotation.RoleBlocking {
+			blocking = append(blocking, kind)
+		}
+	}
+	return blocking
+}
+
 // pinnedBlocking is how one blocking kind reads and routes, written out by
 // hand: what every surface that reports or enforces a block reads off a reason
 // of that kind.
@@ -73,12 +85,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 		},
 	}
 
-	var blocking []annotation.Kind
-	for _, kind := range annotation.Kinds() {
-		if kind.ReadinessRole() == annotation.RoleBlocking {
-			blocking = append(blocking, kind)
-		}
-	}
+	blocking := blockingKinds()
 	if len(pinned) != len(blocking) {
 		t.Errorf("pinned %d kinds, the registry has %d blocking kinds", len(pinned), len(blocking))
 	}
@@ -127,50 +134,18 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 	}
 }
 
-// Every kind the registry calls blocking is declared exactly once, completely,
-// and nothing else is declared, so no blocking kind reaches a surface without
-// a phrase, a clearing act and an answer to every routing question.
-func TestEveryBlockingKindIsDeclared(t *testing.T) {
-	t.Parallel()
-	declared := map[annotation.Kind]int{}
-	for _, d := range blockingKinds {
-		declared[d.kind]++
-		if d.kind.ReadinessRole() != annotation.RoleBlocking {
-			t.Errorf("%s is declared but its role is not blocking", d.kind)
-		}
-		switch holds := d.holds.(type) {
-		case raisedByLabel:
-			if holds.label == "" || holds.settles == settlementInvalid {
-				t.Errorf("%s is raised by label %q, settled %d", d.kind, holds.label, holds.settles)
-			}
-		case dependsOn, earlierInLane, missingField:
-		default:
-			t.Errorf("%s is held by %T", d.kind, d.holds)
-		}
-	}
-	for _, kind := range annotation.Kinds() {
-		want := 0
-		if kind.ReadinessRole() == annotation.RoleBlocking {
-			want = 1
-		}
-		if declared[kind] != want {
-			t.Errorf("%s is declared %d times, want %d", kind, declared[kind], want)
-		}
-	}
-}
-
 // The label annotator raises the reserved labels' kinds in declaration order,
 // whatever order the issue lists its labels in, so every surface prints them
 // in one order.
 func TestReservedLabelsRaiseTheirKindsInDeclarationOrder(t *testing.T) {
 	t.Parallel()
-	got, err := newBlockingLabelAnnotator()(context.Background(), model.Issue{Labels: []model.Text{ExternalLabel, "plain", NeedsDesignLabel}})
+	got, err := newBlockingLabelAnnotator()(context.Background(), model.Issue{Labels: []model.Text{annotation.ExternalLabel, "plain", annotation.NeedsDesignLabel}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []annotation.Annotation{
-		{Kind: annotation.NeedsDesign, Message: NeedsDesignLabel},
-		{Kind: annotation.External, Message: ExternalLabel},
+		{Kind: annotation.NeedsDesign, Message: annotation.NeedsDesignLabel},
+		{Kind: annotation.External, Message: annotation.ExternalLabel},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("annotations = %v, want %v", got, want)

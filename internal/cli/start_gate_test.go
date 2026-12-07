@@ -118,7 +118,7 @@ func TestARefusedStartNamesEveryReasonAndWhatClearsIt(t *testing.T) {
 	f.writeReadyConfig("description")
 	blocker := f.loose("Blocker")
 	first := f.task("First of the lane", "shared")
-	held := f.task("Held four ways", "shared", NeedsDesignLabel, ExternalLabel)
+	held := f.task("Held four ways", "shared", annotation.NeedsDesignLabel, annotation.ExternalLabel)
 	f.addDependency(held.ID, blocker.ID)
 
 	got := f.refusal(held.ID).Error()
@@ -169,7 +169,7 @@ func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 func TestARefusedStartLeavesTheTicketAsItWas(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
-	held := f.task("Needs design", "solo", NeedsDesignLabel)
+	held := f.task("Needs design", "solo", annotation.NeedsDesignLabel)
 	before := f.issueDetail(held.ID)
 	events := f.events(held.ID)
 
@@ -211,11 +211,11 @@ func TestTheReadinessRefusalComesAfterTheIssuesOwnAndBeforeTheHold(t *testing.T)
 	t.Parallel()
 	f := newGateFixture(t)
 	_, held := f.heldTicket(foreignStream, "other")
-	f.edit(held.ID, storage.AddLabel{Name: NeedsDesignLabel, Actor: "tester"})
+	f.edit(held.ID, storage.AddLabel{Name: annotation.NeedsDesignLabel, Actor: "tester"})
 	f.refusal(held.ID)
 	f.refusal(held.ID, "--take")
 
-	archived := f.task("Archived and blocked", "archived", NeedsDesignLabel)
+	archived := f.task("Archived and blocked", "archived", annotation.NeedsDesignLabel)
 	f.applyAction(archived.ID, model.Archive{}, "")
 	var frozen model.FrozenIssueError
 	if _, err := f.runTransitionAs(startSpec, archived.ID, "agent"); !errors.As(err, &frozen) {
@@ -229,7 +229,7 @@ func TestClearingTheLastReasonMakesTheTicketStartable(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
 	blocker := f.loose("Blocker")
-	held := f.task("Held twice", "solo", NeedsDesignLabel)
+	held := f.task("Held twice", "solo", annotation.NeedsDesignLabel)
 	f.addDependency(held.ID, blocker.ID)
 
 	if got := len(f.refusal(held.ID).reasons.all()); got != 2 {
@@ -239,7 +239,7 @@ func TestClearingTheLastReasonMakesTheTicketStartable(t *testing.T) {
 	if got := f.refusal(held.ID).reasons.all(); len(got) != 1 || got[0].Kind != annotation.NeedsDesign {
 		t.Fatalf("after the blocker closed, refused for %v, want needs-design alone", got)
 	}
-	f.edit(held.ID, storage.RemoveLabel{Name: NeedsDesignLabel, Actor: "tester"})
+	f.edit(held.ID, storage.RemoveLabel{Name: annotation.NeedsDesignLabel, Actor: "tester"})
 	f.started(held.ID)
 }
 
@@ -407,7 +407,7 @@ func TestAStartsEventNamesWhatItTakesAndWhatBlocksIt(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
 	blocker := f.loose("Blocker")
-	held := f.task("Held", "solo", NeedsDesignLabel)
+	held := f.task("Held", "solo", annotation.NeedsDesignLabel)
 	f.addDependency(held.ID, blocker.ID)
 	facts := func(id model.ID) map[string]any {
 		t.Helper()
@@ -424,13 +424,13 @@ func TestAStartsEventNamesWhatItTakesAndWhatBlocksIt(t *testing.T) {
 
 	refused := map[string]any{"start.takes": true, "start.blocking": []any{
 		map[string]any{"kind": annotation.OpenDependency.String(), "detail": blocker.ID.Raw()},
-		map[string]any{"kind": annotation.NeedsDesign.String(), "detail": NeedsDesignLabel},
+		map[string]any{"kind": annotation.NeedsDesign.String(), "detail": annotation.NeedsDesignLabel},
 	}}
 	if got := facts(held.ID); !reflect.DeepEqual(got, refused) {
 		t.Fatalf("refused start's facts = %v, want %v", got, refused)
 	}
 	f.closeIssue(blocker.ID, "")
-	f.edit(held.ID, storage.RemoveLabel{Name: NeedsDesignLabel, Actor: "tester"})
+	f.edit(held.ID, storage.RemoveLabel{Name: annotation.NeedsDesignLabel, Actor: "tester"})
 	if got, want := facts(held.ID), map[string]any{"start.takes": true, "start.blocking": []any{}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("landed start's facts = %v, want %v", got, want)
 	}
@@ -442,7 +442,7 @@ func TestBulkStartRefusesEachBlockedTicket(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
 	ready := f.task("Ready", "ready")
-	held := f.task("Needs design", "held", NeedsDesignLabel)
+	held := f.task("Needs design", "held", annotation.NeedsDesignLabel)
 
 	var out bytes.Buffer
 	err := runLeaf(t, bulkTransitionLeaf(startSpec)(), f.ctx, &out, f.ap, []string{"--ids", ready.ID.Raw() + "," + held.ID.Raw(), "--by", "agent"})
@@ -539,7 +539,7 @@ func TestTheStartGateReadsNoDependencyOrderForAReadyTicket(t *testing.T) {
 func TestCapacityForRoutesAroundBlockedWorkInFlightThatIsNotOurs(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
-	ticket := f.task("In flight", "solo", NeedsDesignLabel)
+	ticket := f.task("In flight", "solo", annotation.NeedsDesignLabel)
 	f.transition(ticket.ID, model.Start{Assignee: "tester"})
 	rows, _, _ := f.gather()
 	row := rowByID(t, rows, ticket.ID)

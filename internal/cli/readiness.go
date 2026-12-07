@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -33,9 +32,9 @@ type BlockingReason struct {
 // ticket is Detail read as the id it names, for a reason about other work.
 func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 
-// holder is what holds the issue back, as the reason's kind declares it;
-// every phrase, clearing act and routing answer below reads it.
-func (r BlockingReason) holder() holder { return declarationOf(r.Kind).holds }
+// blocker is how the reason's kind holds the issue back, as the kind was
+// declared; every phrase, clearing act and routing answer below reads it.
+func (r BlockingReason) blocker() annotation.Blocker { return r.Kind.Blocker() }
 
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"
@@ -44,12 +43,12 @@ func (r BlockingReason) holder() holder { return declarationOf(r.Kind).holds }
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
-func (r BlockingReason) Phrase() string { return r.holder().phrase(r) }
+func (r BlockingReason) Phrase() string { return r.blocker().Phrase(r.Detail) }
 
 // clears says what makes this reason stop blocking the issue: the work that
 // discharges it, and the command that does, worded for the refusal of a start.
 func (r BlockingReason) clears(blocked blockedIssue) string {
-	return r.holder().clears(r, blocked)
+	return r.blocker().Clears(r.Detail, blocked)
 }
 
 // blockedIssue is a blocked issue as readiness read it: its own relations, and
@@ -58,6 +57,15 @@ func (r BlockingReason) clears(blocked blockedIssue) string {
 type blockedIssue struct {
 	relations storage.IssueRelations
 	ancestry  heldAncestry
+}
+
+// ID is the blocked issue's id.
+func (b blockedIssue) ID() model.ID { return b.relations.Issue.ID }
+
+// GatingEpics returns the epics above the issue, nearest first, whose gate on
+// blocker holds it.
+func (b blockedIssue) GatingEpics(blocker model.ID) []model.ID {
+	return b.ancestry.gatingEpics(b.relations, blocker)
 }
 
 // blockedBy is every reason readiness holds an issue back for, head plus tail:
@@ -120,28 +128,15 @@ func (r IssueReadiness) RankInversions() []string { return r.rankInversions }
 // every dependency surface; they differ only in where the edge lives, which is
 // the one thing the label adds, because the remedy for an inherited edge is on
 // the epic, never on this issue.
-// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the kind's holder is
-// the one answer to which kinds are dependencies, read by the ids, the labels,
-// and Phrase alike.
-func (r BlockingReason) dependency() (label DependencyLabel, ok bool) {
-	return r.holder().dependency(r)
-}
-
-// DependencyLabel is a dependency as a "blocked by:" line names it: its id,
-// and whether the edge lives on an epic above. It carries the id typed, so it
-// prints held as the id does. [LAW:types-are-the-program]
-type DependencyLabel struct {
-	id      model.ID
-	viaEpic bool
-}
-
-// Format prints the id held to its row, marked when the edge is the epic's.
-func (l DependencyLabel) Format(f fmt.State, verb rune) {
-	rendered := l.id.Raw()
-	if l.viaEpic {
-		rendered += " (via epic)"
+// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the kind's Blocker
+// being a Dependency is the one answer to which kinds are dependencies, read
+// by the ids, the labels, and Phrase alike.
+func (r BlockingReason) dependency() (label annotation.DependencyLabel, ok bool) {
+	dependency, ok := r.blocker().(annotation.Dependency)
+	if !ok {
+		return annotation.DependencyLabel{}, false
 	}
-	model.FormatHeld(f, verb, rendered)
+	return dependency.Label(r.Detail), true
 }
 
 // DependencyIDs returns the ids of the dependencies among the blocking reasons,
@@ -175,7 +170,10 @@ func (r IssueReadiness) Prerequisites() []BlockingReason {
 // inWaitersLane reports whether the reason's ticket sits in the lane of the
 // issue waiting on it — an earlier same-lane sibling — so its lane is known
 // from the waiter alone, even where the ticket's own row is not to hand.
-func (r BlockingReason) inWaitersLane() bool { return r.holder().inWaitersLane() }
+func (r BlockingReason) inWaitersLane() bool {
+	_, ok := r.blocker().(annotation.EarlierSibling)
+	return ok
+}
 
 // waitsOnOtherWork reports whether the reason is another ticket still open — a
 // dependency or an earlier same-lane sibling — rather than a fact about the
@@ -198,14 +196,15 @@ func (r IssueReadiness) HeldByItself() bool {
 // this repository can make it startable.
 func (r IssueReadiness) AwaitsOutside() bool {
 	return slices.ContainsFunc(r.blocking, func(reason BlockingReason) bool {
-		return reason.holder().settledOutside()
+		label, ok := reason.blocker().(annotation.ReservedLabel)
+		return ok && label.SettledOutside
 	})
 }
 
 // DependencyLabels returns the same dependencies as DependencyIDs, in the same
 // order, worded for the "blocked by:" lines a reader sees.
-func (r IssueReadiness) DependencyLabels() []DependencyLabel {
-	var labels []DependencyLabel
+func (r IssueReadiness) DependencyLabels() []annotation.DependencyLabel {
+	var labels []annotation.DependencyLabel
 	for _, reason := range r.blocking {
 		if label, ok := reason.dependency(); ok {
 			labels = append(labels, label)
@@ -219,8 +218,8 @@ func (r IssueReadiness) DependencyLabels() []DependencyLabel {
 // [LAW:dataflow-not-control-flow] Every annotation flows through the same
 // classification, keyed on its declared readiness role; RoleNone contributes
 // nothing as an explicit case, not a caller-side skip.
-// [LAW:no-silent-failure] The default panics: every registry kind has a valid
-// role, so the only way here is a zero/corrupt kind — surfaced loudly rather
+// [LAW:no-silent-failure] The default panics: a zero or corrupt kind, or a
+// role added to the registry without a case here, is surfaced loudly rather
 // than defaulting to ready.
 func ClassifyReadiness(anns []annotation.Annotation) IssueReadiness {
 	var r IssueReadiness

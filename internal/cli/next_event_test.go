@@ -318,7 +318,7 @@ func TestNextLeavesTheRowsItWentPastOnTheEvent(t *testing.T) {
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
 	epic := newEpicInDir(t, repo, "Home")
-	waiting := extractTicketID(t, runCLIInDir(t, repo, "new", "--type", "task", "--parent", epic, "--title", "Upstream fix lands", "--topic", "demo", "--labels", ExternalLabel))
+	waiting := extractTicketID(t, runCLIInDir(t, repo, "new", "--type", "task", "--parent", epic, "--title", "Upstream fix lands", "--topic", "demo", "--labels", annotation.ExternalLabel))
 
 	_, err := runCLIInDirAllowError(t, repo, "next")
 	if err == nil {
