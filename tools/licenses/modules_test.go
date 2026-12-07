@@ -27,6 +27,17 @@ func TestParseModuleListAcceptReject(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses two records for one module that disagree", func(t *testing.T) {
+		// The build selects one version of each module path, so every package
+		// reports the same record; two that differ would drop one of them, and
+		// the substitution it may carry, from every artifact.
+		in := "github.com/example/mod\tv1.0.0\t/mod/dir\t\t\n" +
+			"github.com/example/mod\tv1.0.0\t/fork/dir\t./fork\t\n"
+		if _, err := parseModuleList(in); err == nil || !strings.Contains(err.Error(), "github.com/example/mod") {
+			t.Errorf("parseModuleList: err = %v, want a refusal naming the module", err)
+		}
+	})
+
 	t.Run("sorts by module path regardless of input order", func(t *testing.T) {
 		in := "zzz.example.com/z\tv1\t/mod/z\t\t\n" +
 			"aaa.example.com/a\tv1\t/mod/a\t\t\n"
@@ -312,27 +323,5 @@ func TestParseReplacementSeparatesAForkFromAVersionPin(t *testing.T) {
 	// are allowed to CLAIM about it, not how it is spelled.
 	if pin.String() != modulePath+"@v1.19.0" {
 		t.Errorf("version pin renders as %q, want the substitute coordinate", pin.String())
-	}
-}
-
-// TestParseModuleListOneRecordPerModule: every linked package of a module
-// reports that module, so repeats are the normal case and collapse to one
-// entry; a repeat that disagrees would silently drop one record (and any
-// substitution it carries) from every artifact, so it is refused.
-func TestParseModuleListOneRecordPerModule(t *testing.T) {
-	t.Parallel()
-	rec := "github.com/example/mod\tv1.0.0\t/mod/dir\t\t\n"
-
-	got, err := parseModuleList(rec + rec)
-	if err != nil {
-		t.Fatalf("parseModuleList on a repeated identical record: %v", err)
-	}
-	if len(got) != 1 {
-		t.Errorf("got %d modules from one module's repeated record, want 1: %+v", len(got), got)
-	}
-
-	replaced := "github.com/example/mod\tv1.0.0\t/fork/dir\t./fork\t\n"
-	if _, err := parseModuleList(rec + replaced); err == nil || !strings.Contains(err.Error(), "github.com/example/mod") {
-		t.Errorf("parseModuleList on two disagreeing records for one module: err = %v, want a refusal naming the module", err)
 	}
 }

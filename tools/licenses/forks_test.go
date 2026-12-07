@@ -418,19 +418,39 @@ func claimLines(ledger string) []string {
 	return out
 }
 
-// TestEverySubstitutionTheBinaryLinksIsDisclosed states the disclosure contract
-// over the real inventory, on every pull request: a module go.mod's `replace`
-// substitutes, and that the binary links, carries a Source line directly under
-// its own section header in the bundle and that source in its own report row;
-// every other module carries neither.
+// goModReplacement is the replace directive go.mod applies to a module at the
+// version the build selected, by the go command's precedence: a directive
+// naming that exact version wins over one naming no version, whatever their
+// order in the file. ok is false when none applies. Every real-inventory test
+// reads its expectation of a substitution from here, so they share one reading
+// of go.mod and none of them reads production's Replacement.
+// [LAW:one-source-of-truth]
+func goModReplacement(replaces []*modfile.Replace, path, version string) (target module.Version, ok bool) {
+	for _, r := range replaces {
+		if r.Old.Path != path {
+			continue
+		}
+		if r.Old.Version == version {
+			return r.New, true
+		}
+		if r.Old.Version == "" {
+			target, ok = r.New, true
+		}
+	}
+	return target, ok
+}
+
+// TestEverySubstitutionTheBinaryLinksIsDisclosed states the bundle's and the
+// report's contract over the real inventory, on every pull request: each linked
+// module has exactly one section, its license text inside it; a module go.mod
+// substitutes carries a Source line directly under its header and that source
+// in its own report row; every other module carries neither.
 //
-// The expected set is go.mod's replace directives as modfile reads them,
-// joined to what buildEntries says the binary links, so a replace for a module
-// only tests link, or one pinned to a version the build does not select,
-// expects nothing. The expected source is spelled from go.mod, not from
-// Replacement, so the renderer is checked against the declaration rather than
-// against itself. Both directions are checked, so the test has a subject even
-// when go.mod declares no replace at all. [LAW:one-source-of-truth]
+// The expected source is spelled from go.mod (goModReplacement), so the
+// renderers are checked against the declaration rather than against
+// themselves, and a replace for a module only tests link expects nothing.
+// Each section is located as WriteBundle renders that entry alone, so a
+// section dropped, duplicated, or holding another module's text fails here.
 // [LAW:verifiable-goals]
 func TestEverySubstitutionTheBinaryLinksIsDisclosed(t *testing.T) {
 	t.Parallel()
@@ -443,46 +463,78 @@ func TestEverySubstitutionTheBinaryLinksIsDisclosed(t *testing.T) {
 	if err := WriteReport(&report, entries); err != nil {
 		t.Fatalf("WriteReport: %v", err)
 	}
-	// Every section opens with the rule on its own line; the newline in front
-	// gives the first section the same shape as the rest.
-	sections := "\n" + bundle.String()
 
 	for _, e := range entries {
-		header := "\n" + bundleRule + "\n" + e.Module.Path + " " + e.Module.Version + "\n"
-		rowPrefix := "\n| " + e.Module.Path + " | "
-		source := "-"
-		for _, r := range replaces {
-			if r.Old.Path == e.Module.Path && (r.Old.Version == "" || r.Old.Version == e.Module.Version) {
-				source = r.New.Path
-				if r.New.Version != "" {
-					source += "@" + r.New.Version
-				}
-			}
+		var own strings.Builder
+		if err := WriteBundle(&own, []Entry{e}); err != nil {
+			t.Fatalf("WriteBundle(%s): %v", e.Module.Path, err)
 		}
-		if source == "-" {
-			if strings.Contains(sections, header+"Source: ") {
-				t.Errorf("bundle: %s carries a Source line, but go.mod substitutes nothing for it", e.Module.Path)
-			}
-		} else if !strings.Contains(sections, header+"Source: "+source+" (") {
-			t.Errorf("bundle: the section for %s has no %q line directly under its header", e.Module.Path, "Source: "+source)
+		section := own.String()
+		if n := strings.Count(bundle.String(), section); n != 1 {
+			t.Errorf("bundle: the section for %s occurs %d times, want exactly 1", e.Module.Path, n)
 		}
-		row := rowRendered(report.String(), rowPrefix)
-		if !strings.HasSuffix(row, " | "+source+" |") {
-			t.Errorf("report: the row for %s is %q, want its Source cell to read %q", e.Module.Path, row, source)
+		if !strings.Contains(section, strings.TrimRight(e.Text, "\n")) {
+			t.Errorf("bundle: the section for %s does not carry its license text", e.Module.Path)
+		}
+
+		header := bundleRule + "\n" + e.Module.Path + " " + e.Module.Version + "\n"
+		cell := "-"
+		if target, ok := goModReplacement(replaces, e.Module.Path, e.Module.Version); ok {
+			cell = target.Path
+			if target.Version != "" {
+				cell += "@" + target.Version
+			}
+			if !strings.HasPrefix(section, header+"Source: "+cell+" (") {
+				t.Errorf("bundle: the section for %s has no %q line directly under its header", e.Module.Path, "Source: "+cell)
+			}
+		} else if strings.HasPrefix(section, header+"Source: ") {
+			t.Errorf("bundle: %s carries a Source line, but go.mod substitutes nothing for it", e.Module.Path)
+		}
+		row := reportRow(report.String(), e.Module.Path)
+		if !strings.HasSuffix(row, " | "+cell+" |") {
+			t.Errorf("report: the row for %s is %q, want its Source cell to read %q", e.Module.Path, row, cell)
 		}
 	}
 }
 
-// rowRendered returns the one report line that starts with prefix (prefix
-// includes the newline before it), or "" when no line does.
-func rowRendered(report, prefix string) string {
+// reportRow returns the report's table row for module path, or "" when it has
+// none.
+func reportRow(report, path string) string {
+	prefix := "\n| " + path + " | "
 	i := strings.Index(report, prefix)
 	if i < 0 {
 		return ""
 	}
-	line := report[i+1:]
-	if j := strings.IndexByte(line, '\n'); j >= 0 {
-		line = line[:j]
+	row := report[i+1:]
+	if j := strings.IndexByte(row, '\n'); j >= 0 {
+		row = row[:j]
 	}
-	return line
+	return row
+}
+
+// TestGoModReplacementPrefersTheExactVersion: the go command applies a
+// directive naming the selected version over one naming none, in either file
+// order, and applies nothing for another version or another module.
+func TestGoModReplacementPrefersTheExactVersion(t *testing.T) {
+	t.Parallel()
+	exact := &modfile.Replace{Old: module.Version{Path: "m", Version: "v1.2.3"}, New: module.Version{Path: "f1", Version: "v1.0.0"}}
+	anyVersion := &modfile.Replace{Old: module.Version{Path: "m"}, New: module.Version{Path: "f2", Version: "v2.0.0"}}
+	pinned := &modfile.Replace{Old: module.Version{Path: "p", Version: "v1.0.0"}, New: module.Version{Path: "f3", Version: "v3.0.0"}}
+	for order, replaces := range map[string][]*modfile.Replace{
+		"exact first": {exact, anyVersion},
+		"exact last":  {anyVersion, exact},
+	} {
+		if got, ok := goModReplacement(replaces, "m", "v1.2.3"); !ok || got != exact.New {
+			t.Errorf("m@v1.2.3, %s: got %v %v, want %v", order, got, ok, exact.New)
+		}
+		if got, ok := goModReplacement(replaces, "m", "v1.9.9"); !ok || got != anyVersion.New {
+			t.Errorf("m@v1.9.9, %s: got %v %v, want %v", order, got, ok, anyVersion.New)
+		}
+	}
+	if got, ok := goModReplacement([]*modfile.Replace{pinned}, "p", "v1.1.0"); ok {
+		t.Errorf("p@v1.1.0 under a v1.0.0-only replace: got %v, want none", got)
+	}
+	if got, ok := goModReplacement([]*modfile.Replace{exact}, "other", "v1.2.3"); ok {
+		t.Errorf("another module: got %v, want none", got)
+	}
 }
