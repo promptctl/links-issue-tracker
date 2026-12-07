@@ -238,6 +238,8 @@ because each one runs alone.
 `--sizes` also takes named scale points. `design` is the store the size ceiling
 is derived to hold. `10x-store` is one store of ten times the largest in a
 census of this machine's stores (`fleetCensus` in `tools/perfbench/plan.go`).
+`lit doctor` is timed up to the design size and not past it: it checks every
+row, so its cost grows with the store by design.
 `--limits <file>` writes each verdict as a JSON line the moment it is reached,
 keyed by the limit it breaks; a ten-times leg that breaks a limit fails, and
 the nightly verdict annotates the run with every key in it.

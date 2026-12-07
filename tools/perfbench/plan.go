@@ -63,6 +63,17 @@ func fixed(args ...string) argvRule {
 	return func(generatedStore) ([]string, bool) { return args, true }
 }
 
+// upToDesignSize is rule against a store no larger than the design size, and
+// no invocation past it.
+func upToDesignSize(rule argvRule) argvRule {
+	return func(store generatedStore) ([]string, bool) {
+		if store.rows() > designSize.rows {
+			return nil, false
+		}
+		return rule(store)
+	}
+}
+
 // overStoresRoot is the rule for a command that takes the stores beneath a root:
 // the store's stores root, the directory holding its workspace and nothing
 // else, so it times discovery and a read of that one store.
@@ -150,7 +161,11 @@ var probes = []probe{
 	// discovery plus a read of the store, over its stores root.
 	{name: "stores", argv: overStoresRoot("stores"), okCodes: exits(0)},
 	{name: "stores --counts", argv: overStoresRoot("stores", "--counts"), okCodes: exits(0)},
-	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0)},
+	// doctor is maintenance, run when something looks wrong, and it checks
+	// every row exhaustively, so its cost grows with the store by design. It is
+	// timed up to the design size; past that a figure for it measures nothing
+	// an agent waits on between tickets.
+	{name: "doctor", argv: upToDesignSize(fixed("doctor")), okCodes: exits(0)},
 	{name: "workspace", argv: fixed("workspace"), okCodes: exits(0)},
 	{name: "new (write)", argv: fixed(benchWrite("perfbench write probe")...), okCodes: exits(0), mutates: true},
 	// A phase runs round-robin and records no round 0, so a write repeated alone

@@ -367,6 +367,22 @@ func TestShowIsInvokedOnlyAgainstAStoreWithARow(t *testing.T) {
 	}
 }
 
+// doctor is timed at every size up to the design size, the ceiling included,
+// and at no size past it.
+func TestDoctorIsInvokedOnlyUpToTheDesignSize(t *testing.T) {
+	for _, tc := range []struct {
+		rows int
+		want bool
+	}{{0, true}, {designSize.rows, true}, {designSize.rows + 1, false}, {tenfoldStore.rows, false}} {
+		invoked := slices.ContainsFunc(invocationsFor(probes, generatedStore{ids: make([]string, tc.rows)}), func(inv invocation) bool {
+			return inv.probe.name == "doctor"
+		})
+		if invoked != tc.want {
+			t.Errorf("doctor invoked against %d rows = %v, want %v", tc.rows, invoked, tc.want)
+		}
+	}
+}
+
 // writesThatNameARow are the probes in the order they must run: each undoes the
 // one before it, so the next round's write is a real one. Round-robin order is
 // the list's order, so the list is what carries that.
