@@ -550,7 +550,7 @@ func TestRunNextServesPastAnEpicWhoseWorkIsAllBlocked(t *testing.T) {
 	for _, want := range []string{
 		"no ready work in epic(s) " + epic.ID.Raw() + " (1/2 done) — ",
 		blocker.ID.Raw() + " (on your path but not startable right now",
-		upstream.ID.Raw() + " (on your path but waiting on an event outside this repository",
+		upstream.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository",
 		"\nmove on to the top ready ticket outside it: from a worktree of its own off the trunk (not this checkout, whose own work is unfinished), run `lit start " + elsewhere.ID.Raw() + "`",
 	} {
 		if !strings.Contains(text, want) {

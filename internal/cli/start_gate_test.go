@@ -124,8 +124,8 @@ func TestARefusedStartNamesEveryReasonAndWhatClearsIt(t *testing.T) {
 	got := f.refusal(held.ID).Error()
 	for _, want := range []string{
 		held.ID.Raw() + " is blocked and cannot be started until every reason below clears:",
-		"missing description: clears when the ticket's description is set",
-		"blocker " + blocker.ID.Raw() + " still open: clears when " + blocker.ID.Raw() + " is done or closed, or when `lit dep rm " + held.ID.Raw() + " --blocked-by " + blocker.ID.Raw() + "` drops every edge that holds it",
+		"missing description: clears when " + held.ID.Raw() + "'s description is set",
+		"blocker " + blocker.ID.Raw() + " still open: clears when " + blocker.ID.Raw() + " is done or closed, or when `lit dep rm " + held.ID.Raw() + " --blocked-by " + blocker.ID.Raw() + "` drops the edge",
 		"earlier sibling " + first.ID.Raw() + " still open: clears when " + first.ID.Raw() + " is done or closed, or when " + held.ID.Raw() + " leaves that lane (`lit update " + held.ID.Raw() + " --lane <key>`) or is ranked ahead of it (`lit rank " + held.ID.Raw() + " --above " + first.ID.Raw() + "`)",
 		"needs-design: clears when `lit label rm " + held.ID.Raw() + " needs-design` removes the label",
 		"external: clears when `lit label rm " + held.ID.Raw() + " external` removes the label",
@@ -137,31 +137,44 @@ func TestARefusedStartNamesEveryReasonAndWhatClearsIt(t *testing.T) {
 }
 
 // An epic's blocker holds back every issue under it, at any depth, and the
-// refusal names every epic whose edge holds it — and the issue's own edge when
-// it has one too, since dropping only that one leaves the epic's holding.
+// refusal names each edge that holds it as its own reason, with its own
+// clearing act: an epic's edge clears on the epic or by moving out from under
+// it, the issue's own edge on the issue. Dropping one edge leaves the others
+// holding, so each is named.
 func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 	t.Parallel()
 	f := newGateFixture(t)
 	blocker := f.loose("Blocker")
 	inner := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Inner epic"), Lane: storage.MustParseLane("inner"), Topic: "gate", IssueType: "epic", ParentID: f.epic.ID})
 	child := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Deep child"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: inner.ID})
-	drop := func(holder model.ID) string {
-		return "`lit dep rm " + holder.Raw() + " --blocked-by " + blocker.ID.Raw() + "`"
+	open := "blocker " + blocker.ID.Raw() + " still open"
+	clears := "clears when " + blocker.ID.Raw() + " is done or closed, or when `lit dep rm "
+	edge := func(holder model.ID) string {
+		return holder.Raw() + " --blocked-by " + blocker.ID.Raw() + "` drops the edge"
 	}
+	passed := func(epic model.ID) string {
+		return open + " (via epic " + epic.Raw() + "): " + clears + edge(epic) + "; or when " + child.ID.Raw() + " moves out from under " + epic.Raw()
+	}
+	own := open + ": " + clears + edge(child.ID)
+	requireReasons := func(stage string, want ...string) {
+		t.Helper()
+		got := f.refusal(child.ID).Error()
+		for _, reason := range want {
+			if !strings.Contains(got, reason) {
+				t.Fatalf("%s: refusal lacks %q:\n%s", stage, reason, got)
+			}
+		}
+		if n := strings.Count(got, open); n != len(want) {
+			t.Fatalf("%s: refusal names %d edges onto %s, want %d:\n%s", stage, n, blocker.ID, len(want), got)
+		}
+	}
+
 	f.addDependency(inner.ID, blocker.ID)
-	if got, want := f.refusal(child.ID).Error(), "or when "+drop(inner.ID)+" drops every edge"; !strings.Contains(got, want) {
-		t.Fatalf("refusal with one gating epic lacks %q:\n%s", want, got)
-	}
-
+	requireReasons("one gating epic", passed(inner.ID))
 	f.addDependency(f.epic.ID, blocker.ID)
-	if got, want := f.refusal(child.ID).Error(), drop(inner.ID)+" and "+drop(f.epic.ID)+" drops every edge"; !strings.Contains(got, want) {
-		t.Fatalf("inherited refusal lacks %q:\n%s", want, got)
-	}
-
+	requireReasons("two gating epics", passed(inner.ID), passed(f.epic.ID))
 	f.addDependency(child.ID, blocker.ID)
-	if got, want := f.refusal(child.ID).Error(), drop(child.ID)+" and "+drop(inner.ID)+" and "+drop(f.epic.ID)+" drops every edge"; !strings.Contains(got, want) {
-		t.Fatalf("direct refusal lacks %q:\n%s", want, got)
-	}
+	requireReasons("its own edge too", own, passed(inner.ID), passed(f.epic.ID))
 }
 
 // A refused start writes nothing: the ticket keeps its status and assignee,

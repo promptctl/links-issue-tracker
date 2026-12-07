@@ -103,7 +103,7 @@ func TestListRelationColumns(t *testing.T) {
 		{epic.ID, "-", "-"}, // top-level: nothing above it
 		{child.ID, epic.ID.Raw(), "-"},
 		{openBlocker.ID, upstream.ID.Raw(), "-"},
-		{blockedByOpen.ID, other.ID.Raw(), "blocked"},
+		{blockedByOpen.ID, other.ID.Raw(), "blocker " + openBlocker.ID.Raw() + " still open"},
 		{blockedByClosed.ID, other.ID.Raw(), "-"}, // blocker is closed → not live → not blocked
 	}
 	for _, tc := range cases {

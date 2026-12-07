@@ -149,7 +149,7 @@ func TestBacklogAcceptsValidColumns(t *testing.T) {
 //
 // "-" is the same value that honestly means "no parent" and "not blocked", so
 // that failure is indistinguishable from a true answer rather than visible as
-// one. Asserting the real ids and the `blocked` label is what makes reverting
+// one. Asserting the real ids and the blocking reason is what makes reverting
 // the derivation in runWorkable fail here instead of printing dashes.
 func TestBacklogRendersRelationColumns(t *testing.T) {
 	t.Parallel()
@@ -166,12 +166,12 @@ func TestBacklogRendersRelationColumns(t *testing.T) {
 	}
 
 	got, context := backlogRow(t, out, child.ID)
-	want := []string{child.ID.Raw(), epic.ID.Raw(), "blocked"}
+	want := []string{child.ID.Raw(), epic.ID.Raw(), "blocker " + blocker.ID.Raw() + " still open"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("blocked child cells = %v, want %v\nfull output:\n%s", got, want, out)
 	}
 
-	// The cell reads "blocked" and no "blocked:" line explains it: this row is
+	// The cell names the reason and no "blocked:" line repeats it: this row is
 	// held up by a dependency, and nonDependencyBlockingReasons routes
 	// OpenDependency to the "blocked by:" id list instead. Pinning the absence
 	// is what keeps the prose true — cli-reference and the CHANGELOG both
@@ -229,9 +229,9 @@ func TestBacklogBlockedColumnAgreesWithTheContextLine(t *testing.T) {
 		t.Fatalf("sibling gate did not fire for %s, so this proves nothing:\n%s", second.ID, out)
 	}
 
-	if got := backlogCells(t, out, second.ID); strings.Join(got, "|") != second.ID.Raw()+"|blocked" {
-		t.Errorf("sibling-gated row cells = %v, want [%s blocked] — the column and the "+
-			"context line beneath it disagree\nfull output:\n%s", got, second.ID, out)
+	if got, want := backlogCells(t, out, second.ID), second.ID.Raw()+"|earlier sibling "+first.ID.Raw()+" still open"; strings.Join(got, "|") != want {
+		t.Errorf("sibling-gated row cells = %v, want %q — the column and the "+
+			"context line beneath it disagree\nfull output:\n%s", got, want, out)
 	}
 	if got := backlogCells(t, out, first.ID); strings.Join(got, "|") != first.ID.Raw()+"|-" {
 		t.Errorf("ungated row cells = %v, want [%s -]\nfull output:\n%s", got, first.ID, out)
