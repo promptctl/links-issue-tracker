@@ -52,12 +52,33 @@ func (f gateFixture) edit(id model.ID, plan storage.ChangePlan) {
 }
 
 // refusal runs `lit start id` and returns the readiness gate's refusal, failing
-// the test on any other outcome, and on any output: a refused start prints
-// nothing, the takeover prompt included. The one line allowed is the warning a
-// reading of the machine's checkouts owes where it cannot enumerate them, as
-// this harness, outside git, cannot: a repeat start reads them to decide
-// whether it takes the lane back.
+// the test on any other outcome, and on any output: a take is refused before
+// the lane is read, so it prints nothing, the takeover prompt included.
 func (f gateFixture) refusal(id model.ID, args ...string) blockedStartError {
+	f.t.Helper()
+	out, refusal := f.refused(id, args...)
+	if out != "" {
+		f.t.Fatalf("refused start %s printed %q, want nothing", id, out)
+	}
+	return refusal
+}
+
+// repeatRefusal is refusal for a start the ticket's record calls a repeat. It
+// reads the lane before the gate, to decide whether it takes the lane back, so
+// the one line it may print is the warning that reading owes where it cannot
+// enumerate the machine's checkouts, as this harness, outside git, cannot.
+func (f gateFixture) repeatRefusal(id model.ID, args ...string) blockedStartError {
+	f.t.Helper()
+	out, refusal := f.refused(id, args...)
+	if printed := strings.TrimPrefix(out, enumerationWarning(out)); printed != "" {
+		f.t.Fatalf("refused start %s printed %q, want nothing past the enumeration warning", id, printed)
+	}
+	return refusal
+}
+
+// refused runs `lit start id` and returns what it printed and the readiness
+// gate's refusal, failing the test on any other outcome.
+func (f gateFixture) refused(id model.ID, args ...string) (string, blockedStartError) {
 	f.t.Helper()
 	out, err := f.runTransitionAs(startSpec, id, "agent", args...)
 	var refusal blockedStartError
@@ -67,10 +88,7 @@ func (f gateFixture) refusal(id model.ID, args ...string) blockedStartError {
 	if got := commandErrorReason(err); got != reasonTicketBlocked {
 		f.t.Fatalf("start %s: error reason = %v, want %v", id, got, reasonTicketBlocked)
 	}
-	if printed := strings.TrimPrefix(out, enumerationWarning(out)); printed != "" {
-		f.t.Fatalf("refused start %s printed %q, want nothing", id, printed)
-	}
-	return refusal
+	return out, refusal
 }
 
 // enumerationWarning is the leading line of out when it is the warning an
@@ -262,7 +280,7 @@ func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 	f.started(reclaimed.ID)
 	f.startIn(foreignStream, laneMate.ID, "other")
 	f.addDependency(reclaimed.ID, blocker.ID)
-	f.refusal(reclaimed.ID)
+	f.repeatRefusal(reclaimed.ID)
 
 	ours := f.task("Ours", "ours")
 	f.started(ours.ID)
@@ -306,7 +324,7 @@ func TestAStartAfterTheCheckoutsOwnClaimExpiredTakesTheLaneBack(t *testing.T) {
 	held := f.task("Held", "held")
 	f.started(held.ID)
 	f.addDependency(held.ID, blocker.ID)
-	f.refusal(held.ID)
+	f.repeatRefusal(held.ID)
 
 	free := f.task("Free", "free")
 	f.started(free.ID)
