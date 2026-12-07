@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
@@ -96,7 +97,8 @@ func TestTake_CutsTheJournalPaddingAWriterHolds(t *testing.T) {
 // A store whose journal holds records past a gap is one Dolt refuses to open
 // for writing, and the one a snapshot taken before repair exists for: the
 // snapshot is taken, its journal is the live journal byte for byte, and the
-// refusal reaches the journal-warning observer naming the live store.
+// refusal reaches the journal-warning observer naming the live store and the
+// live journal, never the snapshot's copy.
 func TestTake_KeepsAJournalWithRecordsPastAGapAsCopied(t *testing.T) {
 	t.Parallel()
 	db, noms, closed := journaledStore(t)
@@ -119,6 +121,9 @@ func TestTake_KeepsAJournalWithRecordsPastAGapAsCopied(t *testing.T) {
 	}
 	if len(warnings) != 1 || warnings[0].Store != noms || !errors.Is(warnings[0].Err, nbs.ErrJournalDataLoss) {
 		t.Fatalf("journal warnings = %+v; want one naming %s with nbs.ErrJournalDataLoss", warnings, noms)
+	}
+	if text := warnings[0].Err.Error(); !strings.Contains(text, filepath.Join(noms, chunks.JournalFileID)) || strings.Contains(text, DirFor(db)) {
+		t.Fatalf("journal warning %q; want it to name the live journal and nothing under %s", text, DirFor(db))
 	}
 }
 

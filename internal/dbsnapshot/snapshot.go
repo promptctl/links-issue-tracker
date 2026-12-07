@@ -759,11 +759,13 @@ var snapshotOmits = append(slices.Clone(cloneOmits),
 // the refusal comes before any truncate, and whatever else fails the cut
 // leaves the copy holding every record the live journal holds: exactly what
 // a snapshot exists to hold, above all of a store whose journal is damaged.
-// Every problem the cut meets, Dolt's own recovered warnings and the failed
-// cut with its cause, goes where Dolt sends every journal problem, the
-// observer ctx carries, under one name: the live store's chunk store, whose
-// next writable open meets the same journal, never the copy's path, which
-// the rename retires. [LAW:no-silent-failure] [LAW:one-source-of-truth]
+// Every problem the journal's records raise, Dolt's recovered warnings, the
+// failed cut and the journal path in its ErrJournalDataLoss, goes where Dolt
+// sends every journal problem, the observer ctx carries, under the live
+// store's chunk store, whose next writable open meets the same journal, and
+// never under the copy's path, which the rename retires; an I/O error names
+// the copy's file it failed on. [LAW:no-silent-failure]
+// [LAW:one-source-of-truth]
 func cutJournalTails(ctx context.Context, databaseDir, root string) error {
 	return filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -779,13 +781,12 @@ func cutJournalTails(ctx context.Context, databaseDir, root string) error {
 		if err != nil {
 			return err
 		}
-		report := nbs.JournalWarningsCb(ctx, filepath.Join(databaseDir, rel))
-		cutCtx := nbs.WithJournalWarningObserver(ctx, func(w nbs.JournalWarning) { report(w.Err) })
-		if cutErr := nbs.CutJournalTail(cutCtx, dir); cutErr != nil {
+		live := filepath.Join(databaseDir, rel)
+		if cutErr := nbs.CutJournalTail(ctx, dir, live); cutErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			report(fmt.Errorf("a snapshot could not cut the journal in its copy of this store: %w", cutErr))
+			nbs.JournalWarningsCb(ctx, live)(fmt.Errorf("a snapshot could not cut the journal in its copy of this store: %w", cutErr))
 		}
 		return filepath.SkipDir
 	})

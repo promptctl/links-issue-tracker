@@ -30,7 +30,7 @@ to `/Users/bmf/code/links-issue-tracker`.
     `golang.org/x/term v0.47.0`, `golang.org/x/tools v0.52.0` (`go.mod`)
   - `gopkg.in/yaml.v3 v3.0.1` (`go.mod`)
 - Three `replace` directives redirect the Dolt stack (`go.mod`):
-  - `github.com/dolthub/dolt/go` → `github.com/promptctl/dolt/go v0.40.5-0.20261207013716-1c29ace9fd80`
+  - `github.com/dolthub/dolt/go` → `github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14`
     (`go.mod`)
   - `github.com/dolthub/go-mysql-server` → `github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430`
     (`go.mod`)

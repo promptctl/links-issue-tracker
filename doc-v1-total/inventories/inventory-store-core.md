@@ -5437,7 +5437,7 @@ Tests (`remotecache_refs_test.go`): `TestSweepCollectsOrphanedInstanceRefsAndKee
 
 A vendored copy of `github.com/dolthub/driver/v2` — a `database/sql` driver for an **embedded** Dolt engine (no server process). Package name `embedded` (`driver.go`). Module path is upstream's, `github.com/dolthub/driver/v2` (`go.mod`). Registered under the driver name `"dolt"` in `init()` (`driver.go`).
 
-`go.mod` records the vendored-from baselines, `github.com/dolthub/dolt/go v0.40.5-0.20261206014549-92f19680c734` and `github.com/dolthub/go-mysql-server v0.20.1-0.20261204225830-7d4864597635` (`go.mod`), and mirrors the top-level fork replaces so a standalone build also uses the promptctl forks (`go.mod` replace lines): `github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261207013716-1c29ace9fd80` and `github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430`.
+`go.mod` records the vendored-from baselines, `github.com/dolthub/dolt/go v0.40.5-0.20261206014549-92f19680c734` and `github.com/dolthub/go-mysql-server v0.20.1-0.20261204225830-7d4864597635` (`go.mod`), and mirrors the top-level fork replaces so a standalone build also uses the promptctl forks (`go.mod` replace lines): `github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14` and `github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430`.
 
 #### 8.2 DSN grammar
 

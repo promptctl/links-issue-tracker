@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261207013716-1c29ace9fd80` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261207023622-a5934100bb14` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20261206064633-0be54331e430` |
 | `github.com/dolthub/driver/v2` | [dolthub/driver](https://github.com/dolthub/driver) | [`./internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v2.4.2-0.20261202085344-278c39ebc005` |
 
@@ -819,11 +819,15 @@ it holds the file (`journalPadBufferSize`), and cuts them only at close or at
 the next writable open. lit takes a recovery snapshot under the live store's
 journal lock, so every snapshot's journal carried up to 4 MiB of zeros that
 restoring never needs, counted against the store's size ceiling.
-`nbs.CutJournalTail` exports the cut a writable open makes
-(`processJournalRecords` with `tryTruncate`): the padding or a torn tail goes,
-and a tail that still parses as records is refused with `ErrJournalDataLoss`
-and kept. `dbsnapshot.Take` calls it on every chunk store in the copy, so lit
-reads neither the journal's file name nor its record format.
+`nbs.CutJournalTail(ctx, nomsDir, store)` exports the cut a writable open
+makes (`processJournalRecords` with `tryTruncate`): the padding or a torn tail
+goes, and a tail that still parses as records is refused with
+`ErrJournalDataLoss` and kept. It opens the journal in `nomsDir` and reports
+what the records raise (the recovered warnings and `ErrJournalDataLoss`'s
+journal path) under `store`, the chunk store `nomsDir` copies.
+`dbsnapshot.Take` calls it on every chunk store in the copy, naming the live
+store, so lit reads neither the journal's file name nor its record format,
+and no warning names a copy the snapshot's rename retires.
 
 **Retire it when** upstream exports a way to cut a journal file after its
 last record, and the `require` line moves past it. Dropping it without that
