@@ -15,29 +15,25 @@ import (
 )
 
 // Export is the whole store: issues, relations and labels read by hand, then
-// every record collection the store declares, so none can be left out. It is
-// one read under the statuses in force (readUnderStatuses), so its tickets
-// stand in statuses the config applies it carries define.
+// every record collection the store declares, so none can be left out.
 func (s *Store) Export(ctx context.Context) (model.Export, error) {
-	return readUnderStatuses(ctx, s, func(set model.StatusSet) (model.Export, error) {
-		issues, err := s.listIssues(ctx, storage.ListIssuesFilter{Limit: 0, IncludeArchived: true, IncludeDeleted: true}, set)
-		if err != nil {
-			return model.Export{}, err
-		}
-		rels, err := queryRelations(ctx, s.db, `relations`)
-		if err != nil {
-			return model.Export{}, err
-		}
-		labels, err := s.listAllLabels(ctx)
-		if err != nil {
-			return model.Export{}, err
-		}
-		// hydrateIssues guarantees every Issue it returns is fully hydrated
-		// (post-condition in store.go), so Export does not re-check. Issue.MarshalJSON
-		// remains the boundary that rejects partial values from any other source.
-		export := model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Labels: labels}
-		return putRecords(ctx, s.db, s.records.All(), export)
-	})
+	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Limit: 0, IncludeArchived: true, IncludeDeleted: true})
+	if err != nil {
+		return model.Export{}, err
+	}
+	rels, err := queryRelations(ctx, s.db, `relations`)
+	if err != nil {
+		return model.Export{}, err
+	}
+	labels, err := s.listAllLabels(ctx)
+	if err != nil {
+		return model.Export{}, err
+	}
+	// hydrateIssues guarantees every Issue it returns is fully hydrated
+	// (post-condition in store.go), so Export does not re-check. Issue.MarshalJSON
+	// remains the boundary that rejects partial values from any other source.
+	export := model.Export{Version: model.ExportVersion, WorkspaceID: s.workspaceID, ExportedAt: s.clock.Now(), Issues: issues, Relations: rels, Labels: labels}
+	return putRecords(ctx, s.db, s.records.All(), export)
 }
 
 // auditLogTables are the issue event log's tables, whose orphan rows Doctor
@@ -153,9 +149,11 @@ func (s *Store) Doctor(ctx context.Context) (storage.HealthReport, error) {
 	// carries it onto a status of that category.
 	// A column read, so a looped hierarchy does not stop it, and a warning for
 	// the reason containment's is. [LAW:single-enforcer]
-	undefined, err := readUnderStatuses(ctx, s, func(set model.StatusSet) ([]string, error) {
-		return undefinedStatusFindings(ctx, s.db, set)
-	})
+	set, err := storage.StatusesInForce(ctx, s)
+	if err != nil {
+		return report, fmt.Errorf("status check: %w", err)
+	}
+	undefined, err := undefinedStatusFindings(ctx, s.db, set)
 	if err != nil {
 		return report, fmt.Errorf("status check: %w", err)
 	}

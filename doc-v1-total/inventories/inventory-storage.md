@@ -390,7 +390,7 @@ One term of a status filter, a sealed value holding either a category or a statu
 - `String()` — the criterion as spelled.
 - `CheckStatusCriteria(set, criteria)` — a name criterion `set` does not define → `model.UnknownStatusError{Name, Set}`; both engines run it at the top of a listing (`internal/storage/memory/list.go`, `internal/store/store.go`), so a filter on a status nothing can be in is a refusal, never an empty answer.
 - `CheckUnfinishedCriteria(set, criteria)` — `CheckStatusCriteria`, then a criterion only a finished ticket meets under `set` (the finished category, or a status `set` puts there) → `%s matches only finished tickets, and this lists unfinished work: name not_started, active, or a status in one`; the backlog and next run it on their `--status`.
-- `StatusesInForce(ctx, st ConfigStore)` (`internal/storage/config_apply.go`) — the status set `st`'s config in force puts in force; every reader of the statuses in force reads them here.
+- `StatusesInForce(ctx, st ConfigStore)` (`internal/storage/config_apply.go`) — the status set `st`'s config in force puts in force, by `ConfigInForce.Statuses`, the one derivation; a reader holding no config reads them here, and an apply derives them from the config it holds (`PlanApply`).
 - `PlanApply(held, heads, in, leavesUnder) (ApplyPlan, error)` (`internal/storage/config_apply.go`) — the apply `ConfigApplyOf(held, heads, in)` decides, then `SettleOnto` over the issues `leavesUnder(held.Statuses())` returns, sorted by id, from `held.Statuses()` to `model.StatusesOf(in.Content.Content())`; any refusal fails the plan. `ApplyPlan{Apply, Settles}`. Both engines plan an apply here.
 
 #### `SettleOnto` (`internal/storage/settle.go`)

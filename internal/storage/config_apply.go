@@ -24,8 +24,9 @@ type ConfigStore interface {
 
 // StatusesInForce is the status set st's config in force puts in force, the
 // set every read hydrates under and every write plans against.
-// [LAW:one-source-of-truth] every reader of the statuses in force reads them
-// here.
+// [LAW:one-source-of-truth] ConfigInForce.Statuses is the one derivation of
+// the statuses in force: a reader holding no config reads them here, and an
+// apply derives them from the config it holds (PlanApply).
 func StatusesInForce(ctx context.Context, st ConfigStore) (model.StatusSet, error) {
 	held, err := st.ConfigInForce(ctx)
 	if err != nil {

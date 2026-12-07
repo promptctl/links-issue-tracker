@@ -301,14 +301,23 @@ func TestMigratingOpenReportsAFailedSnapshotPrune(t *testing.T) {
 	if _, err := os.Stat(behind); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("snapshot behind the stuck one: stat err = %v; want it pruned", err)
 	}
-	// Half-deleted, the stuck snapshot must not read as a snapshot to restore.
+	// Half-deleted, the stuck snapshot stands under its retired name, the
+	// .condemned corpse its prune renamed it to, and must not read as a
+	// snapshot to restore.
+	corpses, err := filepath.Glob(filepath.Join(dir, fmt.Sprintf("%d.*.condemned", base)))
+	if err != nil || len(corpses) != 1 {
+		t.Fatalf("retired corpses of the stuck snapshot = %v, %v; want the one its prune renamed it to", corpses, err)
+	}
+	if _, err := os.Stat(filepath.Join(corpses[0], "frozen", "held")); err != nil {
+		t.Fatalf("the stuck snapshot's corpse lost its frozen file: %v; want its removal failed part-way", err)
+	}
 	listed, err := dbsnapshot.List(doltRoot)
 	if err != nil {
 		t.Fatalf("List error = %v", err)
 	}
 	for _, s := range listed {
-		if s.Name == filepath.Base(stuck) {
-			t.Fatalf("stuck snapshot %s is still listed after its removal failed part-way", s.Name)
+		if s.Path == corpses[0] || s.Name == filepath.Base(stuck) {
+			t.Fatalf("snapshot %s is listed, the stuck snapshot whose removal failed part-way", s.Path)
 		}
 	}
 }

@@ -58,8 +58,6 @@ func (s *Store) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (m
 		if err != nil {
 			return err
 		}
-		// Under the commit lock no apply can land, so the leaves are read
-		// under held's statuses directly, not retaken by readUnderStatuses.
 		plan, err := storage.PlanApply(held, heads, in, func(prior model.StatusSet) ([]model.Issue, error) {
 			return s.listIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true}, prior)
 		})
