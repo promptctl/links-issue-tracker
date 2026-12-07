@@ -7,15 +7,18 @@ import (
 )
 
 // storeOpenAllocBudget bounds what one read open of a small store allocates.
-// The Dolt fork builds its commit cache at 1<<20 entries on every database
-// load, and a cache library that sizes its map to capacity up front makes each
-// open allocate about 82 MB it never uses; an open that grows its maps with
-// use allocates a small fraction of that. The bound sits between the two.
+// The Dolt fork sizes its commit cache to a fixed ceiling on every database
+// load (doltdb's commitCacheSize), and a cache library that allocates its map
+// for that ceiling up front makes every open pay for entries it never holds.
+// Measured on the migrated test store: 11 MB with a library that grows its
+// maps with use, 104 MB with one that presizes them. The bound sits between.
 const storeOpenAllocBudget = 40 << 20
 
-// A store open pays for what it reads, not for an empty cache sized for a
-// million commits. Not parallel: TotalAlloc counts every goroutine in the
-// process, and a top-level test without t.Parallel runs alone.
+// A store open pays for what it reads, not for an empty commit cache sized to
+// its ceiling. TotalAlloc counts the whole process: without t.Parallel no
+// other test body runs in the window, but goroutines an earlier test left
+// running (a lock heartbeat, a Dolt background worker) can still allocate in
+// it, which the bound's headroom over the measured 11 MB absorbs.
 func TestAStoreOpenDoesNotAllocateAnEmptyCommitCache(t *testing.T) {
 	ctx := context.Background()
 	dir := migratedDoltDir(t)

@@ -536,3 +536,38 @@ func TestGoModReplacementPrefersTheExactVersion(t *testing.T) {
 		t.Errorf("another module: got %v, want none", got)
 	}
 }
+
+// TestVendoredDriverRequiresTheRootsOwnModulesAtTheRootsVersions keeps the
+// driver's standalone build on the code lit ships: a module this organisation
+// owns that the driver requires is required at the version the root go.mod
+// requires. Minimal version selection gives lit the root's version whatever
+// the driver says, but CI also builds and tests the driver on its own, where
+// only its go.mod counts. [LAW:one-source-of-truth] The root go.mod is the
+// authority; this test is what makes the driver's copy of each version legal.
+func TestVendoredDriverRequiresTheRootsOwnModulesAtTheRootsVersions(t *testing.T) {
+	const owned = "github.com/promptctl/"
+	rootVersions := make(map[string]string)
+	for _, req := range parseRootGoMod(t).Require {
+		rootVersions[req.Mod.Path] = req.Mod.Version
+	}
+	const driverPath = "../../internal/vendor/dolthub-driver/go.mod"
+	data, err := os.ReadFile(driverPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", driverPath, err)
+	}
+	driver, err := modfile.Parse(driverPath, data, nil)
+	if err != nil {
+		t.Fatalf("parse %s: %v", driverPath, err)
+	}
+	for _, req := range driver.Require {
+		root, required := rootVersions[req.Mod.Path]
+		if !strings.HasPrefix(req.Mod.Path, owned) || !required {
+			continue
+		}
+		if req.Mod.Version != root {
+			t.Errorf("%s requires %s %s, but the root go.mod requires %s; "+
+				"move it with the root (go -C internal/vendor/dolthub-driver get %s@%s && go -C internal/vendor/dolthub-driver mod tidy)",
+				driverPath, req.Mod.Path, req.Mod.Version, root, req.Mod.Path, root)
+		}
+	}
+}
