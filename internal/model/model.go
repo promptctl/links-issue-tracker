@@ -665,7 +665,7 @@ type issueJSON struct {
 	Description string      `json:"description"`
 	Prompt      string      `json:"prompt,omitempty"`
 	Plan        string      `json:"plan,omitempty"`
-	Status      *StatusName `json:"status,omitempty"`
+	Status      *StatusName `json:"status,omitempty" writtenBy:"status"`
 	// Category is what the status means, derived from the status set in force
 	// for a ticket and from the children for an epic; decoding ignores it.
 	Category  *Category `json:"category,omitempty"`
@@ -682,11 +682,11 @@ type issueJSON struct {
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
-	ClosedAt   *time.Time            `json:"closed_at,omitempty"`
-	Resolution *lifecycle.Resolution `json:"resolution,omitempty"`
+	ClosedAt   *time.Time            `json:"closed_at,omitempty" writtenBy:"status"`
+	Resolution *lifecycle.Resolution `json:"resolution,omitempty" writtenBy:"status"`
 	// RedirectTarget rides beside Resolution on the wire exactly as it does in
 	// the closed leaf and the issues row: the redirecting resolution's payload.
-	RedirectTarget *string    `json:"redirect_target,omitempty"`
+	RedirectTarget *string    `json:"redirect_target,omitempty" writtenBy:"status"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
 }
@@ -699,6 +699,11 @@ type issueJSON struct {
 // [LAW:one-source-of-truth] Derived from issueJSON itself, so the set cannot
 // drift from what MarshalJSON writes.
 func IssueWireFields() []string {
+	return issueWireFields(func(reflect.StructField) bool { return true })
+}
+
+// issueWireFields is the JSON keys of the issueJSON fields keep accepts.
+func issueWireFields(keep func(reflect.StructField) bool) []string {
 	wire := reflect.TypeOf(issueJSON{})
 	names := make([]string, 0, wire.NumField())
 	for i := 0; i < wire.NumField(); i++ {
@@ -706,7 +711,7 @@ func IssueWireFields() []string {
 		// encoding/json's tag contract: "-" excludes the field from the wire;
 		// an absent tag or empty tag name marshals under the Go field name.
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
+		if name == "-" || !keep(field) {
 			continue
 		}
 		if name == "" {
@@ -771,8 +776,10 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 }
 
 // statusWireFields are the wire fields a status writes (MarshalJSON fills
-// them from the Status capability alone), so only a leaf holds them.
-var statusWireFields = []string{"status", "closed_at", "resolution", "redirect_target"}
+// them from the Status capability alone), so only a leaf holds them. Each is
+// tagged writtenBy:"status" on issueJSON, beside its json name.
+// [LAW:one-source-of-truth]
+var statusWireFields = issueWireFields(func(field reflect.StructField) bool { return field.Tag.Get("writtenBy") == "status" })
 
 // HoldsWireField reports whether an issue of this kind can hold the wire
 // field: every field but those a status writes, which an epic, deriving its

@@ -498,14 +498,20 @@ func TestAnEpicsBlockLiftsWithNoStepOnItsChild(t *testing.T) {
 }
 
 // A required field holds an epic back only where an epic can hold it: an epic
-// has no status, so a policy requiring one holds back none of its children.
+// has no status, so a policy requiring any field a status writes holds back
+// none of its children.
 func TestARequiredFieldAnEpicCannotHoldPassesNothingDown(t *testing.T) {
 	t.Parallel()
-	h := newReadyTestHarness(t)
-	h.writeReadyConfig("status")
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
-	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
-	if !containsID(h.runPullableAnnotated(workableFilter{}), child.ID) {
-		t.Fatalf("%s is held back by a status its epic cannot have: %v", child.ID, findRow(h.runWorkableAnnotated(workableFilter{}, 0), child.ID).Annotations)
+	for _, field := range []string{"status", "closed_at", "resolution", "redirect_target"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			h := newReadyTestHarness(t)
+			h.writeReadyConfig(field)
+			epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+			child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+			if annotations := findRow(h.runWorkableAnnotated(workableFilter{}, 0), child.ID).Annotations; slices.ContainsFunc(annotations, func(ann annotation.Annotation) bool { return ann.Via == epic.ID }) {
+				t.Fatalf("%s is held back by a %s its epic cannot have: %v", child.ID, field, annotations)
+			}
+		})
 	}
 }
