@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -468,5 +469,23 @@ func TestRecordSyncCommandTraceNamesConflictingRecords(t *testing.T) {
 	}
 	if got, want := records[0].Metadata["record_conflicts"], "purges [proj-a 2026-11-30T12:00:00Z]; purges [proj-b 2026-11-30T12:01:00Z]"; got != want {
 		t.Errorf("metadata[record_conflicts] = %q, want %q", got, want)
+	}
+}
+
+// The trace names what a settle learned about the remote head: a head it
+// judged says whether this lit may not write it, and a head it could not judge
+// says why, with no read-only answer, since nothing is known of its write
+// rules.
+func TestRemoteHeadTraceSaysWhyAHeadWasNotJudged(t *testing.T) {
+	t.Parallel()
+	judged := map[string]string{}
+	remoteHeadTrace(judged, storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}})
+	if judged["remote_schema_ahead"] != "9" || judged["remote_read_only"] != "true" || judged["remote_read_error"] != "" {
+		t.Errorf("judged read-only head trace = %v", judged)
+	}
+	unjudged := map[string]string{}
+	remoteHeadTrace(unjudged, storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8}, ReadErr: errors.New("deadline exceeded")})
+	if unjudged["remote_schema_ahead"] != "9" || unjudged["remote_read_only"] != "" || unjudged["remote_read_error"] != "deadline exceeded" {
+		t.Errorf("head not judged trace = %v", unjudged)
 	}
 }
