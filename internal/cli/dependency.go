@@ -13,7 +13,8 @@ import (
 )
 
 var depFamily = commandFamily[appSubcommand]{
-	usage: "usage: lit dep <add|rm|ls> ...",
+	usage:  "usage: lit dep <add|rm|ls> ...",
+	detail: helpText("dep"),
 	subcommands: []subcommandRow[appSubcommand]{
 		{name: "add", payload: appSubcommand{access: app.AccessWriteRoutine, declare: depAddLeaf}},
 		{name: "rm", payload: appSubcommand{access: app.AccessWriteRoutine, declare: depRmLeaf}},

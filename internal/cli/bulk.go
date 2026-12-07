@@ -20,7 +20,7 @@ const bulkEditGuidance = "(to edit many issues' fields: `lit import --path <file
 var bulkFamily = commandFamily[appSubcommand]{
 	usage: "usage: lit bulk <label|comment|start|done|close|open|archive|unarchive|delete|restore> ... " + bulkEditGuidance,
 	subcommands: []subcommandRow[appSubcommand]{
-		{name: "label", nestedUsage: bulkLabelFamily.usage, payload: appSubcommand{access: app.AccessWrite, declare: bulkLabelLeaf}},
+		{name: "label", nestedHelp: bulkLabelFamily.help(), payload: appSubcommand{access: app.AccessWrite, declare: bulkLabelLeaf}},
 		{name: "comment", payload: appSubcommand{access: app.AccessWrite, declare: bulkCommentLeaf}},
 		{name: "start", payload: appSubcommand{access: app.AccessWrite, declare: bulkTransitionLeaf(startSpec)}},
 		{name: "done", payload: appSubcommand{access: app.AccessWrite, declare: bulkTransitionLeaf(doneSpec)}},

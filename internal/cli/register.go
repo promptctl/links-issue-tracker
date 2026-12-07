@@ -125,15 +125,15 @@ type subcommandRow[P any] struct {
 	// error built from it would tell a caller who typed `lit bulk import` that
 	// "import" was retired.
 	retired *RetiredCommandError
-	// nestedUsage, when non-empty, marks this subcommand as itself a command
-	// group and carries that group's usage — always set by reference to the
-	// nested family's own usage field, never restated. [LAW:one-source-of-truth]
+	// nestedHelp, when non-nil, marks this subcommand as itself a command group
+	// and carries that group's whole help answer — always the nested family's
+	// own help(), never restated. [LAW:one-source-of-truth]
 	// It lets the OUTER resolve answer `parent sub --help` itself: the dispatch
 	// pipeline between the outer resolve and the nested family's own resolve
 	// acquires the workspace, store, or app the real subcommand needs, and a
 	// help request must acquire nothing — under store contention the nested
 	// resolve would otherwise be reached only after a blocking open, or never.
-	nestedUsage string
+	nestedHelp *HelpRequestedError
 }
 
 // commandFamily is the single source of truth for a subcommand family: which
@@ -143,8 +143,19 @@ type subcommandRow[P any] struct {
 // drifting copy of this table, repeating the usage string and the legal-name
 // set independently.
 type commandFamily[P any] struct {
-	usage       string
+	usage string
+	// detail is the family's long-form description, printed above its usage
+	// line when help is asked for; empty for a family whose usage says enough.
+	detail      string
 	subcommands []subcommandRow[P]
+}
+
+// help is the family's answer to a help request: its description, then its
+// usage line. The top-level resolve and an outer family's nestedHelp both read
+// it, so a group's help reads the same however it is reached.
+// [LAW:one-source-of-truth]
+func (f commandFamily[P]) help() *HelpRequestedError {
+	return &HelpRequestedError{Usage: f.usage, Detail: f.detail}
 }
 
 // resolve returns the payload of the subcommand named by args[0].
@@ -152,7 +163,7 @@ type commandFamily[P any] struct {
 // fails with the family usage before any app opens, so resolution cannot
 // depend on a validator having run earlier. [LAW:no-ambient-temporal-coupling]
 // The one flag-shaped exception is a help request, which is an answer, not a
-// failure: the family's usage IS its help, and recognizing -h/--help here — at
+// failure: the family's help() is its answer, and recognizing -h/--help here — at
 // the one resolve every family, nested families included, routes through —
 // means no group can answer help with an error. [LAW:single-enforcer]
 // The match is exact — argv tokens arrive verbatim from the shell, and a
@@ -169,7 +180,7 @@ func (f commandFamily[P]) resolve(ctx context.Context, args []string) (P, error)
 		return zero, UsageError{Message: f.usage}
 	}
 	if isHelpFlag(args[0]) {
-		return zero, HelpRequestedError{Usage: f.usage}
+		return zero, *f.help()
 	}
 	for _, s := range f.subcommands {
 		if s.name == args[0] {
@@ -180,8 +191,8 @@ func (f commandFamily[P]) resolve(ctx context.Context, args []string) (P, error)
 			if s.retired != nil {
 				return zero, *s.retired
 			}
-			if s.nestedUsage != "" && len(args) > 1 && isHelpFlag(args[1]) {
-				return zero, HelpRequestedError{Usage: s.nestedUsage}
+			if s.nestedHelp != nil && len(args) > 1 && isHelpFlag(args[1]) {
+				return zero, *s.nestedHelp
 			}
 			return s.payload, nil
 		}

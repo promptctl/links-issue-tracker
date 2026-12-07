@@ -1,0 +1,36 @@
+Print the one ticket to work on next, and how to start it. lit next serves
+a ticket and starts nothing; `lit start <id>` claims it.
+
+lit next never serves:
+- an epic;
+- a ticket in a lane another checkout holds;
+- an `external` ticket, labelled itself or through an epic above it, even
+  one in progress;
+- a blocked ticket (`lit start --help` lists every reason that blocks one
+  and what clears it), except a ticket already active in a lane this
+  checkout holds, which it hands back to be finished, blocked or not.
+
+A ticket left active in a lane nobody holds is abandoned work. lit next
+serves it when nothing blocks it, saying so, and `lit start <id>` takes it
+over.
+
+lit next serves from the first of these that has a ticket to serve:
+1. a lane this checkout holds;
+2. a ticket outside those lanes that blocks one of them;
+3. another lane of this checkout's epic, which no other checkout holds;
+4. a ticket outside the epic that blocks it;
+5. the whole queue, by priority, then rank.
+A checkout that holds no lane starts at 5. When this checkout's epic has
+nothing it can serve, lit next says why and what blocks the epic, and then
+serves from the whole queue.
+
+A ticket labelled `focus` narrows step 5 to that goal's prerequisite path:
+what it waits on, directly or through other tickets, and the tickets under
+it when it is an epic. Steps 1-4 are not narrowed. --all lifts the focus
+for one run.
+
+--type, --status, --labels and --assignee narrow which tickets may be
+served, never the order above. When they hide the ticket lit next would
+have served, it names that ticket. --labels matches a ticket's own labels
+and those it inherits from its epics (`lit label --help`), and every label
+listed must match.

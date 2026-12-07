@@ -41,7 +41,9 @@ type workableKnobs struct {
 // preset is exactly the existing sort/selection/printer for that command —
 // the runner itself stays branchless.
 type workableView struct {
-	name       string
+	name string
+	// detail is the command's long-form help, printed above its flag table.
+	detail     string
 	hasLimit   bool
 	hasColumns bool
 	order      func(rows []annotation.AnnotatedIssue, details map[model.ID]storage.IssueRelations, knobs workableKnobs)
@@ -128,6 +130,7 @@ func keepAll(rows []annotation.AnnotatedIssue) []annotation.AnnotatedIssue { ret
 // blocked items interleaved at their ranked position, full per-row context.
 var backlogView = workableView{
 	name:     "backlog",
+	detail:   helpText("backlog"),
 	hasLimit: true, hasColumns: true,
 	order:  orderCanonical,
 	keep:   keepAll,
@@ -150,7 +153,7 @@ func workableLeafFn(view workableView) appLeafFn {
 // executes the fixed pipeline parse → gather → order → keep → limit → render.
 // [LAW:single-enforcer] the flag surface and its marshaling live only here.
 func workableLeaf(view workableView) appLeaf {
-	fs := newCobraFlagSet(view.name)
+	fs := newCobraFlagSet(view.name).Detail(view.detail)
 	fs.Retire("by", "--by is retired here: this command reads no identity, because a lane belongs to the checkout — run it from the checkout that holds your work")
 	filterFlags := registerWorkableFilter(fs)
 	// [LAW:no-mode-explosion] This flag's cap is the focus label: it selects

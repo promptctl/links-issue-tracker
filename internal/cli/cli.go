@@ -1916,6 +1916,9 @@ var transitionBreadcrumbTopics = map[model.ActionName]string{
 // one spec, not nine handlers; variability lives in the spec value.
 type transitionSpec struct {
 	name string
+	// detail is the command's long-form help, printed above its flag table;
+	// empty for a transition whose flags say enough.
+	detail string
 	// synopsis is the command's own arguments between the id and --reason,
 	// each preceded by a space; empty for a transition that takes none. The
 	// command's one usage line is built from it.
@@ -1981,6 +1984,7 @@ func fixedAction(action model.Action) func(*cobraFlagSet, string) func(string) (
 var (
 	startSpec = transitionSpec{
 		name:     "start",
+		detail:   helpText("start"),
 		synopsis: " [--take]",
 		// Start is the claim transition and the only action that carries an
 		// assignee: whoever performs the start is who it assigns.
@@ -2180,7 +2184,7 @@ func applyTransition(ctx context.Context, inv Invocation, ap *app.App, issueID m
 }
 
 func transitionLeaf(spec transitionSpec) appLeaf {
-	fs := newCobraFlagSet(spec.name)
+	fs := newCobraFlagSet(spec.name).Detail(spec.detail)
 	reason := fs.String("reason", "", "Transition reason")
 	resolveActor := registerActor(fs)
 	// The issue id, declared: the declared channel carries it and parseLeaf
