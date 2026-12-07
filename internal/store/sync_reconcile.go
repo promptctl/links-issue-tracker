@@ -366,7 +366,7 @@ type reconcilePlan struct {
 	// remoteOperability is what this binary may do with that head
 	// (headOperability), read AS OF it: the replay's guard refuses on it and
 	// the result reports it.
-	remoteOperability storage.Operability
+	remoteOperability storage.HeadOperability
 }
 
 // captureReconcilePlan reads the reconcile decision state under the already-held

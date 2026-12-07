@@ -234,14 +234,14 @@ type SyncReceiveResult struct {
 	OldestDivergedUnix int64
 	Base               ReconcileBaseSource
 	// RemoteOperability is what this binary may do with the remote head, as
-	// the settle read it AS OF that head. A settle reads it on every run,
-	// whatever state the branch is in, so it is a fact the settle established,
-	// never one inferred from the state it ended in: a landing adopts a head
-	// at any schema, and only this read says whether a reconcile onto that
-	// remote would be refused. The zero value is a remote this store holds no
-	// head of. [LAW:parse-dont-validate] the verdict the reconcile's guard
-	// refuses on, carried as a value.
-	RemoteOperability Operability
+	// the settle read it AS OF that head, or why it could not be judged. A
+	// settle reads it on every run, whatever state the branch is in, so it is
+	// a fact the settle established, never one inferred from the state it
+	// ended in: a landing adopts a head at any schema, and only this read says
+	// whether a reconcile onto that remote would be refused. The zero value is
+	// a remote this store holds no head of. [LAW:parse-dont-validate] the
+	// verdict the reconcile's guard refuses on, carried as a value.
+	RemoteOperability HeadOperability
 }
 
 // StrandedWritesCommit is one commit an engine landed over writes a failed
@@ -381,7 +381,7 @@ type SyncPullResult struct {
 	Base ReconcileBaseSource `json:"base"`
 	// RemoteOperability is carried from the receive that settled, as
 	// SyncReceiveResult carries it.
-	RemoteOperability Operability          `json:"remote_operability"`
+	RemoteOperability HeadOperability      `json:"remote_operability"`
 	Pending           []merge.ProsePending `json:"pending,omitempty"`
 	// OldestDivergedUnix dates the divergence this pull observed (Unix seconds),
 	// so a held-conflict surface can escalate by age. Zero unless the pull met a
@@ -745,7 +745,7 @@ type SyncReconcileResult struct {
 	// RemoteOperability is what this binary may do with the remote head,
 	// read when the plan was captured, in every state: a not-diverged answer
 	// carries it as a replay does.
-	RemoteOperability Operability
+	RemoteOperability HeadOperability
 	// Pending carries the free-text fields that diverged on both sides, with
 	// base/ours/theirs, so the agent surface can merge intent instead of picking a
 	// side. Empty unless State is SyncReconcileProsePending.

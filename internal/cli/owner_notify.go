@@ -122,11 +122,12 @@ func kindsEndedBy(proofs ...episodeEnder) []ownerNotifyKind {
 }
 
 // settleProofs is what a settle proves, given what it read this binary may do
-// with the remote head: that the branch converged, and, when the head is one
-// this binary may write, that the reconcile no longer refuses it.
+// with the remote head: that the branch converged, and, when the head was
+// judged one this binary may write, that the reconcile no longer refuses it.
+// A head not judged proves nothing about its schema.
 // [LAW:dataflow-not-control-flow] the proofs are a function of the verdict
 // the read returned, and kindsEndedBy maps them to the kinds they end.
-func settleProofs(remote storage.Operability) []episodeEnder {
+func settleProofs(remote storage.HeadOperability) []episodeEnder {
 	if !remote.Writable() {
 		return []episodeEnder{endedBySettle}
 	}

@@ -265,6 +265,6 @@ func TestRollbackSnapshotIsOneTheOlderLitWrites(t *testing.T) {
 // a slice and errors, so it is not comparable with ==. Its printed form names
 // every field, errors by their text, the form a verdict reports them in, so a
 // field added to the verdict is compared without a hand-kept list.
-func sameOperability(a, b storage.Operability) bool {
+func sameOperability[V storage.Operability | storage.HeadOperability](a, b V) bool {
 	return fmt.Sprintf("%+v", a) == fmt.Sprintf("%+v", b)
 }

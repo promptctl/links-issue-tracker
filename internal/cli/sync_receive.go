@@ -475,7 +475,7 @@ func receiveBlockProvenance(path string, now time.Time) string {
 // converged, and proves nothing about the remote's schema, so that episode
 // stands and the next refused reconcile is a repeat of it, not a new page.
 // [LAW:single-enforcer] one ending, whichever surface settled.
-func endSettleEndedEpisodes(stderr io.Writer, ws workspace.Info, remote storage.Operability) {
+func endSettleEndedEpisodes(stderr io.Writer, ws workspace.Info, remote storage.HeadOperability) {
 	clearOwnerNotify(stderr, ws, kindsEndedBy(settleProofs(remote)...)...)
 	if err := os.Remove(receiveBlockPendingPath(ws)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintf(stderr, "lit: stale sync-failure block not retired: %v\n", err)
@@ -645,7 +645,7 @@ type syncReceiveOutcome struct {
 	oldestDivergedUnix int64 // Unix time the divergence began; 0 unless diverged
 	// remoteOperability is what this binary may do with the remote head, as
 	// the settle read it, in every state; zero when not settled.
-	remoteOperability storage.Operability
+	remoteOperability storage.HeadOperability
 	traceErr          error
 	// landed is what the landing did to the tracking ref (store.LandFetchedHead),
 	// zero when the receive stopped before it.
@@ -832,7 +832,6 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 		"receive.ahead":                   result.Ahead,
 		"receive.behind":                  result.Behind,
 		"receive.base":                    traceMetadata["base"],
-		"receive.remote_schema_ahead":     result.RemoteOperability.SchemaAhead(),
 		"receive.landed":                  landed.Record.String(),
 		"receive.stopped":                 outcome.stopped.String(),
 		"receive.config_before":           before.fact(),

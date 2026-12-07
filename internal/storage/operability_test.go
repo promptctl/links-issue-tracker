@@ -36,8 +36,6 @@ func TestAStoreIsWritableUnlessItsShapeOrMinimumWriterSaysOtherwise(t *testing.T
 			[]string{"its minimum writer schema cannot be read (not a version)"}},
 		{"a newer store lacking what the lit reads", newer(Operability{MissingShape: []string{"issues.title", "labels"}}), true, false,
 			[]string{"its schema lacks tables or columns this binary reads: issues.title, labels"}},
-		{"a newer store whose verdict could not be read", newer(Operability{ReadErr: errors.New("read failed")}), true, false,
-			[]string{"what it holds could not be read (read failed)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.op.Ahead(); got != tc.ahead {
@@ -103,10 +101,41 @@ func TestOperabilityEventFactsSayWhyUnderThePrefix(t *testing.T) {
 	if !slices.Equal(unreadable["m.missing_shape"].([]string), []string{"labels"}) || *unreadable["m.min_writer_schema_error"].(*string) != "x" || unreadable["m.read_only"] != true {
 		t.Errorf("unreadable facts = %v", unreadable)
 	}
-	if writable := (Operability{Schema: 12, MaxSupported: 12}).EventRecord("m."); writable["m.read_only"] != false || writable["m.read_error"].(*string) != nil {
+	if writable := (Operability{Schema: 12, MaxSupported: 12}).EventRecord("m."); writable["m.read_only"] != false {
 		t.Errorf("writable facts = %v", writable)
 	}
-	if unread := (Operability{Schema: 13, MaxSupported: 12, ReadErr: errors.New("y")}).EventRecord("m."); unread["m.read_only"] != true || *unread["m.read_error"].(*string) != "y" {
-		t.Errorf("unread verdict facts = %v", unread)
+}
+
+// A remote head the settle judged carries its verdict; one it could not judge
+// is neither writable nor read-only, and says why, while the schema read
+// before the judgement is still reported.
+func TestAHeadNotJudgedHasNoVerdictAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	ahead := Operability{Schema: 13, MaxSupported: 12}
+	judged := HeadOperability{Operability: Operability{Schema: 13, MaxSupported: 12, MinWriterSchema: 13}}
+	if judged.Writable() || judged.SchemaAhead() != 13 {
+		t.Errorf("judged read-only head: Writable() = %v, SchemaAhead() = %d", judged.Writable(), judged.SchemaAhead())
+	}
+	facts := judged.EventRecord("pull.remote_")
+	if facts["pull.remote_read_only"] != true || facts["pull.remote_min_writer_schema"] != int64(13) ||
+		facts["pull.remote_schema_ahead"] != int64(13) || facts["pull.remote_read_error"].(*string) != nil {
+		t.Errorf("judged head facts = %v", facts)
+	}
+	if writable := (HeadOperability{Operability: ahead}); !writable.Writable() || writable.EventRecord("m.")["m.read_only"] != false {
+		t.Errorf("judged writable head: Writable() = %v, facts = %v", writable.Writable(), writable.EventRecord("m."))
+	}
+
+	unjudged := HeadOperability{Operability: ahead, ReadErr: errors.New("deadline exceeded")}
+	if unjudged.Writable() || unjudged.SchemaAhead() != 13 {
+		t.Errorf("head not judged: Writable() = %v, SchemaAhead() = %d", unjudged.Writable(), unjudged.SchemaAhead())
+	}
+	facts = unjudged.EventRecord("pull.remote_")
+	for _, key := range []string{"pull.remote_read_only", "pull.remote_min_writer_schema", "pull.remote_min_writer_schema_error", "pull.remote_missing_shape"} {
+		if value, ok := facts[key]; !ok || value != nil {
+			t.Errorf("head not judged: %s = %#v (present %v), want null", key, value, ok)
+		}
+	}
+	if facts["pull.remote_schema_ahead"] != int64(13) || *facts["pull.remote_read_error"].(*string) != "deadline exceeded" {
+		t.Errorf("head not judged facts = %v", facts)
 	}
 }

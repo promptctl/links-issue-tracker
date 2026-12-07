@@ -161,22 +161,22 @@ func TestForegroundReconcileNotDivergedEndsTheEpisodes(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	notDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged}
-	aheadNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteOperability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}}
-	writableNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteOperability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 8}}
+	aheadNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteOperability: storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}}}
+	writableNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteOperability: storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 8}}}
 
 	plantSettleEndedEpisodes(t, ws)
 	var out strings.Builder
 	if err := reportTakeOutcome(testStderr(t), runEnv(t), &out, ws, "lit sync reconcile take remote", remoteName(t, "origin"), "master", notDiverged); err != nil {
 		t.Fatalf("reportTakeOutcome: %v", err)
 	}
-	requireSettleEndedEpisodesEnded(t, ws, "take not-diverged", storage.Operability{})
+	requireSettleEndedEpisodesEnded(t, ws, "take not-diverged", storage.HeadOperability{})
 
 	plantSettleEndedEpisodes(t, ws)
 	out.Reset()
 	if err := reportReconcileResult(context.Background(), testStderr(t), runEnv(t), &out, ws, ownerOf(t, ""), "lit sync reconcile", remoteName(t, "origin"), "master", notDiverged, false); err != nil {
 		t.Fatalf("reportReconcileResult: %v", err)
 	}
-	requireSettleEndedEpisodesEnded(t, ws, "reconcile not-diverged", storage.Operability{})
+	requireSettleEndedEpisodesEnded(t, ws, "reconcile not-diverged", storage.HeadOperability{})
 
 	plantSettleEndedEpisodes(t, ws)
 	out.Reset()
@@ -217,7 +217,7 @@ func plantSettleEndedEpisodes(t *testing.T, ws workspace.Info) {
 // read the remote head at remote ends, and the pending block, are gone, and
 // unless the remote-schema marker still stands when that read found a head
 // this binary may not write; surface names what was supposed to end them.
-func requireSettleEndedEpisodesEnded(t *testing.T, ws workspace.Info, surface string, remote storage.Operability) {
+func requireSettleEndedEpisodesEnded(t *testing.T, ws workspace.Info, surface string, remote storage.HeadOperability) {
 	t.Helper()
 	ended := kindsEndedBy(settleProofs(remote)...)
 	for _, kind := range ended {
@@ -268,13 +268,16 @@ func TestKindsEndedByIsTheOneTable(t *testing.T) {
 	if !slices.Contains(kindsEndedBy(endedBySchemaRead), schema) {
 		t.Fatalf("a read of the remote head within support does not end %s", schema)
 	}
-	if got := kindsEndedBy(settleProofs(storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9})...); slices.Contains(got, schema) {
+	if got := kindsEndedBy(settleProofs(storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}})...); slices.Contains(got, schema) {
 		t.Fatalf("a settle that read a remote head this binary may not write ends %s: %v", schema, got)
 	}
-	if got := kindsEndedBy(settleProofs(storage.Operability{Schema: 9, MaxSupported: 8})...); !slices.Contains(got, schema) {
+	if got := kindsEndedBy(settleProofs(storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8}, ReadErr: errors.New("deadline exceeded")})...); slices.Contains(got, schema) {
+		t.Fatalf("a settle that could not judge the remote head ends %s: %v", schema, got)
+	}
+	if got := kindsEndedBy(settleProofs(storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8}})...); !slices.Contains(got, schema) {
 		t.Fatalf("a settle that read a newer remote head this binary may write does not end %s: %v", schema, got)
 	}
-	if got := kindsEndedBy(settleProofs(storage.Operability{})...); !slices.Contains(got, schema) {
+	if got := kindsEndedBy(settleProofs(storage.HeadOperability{})...); !slices.Contains(got, schema) {
 		t.Fatalf("a settle that read the remote head within support does not end %s: %v", schema, got)
 	}
 }
@@ -495,7 +498,7 @@ func TestPushRefusedBySchemaPagesUnderItsClass(t *testing.T) {
 	if _, err := os.Stat(aheadMarker); err != nil {
 		t.Fatalf("a landed push ended the remote_schema_ahead episode, which a push at the remote's own schema does not prove gone: %v", err)
 	}
-	endSettleEndedEpisodes(testStderr(t), ws, storage.Operability{})
+	endSettleEndedEpisodes(testStderr(t), ws, storage.HeadOperability{})
 	if _, err := os.Stat(aheadMarker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a settle that read the remote head within support did not end the remote_schema_ahead episode (stat err=%v)", err)
 	}
@@ -599,8 +602,8 @@ func TestEndSettleEndedEpisodesClearsEveryKind(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	plantSettleEndedEpisodes(t, ws)
-	endSettleEndedEpisodes(testStderr(t), ws, storage.Operability{})
-	requireSettleEndedEpisodesEnded(t, ws, "a settle", storage.Operability{})
+	endSettleEndedEpisodes(testStderr(t), ws, storage.HeadOperability{})
+	requireSettleEndedEpisodesEnded(t, ws, "a settle", storage.HeadOperability{})
 }
 
 // TestASettleAgainstAnAheadRemoteLeavesTheSchemaEpisode pins the hole the
@@ -611,7 +614,7 @@ func TestEndSettleEndedEpisodesClearsEveryKind(t *testing.T) {
 func TestASettleAgainstAnAheadRemoteLeavesTheSchemaEpisode(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
-	ahead := storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}
+	ahead := storage.HeadOperability{Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}}
 	plantSettleEndedEpisodes(t, ws)
 	endSettleEndedEpisodes(testStderr(t), ws, ahead)
 	requireSettleEndedEpisodesEnded(t, ws, "a settle against an ahead remote", ahead)

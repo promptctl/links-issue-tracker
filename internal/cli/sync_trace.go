@@ -234,11 +234,16 @@ func recordSyncHeldTrace(stderr io.Writer, env environ.Env, ws workspace.Info, c
 }
 
 // remoteHeadTrace records what a settle learned about the remote head on a
-// sync trace: its schema when it is ahead of this binary, 0 otherwise, and
-// whether this binary may not write it, so a reconcile that replayed onto a
-// newer head reads apart from one refused on it.
+// sync trace: its schema when it is ahead of this binary, 0 otherwise,
+// whether this binary may not write it, and why it could not be judged, so a
+// reconcile that replayed onto a newer head reads apart from one refused on
+// it. A head not judged has no read_only answer: it is "" beside the read's
+// error, as its event's verdict keys are null.
 // [LAW:one-source-of-truth] every sync trace names the head under these keys.
-func remoteHeadTrace(metadata map[string]string, head storage.Operability) {
+func remoteHeadTrace(metadata map[string]string, head storage.HeadOperability) {
 	metadata["remote_schema_ahead"] = strconv.FormatInt(head.SchemaAhead(), 10)
-	metadata["remote_read_only"] = strconv.FormatBool(!head.Writable())
+	metadata["remote_read_only"], metadata["remote_read_error"] = strconv.FormatBool(!head.Operability.Writable()), ""
+	if head.ReadErr != nil {
+		metadata["remote_read_only"], metadata["remote_read_error"] = "", head.ReadErr.Error()
+	}
 }

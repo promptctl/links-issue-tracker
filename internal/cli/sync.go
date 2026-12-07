@@ -454,9 +454,9 @@ func syncPullLeaf() syncLeaf {
 		telemetry.Set(ctx, "pull.state", string(result.State))
 		telemetry.Set(ctx, "pull.base", string(result.Base))
 		// The remote head's schema when it is ahead of this binary, 0 otherwise,
-		// and why this binary may or may not write it: what the settle learned
-		// about the remote, beside how it settled.
-		telemetry.Set(ctx, "pull.remote_schema_ahead", result.RemoteOperability.SchemaAhead())
+		// and why this binary may or may not write it, or why it could not be
+		// judged: what the settle learned about the remote, beside how it
+		// settled.
 		for key, value := range result.RemoteOperability.EventRecord("pull.remote_") {
 			telemetry.Set(ctx, key, value)
 		}

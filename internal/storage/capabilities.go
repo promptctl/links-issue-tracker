@@ -526,24 +526,21 @@ type Operability struct {
 	// LockingContract clears every contract that can lock this lit out. Read
 	// beside MinWriterSchema, on the same terms.
 	LockingContract int64
-	// ReadErr is why the verdict could not be read from a remote head: its
-	// shape, minimum writer or contract read failed. The lit then may not
-	// read or write the head on it; a landing still adopts the head, as it
-	// does at any schema. An open that cannot read its own store fails
-	// instead, so a workspace's verdict never carries one.
-	ReadErr error
 }
 
 // Ahead reports whether the store's schema is above the lit's support.
 func (o Operability) Ahead() bool { return o.Schema > o.MaxSupported }
 
 // Readable reports whether the lit may read the store.
-func (o Operability) Readable() bool { return o.ReadErr == nil && len(o.MissingShape) == 0 }
+func (o Operability) Readable() bool { return len(o.MissingShape) == 0 }
 
-// Writable reports whether the lit may write the store.
-func (o Operability) Writable() bool {
-	return o.Readable() && o.MinWriterSchemaErr == nil && o.MinWriterSchema <= o.MaxSupported
-}
+// writeRulesAhead reports whether a migration the lit lacks changed a write
+// rule: the store's minimum writer schema is above the lit's support.
+func (o Operability) writeRulesAhead() bool { return o.MinWriterSchema > o.MaxSupported }
+
+// Writable reports whether the lit may write the store: no reason forbids it.
+// [LAW:one-source-of-truth] each write rule is stated once, in Reasons.
+func (o Operability) Writable() bool { return len(o.Reasons()) == 0 }
 
 // SchemaAhead is the store's schema when it is above the lit's support, and 0
 // when it is not.
@@ -559,13 +556,10 @@ func (o Operability) SchemaAhead() int64 {
 // [LAW:one-source-of-truth] one wording for one fact.
 func (o Operability) Reasons() []string {
 	var reasons []string
-	if o.ReadErr != nil {
-		reasons = append(reasons, fmt.Sprintf("what it holds could not be read (%v)", o.ReadErr))
-	}
-	if len(o.MissingShape) > 0 {
+	if !o.Readable() {
 		reasons = append(reasons, "its schema lacks tables or columns this binary reads: "+strings.Join(o.MissingShape, ", "))
 	}
-	if o.MinWriterSchema > o.MaxSupported {
+	if o.writeRulesAhead() {
 		reasons = append(reasons, fmt.Sprintf("its minimum writer schema is %d, a write rule this binary predates", o.MinWriterSchema))
 	}
 	if o.MinWriterSchemaErr != nil {
@@ -582,21 +576,62 @@ func (o Operability) Why() string { return strings.Join(o.Reasons(), "; ") }
 // again: ok only when a contract's minimum writer schema is what locks the lit
 // out.
 func (o Operability) StepBack() (contract int64, ok bool) {
-	return o.LockingContract, o.MinWriterSchema > o.MaxSupported && o.LockingContract > 0
+	return o.LockingContract, o.writeRulesAhead() && o.LockingContract > 0
 }
 
 // EventRecord is why the lit may or may not write the store, as event facts
 // under prefix: its minimum writer schema, why that could not be read, the
-// shape it lacks, whether the lit may not write it, and why the verdict could
-// not be read. Each surface names the store's schema under a key of its own.
+// shape it lacks, and whether the lit may not write it. Each surface names the
+// store's schema under a key of its own.
 func (o Operability) EventRecord(prefix string) map[string]any {
 	return map[string]any{
 		prefix + "min_writer_schema":       o.MinWriterSchema,
 		prefix + "min_writer_schema_error": telemetry.ErrorText(o.MinWriterSchemaErr),
 		prefix + "missing_shape":           append([]string{}, o.MissingShape...),
 		prefix + "read_only":               !o.Writable(),
-		prefix + "read_error":              telemetry.ErrorText(o.ReadErr),
 	}
+}
+
+// HeadOperability is what a settle learned this lit may do with the remote
+// head it read: the head's Operability, judged as an open judges a
+// workspace, or why that judgement could not be read (its shape, minimum
+// writer or contract read failed). A head not judged is neither writable nor
+// read-only: nothing is known of its write rules, and a reconcile onto it
+// fails with the read's error, which a retry can clear, never with a refusal
+// of its schema. A landing adopts the head either way, as it does at any
+// schema. The zero value is a remote this store holds no head of.
+// [LAW:types-are-the-program] a failed read is a fact about the settle, not
+// about the store, so it lives here and never in an Operability the open
+// and both refusals share.
+type HeadOperability struct {
+	// Operability is the head's verdict. When ReadErr is set only its Schema
+	// and MaxSupported were read.
+	Operability Operability
+	// ReadErr is why the head could not be judged, nil when it was.
+	ReadErr error
+}
+
+// SchemaAhead is the head's schema when it is above the lit's support, and 0
+// when it is not. The schema is read before the judgement, so it is known
+// whether or not the head was judged.
+func (h HeadOperability) SchemaAhead() int64 { return h.Operability.SchemaAhead() }
+
+// Writable reports whether the head was judged and the lit may write it.
+func (h HeadOperability) Writable() bool { return h.ReadErr == nil && h.Operability.Writable() }
+
+// EventRecord is the head's schema when ahead, its verdict, and why it could
+// not be judged, as event facts under prefix. Every verdict key of a head not
+// judged is null: no verdict was read.
+func (h HeadOperability) EventRecord(prefix string) map[string]any {
+	facts := h.Operability.EventRecord(prefix)
+	if h.ReadErr != nil {
+		for key := range facts {
+			facts[key] = nil
+		}
+	}
+	facts[prefix+"schema_ahead"] = h.SchemaAhead()
+	facts[prefix+"read_error"] = telemetry.ErrorText(h.ReadErr)
+	return facts
 }
 
 // Bootstrap is what an open did to make its database exist. Its zero value

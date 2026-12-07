@@ -19,16 +19,17 @@ func TestARemoteThisStoreHoldsNoHeadOfReadsNoVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headOperability(unknown) error = %v", err)
 	}
-	if !sameOperability(op, storage.Operability{}) {
+	if !sameOperability(op, storage.HeadOperability{}) {
 		t.Fatalf("headOperability(unknown) = %+v, want the zero value", op)
 	}
 }
 
-// A head whose verdict cannot be read is judged by that failure: the settle
-// gets an unwritable verdict naming it, not an error, so a landing still
-// adopts the head and only a reconcile refuses it. A read cut off by its
-// context is the failure here.
-func TestAHeadWhoseVerdictCannotBeReadIsUnwritable(t *testing.T) {
+// A head whose verdict cannot be read is not judged: the settle gets the
+// head's schema and the read's error, not an error of its own, so a landing
+// still adopts the head. A reconcile onto it fails with that error, which a
+// retry can clear, never with a refusal of the head's schema. A read cut off
+// by its context is the failure here.
+func TestAHeadWhoseVerdictCannotBeReadIsNotJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
@@ -38,10 +39,15 @@ func TestAHeadWhoseVerdictCannotBeReadIsUnwritable(t *testing.T) {
 	cancel()
 	op, err := st.headOperability(cut, head)
 	if err != nil {
-		t.Fatalf("headOperability(a read that fails) error = %v, want the failure as the verdict", err)
+		t.Fatalf("headOperability(a read that fails) error = %v, want the failure beside the head's schema", err)
 	}
-	if op.Writable() || !errors.Is(op.ReadErr, context.Canceled) || op.Schema != ahead {
-		t.Fatalf("headOperability(a read that fails) = %+v, want an unwritable verdict at schema %d carrying the read's error", op, ahead)
+	if op.Writable() || !errors.Is(op.ReadErr, context.Canceled) || op.SchemaAhead() != ahead {
+		t.Fatalf("headOperability(a read that fails) = %+v, want a head at schema %d not judged, carrying the read's error", op, ahead)
+	}
+	refusal := refuseSchemaAhead(remoteName(t, "origin"), "main", op)
+	var schemaAhead *RemoteSchemaAheadError
+	if !errors.Is(refusal, context.Canceled) || errors.As(refusal, &schemaAhead) {
+		t.Fatalf("refuseSchemaAhead(a head not judged) = %v, want the read's error and no schema refusal", refusal)
 	}
 }
 

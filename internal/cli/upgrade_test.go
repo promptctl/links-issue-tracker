@@ -662,7 +662,6 @@ func TestRunUpgradeOnAnOpenableWorkspacePastRunningSupportNamesNoDowngrade(t *te
 		"migration.min_writer_schema_error": nil,
 		"migration.missing_shape":           []any{},
 		"migration.read_only":               false,
-		"migration.read_error":              nil,
 		"migration.schema_hold":             float64(0),
 		"writer_record":                     "not_reached",
 		"temp_table_files.files":            nil,

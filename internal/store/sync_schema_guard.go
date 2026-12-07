@@ -111,30 +111,31 @@ func (s *Store) freshnessHeadSchema(ctx context.Context, fresh storage.SyncFresh
 // caller read, judged as the open judges a workspace (operability) on data
 // read AS OF that head, so a sync and an open of one schema give one verdict.
 // A remote this store holds no head of has none read, which is not ahead. A
-// verdict whose read fails is a verdict, not a failed settle: the head is
-// unwritable for that reason, which its event records, and a landing adopts
-// it as it adopts a head at any schema. [LAW:no-silent-failure] the failure
-// is the verdict's reason, refused on and reported, never dropped.
+// judgement whose read fails is not a failed settle: the head is not judged,
+// the read's error rides beside its schema, and a landing adopts it as it
+// adopts a head at any schema. [LAW:no-silent-failure] the failure is
+// reported on every settle and fails a reconcile onto the head, never dropped
+// and never passed off as a verdict on its schema.
 // Every settle reports it, and the reconcile's replay refuses on it
 // (refuseSchemaAhead), so the owner channel ends the episode on the same
 // judgement the guard raised it from. A push reads no operability: it is
 // judged against the remote head's schema alone (refuseSchemaSend).
 // [LAW:single-enforcer] the one judgement of a remote head this binary may
 // not write.
-func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (storage.Operability, error) {
+func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (storage.HeadOperability, error) {
 	if !remoteHead.known {
-		return storage.Operability{}, nil
+		return storage.HeadOperability{}, nil
 	}
 	at, err := atCommit(remoteHead.head)
 	if err != nil {
-		return storage.Operability{}, err
+		return storage.HeadOperability{}, err
 	}
 	max := s.schemaSupport().Max
 	op, err := s.operability(ctx, at, remoteHead.version, max)
 	if err != nil {
-		return storage.Operability{Schema: remoteHead.version, MaxSupported: max, ReadErr: err}, nil
+		return storage.HeadOperability{Operability: storage.Operability{Schema: remoteHead.version, MaxSupported: max}, ReadErr: err}, nil
 	}
-	return op, nil
+	return storage.HeadOperability{Operability: op}, nil
 }
 
 // refuseSchemaAhead refuses a reconcile's replay onto remote/branch whose
@@ -148,12 +149,18 @@ func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (s
 // and runs none either: it adopts the head at any schema, and the open
 // decides what this binary may do with the store it finds. remote and branch
 // are carried only to name the failure for the sync-failure contract.
-// [LAW:single-enforcer] the refusal is built from the verdict it refuses on.
-func refuseSchemaAhead(remote storage.RemoteName, branch string, head storage.Operability) error {
-	if head.Writable() {
+// A head not judged fails the replay with the read's error, which a retry
+// can clear: nothing is known of its write rules, so nothing is refused on
+// them. [LAW:single-enforcer] the refusal is built from the verdict it
+// refuses on.
+func refuseSchemaAhead(remote storage.RemoteName, branch string, head storage.HeadOperability) error {
+	if head.ReadErr != nil {
+		return fmt.Errorf("judge remote %s/%s's head before replaying onto it: %w", remote, branch, head.ReadErr)
+	}
+	if head.Operability.Writable() {
 		return nil
 	}
-	return &RemoteSchemaAheadError{Remote: remote.String(), Branch: branch, Operability: head}
+	return &RemoteSchemaAheadError{Remote: remote.String(), Branch: branch, Operability: head.Operability}
 }
 
 // trackingHeadHash returns the commit hash the remote-tracking ref

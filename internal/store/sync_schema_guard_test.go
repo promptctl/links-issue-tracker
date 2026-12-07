@@ -462,7 +462,7 @@ func TestRemoteSchemaAheadErrorStatesTheRequirement(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := refuseSchemaAhead(remoteName(t, "origin"), "master", tc.head)
+			err := refuseSchemaAhead(remoteName(t, "origin"), "master", storage.HeadOperability{Operability: tc.head})
 			var refused *RemoteSchemaAheadError
 			if !errors.As(err, &refused) {
 				t.Fatalf("refuseSchemaAhead = %v, want *RemoteSchemaAheadError", err)
@@ -494,7 +494,7 @@ func TestAReconcileReplaysOntoAHeadThisBinaryMayWrite(t *testing.T) {
 		"a newer head declaring no minimum writer":      {Schema: 5, MaxSupported: 4},
 		"a newer head whose minimum writer it supports": {Schema: 5, MaxSupported: 4, MinWriterSchema: 4},
 	} {
-		if err := refuseSchemaAhead(remoteName(t, "origin"), "master", head); err != nil {
+		if err := refuseSchemaAhead(remoteName(t, "origin"), "master", storage.HeadOperability{Operability: head}); err != nil {
 			t.Errorf("%s: refuseSchemaAhead = %v, want nil", name, err)
 		}
 	}
@@ -530,7 +530,7 @@ func TestABehindLandingAdoptsAnAheadHeadAndReportsIt(t *testing.T) {
 	syncB := openSyncOrFatal(t, ctx, rootB)
 	defer syncB.Close()
 	origin := remoteName(t, "origin")
-	want := storage.Operability{Schema: registryMax + 1, MaxSupported: registryMax, MinWriterSchema: registryMax + 1}
+	want := storage.HeadOperability{Operability: storage.Operability{Schema: registryMax + 1, MaxSupported: registryMax, MinWriterSchema: registryMax + 1}}
 
 	landed, err := syncB.SyncReceive(ctx, origin, "master")
 	if err != nil {
@@ -584,7 +584,7 @@ func TestASettleReportsAHeadWithinSupportAsNotAhead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncReceive error = %v", err)
 	}
-	if head := settled.RemoteOperability; head.Ahead() || !head.Writable() {
+	if head := settled.RemoteOperability; head.SchemaAhead() != 0 || !head.Writable() {
 		t.Fatalf("a remote at this binary's schema reported as ahead or unwritable: %+v", head)
 	}
 }
