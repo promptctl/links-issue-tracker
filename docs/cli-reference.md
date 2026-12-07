@@ -75,7 +75,7 @@ Every reason, with the code it arrives on:
 | `purge_unconfirmed` | 3 | `lit purge` was not confirmed: `--yes` was not passed, or the prompt was declined |
 | `outside_git_workspace` | 3 | The working directory is not in a git repository/worktree |
 | `workspace_not_initialized` | 3 | The repository has no lit workspace (`lit init` has never run) |
-| `workspace_schema_ahead` | 3 | The schema of the workspace, or of the sync remote, is newer than this `lit` supports |
+| `workspace_schema_ahead` | 3 | The schema of the workspace, or of the sync remote's head a reconcile would replay onto, is newer than this `lit` supports and this `lit` may not use it as asked (a workspace it cannot read or write, a remote head it may not write) |
 | `migration_quarantined` | 3 | A migration this workspace has pending failed and is quarantined, on the run that failed and every one after; the message names both ways to recover |
 | `migration_partially_applied` | 3 | A migration step failed and the store may hold its partial changes, which every later open would build on; restore the recovery snapshot the message names before running any other lit command |
 | `schema_shape_refused` | 3 | The store holds a shape the open's migration does not converge on its own, so every open repeats the refusal; the message names the shape |

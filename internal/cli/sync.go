@@ -696,7 +696,7 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 		// refused over a peer's commits surface as the one sync-failure
 		// contract rather than the raw non-fast-forward/refusal string; the
 		// last exits 5 naming the pull that merges the peer's commits. A
-		// remote schema ahead of this binary is no push refusal: a push at
+		// remote head this binary may not write is no push refusal: a push at
 		// the remote's own schema lands, and the reconcile that pull runs is
 		// what refuses it. [LAW:single-enforcer]
 		// A contract line that failed to print joins the push's failure and

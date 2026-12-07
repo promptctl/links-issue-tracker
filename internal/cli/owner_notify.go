@@ -172,8 +172,8 @@ func (ev ownerNotifyEvent) fingerprint() string {
 // or write to it, is off the shared backlog, and only the owner, who wrote
 // the hold or cut the release, can clear that. The kind is the class,
 // whichever half of the channel detected it, so a condition pages under one
-// kind with one marker however it was detected (a remote schema ahead of
-// this binary is the reconcile's replay's refusal; a push at the remote's
+// kind with one marker however it was detected (a remote head this binary
+// may not write is the reconcile's replay's refusal; a push at the remote's
 // own schema lands). [LAW:single-enforcer] one mapping from class to kind,
 // for both halves.
 // A push refused over a peer's commits and a lost forced-push lease are
