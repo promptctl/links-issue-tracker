@@ -203,16 +203,31 @@ func openDependencies(rel storage.IssueRelations) []model.Issue {
 // epic above names its own reasons, so one reason two epics hold is raised
 // twice, each naming the epic it clears on.
 // [LAW:single-enforcer] [LAW:one-type-per-behavior]
+//
+// Each epic is judged once per pass, however many issues sit under it: its own
+// reasons do not depend on which issue asks.
 func newEpicBlockAnnotator(details map[model.ID]storage.IssueRelations, held heldAncestry, own []annotation.Annotator) annotation.Annotator {
+	judged := map[model.ID][]BlockingReason{}
+	reasonsOf := func(ctx context.Context, epic model.ID) ([]BlockingReason, error) {
+		if reasons, ok := judged[epic]; ok {
+			return reasons, nil
+		}
+		annotated, err := annotation.Annotate(ctx, []model.Issue{held.ancestry.relations[epic].Issue}, own...)
+		if err != nil {
+			return nil, err
+		}
+		judged[epic] = ClassifyReadiness(annotated[0].Annotations).BlockingReasons()
+		return judged[epic], nil
+	}
 	return func(ctx context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		subject := details[issue.ID]
 		var out []annotation.Annotation
 		for epic := range epicsAbove(subject, held.ancestry.relations) {
-			reasons, err := annotation.Annotate(ctx, []model.Issue{held.ancestry.relations[epic].Issue}, own...)
+			reasons, err := reasonsOf(ctx, epic)
 			if err != nil {
 				return nil, err
 			}
-			for _, reason := range ClassifyReadiness(reasons[0].Annotations).BlockingReasons() {
+			for _, reason := range reasons {
 				if reason.waitsOnOtherWork() && !held.holdsBack(reason.ticket(), subject) {
 					continue
 				}
