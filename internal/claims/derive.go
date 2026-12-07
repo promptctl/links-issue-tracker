@@ -94,12 +94,12 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 	// (model.Attribution.Present) and holds the lane like any other. Derivation
 	// stops at it rather than scanning back to an older attributed event,
 	// because that older event is one we have positive evidence was superseded.
-	at, found := latestEstablisherAt(admissible)
+	run, found := latestRun(admissible)
 	if !found {
 		return Unclaimed{}
 	}
-	establisher := admissible[at]
-	tenure := Tenure{By: establisher.Attribution, Since: establisher.CreatedAt, LastActivity: lastActivityOf(admissible[at:], fresh)}
+	establisher := run.establisher()
+	tenure := Tenure{By: establisher.Attribution, Since: establisher.CreatedAt, LastActivity: run.lastWork(fresh)}
 
 	// Leg 3 — the claim is verified: its holder's last work in the lane is
 	// inside the window. That work is the evidence that the claim is being
@@ -121,19 +121,38 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 	return Held{Tenure: tenure}
 }
 
-// lastActivityOf is the newest act of the establisher's checkout's unbroken
-// run of work in the lane. run is the lane's events from the establishing
-// event on, oldest first, so the run is read forward from run[0]: each later
-// event of the same checkout whose verb is work on the claim (roles) continues
-// it, provided the window spans the gap from the act before. The first gap it
-// does not span ends the run, because the claim lapsed in that gap and a
-// lapsed claim is over: only a new establishing event takes the lane again.
-// Any session's work in the checkout continues the run; another checkout's
-// work, and every act that is not work, neither continues it nor breaks it.
-func lastActivityOf(run []model.IssueEvent, fresh Freshness) Activity {
-	establisher := run[0]
+// establishedRun is a lane's events from its latest establishing event on,
+// oldest first: the establisher, then everything recorded after it. Only
+// latestRun makes one, so it is never empty and always opens on the event that
+// took the lane.
+type establishedRun []model.IssueEvent
+
+// latestRun is the run of the latest establishing event among events, which
+// are in model.EventOrdering as a Lane's are; found is false when nothing in
+// them takes the lane.
+func latestRun(events []model.IssueEvent) (establishedRun, bool) {
+	at, found := latestEstablisherAt(events)
+	if !found {
+		return nil, false
+	}
+	return establishedRun(events[at:]), true
+}
+
+// establisher is the event that took the lane.
+func (r establishedRun) establisher() model.IssueEvent { return r[0] }
+
+// lastWork is the newest act of the establisher's checkout's unbroken run of
+// work in the lane, read forward from the establisher: each later event of the
+// same checkout whose verb is work on the claim (roles) continues the run,
+// provided the window spans the gap from the act before. The first gap it does
+// not span ends the run, because the claim lapsed in that gap and a lapsed
+// claim is over: only a new establishing event takes the lane again. Any
+// session's work in the checkout continues the run; another checkout's work,
+// and every act that is not work, neither continues it nor breaks it.
+func (r establishedRun) lastWork(fresh Freshness) Activity {
+	establisher := r.establisher()
 	last := establisher
-	for _, event := range run[1:] {
+	for _, event := range r[1:] {
 		if event.Attribution != establisher.Attribution || roleOf(event) == none {
 			continue
 		}

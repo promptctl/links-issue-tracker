@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
@@ -188,4 +191,31 @@ func recordNextEvent(ctx context.Context, outcome NextOutcome, gathered int, pri
 	telemetry.Set(ctx, "next.start_place", placeFor(outcome, primaryClone).eventName())
 	telemetry.Set(ctx, "next.primary_clone", primaryClone)
 	telemetry.Count(ctx, "next.rows_gathered", gathered)
+}
+
+// ownClaimFact is one lane this checkout holds, as the event records it: the
+// lane, and the work that verifies the claim — the verb as history records
+// it, the ticket, and the instant.
+type ownClaimFact struct {
+	Lane   string    `json:"lane"`
+	Action string    `json:"action"`
+	Ticket model.ID  `json:"ticket"`
+	At     time.Time `json:"at"`
+}
+
+// recordOwnClaims puts the lanes this checkout holds on the invocation's event,
+// in lane order, each with the work that verifies its claim. Routing serves
+// those lanes before anything else, so a pick served from a claim traces to the
+// work that held its lane, and an empty list says the checkout held none and
+// routing went by rank. [LAW:nothing-unseen]
+func recordOwnClaims(ctx context.Context, standings claims.Standings, self model.Attribution) {
+	facts := []ownClaimFact{}
+	// ownScope is the one reading of "ours" routing makes, and it admits only
+	// a Held standing. [LAW:one-source-of-truth]
+	for lane := range ownScope(standings, self).lanes {
+		last := standings.Of(lane).(claims.Held).LastActivity
+		facts = append(facts, ownClaimFact{Lane: lane.String(), Action: string(last.Action), Ticket: last.IssueID, At: last.At.UTC()})
+	}
+	slices.SortFunc(facts, func(a, b ownClaimFact) int { return strings.Compare(a.Lane, b.Lane) })
+	telemetry.Set(ctx, "next.own_claims", facts)
 }

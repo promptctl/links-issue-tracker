@@ -60,6 +60,7 @@ func nextLeaf() appLeaf {
 		outcome := routeNext(gathered.rows, gathered.details, gathered.epics(), cc.standings, cc.evidence, cc.self, gathered.scope.scopeFor(*all), asked)
 		primaryClone := ap.Workspace.PrimaryClone()
 		recordNextEvent(ctx, outcome, len(gathered.keepRows(asked).rows), primaryClone)
+		recordOwnClaims(ctx, cc.standings, cc.self)
 		ap.Statusline.Record(nextStatuslineFacts(outcome, !filter.narrows() && !*all, cc.evidence)...)
 		occasion, err := renderNextOutcome(inv.Stdout, outcome, gathered.details, cc, primaryClone)
 		if err != nil {

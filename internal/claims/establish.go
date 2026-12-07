@@ -38,9 +38,13 @@ const (
 // as often as work does. `close` ends work unfinished (duplicate, superseded,
 // obsolete, wontfix); `reopen` un-completes; the four retention verbs move an
 // issue on an axis orthogonal to work. Filing a ticket and editing its fields
-// — labels, rank, priority, description, even its plan — are what a grooming
-// pass does, and the lane read carries no event's field changes to tell one
-// edit from another. Comments, ranking and relations record no event at all.
+// — labels, priority, description, even its plan — are what a grooming pass
+// does as readily as the session working the ticket, so none of them is
+// evidence that anyone is; a planning session's own record is the start that
+// put the ticket in planning and the move that takes it on. Telling one edit
+// from another would also need each event's changed fields, which the lane
+// read every `lit next` makes does not carry. Comments, ranking and relations
+// record no event at all.
 //
 // The classification fails safe, which is why the narrow reading is the right
 // one: a verb wrongly read as work keeps a dead session's claim alive for as

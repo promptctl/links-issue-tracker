@@ -1349,7 +1349,8 @@ including one whose claim has expired, prints nothing. Otherwise
   "elsewhere" from
 - evidence: `claimEvidence(held, now)` (`claims_render.go`),
   `"verified: <verb> <issue-id> <age> ago"` from `held.LastActivity` — `<verb>`
-  is `Action.Verb()`, the command the holder ran: `start`, `done` or `move`;
+  is `string(Action)`, the event's verb as `lit history` records it: `start`,
+  `done` or `move`;
   `<age>` is
   `humanizeCoarseDuration(now - LastActivity.At)`
 - lane progress: `"<activeID> in progress, <done>/<total> done"` or
