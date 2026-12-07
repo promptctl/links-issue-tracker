@@ -100,14 +100,11 @@ export XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state"
 export LIT_DISABLE_AUTO_SYNC=1
 # Nor the caller's git config: no signing prompt, hooks path or template.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-# CI never writes to the lit tracker. Every command that writes a remote runs
-# through fenced, which first proves the checkout's origin is the throwaway
-# remote; TestNoCIJobWritesToTheTracker holds every such line to it.
-fenced() {
-    [ "$(git remote get-url origin)" = "$work/remote.git" ] ||
-        fail "refusing to write $(pwd)'s origin: it is not the fixture's throwaway remote"
-    "$@"
-}
+# CI never writes to the lit tracker. From here on git reaches only local
+# paths, and so does every lit and Dolt git remote, which run git: no remote
+# but the fixture's is reachable, whatever a command names.
+# TestNoCIJobWritesToTheTracker holds this line before any write.
+export GIT_ALLOW_PROTOCOL=file
 git init -q --bare "$work/remote.git"
 git clone -q "$work/remote.git" "$work/producer" 2>/dev/null
 cd "$work/producer"
@@ -116,7 +113,7 @@ git config user.name cross-version-check
 echo seed > readme.md
 git add readme.md
 git commit -qm seed
-fenced git push -q origin HEAD
+git push -q origin HEAD
 seed_branch="$(git symbolic-ref --short HEAD)"
 "$candidate" init --skip-hooks
 
@@ -146,12 +143,12 @@ digest="$("$candidate" show "$planned" | sed -n 's/.*digest \([0-9a-f]*\)).*/\1/
     git commit -qm "project config"
     "$candidate" config apply --by ci
 } >/dev/null
-fenced "$candidate" sync push --set-upstream
+"$candidate" sync push --set-upstream
 "$candidate" export > "$work/before.json"
 # A table the fixture leaves empty would pass the comparison below vacuously.
 empty="$(jq -r 'to_entries[] | select((.value | type) == "array" and (.value | length) == 0) | .key' "$work/before.json")"
 [ -z "$empty" ] || fail "the fixture leaves exported tables empty, so a Down could drop them unseen: $empty"
-fenced "$candidate" downgrade --schema "$target" --remote origin
+"$candidate" downgrade --schema "$target" --remote origin
 
 # --- 4. the release reads, writes and syncs ---------------------------------
 # The release's `new` predates --by; with no session id it records its default
@@ -160,16 +157,16 @@ fenced "$candidate" downgrade --schema "$target" --remote origin
 "$previous" show "$open"
 written="$("$previous" new --title written-by-the-release --topic demo --parent "$epic" | first_word)"
 [ -n "$written" ] || fail "$tag created no ticket"
-fenced "$previous" sync push
+"$previous" sync push
 git clone -q "$work/remote.git" "$work/consumer"
 (cd "$work/consumer" && "$previous" init --skip-hooks && "$previous" show "$written")
 
 # --- 5. back up, and compare ------------------------------------------------
 # upgrade only lifts the hold; the export is the migrating open that raises the
 # store, and the push after it is the one that raises the remote.
-fenced "$candidate" upgrade --remote origin
+"$candidate" upgrade --remote origin
 "$candidate" export > "$work/after.json"
-fenced "$candidate" sync push
+"$candidate" sync push
 # The raise reached the remote. The release reads a fresh clone's goose log
 # with lifeboat dump, which never migrates, and the release could not raise it
 # past v$target anyway, so what it reads is what the remote holds.
@@ -218,30 +215,30 @@ remote_holds_only_lits_refs "this tree raised it"
 
 # The release pulls this tree's write into the store it already has.
 from_tree="$("$candidate" new --title written-by-the-tree --topic demo --parent "$epic" --by ci | first_word)"
-fenced "$candidate" sync push
+"$candidate" sync push
 remote_holds_only_lits_refs "this tree's push"
 cd "$work/consumer"
-fenced "$previous" sync pull
+"$previous" sync pull
 "$previous" show "$from_tree" >/dev/null || fail "$tag cannot read the ticket this tree pushed ($from_tree)"
 from_release="$("$previous" new --title written-beside-the-tree --topic demo --parent "$epic" | first_word)"
 [ -n "$from_release" ] || fail "$tag created no ticket beside this tree"
-fenced "$previous" sync push
+"$previous" sync push
 
 # Each writes before seeing the other's write; this tree merges the two.
 cd "$work/producer"
 tree_side="$("$candidate" new --title tree-side --topic demo --parent "$epic" --by ci | first_word)"
 cd "$work/consumer"
 release_side="$("$previous" new --title release-side --topic demo --parent "$epic" | first_word)"
-fenced "$previous" sync push
+"$previous" sync push
 cd "$work/producer"
-fenced "$candidate" sync pull
-fenced "$candidate" sync push
+"$candidate" sync pull
+"$candidate" sync push
 remote_holds_only_lits_refs "this tree's merge"
 for id in "$from_release" "$release_side"; do
     "$candidate" show "$id" >/dev/null || fail "this tree lost $tag's ticket $id in the merge"
 done
 cd "$work/consumer"
-fenced "$previous" sync pull
+"$previous" sync pull
 for id in "$tree_side" "$release_side"; do
     "$previous" show "$id" >/dev/null || fail "$tag cannot read $id after pulling this tree's merge"
 done
@@ -253,14 +250,14 @@ printf '[sync.history_bound]\nre_root_at = 2\nkeep = 1\n' >> .lit/config.toml
 git commit -qam "a small history bound"
 "$candidate" config apply --by ci >/dev/null
 bounded="$("$candidate" new --title past-the-bound --topic demo --parent "$epic" --by ci | first_word)"
-fenced "$candidate" sync push
+"$candidate" sync push
 remote_holds_only_lits_refs "this tree's push past the bound"
 jq -se '[.[] | select(.event == "lit sync push")] | last | .occurrences["history_bound.records"] // []
     | any(."history_bound.fired" == true and ."history_bound.error" == null and ."remote_gc.outcome" == "replaced")' \
     "$XDG_STATE_HOME/links-issue-tracker/events.jsonl" >/dev/null ||
     fail "this tree's push past the bound did not re-root the branch and collect the remote"
 cd "$work/consumer"
-fenced "$previous" sync pull
+"$previous" sync pull
 for id in "$from_tree" "$from_release" "$tree_side" "$release_side" "$bounded"; do
     "$previous" show "$id" >/dev/null || fail "$tag cannot read $id after following this tree's re-root"
 done
