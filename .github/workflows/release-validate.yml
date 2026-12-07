@@ -461,16 +461,18 @@ jobs:
 
           echo "release-manifest.json shape OK: $GOT"
 
-      # links-supply-chain-w6m9.1's acceptance criterion, checked against a
-      # REAL archive rather than the repo-root files the generator step wrote
-      # directly: this proves goreleaser's archives.files (.goreleaser.yml)
-      # actually picked them up, not just that tools/licenses ran.
-      # [LAW:verifiable-goals]
+      # The release archive carries the license bundle, the report, and the
+      # FORKS.md they cite, exactly as this commit generated or tracks them:
+      # checked against a REAL archive, byte for byte against the repo-root
+      # files, which proves goreleaser's archives.files (.goreleaser.yml)
+      # packed them. What the files SAY is the tools/licenses tests' job; they
+      # run on every pull request over the same inventory the generator step
+      # renders. Asserting content again here is a second enforcer that runs
+      # only after merge, and goes stale unseen until then.
+      # [LAW:single-enforcer] [LAW:verifiable-goals]
       - name: Assert release archive carries the license bundle + report
         run: |
-          # -x: every assertion below is a bare exit status, so the trace is
-          # what names the one that failed.
-          set -euxo pipefail
+          set -euo pipefail
           workdir=$(mktemp -d)
           # An unquoted-glob `tar -xzf dist/lit_*_linux_amd64.tar.gz` would,
           # on more than one match, bind only the first as the archive and
@@ -486,63 +488,10 @@ jobs:
             exit 1
           fi
           tar -xzf "${archives[0]}" -C "$workdir" THIRD_PARTY_LICENSES LICENSE-REPORT.md FORKS.md
-          grep -q 'github.com/dolthub/dolt/go' "$workdir/THIRD_PARTY_LICENSES"
-          # Anchored to dolt's own section on purpose. compiler-rt ships the
-          # full Apache 2.0 text too, so a bare `Apache License` match over the
-          # whole bundle is no evidence about dolt: dolt's notice could vanish
-          # entirely and the unanchored grep would still pass on compiler-rt's
-          # copy. The point of this line is that the license TEXT rides along,
-          # not just the row.
-          #
-          # The window counts the bundle section's HEADER lines, and that header
-          # grows: replaced modules, of which dolt is one, carry a `Source:`
-          # line. This job does not run on pull requests, so a window that goes
-          # one line short fails at tag-cut and nowhere earlier.
-          # 12 keeps slack for another header line without reaching anywhere near
-          # the next section — the Apache text between them is ~200 lines, so the
-          # anchoring this check exists for is untouched.
-          grep -A 12 '^github.com/dolthub/dolt/go ' "$workdir/THIRD_PARTY_LICENSES" | grep -q 'Apache License'
-          grep -q '| github.com/dolthub/dolt/go | .* | Apache-2.0 |' "$workdir/LICENSE-REPORT.md"
-          # links-supply-chain-w6m9.4: the statically-linked native C libraries
-          # must ride the SAME shipped bundle, with their notice text — not just
-          # the Go modules. Check all four by both their report row and a notice
-          # substring unique to each embedded license text.
-          grep -q '| icu | 75.1 | Unicode-3.0 |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'UNICODE LICENSE V3' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '| zstd | 1.5.6 | BSD-3-Clause |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'Zstandard' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '| musl | 1.2.5 | MIT |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'musl as a whole is licensed under the following standard MIT license' "$workdir/THIRD_PARTY_LICENSES"
-          # compiler-rt's row is a compound SPDX expression, not a bare id: the
-          # component is MIT as part of Zig AND carries routines ported from
-          # Apache-licensed LLVM sources. Both notices ship, so both are checked.
-          grep -q '| compiler-rt | 0.14.0 | MIT AND Apache-2.0 WITH LLVM-exception |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'The MIT License (Expat)' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q 'The LLVM Project is under the Apache License v2.0 with LLVM Exceptions' "$workdir/THIRD_PARTY_LICENSES"
-          # The archive must also DISCLOSE every component built from somewhere
-          # other than the coordinate naming it: each `replace` go.mod declares
-          # puts a `Source:` line directly under that module's own section
-          # header in the bundle, and the same source in the last column of the
-          # module's own report row. The set is read from go.mod rather than
-          # copied here: this job does not run on pull requests, so a copy goes
-          # stale unseen until the merge that renames a replaced module, as the
-          # driver's move to /v2 did. `go mod edit -json` is the go tool's own
-          # parse, independent of tools/licenses, so this is still the
-          # artifacts checked against the declaration; it omits Replace when
-          # go.mod declares none. The source string is what Replacement.String
-          # in tools/licenses renders: path@version, or a bare directory path.
-          # [LAW:one-source-of-truth] [LAW:verifiable-goals]
-          go mod edit -json | jq -r '(.Replace // [])[] | [.Old.Path, .New.Path + (if .New.Version then "@" + .New.Version else "" end)] | @tsv' > "$workdir/replaces.tsv"
-          while IFS=$'\t' read -r module source; do
-            awk -v head="$module " -v src="Source: $source " 'under && index($0, src) == 1 { found = 1 } { under = index($0, head) == 1 } END { exit !found }' "$workdir/THIRD_PARTY_LICENSES"
-            awk -v head="| $module | " -v tail=" | $source |" 'index($0, head) == 1 && substr($0, length($0) - length(tail) + 1) == tail { found = 1 } END { exit !found }' "$workdir/LICENSE-REPORT.md"
-          done < "$workdir/replaces.tsv"
-          # Both artifacts above tell a recipient to "see FORKS.md". The tar
-          # above would have failed already if it were missing, but assert it
-          # explicitly so the reason a future removal breaks this job is legible
-          # rather than a bare tar error. [FRAMING:representation]
-          test -s "$workdir/FORKS.md"
-          echo "OK: archive carries THIRD_PARTY_LICENSES + LICENSE-REPORT.md, covering dolt (Go) and all four native libs (icu, zstd, musl, compiler-rt), disclosing the $(wc -l < "$workdir/replaces.tsv" | tr -d ' ') replace substitution(s) go.mod declares, and shipping the FORKS.md they cite"
+          for f in THIRD_PARTY_LICENSES LICENSE-REPORT.md FORKS.md; do
+            cmp "$f" "$workdir/$f" || { echo "the archive's $f is not the $f this commit generated or tracks" >&2; exit 1; }
+          done
+          echo "OK: the archive carries THIRD_PARTY_LICENSES, LICENSE-REPORT.md and FORKS.md byte for byte"
 
       # Stage the CycloneDX SBOM as a standalone, versioned release asset —
       # modeled on release-manifest.json, NOT on the in-archive license bundle:

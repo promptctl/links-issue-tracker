@@ -314,3 +314,25 @@ func TestParseReplacementSeparatesAForkFromAVersionPin(t *testing.T) {
 		t.Errorf("version pin renders as %q, want the substitute coordinate", pin.String())
 	}
 }
+
+// TestParseModuleListOneRecordPerModule: every linked package of a module
+// reports that module, so repeats are the normal case and collapse to one
+// entry; a repeat that disagrees would silently drop one record (and any
+// substitution it carries) from every artifact, so it is refused.
+func TestParseModuleListOneRecordPerModule(t *testing.T) {
+	t.Parallel()
+	rec := "github.com/example/mod\tv1.0.0\t/mod/dir\t\t\n"
+
+	got, err := parseModuleList(rec + rec)
+	if err != nil {
+		t.Fatalf("parseModuleList on a repeated identical record: %v", err)
+	}
+	if len(got) != 1 {
+		t.Errorf("got %d modules from one module's repeated record, want 1: %+v", len(got), got)
+	}
+
+	replaced := "github.com/example/mod\tv1.0.0\t/fork/dir\t./fork\t\n"
+	if _, err := parseModuleList(rec + replaced); err == nil || !strings.Contains(err.Error(), "github.com/example/mod") {
+		t.Errorf("parseModuleList on two disagreeing records for one module: err = %v, want a refusal naming the module", err)
+	}
+}

@@ -417,3 +417,72 @@ func claimLines(ledger string) []string {
 	}
 	return out
 }
+
+// TestEverySubstitutionTheBinaryLinksIsDisclosed states the disclosure contract
+// over the real inventory, on every pull request: a module go.mod's `replace`
+// substitutes, and that the binary links, carries a Source line directly under
+// its own section header in the bundle and that source in its own report row;
+// every other module carries neither.
+//
+// The expected set is go.mod's replace directives as modfile reads them,
+// joined to what buildEntries says the binary links, so a replace for a module
+// only tests link, or one pinned to a version the build does not select,
+// expects nothing. The expected source is spelled from go.mod, not from
+// Replacement, so the renderer is checked against the declaration rather than
+// against itself. Both directions are checked, so the test has a subject even
+// when go.mod declares no replace at all. [LAW:one-source-of-truth]
+// [LAW:verifiable-goals]
+func TestEverySubstitutionTheBinaryLinksIsDisclosed(t *testing.T) {
+	t.Parallel()
+	replaces := parseRootGoMod(t).Replace
+	entries := realEntries(t)
+	var bundle, report strings.Builder
+	if err := WriteBundle(&bundle, entries); err != nil {
+		t.Fatalf("WriteBundle: %v", err)
+	}
+	if err := WriteReport(&report, entries); err != nil {
+		t.Fatalf("WriteReport: %v", err)
+	}
+	// Every section opens with the rule on its own line; the newline in front
+	// gives the first section the same shape as the rest.
+	sections := "\n" + bundle.String()
+
+	for _, e := range entries {
+		header := "\n" + bundleRule + "\n" + e.Module.Path + " " + e.Module.Version + "\n"
+		rowPrefix := "\n| " + e.Module.Path + " | "
+		source := "-"
+		for _, r := range replaces {
+			if r.Old.Path == e.Module.Path && (r.Old.Version == "" || r.Old.Version == e.Module.Version) {
+				source = r.New.Path
+				if r.New.Version != "" {
+					source += "@" + r.New.Version
+				}
+			}
+		}
+		if source == "-" {
+			if strings.Contains(sections, header+"Source: ") {
+				t.Errorf("bundle: %s carries a Source line, but go.mod substitutes nothing for it", e.Module.Path)
+			}
+		} else if !strings.Contains(sections, header+"Source: "+source+" (") {
+			t.Errorf("bundle: the section for %s has no %q line directly under its header", e.Module.Path, "Source: "+source)
+		}
+		row := rowRendered(report.String(), rowPrefix)
+		if !strings.HasSuffix(row, " | "+source+" |") {
+			t.Errorf("report: the row for %s is %q, want its Source cell to read %q", e.Module.Path, row, source)
+		}
+	}
+}
+
+// rowRendered returns the one report line that starts with prefix (prefix
+// includes the newline before it), or "" when no line does.
+func rowRendered(report, prefix string) string {
+	i := strings.Index(report, prefix)
+	if i < 0 {
+		return ""
+	}
+	line := report[i+1:]
+	if j := strings.IndexByte(line, '\n'); j >= 0 {
+		line = line[:j]
+	}
+	return line
+}

@@ -256,6 +256,13 @@ func parseModuleList(output string) ([]Module, error) {
 		if m.Path == "" || m.Dir == "" {
 			return nil, fmt.Errorf("go list emitted an incomplete module record: %q", line)
 		}
+		// Every package of a module reports the same module record, because the
+		// build selects one version of each module path. Two that disagree would
+		// mean one of them, and the substitution it may carry, is about to be
+		// dropped from every artifact; refuse instead. [LAW:no-silent-failure]
+		if prev, ok := seen[m.Path]; ok && prev != m {
+			return nil, fmt.Errorf("go list reported module %s twice with different records: %+v and %+v", m.Path, prev, m)
+		}
 		seen[m.Path] = m
 	}
 
