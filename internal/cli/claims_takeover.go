@@ -151,7 +151,9 @@ func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) 
 // machine's checkouts.
 // Its reads stay off the store's size, because a transition asks about one lane
 // — and a start about one issue's readiness; `next` and `backlog` route across
-// all of them.
+// all of them. The one exception is a start of a ticket with an open direct
+// dependency: annotating it reads the store's dependency order, as it does on
+// every surface that annotates the ticket (dependencyOrderOnce).
 //
 // The self it reads against is this checkout, the attribution Store.Apply
 // stamps on the event, so "ours" here is exactly the holder the write will
