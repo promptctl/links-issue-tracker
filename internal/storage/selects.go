@@ -83,8 +83,11 @@ func (c IssueCriteria) Selects(issue model.Issue) bool {
 	if c.filter.UpdatedBefore != nil && issue.UpdatedAt.After(*c.filter.UpdatedBefore) {
 		return false
 	}
+	// A label is had by inheritance as well as carried, so the criterion
+	// reads every label the issue has.
+	all := issue.AllLabels()
 	for _, label := range c.labels {
-		if !slices.Contains(issue.Labels, model.Text(label)) {
+		if !slices.Contains(all, model.Text(label)) {
 			return false
 		}
 	}

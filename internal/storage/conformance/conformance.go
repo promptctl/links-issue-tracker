@@ -220,6 +220,8 @@ var cases = []engineCase{
 	{"a_plan_review_judges_one_version", aPlanReviewJudgesOneVersion},
 	{"a_config_apply_is_decided_against_the_config_in_force", aConfigApplyIsDecidedAgainstTheConfigInForce},
 	{"labels_roundtrip", labelsRoundtrip},
+	{"a_ticket_has_its_epics_labels_while_under_them", aTicketHasItsEpicsLabelsWhileUnderThem},
+	{"an_inherited_label_is_removed_from_its_epic", anInheritedLabelIsRemovedFromItsEpic},
 	{"relations_roundtrip", relationsRoundtrip},
 	{"relations_batch_buckets_edges", relationsBatchBucketsEdges},
 	{"parent_by_child_maps_every_child", parentByChildMapsEveryChild},
