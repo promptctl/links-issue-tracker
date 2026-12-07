@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -144,19 +145,52 @@ func (w *rankWatch) worstRespace() int {
 	return worst
 }
 
-// fastest is the least of five runs of read. Load only ever adds time, so a
-// minimum is what a busy machine leaves readable.
+// fastest is the least CPU time this process spends across five runs of read:
+// the work the read does. Wall time would also count every moment another
+// process held the CPU, and `go test ./...` runs packages side by side, so a
+// window of contention during one store's runs would read as that store's
+// cost. The minimum drops what this process's own background work adds.
 func fastest(t *testing.T, read func() error) time.Duration {
 	t.Helper()
 	best := time.Hour
 	for range 5 {
-		began := time.Now()
+		began, err := processCPU()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := read(); err != nil {
 			t.Fatal(err)
 		}
-		best = min(best, time.Since(began))
+		ended, err := processCPU()
+		if err != nil {
+			t.Fatal(err)
+		}
+		best = min(best, ended-began)
 	}
 	return best
+}
+
+// fastest counts work, not waiting: a read that spends its time off the CPU,
+// as a read does while another process holds it, measures near nothing, and a
+// read that computes measures more than one that waits.
+func TestFastestCountsWorkNotWaiting(t *testing.T) {
+	waiting := fastest(t, func() error {
+		time.Sleep(30 * time.Millisecond)
+		return nil
+	})
+	if waiting >= 10*time.Millisecond {
+		t.Errorf("a read that sleeps 30ms measured %v, want the near-nothing it computed", waiting)
+	}
+	block := make([]byte, 1<<20)
+	working := fastest(t, func() error {
+		for range 32 {
+			sha256.Sum256(block)
+		}
+		return nil
+	})
+	if working <= waiting {
+		t.Errorf("a read that hashes 32 MiB measured %v, no more than one that sleeps (%v)", working, waiting)
+	}
 }
 
 func planOf(t *testing.T, ctx context.Context, st *Store, query string, args ...any) string {
