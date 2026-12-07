@@ -80,7 +80,9 @@ jobs:
   # The budget at ten times: one store ten times today's largest (10x-store),
   # derived from the census in tools/perfbench/plan.go (fleetCensus). The PR
   # gate catches the cliff at today's size; this catches the slope, the night
-  # after it lands, and never blocks a pull request.
+  # after it lands, and never blocks a pull request. Past the design size the
+  # budget judges the commands an agent waits on; an occasional one (lit
+  # doctor) is still timed and named in the report as not judged.
   #
   # A RED LIMIT IS THE DESIGN'S LIMIT, NOT A BAD COMMIT. Every verdict
   # perfbench reaches is written to --limits the moment it is reached, keyed

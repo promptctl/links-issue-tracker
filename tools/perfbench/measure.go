@@ -238,8 +238,10 @@ func runProbe(bin litBinary, store generatedStore, inv invocation, devnull *os.F
 	elapsed := time.Since(start)
 
 	// Killed means the process ended on the kill's signal, not that the
-	// deadline has passed by now: a run that exits at 29.99s is a measurement.
-	if ctx.Err() != nil && !cmd.ProcessState.Exited() {
+	// deadline has passed by now: a run that exits at 29.99s is a measurement,
+	// and a binary that never started (no ProcessState) is one that could not
+	// run, which exitCode reports.
+	if ctx.Err() != nil && cmd.ProcessState != nil && !cmd.ProcessState.Exited() {
 		return 0, fmt.Errorf("%w (%s): %s", errKilled, kill, strings.TrimSpace(stderr.String()))
 	}
 	code, err := exitCode(err)

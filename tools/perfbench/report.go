@@ -51,7 +51,8 @@ type conditions struct {
 // [LAW:types-are-the-program]
 //
 // found is the verdict run exits on, passed in rather than judged again here,
-// so the BUDGET section is the list that set the exit status.
+// so the BUDGET section's OVER lines are the list that set the exit status;
+// beside them it names the figures the budget did not judge (result.budgeted).
 // [LAW:one-source-of-truth]
 func renderReport(ps []probe, results []result, budget time.Duration, found []breach, cond conditions) string {
 	var b strings.Builder
@@ -105,6 +106,15 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 	b.WriteString("the store keeps.\n")
 
 	fmt.Fprintf(&b, "\nBUDGET: every probe under %s, judged on its min.\n", budget)
+	for _, r := range results {
+		if _, unjudged := r.budgeted(); len(unjudged) > 0 {
+			names := make([]string, len(unjudged))
+			for i, s := range unjudged {
+				names[i] = s.probe.name
+			}
+			fmt.Fprintf(&b, "  not judged at %s, past the design size: %s (occasional, timed above)\n", r.size, strings.Join(names, ", "))
+		}
+	}
 	for _, br := range found {
 		fmt.Fprintf(&b, "  OVER  %s\n", br)
 	}

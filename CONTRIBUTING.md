@@ -219,8 +219,11 @@ worst case 18%. Store bytes come from a single generated store and vary about
 
 The table ends with a verdict. Every probe is held to one budget, a second, at
 every size: the scale epic's destination, judged on the min. A run with any
-probe over it prints the table, a `BUDGET` section naming each command, its min
-and the ratio, and exits 2. A broken run (a build that fails, a command that
+probe over the budget prints the table, a `BUDGET` section naming each command,
+its min and the ratio, and exits 2. An occasional command (`lit doctor`, run
+when something looks wrong rather than between tickets) is timed at every size
+and its figure judged only up to the design size; the `BUDGET` section names it
+under each larger store. A kill is a breach at every size. A broken run (a build that fails, a command that
 exits with a code that proves it did not do its job) exits 1. A probe still
 running at 30s is killed and recorded as killed, and the run keeps measuring:
 the killed probe still runs its remaining rounds, each bounded by the same 30s,

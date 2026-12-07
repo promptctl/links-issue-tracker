@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -436,5 +437,17 @@ func TestExitCodeSeparatesChildStatusFromHarnessFailure(t *testing.T) {
 	}
 	if _, err := exitCode(os.ErrNotExist); err == nil {
 		t.Error("exitCode(non-exit error) returned no error; a binary that could not run is not a measurement")
+	}
+}
+
+// A binary that never started has no exit to read, deadline or not: it is
+// reported as a binary that could not run, never as a kill, and the runner
+// does not crash reading a process state that does not exist.
+func TestRunProbeReportsABinaryThatNeverStarted(t *testing.T) {
+	store := fakeStore(t)
+	inv := resolve(t, probe{name: "version", argv: fixed("version"), okCodes: exits(0)}, store)
+	_, err := runProbe(litBinary{path: filepath.Join(t.TempDir(), "missing")}, store, inv, devNull(t), -time.Second)
+	if err == nil || errors.Is(err, errKilled) || !strings.Contains(err.Error(), "could not run the binary") {
+		t.Fatalf("runProbe(a binary that never started, past its deadline) error = %v, want \"could not run the binary\"", err)
 	}
 }
