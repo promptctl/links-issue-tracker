@@ -46,6 +46,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dolthub/dolt/go/store/nbs"
 	"github.com/promptctl/primitives/filelock"
 )
 
@@ -107,9 +108,10 @@ func producerBeaconPath(snapshotsDir string) string {
 // message text as context guidance rather than the contract.
 var ErrSnapshotsBusy = errors.New("snapshot producer beacon busy")
 
-// Take clones databaseDir, less what restoring it never needs (snapshotOmits),
-// into <DirFor(databaseDir)>/<name>/ and returns the snapshot and what it
-// left out. label is optional ("" = no suffix); non-safe characters are normalized.
+// Take clones databaseDir, less what restoring it never needs (snapshotOmits,
+// and every journal's tail past its last record: cutJournalTails), into
+// <DirFor(databaseDir)>/<name>/ and returns the snapshot and what it left
+// out. label is optional ("" = no suffix); non-safe characters are normalized.
 // Atomicity: the clone lands in <name>.tmp first, then renames to <name> on
 // success — an interrupt leaves no half-snapshot in the listing, and whatever
 // .tmp/.reserve residue an uncleanable death (SIGKILL, the interrupt guard's
@@ -183,6 +185,10 @@ func Take(ctx context.Context, stderr io.Writer, databaseDir, label string) (Tak
 	if err != nil {
 		_ = os.RemoveAll(reserved.tmpPath)
 		return Taken{}, fmt.Errorf("clone tree: %w", err)
+	}
+	if err := cutJournalTails(ctx, reserved.tmpPath); err != nil {
+		_ = os.RemoveAll(reserved.tmpPath)
+		return Taken{}, err
 	}
 	if err := os.Rename(reserved.tmpPath, reserved.finalPath); err != nil {
 		_ = os.RemoveAll(reserved.tmpPath)
@@ -729,6 +735,34 @@ var cloneOmits = omission{".dolt/noms/LOCK", ".dolt/" + RemoteCacheDirName}
 var snapshotOmits = append(slices.Clone(cloneOmits),
 	".dolt/"+TempTableFilesDirName,
 )
+
+// cutJournalTails cuts each chunk store's journal under root (a .dolt/noms
+// directory at any depth: the database's and the stats sidecar's) after its
+// last record, as Dolt's own writable open does. A snapshot is copied under
+// the live store's journal lock, and on Linux the writer holding the journal
+// keeps up to 4 MiB of zero padding past its last record until it closes;
+// restoring never needs the padding, and a snapshot that kept it would count
+// it against the store's size ceiling for as long as the snapshot is kept.
+// [LAW:one-source-of-truth] Dolt owns the journal's file name and record
+// format, so nbs.CutJournalTail applies Dolt's rule and this walk only finds
+// the chunk stores.
+func cutJournalTails(ctx context.Context, root string) error {
+	return filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if !d.IsDir() || !strings.HasSuffix(filepath.ToSlash(dir), "/.dolt/noms") {
+			return nil
+		}
+		if err := nbs.CutJournalTail(ctx, dir); err != nil {
+			return fmt.Errorf("cut the journal tail in %s: %w", dir, err)
+		}
+		return filepath.SkipDir
+	})
+}
 
 // omits reports whether the copy leaves out rel, a path relative to the
 // copied root. It is the one matcher both copy engines ask, so a walk and a
