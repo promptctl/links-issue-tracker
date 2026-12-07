@@ -770,6 +770,18 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// statusWireFields are the wire fields a status writes (MarshalJSON fills
+// them from the Status capability alone), so only a leaf holds them.
+var statusWireFields = []string{"status", "closed_at", "resolution", "redirect_target"}
+
+// HoldsWireField reports whether an issue of this kind can hold the wire
+// field: every field but those a status writes, which an epic, deriving its
+// state from its children, never holds. A field the issue cannot hold is not
+// one it can be missing. [LAW:types-are-the-program]
+func (i Issue) HoldsWireField(name string) bool {
+	return !i.IssueType.IsContainer() || !slices.Contains(statusWireFields, name)
+}
+
 // UnmarshalJSON refuses: a ticket's category is the status set its export's
 // config applies put in force, which one issue's JSON does not carry, so an
 // issue decodes only inside an Export (Export.UnmarshalJSON).

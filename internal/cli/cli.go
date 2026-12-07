@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -1259,13 +1260,19 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	annotated, err := annotation.Annotate(ctx, subjects,
+	// own judges an issue by its own facts, and it judges each epic above the
+	// same way, so what blocks the epic is what blocks it: one annotator set
+	// over subjects and epics alike, reading both from one relations map.
+	related := maps.Clone(held.ancestry.relations)
+	maps.Copy(related, details)
+	own := []annotation.Annotator{
 		fieldAnnotator,
-		newBlockerAnnotator(details, held, dependencyOrderOnce(ctx, st)),
-		newSiblingGateAnnotator(details, pendingSiblingsByEpic(held.ancestry.relations)),
+		newBlockerAnnotator(related, dependencyOrderOnce(ctx, st)),
+		newSiblingGateAnnotator(related, pendingSiblingsByEpic(held.ancestry.relations)),
 		newOrphanedAnnotator(orphanedThreshold),
 		newBlockingLabelAnnotator(),
-	)
+	}
+	annotated, err := annotation.Annotate(ctx, subjects, append(own, newEpicBlockAnnotator(details, held, own))...)
 	if err != nil {
 		return annotatedRows{}, err
 	}

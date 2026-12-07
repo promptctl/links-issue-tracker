@@ -43,19 +43,19 @@ func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan c
 	if !blocked || !plan.Takes() {
 		return nil
 	}
-	return blockedStartError{blocked: blockedIssue{relations: annotated.details[plan.Plan().Current.ID], ancestry: annotated.ancestry}, reasons: reasons}
+	return blockedStartError{blocked: plan.Plan().Current.ID, reasons: reasons}
 }
 
-// blockedStartError is the readiness gate's refusal of a start: the issue as
-// readiness read it, and every reason it is blocked for.
+// blockedStartError is the readiness gate's refusal of a start: the issue,
+// and every reason it is blocked for.
 type blockedStartError struct {
-	blocked blockedIssue
+	blocked model.ID
 	reasons blockedBy
 }
 
 func (e blockedStartError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s is blocked and cannot be started until every reason below clears:", e.blocked.relations.Issue.ID)
+	fmt.Fprintf(&b, "%s is blocked and cannot be started until every reason below clears:", e.blocked)
 	for _, reason := range e.reasons.all() {
 		fmt.Fprintf(&b, "\n  %s: %s", reason.Phrase(), reason.clears(e.blocked))
 	}

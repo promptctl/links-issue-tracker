@@ -201,6 +201,54 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		Prefix: "agree", Title: storage.MustParseTitle("Under a gated epic"), Topic: "agree", IssueType: "task", Description: "d", ParentID: gatedEpic.ID, Lane: storage.MustParseLane("by-inherited"),
 	})
 
+	// What an epic is blocked for, passed down two epics deep: each outer epic
+	// holds one reason for itself, an inner epic sits under it, and the row
+	// sits in its own lane of the inner epic, so the outer epic's reason is the
+	// only one that reaches it.
+	underTwo := func(outer storage.CreateIssueInput, title string) (model.Issue, model.Issue) {
+		outerEpic := h.createIssue(outer)
+		inner := h.createIssue(storage.CreateIssueInput{
+			Prefix: "agree", Title: storage.MustParseTitle("Inner of " + title), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: outerEpic.ID,
+		})
+		row := h.createIssue(storage.CreateIssueInput{
+			Prefix: "agree", Title: storage.MustParseTitle("Under " + title), Topic: "agree", IssueType: "task", Description: "d", ParentID: inner.ID, Lane: storage.MustParseLane("own"),
+		})
+		return outerEpic, row
+	}
+	designEpic, byEpicDesign := underTwo(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Needs-design epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.NeedsDesignLabel},
+	}, "a needs-design epic")
+	externalEpic, byEpicExternal := underTwo(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("External epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.ExternalLabel},
+	}, "an external epic")
+	bareEpic, byEpicField := underTwo(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Epic missing its description"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic",
+	}, "an epic missing its description")
+	// An epic behind an earlier lane-mate: two epics in one lane of an outer
+	// epic, the earlier one holding a child so it is unfinished.
+	laneEpic := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Lane epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+	})
+	aheadEpic := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Epic ahead"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
+	})
+	h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Work ahead"), Topic: "agree", IssueType: "task", Description: "d", ParentID: aheadEpic.ID, Lane: storage.MustParseLane("own"),
+	})
+	behindEpic := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Epic behind"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
+	})
+	byEpicSibling := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Under the epic behind"), Topic: "agree", IssueType: "task", Description: "d", ParentID: behindEpic.ID, Lane: storage.MustParseLane("own"),
+	})
+	innerOf := func(row model.Issue) model.ID {
+		rel, err := h.ap.Store.GetRelationsByIDs(h.ctx, []model.ID{row.ID})
+		if err != nil {
+			t.Fatalf("GetRelationsByIDs(%s): %v", row.ID, err)
+		}
+		return rel[row.ID].Parent.ID
+	}
+
 	// The control: nothing holds it up. Without it, a map populated with
 	// `blocked` for every row would satisfy every assertion above it.
 	unblocked := h.createIssue(storage.CreateIssueInput{
@@ -224,13 +272,18 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		// epic is the one the row sits under, whose plan in `lit show` marks it.
 		epic model.ID
 	}
+	via := func(phrase string, epic model.Issue) string { return phrase + " (via epic " + epic.ID.Raw() + ")" }
 	cases := []agreementCase{
-		{kind: "open dependency", id: byDependency.ID, want: "blocked", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []annotation.Kind{annotation.OpenDependency}, epic: home.ID},
-		{kind: "inherited dependency", id: byInherited.ID, want: "blocked", fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic)", refusedFor: []annotation.Kind{annotation.InheritedDependency}, epic: gatedEpic.ID},
-		{kind: "earlier sibling pending", id: bySibling.ID, want: "blocked", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []annotation.Kind{annotation.EarlierSiblingPending}, epic: epic.ID},
-		{kind: "missing required field", id: byMissingField.ID, want: "blocked", fired: "missing description", refusedFor: []annotation.Kind{annotation.MissingField}, epic: home.ID},
-		{kind: "needs design", id: byNeedsDesign.ID, want: "blocked", fired: annotation.NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
-		{kind: "external", id: byExternal.ID, want: "blocked", fired: "blocked: " + annotation.ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
+		{kind: "open dependency", id: byDependency.ID, want: "blocker " + depBlocker.ID.Raw() + " still open", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []annotation.Kind{annotation.OpenDependency}, epic: home.ID},
+		{kind: "epic's open dependency", id: byInherited.ID, want: via("blocker "+epicBlocker.ID.Raw()+" still open", gatedEpic), fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic " + gatedEpic.ID.Raw() + ")", refusedFor: []annotation.Kind{annotation.OpenDependency.PassedDown()}, epic: gatedEpic.ID},
+		{kind: "earlier sibling pending", id: bySibling.ID, want: "earlier sibling " + firstSibling.ID.Raw() + " still open", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []annotation.Kind{annotation.EarlierSiblingPending}, epic: epic.ID},
+		{kind: "epic's earlier sibling pending", id: byEpicSibling.ID, want: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), fired: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), refusedFor: []annotation.Kind{annotation.EarlierSiblingPending.PassedDown()}, epic: behindEpic.ID},
+		{kind: "missing required field", id: byMissingField.ID, want: "missing description", fired: "missing description", refusedFor: []annotation.Kind{annotation.MissingField}, epic: home.ID},
+		{kind: "epic's missing required field", id: byEpicField.ID, want: via("missing description", bareEpic), fired: via("missing description", bareEpic), refusedFor: []annotation.Kind{annotation.MissingField.PassedDown()}, epic: innerOf(byEpicField)},
+		{kind: "needs design", id: byNeedsDesign.ID, want: annotation.NeedsDesignLabel, fired: annotation.NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
+		{kind: "epic's needs design", id: byEpicDesign.ID, want: via(annotation.NeedsDesignLabel, designEpic), fired: via(annotation.NeedsDesignLabel, designEpic), refusedFor: []annotation.Kind{annotation.NeedsDesign.PassedDown()}, epic: innerOf(byEpicDesign)},
+		{kind: "external", id: byExternal.ID, want: annotation.ExternalLabel, fired: "blocked: " + annotation.ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
+		{kind: "epic's external", id: byEpicExternal.ID, want: via(annotation.ExternalLabel, externalEpic), fired: via(annotation.ExternalLabel, externalEpic), refusedFor: []annotation.Kind{annotation.External.PassedDown()}, epic: innerOf(byEpicExternal)},
 		{kind: "nothing", id: unblocked.ID, want: "-", epic: home.ID},
 	}
 	// Every kind the registry calls blocking has a row here, so a kind it adds
@@ -293,10 +346,11 @@ func TestBlockedColumnOnListIsTheRegistrysVerdictNotTheEdges(t *testing.T) {
 			"since the old predicate read exactly those", gated.ID, len(detail.BlockedBy))
 	}
 
-	if got := blockedCellFromLS(h, gated.ID); got != "blocked" {
+	want := "earlier sibling " + first.ID.Raw() + " still open"
+	if got := blockedCellFromLS(h, gated.ID); got != want {
 		t.Errorf("ls blocked cell for %s = %q, want %q: it is gated by earlier sibling %s, which "+
 			"the annotation registry reports and dependency edges cannot",
-			gated.ID, got, "blocked", first.ID)
+			gated.ID, got, want, first.ID)
 	}
 	if got := blockedCellFromLS(h, first.ID); got != "-" {
 		t.Errorf("ls blocked cell for %s = %q, want %q — the ungated sibling proves the cell is "+

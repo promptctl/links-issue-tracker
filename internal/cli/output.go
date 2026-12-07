@@ -731,7 +731,7 @@ func resolutionSuffix(resolution *model.Resolution) string {
 // selected column asks for.
 type derivedColumns struct {
 	parentID model.ID
-	blocked  bool
+	blocked  []string
 }
 
 // The columns a projection can name — and the data each is computed from — are
@@ -747,14 +747,11 @@ func formatIssueColumns(issue model.Issue, columns []columnSpec, delimiter strin
 	return strings.Join(values, delimiter)
 }
 
-// blockedLabel renders the blocked indicator as a self-describing token rather
-// than a bare boolean, so the default headerless `lines` format stays legible
-// (`id | blocked`) without relying on a column header.
-func blockedLabel(blocked bool) string {
-	if blocked {
-		return "blocked"
-	}
-	return "-"
+// blockedLabel renders the blocked cell as the reasons the row is held back
+// for, each as its Phrase — so a row blocked through an epic names the epic —
+// and "-" when nothing holds it.
+func blockedLabel(reasons []string) string {
+	return emptyDash(strings.Join(reasons, "; "))
 }
 
 func emptyDash(s string) string {

@@ -19,11 +19,11 @@ func requireInheritedDependency(t *testing.T, rows []annotation.AnnotatedIssue, 
 	row := findRow(rows, id)
 	var got []annotation.Annotation
 	for _, ann := range row.Annotations {
-		if ann.Kind == annotation.OpenDependency || ann.Kind == annotation.InheritedDependency {
+		if ann.Kind == annotation.OpenDependency || ann.Kind == annotation.OpenDependency.PassedDown() {
 			got = append(got, ann)
 		}
 	}
-	if len(got) != 1 || got[0].Kind != annotation.InheritedDependency || got[0].Message != dep.Raw() {
+	if len(got) != 1 || got[0].Kind != annotation.OpenDependency.PassedDown() || got[0].Message != dep.Raw() {
 		t.Fatalf("%s dependency annotations = %v, want exactly one inherited_dependency on %s", id, got, dep)
 	}
 }
@@ -56,7 +56,7 @@ func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 	}
 
 	text := h.runWorkableText()
-	if want := "blocked by: " + gate.ID + " (via epic)"; strings.Count(text, want.Raw()) != 2 {
+	if want := "blocked by: " + gate.ID + " (via epic " + epic.ID + ")"; strings.Count(text, want.Raw()) != 2 {
 		t.Fatalf("backlog should name the inherited gate once under each child as %q; got:\n%s", want, text)
 	}
 	if !unblocksLineNames(text, laneA.ID) || !unblocksLineNames(text, laneB.ID) {
@@ -244,7 +244,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			for _, row := range rows {
 				var got []string
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.InheritedDependency {
+					if ann.Kind == annotation.OpenDependency.PassedDown() {
 						got = append(got, ann.Message)
 					}
 				}
@@ -267,7 +267,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			}
 			for _, row := range annotated.rows {
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.InheritedDependency && ann.Message == row.ID.Raw() {
+					if ann.Kind == annotation.OpenDependency.PassedDown() && ann.Message == row.ID.Raw() {
 						t.Fatalf("%s inherits itself", row.ID)
 					}
 				}

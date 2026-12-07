@@ -11,6 +11,10 @@ import (
 type kindDef struct {
 	key         string
 	disposition disposition
+	// passedDown is the kind a blocking kind is raised as on the issues under
+	// an epic it holds back: the kind's ViaEpic twin, minted with it. The zero
+	// Kind for a kind that does not block, and for a twin itself.
+	passedDown Kind
 }
 
 // disposition is how a kind disposes toward readiness, declared where the kind
@@ -103,6 +107,18 @@ func roleOf(key string, d disposition) ReadinessRole {
 	panic("annotation: kind " + key + " has a disposition that is neither a Blocker nor a signal")
 }
 
+// PassedDown is the kind a reason of this kind is raised as on an issue under
+// an epic it holds back: its ViaEpic twin, which register mints beside every
+// blocking kind, so no blocking kind can hold an epic back without holding back
+// what is under it. The zero Kind for a kind that does not block.
+// [LAW:single-enforcer]
+func (k Kind) PassedDown() Kind {
+	if k.def == nil {
+		return Kind{}
+	}
+	return k.def.passedDown
+}
+
 // String returns the serialization key for this kind.
 func (k Kind) String() string {
 	if k.def == nil {
@@ -164,13 +180,17 @@ func register(key string, d disposition) Kind {
 	k := Kind{def: &kindDef{key: key, disposition: d}}
 	kindRegistry[key] = k
 	registeredKinds = append(registeredKinds, k)
+	if by, blocks := d.(Blocker); blocks {
+		if _, passed := by.(ViaEpic); !passed {
+			k.def.passedDown = register("inherited_"+key, ViaEpic{Of: by})
+		}
+	}
 	return k
 }
 
 var (
 	MissingField          = register("missing_field", RequiredField{})                                      // a required field is empty or unset
-	OpenDependency        = register("open_dependency", Dependency{ViaEpic: false})                         // issue depends on an open ticket
-	InheritedDependency   = register("inherited_dependency", Dependency{ViaEpic: true})                     // an open ticket blocks an epic this issue sits under
+	OpenDependency        = register("open_dependency", Dependency{})                                       // issue depends on an open ticket
 	RankInversion         = register("rank_inversion", rankHygieneSignal{})                                 // dependency is ranked below the dependent
 	Orphaned              = register("orphaned", stalenessSignal{})                                         // in_progress with no update past the orphaned threshold
 	NeedsDesign           = register("needs_design", ReservedLabel{Label: NeedsDesignLabel})                // carries the needs-design label
@@ -184,6 +204,10 @@ func init() {
 	// to "open_dependency"; it resolves to the same kind, not a new one — so it
 	// is registered as an alias here, never minted as its own kind.
 	kindRegistry["blocked_by"] = OpenDependency
+	// "inherited_dependency" is the key an epic's open dependency was read
+	// under before every blocking kind was passed down by one rule; it resolves
+	// to that kind's twin.
+	kindRegistry["inherited_dependency"] = OpenDependency.PassedDown()
 }
 
 // Kinds returns all registered kinds in declaration order. Aliases are not
@@ -201,6 +225,10 @@ func parseKind(key string) (Kind, bool) {
 type Annotation struct {
 	Kind    Kind   `json:"kind"`
 	Message string `json:"message"`
+	// Via is the epic a reason was passed down from: set on a PassedDown
+	// kind, and on no other. [LAW:parse-dont-validate] ClassifyReadiness is
+	// where a mismatch is refused.
+	Via model.ID `json:"via,omitempty"`
 }
 
 // ParentEpicRef identifies an issue's containing epic by id and title.

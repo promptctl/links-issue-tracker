@@ -213,7 +213,7 @@ func TestListDerivedColumnsLoadsOnlyWhatIsProjected(t *testing.T) {
 	if _, ok := graphOnly[issue.ID]; !ok {
 		t.Fatalf("parent projection: want populated map for %s, got %v", issue.ID, graphOnly)
 	}
-	if graphOnly[issue.ID].blocked {
+	if len(graphOnly[issue.ID].blocked) > 0 {
 		t.Errorf("parent projection set blocked for %s from the graph alone; that cell is "+
 			"ClassifyReadiness's to write and this rung never ran it", issue.ID)
 	}
@@ -222,11 +222,11 @@ func TestListDerivedColumnsLoadsOnlyWhatIsProjected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("blocked projection: %v", err)
 	}
-	if !classified[issue.ID].blocked {
+	if len(classified[issue.ID].blocked) == 0 {
 		t.Errorf("blocked projection: %s has a live open dependency and came back unblocked: %+v",
 			issue.ID, classified[issue.ID])
 	}
-	if classified[blocker.ID].blocked {
+	if len(classified[blocker.ID].blocked) > 0 {
 		t.Errorf("blocked projection: %s blocks nothing and has no dependency of its own, "+
 			"so a blocked cell here means the map is populated rather than computed: %+v",
 			blocker.ID, classified[blocker.ID])
