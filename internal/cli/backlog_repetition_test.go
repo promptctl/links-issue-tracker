@@ -438,8 +438,11 @@ func claimLines(text string) int {
 }
 
 // Every age on a row reads the one clock the view was handed, so a layout run
-// at a fixed instant prints the in-progress age measured from it.
-func TestBacklogReadsTheInProgressAgeOffTheViewsClock(t *testing.T) {
+// at a fixed instant prints the in-progress age measured from it. And the
+// row's "(ORPHANED)" is withdrawn exactly when the claim line beneath it names
+// a holder: both read the one hold, so the row cannot call itself abandoned
+// above a line saying who holds it.
+func TestBacklogReadsTheInProgressLineOffTheViewsClockAndHold(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC)
 	active, err := model.HydrateStatus(
@@ -450,20 +453,31 @@ func TestBacklogReadsTheInProgressAgeOffTheViewsClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HydrateStatus error = %v", err)
 	}
-	rows := []annotation.AnnotatedIssue{{Issue: active}}
+	rows := []annotation.AnnotatedIssue{{Issue: active, Annotations: []annotation.Annotation{{Kind: annotation.Orphaned, Message: "in_progress for 100h0m0s with no update"}}}}
 	details := map[model.ID]storage.IssueRelations{active.ID: {Issue: active}}
-	lines, _ := layoutBacklog(viewInput{
-		columns: backlogView.columns,
-		rows:    rows,
-		facts:   deriveQueueFacts(rows),
-		details: details,
-		cells:   readinessColumnsFor(rows, details),
-		paths:   epicPaths{active.ID: nil},
-		cc:      claimContext{self: selfAttribution},
-		now:     now,
-	})
-	text := strings.Join(lines, "\n")
-	if want := "impl: 2h0m0s"; !strings.Contains(text, want) {
-		t.Errorf("want %q, the age measured from the view's clock:\n%s", want, text)
+	layout := func(standings claims.Standings) string {
+		lines, _ := layoutBacklog(viewInput{
+			columns: backlogView.columns,
+			rows:    rows,
+			facts:   deriveQueueFacts(rows),
+			details: details,
+			cells:   readinessColumnsFor(rows, details),
+			paths:   epicPaths{active.ID: nil},
+			cc:      claimContext{standings: standings, self: selfAttribution},
+			now:     now,
+		})
+		return strings.Join(lines, "\n")
+	}
+
+	unheld := layout(nil)
+	if want := "impl: 2h0m0s (ORPHANED)"; !strings.Contains(unheld, want) {
+		t.Errorf("with nobody holding its lane, want %q, the age measured from the view's clock:\n%s", want, unheld)
+	}
+	held := layout(claims.Standings{model.LaneOf(active, nil): heldBy(otherAttribution)})
+	if claimLines(held) != 1 {
+		t.Fatalf("fixture is wrong: the held lane must print its claim line:\n%s", held)
+	}
+	if strings.Contains(held, "ORPHANED") {
+		t.Errorf("the row calls itself orphaned above the claim line naming its holder:\n%s", held)
 	}
 }
