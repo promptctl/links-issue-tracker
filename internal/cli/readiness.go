@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -34,6 +33,10 @@ type BlockingReason struct {
 // ticket is Detail read as the id it names, for a reason about other work.
 func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 
+// holder is what holds the issue back, as the reason's kind declares it;
+// every phrase, clearing act and routing answer below reads it.
+func (r BlockingReason) holder() holder { return declarationOf(r.Kind).holds }
+
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"
 // line (minus open dependencies, which it gives their own line), the epic
@@ -41,73 +44,12 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
-func (r BlockingReason) Phrase() string { return r.words().phrase }
+func (r BlockingReason) Phrase() string { return r.holder().phrase(r) }
 
 // clears says what makes this reason stop blocking the issue: the work that
 // discharges it, and the command that does, worded for the refusal of a start.
-func (r BlockingReason) clears(blocked blockedIssue) string { return r.words().clears(blocked) }
-
-// reasonWords is how one blocking reason reads: its phrase, and what clears it
-// on the issue it blocks.
-type reasonWords struct {
-	phrase string
-	clears func(blocked blockedIssue) string
-}
-
-// words is the one per-kind table of how a blocking reason reads.
-// [LAW:one-source-of-truth] A kind's phrase and its clearing act are one entry,
-// so a kind cannot gain the one without the other.
-// [LAW:no-silent-failure] The default panics rather than rendering a blocking
-// kind as empty text: a newly registered kind must fail loudly here instead of
-// arriving on screen as a blank reason, or at an agent as a reason it cannot
-// act on.
-func (r BlockingReason) words() reasonWords {
-	if dep, ok := r.dependency(); ok {
-		return reasonWords{
-			phrase: fmt.Sprintf("blocker %s still open", dep),
-			clears: func(blocked blockedIssue) string {
-				// Every edge that holds the blocker: the issue's own, unless the
-				// reason is inherited, and each epic above whose gate it is. One
-				// id is named once, as the direct edge, even where an epic gates
-				// on it too, and dropping only that edge would leave the epic's.
-				id := blocked.relations.Issue.ID
-				edges := blocked.ancestry.gatingEpics(blocked.relations, dep.id)
-				if !dep.viaEpic {
-					edges = append([]model.ID{id}, edges...)
-				}
-				drops := make([]string, len(edges))
-				for i, edge := range edges {
-					drops[i] = fmt.Sprintf("`lit dep rm %s --blocked-by %s`", edge, dep.id)
-				}
-				return fmt.Sprintf("clears when %s is done or closed, or when %s drops every edge that holds it", dep.id, strings.Join(drops, " and "))
-			},
-		}
-	}
-	if label, ok := blockingLabelOf(r.Kind); ok {
-		return reasonWords{
-			phrase: label,
-			clears: func(blocked blockedIssue) string {
-				return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", blocked.relations.Issue.ID, label)
-			},
-		}
-	}
-	switch r.Kind {
-	case annotation.MissingField:
-		return reasonWords{
-			phrase: "missing " + r.Detail,
-			clears: func(blockedIssue) string { return fmt.Sprintf("clears when the ticket's %s is set", r.Detail) },
-		}
-	case annotation.EarlierSiblingPending:
-		return reasonWords{
-			phrase: fmt.Sprintf("earlier sibling %s still open", r.ticket()),
-			clears: func(blocked blockedIssue) string {
-				id := blocked.relations.Issue.ID
-				return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", r.ticket(), id, id, id, r.ticket())
-			},
-		}
-	default:
-		panic("BlockingReason.words: blocking kind with no wording: " + r.Kind.String())
-	}
+func (r BlockingReason) clears(blocked blockedIssue) string {
+	return r.holder().clears(r, blocked)
 }
 
 // blockedIssue is a blocked issue as readiness read it: its own relations, and
@@ -178,16 +120,11 @@ func (r IssueReadiness) RankInversions() []string { return r.rankInversions }
 // every dependency surface; they differ only in where the edge lives, which is
 // the one thing the label adds, because the remedy for an inherited edge is on
 // the epic, never on this issue.
-// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the one list of which
-// kinds are dependencies, read by the ids, the labels, and Phrase alike.
+// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the kind's holder is
+// the one answer to which kinds are dependencies, read by the ids, the labels,
+// and Phrase alike.
 func (r BlockingReason) dependency() (label DependencyLabel, ok bool) {
-	switch r.Kind {
-	case annotation.OpenDependency:
-		return DependencyLabel{id: r.ticket()}, true
-	case annotation.InheritedDependency:
-		return DependencyLabel{id: r.ticket(), viaEpic: true}, true
-	}
-	return DependencyLabel{}, false
+	return r.holder().dependency(r)
 }
 
 // DependencyLabel is a dependency as a "blocked by:" line names it: its id,
@@ -238,16 +175,14 @@ func (r IssueReadiness) Prerequisites() []BlockingReason {
 // inWaitersLane reports whether the reason's ticket sits in the lane of the
 // issue waiting on it — an earlier same-lane sibling — so its lane is known
 // from the waiter alone, even where the ticket's own row is not to hand.
-func (r BlockingReason) inWaitersLane() bool {
-	return r.Kind == annotation.EarlierSiblingPending
-}
+func (r BlockingReason) inWaitersLane() bool { return r.holder().inWaitersLane() }
 
 // waitsOnOtherWork reports whether the reason is another ticket still open — a
 // dependency or an earlier same-lane sibling — rather than a fact about the
 // issue itself, such as a reserved label or a missing field.
 func (r BlockingReason) waitsOnOtherWork() bool {
 	_, isDependency := r.dependency()
-	return isDependency || r.Kind == annotation.EarlierSiblingPending
+	return isDependency || r.inWaitersLane()
 }
 
 // HeldByItself reports whether a reason about the issue itself blocks it, so
@@ -258,11 +193,12 @@ func (r IssueReadiness) HeldByItself() bool {
 	})
 }
 
-// AwaitsOutside reports whether an external label holds the issue: whatever
-// else blocks it, no ticket filed in this repository can make it startable.
+// AwaitsOutside reports whether a reason only an outside event settles holds
+// the issue (the external label): whatever else blocks it, no ticket filed in
+// this repository can make it startable.
 func (r IssueReadiness) AwaitsOutside() bool {
 	return slices.ContainsFunc(r.blocking, func(reason BlockingReason) bool {
-		return reason.Kind == annotation.External
+		return reason.holder().settledOutside()
 	})
 }
 

@@ -164,21 +164,6 @@ func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 	}
 }
 
-// Every kind the registry calls blocking has a clearing act, so none reaches a
-// refusal as a reason nothing in it says how to clear.
-func TestEveryBlockingKindHasAClearingAct(t *testing.T) {
-	t.Parallel()
-	blocked := blockedIssue{relations: storage.IssueRelations{Issue: model.Issue{ID: "gate-1"}}}
-	for _, kind := range annotation.Kinds() {
-		if kind.ReadinessRole() != annotation.RoleBlocking {
-			continue
-		}
-		if got := (BlockingReason{Kind: kind, Detail: "gate-2"}).clears(blocked); got == "" {
-			t.Errorf("clears(%s) is empty", kind)
-		}
-	}
-}
-
 // A refused start writes nothing: the ticket keeps its status and assignee,
 // gains no event, and its lane no taker.
 func TestARefusedStartLeavesTheTicketAsItWas(t *testing.T) {

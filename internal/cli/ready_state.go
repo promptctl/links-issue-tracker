@@ -30,46 +30,23 @@ const NeedsDesignLabel = "needs-design"
 // [LAW:one-source-of-truth] Single definition of the external label.
 const ExternalLabel = "external"
 
-// blockingLabels maps each reserved label that blocks readiness to the
-// annotation kind it raises. The label is a neutral fact on the issue; the
-// kind's registered role is what makes it block, and ClassifyReadiness is
-// where that role is interpreted.
-// [LAW:one-type-per-behavior] The reserved blocking labels differ only in
-// which label and which kind, so they are rows of one table read by one
-// annotator, and phrased by one lookup, not one of each per label.
-var blockingLabels = []blockingLabel{
-	{NeedsDesignLabel, annotation.NeedsDesign},
-	{ExternalLabel, annotation.External},
-}
-
-// blockingLabelOf returns the reserved label that raises kind, so a reason is
-// phrased from the table rather than from whatever message its annotation
-// carried.
-func blockingLabelOf(kind annotation.Kind) (string, bool) {
-	i := slices.IndexFunc(blockingLabels, func(reserved blockingLabel) bool { return reserved.kind == kind })
-	if i < 0 {
-		return "", false
-	}
-	return blockingLabels[i].label, true
-}
-
-// blockingLabel is one row of blockingLabels.
-type blockingLabel struct {
-	label string
-	kind  annotation.Kind
-}
-
 // newBlockingLabelAnnotator returns an annotator that emits one annotation per
-// reserved blocking label the issue carries, with the label as its message.
+// reserved blocking label the issue carries, with the label as its message, in
+// declaration order. The label is a neutral fact on the issue; the kind's
+// registered role is what makes it block, and ClassifyReadiness is where that
+// role is interpreted.
+// [LAW:one-source-of-truth] Which labels are reserved, and which kind each
+// raises, is read off the blocking kinds' declarations.
 // [LAW:dataflow-not-control-flow] The annotator runs unconditionally for
 // every issue; carrying none of the labels produces a nil slice (Annotate
 // normalizes to an empty slice at the row level), not a skipped operation.
 func newBlockingLabelAnnotator() annotation.Annotator {
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		var out []annotation.Annotation
-		for _, reserved := range blockingLabels {
-			if slices.Contains(issue.Labels, model.Text(reserved.label)) {
-				out = append(out, annotation.Annotation{Kind: reserved.kind, Message: reserved.label})
+		for _, declared := range blockingKinds {
+			label, reserved := declared.holds.reservedLabel()
+			if reserved && slices.Contains(issue.Labels, model.Text(label)) {
+				out = append(out, annotation.Annotation{Kind: declared.kind, Message: label})
 			}
 		}
 		return out, nil
