@@ -17,7 +17,10 @@ func TestClaimReadingRecordsTheEnumerationOnTheEvent(t *testing.T) {
 		isolateEvents(t)
 		repo := newInitTestRepo(t)
 		runCLIInDir(t, repo, "backlog")
-		assertFacts(t, map[string]string{"claims.live_checkouts": "1", "claims.checkouts_error": "<nil>"})
+		assertFacts(t, map[string]string{"claims.checkouts_error": "<nil>"})
+		if got, ok := lastEvent(t).Counts["claims.live_checkouts"]; !ok || got != 1 {
+			t.Fatalf("claims.live_checkouts = %d (recorded %v), want 1", got, ok)
+		}
 	})
 	t.Run("not enumerated", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -25,7 +28,11 @@ func TestClaimReadingRecordsTheEnumerationOnTheEvent(t *testing.T) {
 		}
 		isolateEvents(t)
 		repo := newInitTestRepo(t)
-		runGit(t, repo, "worktree", "add", filepath.Join(t.TempDir(), "linked"))
+		linked := filepath.Join(t.TempDir(), "linked")
+		runGit(t, repo, "worktree", "add", linked)
+		// Locked, so git keeps it however damaged its gitdir is, and lit
+		// cannot place its identity.
+		runGit(t, repo, "worktree", "lock", linked)
 		gitdirFile := filepath.Join(repo, ".git", "worktrees", "linked", "gitdir")
 		if err := os.Chmod(gitdirFile, 0); err != nil {
 			t.Fatal(err)
@@ -33,7 +40,11 @@ func TestClaimReadingRecordsTheEnumerationOnTheEvent(t *testing.T) {
 		t.Cleanup(func() { os.Chmod(gitdirFile, 0o644) })
 
 		runCLIInDir(t, repo, "backlog")
-		facts := writtenFacts(t, lastEvent(t))
+		event := lastEvent(t)
+		if got, ok := event.Counts["claims.live_checkouts"]; ok {
+			t.Fatalf("claims.live_checkouts = %d on a run that enumerated nothing, want it unrecorded", got)
+		}
+		facts := writtenFacts(t, event)
 		if got, ok := facts["claims.checkouts_error"].(string); !ok || !strings.Contains(got, "gitdir") {
 			t.Fatalf("claims.checkouts_error = %v, want the enumeration's failure naming the unreadable gitdir", facts["claims.checkouts_error"])
 		}

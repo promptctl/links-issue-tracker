@@ -465,11 +465,15 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   by `listedPath`, the path `git worktree list` prints for it, computed as git's
   `get_linked_worktree` does: the `gitdir` file with trailing ` \t\n\r` trimmed and `/.git`
   stripped, taken as written when absolute; when relative, anchored at the private git dir by
-  `anchorGitPath`, resolved by `forgivingRealpath` (symlinks resolved along the longest
-  existing prefix, the missing rest appended), and given `/` separators. An entry with no
-  `gitdir` file, or an empty one, is skipped; any other failure to read a `gitdir` ⇒
-  `read the path of a linked worktree from %q: %w`, failing the enumeration
-  (`internal/workspace/checkouts.go`).
+  `anchorGitPath`, resolved by `forgivingRealpath` (git's `strbuf_realpath_forgiving`:
+  symlinks followed, even one whose target is missing, and a missing component kept as written
+  with the rest after it), and given `/` separators. A `gitdir` that is missing or unreadable
+  ⇒ `read the path of a linked worktree from %q: %w`; empty ⇒
+  `%q, which holds the path of a linked worktree, is empty`. Such an entry, or a stray file,
+  takes git's prune judgment via `locked` (a `locked` file stats): unlocked ⇒ left out;
+  locked ⇒ ``the locked worktree whose private git dir is %q has no path git can list, so its
+  identity cannot be placed (a `git worktree add` still writing it is in this state for an
+  instant): %w``, failing the enumeration (`internal/workspace/checkouts.go`).
 - For each remaining record: `record.gitDir(ws.GitCommonDir, privateGitDirs)`. The main worktree
   (the first record) is the common dir — git lists it at the git dir itself in a submodule or
   `--separate-git-dir` clone, where no `.git` entry exists. A linked worktree's is

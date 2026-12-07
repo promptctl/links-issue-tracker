@@ -85,7 +85,8 @@ func readFreshness(ctx context.Context, env environ.Env, ap *app.App) (claims.Fr
 // claim's reading.
 //
 // The event carries what the enumeration proved: how many live checkouts it
-// found, and the error that left freshness to govern alone. [LAW:nothing-unseen]
+// found, or the error that left freshness to govern alone — never a count it
+// did not take. [LAW:nothing-unseen]
 func enumerateCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App, fresh claims.Freshness) (checkoutFacts, error) {
 
 	// [LAW:no-silent-failure] This machine cannot prove which of its own
@@ -97,13 +98,13 @@ func enumerateCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, 
 	var local claims.LocalCheckouts
 	var addresses map[model.Attribution]workspace.Checkout
 	checkouts, err := workspace.LiveCheckouts(env, ap.Workspace)
-	telemetry.Set(ctx, "claims.live_checkouts", len(checkouts))
 	telemetry.Set(ctx, "claims.checkouts_error", telemetry.ErrorText(err))
 	if err != nil {
 		if _, printErr := fmt.Fprintf(stdout, "warning: could not enumerate local checkouts (%v) — claim liveness check and local addresses skipped, freshness alone governs\n", err); printErr != nil {
 			return checkoutFacts{}, printErr
 		}
 	} else {
+		telemetry.Count(ctx, "claims.live_checkouts", len(checkouts))
 		local = claims.NewLocalCheckouts(ap.Workspace.WorkspaceID, app.LiveCheckoutsOf(checkouts))
 		addresses = addressesByAttribution(ap.Workspace.WorkspaceID, checkouts)
 	}

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -254,15 +255,20 @@ func TestLockedWorktreeWhoseDirectoryIsGoneStaysLive(t *testing.T) {
 // above the worktree is replaced by a symlink after `git worktree add`. git
 // prints an absolute `gitdir` as written, through the symlink, and a relative
 // one resolved past it, so the join holds only if each key is computed the way
-// git computes the path it prints.
+// git computes the path it prints. git follows the symlink even once its
+// target is gone — a locked worktree on unplugged media behind it — and so
+// must the key.
 func TestWorktreeReachedThroughASymlinkKeepsItsIdentity(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		add      []string
-		relative bool
+		name      string
+		add       []string
+		relative  bool
+		unplugged bool
 	}{
-		{"an absolute gitdir", []string{"worktree", "add"}, false},
-		{"a relative gitdir", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}, true},
+		{"an absolute gitdir", []string{"worktree", "add"}, false, false},
+		{"a relative gitdir", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}, true, false},
+		{"an absolute gitdir, the symlink's target unplugged", []string{"worktree", "add"}, false, true},
+		{"a relative gitdir, the symlink's target unplugged", []string{"-c", "worktree.useRelativePaths=true", "worktree", "add"}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			primary := litRepoWithCommit(t)
@@ -277,7 +283,14 @@ func TestWorktreeReachedThroughASymlinkKeepsItsIdentity(t *testing.T) {
 			if err := os.Symlink("moved", filepath.Join(base, "real")); err != nil {
 				t.Fatal(err)
 			}
-			token := tokenOf(t, filepath.Join(base, "real", "linked"))
+			linked := filepath.Join(base, "real", "linked")
+			token := tokenOf(t, linked)
+			if tc.unplugged {
+				run(t, primary, "git", "worktree", "lock", linked)
+				if err := os.RemoveAll(filepath.Join(base, "moved")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if live := liveTokens(t, primary); !slices.Contains(live, token) {
 				t.Fatalf("token %q of a worktree behind a symlink is not live: %v", token, live)
 			}
@@ -338,12 +351,11 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 		name   string
 		gitdir *string
 		want   string
-		listed bool
 	}{
-		{name: "absolute, as written", gitdir: ptr(absolute + "/.git\n"), want: absolute, listed: true},
-		{name: "CRLF, spaces and tabs trimmed", gitdir: ptr(absolute + "/.git \t\r\n"), want: absolute, listed: true},
-		{name: "a vertical tab is not git whitespace", gitdir: ptr(absolute + "/.git\v"), want: absolute + "/.git\v", listed: true},
-		{name: "relative, anchored and resolved", gitdir: ptr("../../../rel-wt/.git\n"), want: filepath.ToSlash(filepath.Join(base, "rel-wt")), listed: true},
+		{name: "absolute, as written", gitdir: ptr(absolute + "/.git\n"), want: absolute},
+		{name: "CRLF, spaces and tabs trimmed", gitdir: ptr(absolute + "/.git \t\r\n"), want: absolute},
+		{name: "a vertical tab is not git whitespace", gitdir: ptr(absolute + "/.git\v"), want: absolute + "/.git\v"},
+		{name: "relative, anchored and resolved", gitdir: ptr("../../../rel-wt/.git\n"), want: filepath.ToSlash(filepath.Join(base, "rel-wt"))},
 		{name: "an empty gitdir", gitdir: ptr("")},
 		{name: "no gitdir", gitdir: nil},
 	}
@@ -358,12 +370,9 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, listed, err := listedPath(privateGitDir)
-			if err != nil {
-				t.Fatalf("listedPath() error = %v", err)
-			}
-			if got != tc.want || listed != tc.listed {
-				t.Fatalf("listedPath() = %q, %v; want %q, %v", got, listed, tc.want, tc.listed)
+			got, err := listedPath(privateGitDir)
+			if (err == nil) != (tc.want != "") || got != tc.want {
+				t.Fatalf("listedPath() = %q, %v; want %q (an error exactly when git lists nothing)", got, err, tc.want)
 			}
 		})
 	}
@@ -372,33 +381,73 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 		if err := os.WriteFile(stray, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got, listed, err := listedPath(stray); err != nil || listed {
-			t.Fatalf("listedPath(%q) = %q, %v, %v; want no path and no error", stray, got, listed, err)
+		if got, err := listedPath(stray); err == nil {
+			t.Fatalf("listedPath(%q) = %q, want an error", stray, got)
 		}
 	})
 }
 
 func ptr(s string) *string { return &s }
 
-// TestUnreadableGitdirFailsLoudly: a `gitdir` file that exists but cannot be
-// read is damage to a real checkout's identity. git lists nothing from it, so
-// an enumeration that followed git there would drop the checkout and void its
-// claims without a word.
-func TestUnreadableGitdirFailsLoudly(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs a file mode that denies this process a read")
+// TestAWorktreeGitCannotListTakesGitsPruneJudgment: a private git dir whose
+// `gitdir` is empty, missing or unreadable is listed by no `git worktree list`,
+// and git decides its fate by the lock, not the damage. An unlocked one git
+// prunes, so it is dead here and the enumeration goes on without it. A locked
+// one git keeps, so dropping it would void a kept checkout's claims, and the
+// enumeration fails instead.
+func TestAWorktreeGitCannotListTakesGitsPruneJudgment(t *testing.T) {
+	damages := []struct {
+		name   string
+		damage func(t *testing.T, gitdirFile string)
+	}{
+		{"empty", func(t *testing.T, gitdirFile string) {
+			if err := os.WriteFile(gitdirFile, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"missing", func(t *testing.T, gitdirFile string) {
+			if err := os.Remove(gitdirFile); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unreadable", func(t *testing.T, gitdirFile string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs a file mode that denies this process a read")
+			}
+			if err := os.Chmod(gitdirFile, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(gitdirFile, 0o644) })
+		}},
 	}
-	primary := litRepoWithCommit(t)
-	linked := filepath.Join(t.TempDir(), "linked")
-	run(t, primary, "git", "worktree", "add", linked)
-	gitdirFile := filepath.Join(resolved(t, linked).PrivateGitDir, "gitdir")
-	if err := os.Chmod(gitdirFile, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(gitdirFile, 0o644) })
+	for _, damage := range damages {
+		for _, lock := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, locked=%v", damage.name, lock), func(t *testing.T) {
+				primary := litRepoWithCommit(t)
+				damaged := filepath.Join(t.TempDir(), "damaged")
+				run(t, primary, "git", "worktree", "add", damaged)
+				token := tokenOf(t, damaged)
+				if lock {
+					run(t, primary, "git", "worktree", "lock", damaged)
+				}
+				gitdirFile := filepath.Join(resolved(t, damaged).PrivateGitDir, "gitdir")
+				damage.damage(t, gitdirFile)
 
-	if _, err := LiveCheckouts(testEnv(), resolved(t, primary)); err == nil || !strings.Contains(err.Error(), gitdirFile) {
-		t.Fatalf("LiveCheckouts() error = %v, want a failure naming %s", err, gitdirFile)
+				checkouts, err := LiveCheckouts(testEnv(), resolved(t, primary))
+				if lock {
+					if err == nil || !strings.Contains(err.Error(), "locked") {
+						t.Fatalf("LiveCheckouts() = %+v, %v; want the locked worktree's refusal", checkouts, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("LiveCheckouts() error = %v, want the pruned worktree left out", err)
+				}
+				if slices.ContainsFunc(checkouts, func(c Checkout) bool { return c.Stream.Present() && c.Stream.Value() == token }) {
+					t.Fatalf("token %q of a worktree git prunes is still live: %+v", token, checkouts)
+				}
+			})
+		}
 	}
 }
 

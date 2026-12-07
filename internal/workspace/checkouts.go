@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -175,6 +174,12 @@ func (w worktreeRecord) gitDir(commonDir string, privateGitDirs privateGitDirInd
 // directory, and would lend the hook's checkout's identity to every checkout
 // asked about.
 //
+// An entry git lists nothing from — its `gitdir` missing, empty or unreadable —
+// takes git's prune judgment, which turns on the lock and not on the damage: an
+// unlocked one is dead and drops out, and a locked one, which git keeps, fails
+// the enumeration, since leaving it out would void its claims as if it had been
+// deleted. [LAW:no-silent-failure]
+//
 // Resolve takes a checkout's identity from `git rev-parse --git-dir` run inside
 // it; for every worktree git lists as live the two name the same directory
 // (TestResolveAndTheEnumerationAgreeOnEveryCheckoutsIdentity).
@@ -197,15 +202,28 @@ func indexPrivateGitDirs(commonDir string) (privateGitDirIndex, error) {
 	}
 	for _, entry := range entries {
 		privateGitDir := filepath.Join(index.root, entry.Name())
-		listed, ok, err := listedPath(privateGitDir)
-		if err != nil {
-			return privateGitDirIndex{}, err
-		}
-		if ok {
+		listed, err := listedPath(privateGitDir)
+		switch {
+		case err == nil:
 			index.byPath[listed] = append(index.byPath[listed], privateGitDir)
+		case locked(privateGitDir):
+			return privateGitDirIndex{}, fmt.Errorf("the locked worktree whose private git dir is %q has no path git can list, so its identity cannot be placed (a `git worktree add` still writing it is in this state for an instant): %w", privateGitDir, err)
 		}
+		// Otherwise git lists nothing from the entry and prunes it, so it is
+		// dead; a stray file under worktrees/ is the same case.
 	}
 	return index, nil
+}
+
+// locked reports whether git keeps the private git dir however damaged it is,
+// as git's should_prune_worktree decides: a `locked` file is there. git asks
+// this before it reads `gitdir` at all, so a locked worktree whose path cannot
+// be read is kept and never listed, and an unlocked one is pruned.
+// [LAW:one-source-of-truth] the same test git uses, file_exists, which is a
+// stat that succeeds.
+func locked(privateGitDir string) bool {
+	_, err := os.Stat(filepath.Join(privateGitDir, "locked"))
+	return err == nil
 }
 
 // listedPath is the path `git worktree list` prints for the linked worktree
@@ -213,37 +231,30 @@ func indexPrivateGitDirs(commonDir string) (privateGitDirIndex, error) {
 // (worktree.c) computes it: the `gitdir` file's content with trailing
 // whitespace trimmed and a "/.git" suffix stripped, then taken as written when
 // absolute, or — the worktree.useRelativePaths form — anchored at the private
-// git dir and resolved as strbuf_realpath_forgiving resolves it.
-//
-// ok is false where git lists no worktree from the directory: it has no
-// `gitdir` file, or an empty one — a stray file such as .DS_Store, or a
-// `git worktree add` still writing. Any other failure to read the file is
-// damage to a real checkout's identity. git leaves such a worktree out of its
-// list without a word, which here would void its claims as if it had been
-// deleted, so this fails instead. [LAW:no-silent-failure]
-func listedPath(privateGitDir string) (path string, ok bool, err error) {
+// git dir and resolved as strbuf_realpath_forgiving resolves it. A `gitdir`
+// that is missing, unreadable or empty is an error: git lists no worktree from
+// it.
+func listedPath(privateGitDir string) (string, error) {
 	gitdirFile := filepath.Join(privateGitDir, "gitdir")
 	content, err := os.ReadFile(gitdirFile)
-	switch {
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-		return "", false, nil
-	case err != nil:
-		return "", false, fmt.Errorf("read the path of a linked worktree from %q: %w", gitdirFile, err)
-	case len(content) == 0:
-		return "", false, nil
+	if err != nil {
+		return "", fmt.Errorf("read the path of a linked worktree from %q: %w", gitdirFile, err)
+	}
+	if len(content) == 0 {
+		return "", fmt.Errorf("%q, which holds the path of a linked worktree, is empty", gitdirFile)
 	}
 	// strbuf_rtrim trims what git's own isspace admits, which is exactly these
 	// four bytes (ctype.c) — not \v or \f, as the C library's would.
 	named := strings.TrimSuffix(strings.TrimRight(string(content), " \t\n\r"), "/.git")
 	if filepath.IsAbs(named) {
-		return named, true, nil
+		return named, nil
 	}
 	resolved, err := forgivingRealpath(anchorGitPath(privateGitDir, named))
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	// git prints the paths it resolves with "/" separators on every platform.
-	return filepath.ToSlash(resolved), true, nil
+	return filepath.ToSlash(resolved), nil
 }
 
 // privateGitDirOf is the private git dir of the linked worktree git listed at
@@ -266,18 +277,29 @@ func (index privateGitDirIndex) privateGitDirOf(listed string) (string, error) {
 	}
 }
 
-// forgivingRealpath resolves symlinks along the longest prefix of an absolute
-// path that exists and appends the rest as written, as git's
-// strbuf_realpath_forgiving does when it resolves a relative `gitdir`: a locked
-// worktree's directory can be missing while git still lists it.
+// forgivingRealpath is git's strbuf_realpath_forgiving (abspath.c): name with
+// every symlink along it followed, and a component that does not exist kept as
+// written, with the rest after it. A locked worktree's directory can be
+// missing while git still lists it. A symlink whose target is missing is
+// followed all the same, since git reads the link before it looks for the
+// target, so a worktree behind a symlink left pointing at an unplugged disk is
+// listed at the target's path, not the link's.
 func forgivingRealpath(name string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(name)
 	if err == nil {
 		return resolved, nil
 	}
-	parent := filepath.Dir(name)
-	if !errors.Is(err, fs.ErrNotExist) || parent == name {
+	// Only a missing component is forgiven. Any other failure — a symlink loop,
+	// a permission, a stale mount — is git's error too.
+	if !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("resolve %q: %w", name, err)
+	}
+	if target, err := os.Readlink(name); err == nil {
+		return forgivingRealpath(anchorGitPath(filepath.Dir(name), target))
+	}
+	parent := filepath.Dir(name)
+	if parent == name {
+		return "", fmt.Errorf("resolve %q: no part of it exists", name)
 	}
 	head, err := forgivingRealpath(parent)
 	if err != nil {
