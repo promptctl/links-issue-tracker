@@ -758,8 +758,8 @@ github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14 h1:v7ejsIs6MX
 github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14/go.mod h1:O1Tssrsq/k7+QqjsQZXTQv3NtQK2J7B1YuuAN9n07UQ=
 github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430 h1:FZpEV7BACpZq2aCdZVs3cWnilQ9/9yixwYaBCtH3G6k=
 github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430/go.mod h1:JvSuoXEQl/kOnvPHTwhydt4AZEDF9XFV8CXnwxqCHDQ=
-github.com/promptctl/primitives v0.2.0 h1:UL0LQXLlCYwgPz2zz6ffEwuKx0jsfqIlex2ZrOx+2Y0=
-github.com/promptctl/primitives v0.2.0/go.mod h1:NNM4XxY87f3gfdqwGuvRq4ySWk4mTmZOdTPpVeFANGo=
+github.com/promptctl/primitives v0.2.1 h1:o1uH9tDtr5EFxr16fH2sXrI8aCXDZPTd8+chk7X8zIU=
+github.com/promptctl/primitives v0.2.1/go.mod h1:NNM4XxY87f3gfdqwGuvRq4ySWk4mTmZOdTPpVeFANGo=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/rivo/uniseg v0.2.0/go.mod h1:J6wj4VEh+S6ZtnVlnTBMWIodfgj8LQOQFoIToxlJtxc=
