@@ -164,3 +164,25 @@ func TestBulkTransitionHelpPointsToItsVerbsHelp(t *testing.T) {
 		t.Errorf("lit bulk start --help does not point to lit start --help (%q):\n%s", want, page)
 	}
 }
+
+// A subcommand that is itself a command group answers `--help` with the
+// group's own help, never with its default action's flags or a page reached
+// only after the store opens.
+func TestANestedGroupAnswersHelpWithItsOwnHelp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		path []string
+		help *HelpRequestedError
+	}{
+		{[]string{"sync", "remote"}, syncRemoteFamily.help()},
+		{[]string{"sync", "reconcile"}, reconcileFamily.help()},
+		{[]string{"bulk", "label"}, bulkLabelFamily.help()},
+	} {
+		t.Run(strings.Join(row.path, " "), func(t *testing.T) {
+			t.Parallel()
+			if page, _ := helpPageOf(t, row.path...); page != helpPage(row.help.Detail, row.help.Usage) {
+				t.Errorf("lit %s --help = %q, want the group's help %q", strings.Join(row.path, " "), page, row.help.Usage)
+			}
+		})
+	}
+}
