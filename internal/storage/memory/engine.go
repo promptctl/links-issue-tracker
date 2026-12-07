@@ -315,6 +315,22 @@ func rankAt(index int) string { return fmt.Sprintf("%09d", index) }
 // stored nowhere, so a read is the record plus its derivations and never a
 // snapshot that could have gone stale.
 func (e *Engine) hydrate(rec *record, snap snapshot, set model.StatusSet) (model.Issue, error) {
+	row := e.stored(rec, snap)
+	epics, err := e.epicsAbove(rec.id, snap.parent)
+	if err != nil {
+		return model.Issue{}, err
+	}
+	row.Issue.Inherited = model.InheritedLabels(epics, func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) })
+	states, err := e.childStates(rec, snap, set)
+	if err != nil {
+		return model.Issue{}, err
+	}
+	return model.HydrateRow(row.Issue, row.Status, states, set)
+}
+
+// stored is a record as the engine stores it, rank and own labels rendered:
+// what hydrate and the issue graph each compose an issue from.
+func (e *Engine) stored(rec *record, snap snapshot) storage.StoredIssue {
 	issue := model.Issue{
 		ID:          rec.id,
 		Title:       model.Text(rec.title),
@@ -332,17 +348,8 @@ func (e *Engine) hydrate(rec *record, snap snapshot, set model.StatusSet) (model
 		CreatedAt:   rec.createdAt,
 		UpdatedAt:   rec.updatedAt,
 	}
-	epics, err := e.epicsAbove(rec.id, snap.parent)
-	if err != nil {
-		return model.Issue{}, err
-	}
-	issue.Inherited = model.InheritedLabels(epics, func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) })
 	issue.SetRetention(rec.retention)
-	children, err := e.lifecycleChildren(rec, snap, set)
-	if err != nil {
-		return model.Issue{}, err
-	}
-	return model.HydrateRow(issue, rec.status, children, set)
+	return storage.StoredIssue{Issue: issue, Status: rec.status}
 }
 
 // hydrateAll composes the issues for a list of records, preserving input
@@ -359,30 +366,23 @@ func (e *Engine) hydrateAll(recs []*record, snap snapshot, set model.StatusSet) 
 	return out, nil
 }
 
-// lifecycleChildren returns the children whose lifecycles compose a
-// container's state, rank-ordered. A leaf has none — its state is its own
-// primitive — so it always returns an empty set rather than a case that skips
-// the call. [LAW:dataflow-not-control-flow]
-func (e *Engine) lifecycleChildren(rec *record, snap snapshot, set model.StatusSet) ([]model.Issue, error) {
-	if !rec.issueType.IsContainer() {
-		return nil, nil
-	}
-	kids := make([]*record, 0)
-	for _, child := range e.childRecords(rec.id, snap) {
-		if visibleUnder(rec.retention, child.retention) {
-			kids = append(kids, child)
+// childStates returns the states rec's state composes from, by the one
+// descent storage.ChildStates defines, over this engine's children in rank
+// order.
+func (e *Engine) childStates(rec *record, snap snapshot, set model.StatusSet) ([]model.State, error) {
+	childrenOf := func(id model.ID) []storage.StateRow {
+		children := e.childRecords(id, snap)
+		rows := make([]storage.StateRow, len(children))
+		for i, child := range children {
+			rows[i] = stateRowOf(child)
 		}
+		return rows
 	}
-	return e.hydrateAll(kids, snap, set)
+	return storage.ChildStates(stateRowOf(rec), childrenOf, set)
 }
 
-// visibleUnder decides whether a child counts toward its container's derived
-// state. A live container shows only live children, so archiving a child
-// removes it from the epic's progress; a container that is itself out of the
-// flow keeps its whole child set, so an archived epic's state stays the state
-// it had when it left rather than collapsing to an empty container's open.
-func visibleUnder(parent, child model.Retention) bool {
-	return model.Frozen(parent) || !model.Frozen(child)
+func stateRowOf(rec *record) storage.StateRow {
+	return storage.StateRow{ID: rec.id, IssueType: rec.issueType, Status: rec.status, Retention: rec.retention}
 }
 
 // childRecords returns the parent-child children of parentID in rank order.

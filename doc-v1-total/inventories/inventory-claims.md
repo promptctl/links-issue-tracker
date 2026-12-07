@@ -416,17 +416,15 @@ That is the entire `internal/app` surface: `App` (3 fields), `AccessMode` + 2 co
 
 `type claimContext struct { standings claims.Standings; evidence claims.Evidence; self model.Attribution; addresses map[model.Attribution]workspace.Checkout }` (`internal/cli/claims_context.go`). `addresses` never reaches the shared database and lives only for the process's lifetime (`internal/cli/claims_context.go`).
 
-`gatherClaimContext(ctx, stdout, ap)` (`internal/cli/claims_context.go`), in order:
-1. `ap.Store.ListIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})` — **both flags set**, because a lane's establishing event can sit on a deleted or archived issue; with the zero-value filter, a repository with even one deleted issue that ever carried an event made `NewEvidence` fail outright on every `next` and `backlog`.
-2. `ap.Store.GetRelationsByIDs(ctx, ids)` → `parents[issue.ID] = relations[issue.ID].Parent`.
-3. `ap.Store.ListAllEvents(ctx)`.
-4. `claims.NewEvidence(allIssues, parents, events)`.
-5. `config.Load(pathspec.New(ap.Workspace.RootDir))`. This step, the next, and the `fresh` of step 7 are `gatherCheckouts`.
-6. `workspace.LiveCheckouts(ap.Workspace.RootDir)`:
-   - **On error**: prints to stdout, verbatim, `warning: could not enumerate local checkouts (%v) — claim liveness check and local addresses skipped, freshness alone governs\n`, and leaves `local` as the zero `claims.LocalCheckouts` and `addresses` nil. A failure to print the warning aborts the whole gather.
-   - **On success**: `local = claims.NewLocalCheckouts(ap.Workspace.WorkspaceID, app.LiveCheckoutsOf(checkouts))` and `addresses = addressesByAttribution(ap.Workspace.WorkspaceID, checkouts)`.
-7. `fresh := claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}`; `standings := claims.Derive(evidence, fresh, local)`.
-8. `self := model.NewAttribution(ap.Stream.Value(), ap.Workspace.WorkspaceID)` — a never-minted stream collapses to the zero Attribution, which is exactly "no live claims", with no branch needed.
+`gatherClaimContext(ctx, env, stdout, ap, graph storage.IssueGraph)` (`internal/cli/claims_context.go`), in order; `graph` is the `ReadIssueGraph` read the caller's queue was drawn from:
+1. `readEvidence(ctx, ap, graph)`: `ap.Store.ListAllEvents(ctx)`, then `claims.NewEvidence(graph.Issues(), graph.ParentByChild(), events)`. `graph.Issues()` is every issue, archived and deleted included, because a lane's establishing event can sit on a deleted or archived issue.
+2. `gatherCheckouts(ctx, env, stdout, ap)`, the half a read of one lane shares:
+   - `readFreshness`: `readConfig(ctx, env, ap.Store).run()`, then `claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}`.
+   - `enumerateCheckouts`: `workspace.LiveCheckouts(env, ap.Workspace)`.
+     - **On error**: prints to stdout, verbatim, `warning: could not enumerate local checkouts (%v) — claim liveness check and local addresses skipped, freshness alone governs\n`, and leaves `local` as the zero `claims.LocalCheckouts` and `addresses` nil. A failure to print the warning aborts the whole gather.
+     - **On success**: `local = claims.NewLocalCheckouts(ap.Workspace.WorkspaceID, app.LiveCheckoutsOf(checkouts))` and `addresses = addressesByAttribution(ap.Workspace.WorkspaceID, checkouts)`.
+3. `standings := claims.Derive(evidence, fresh, local)`.
+4. `self := ownAttribution(ap)`, `model.NewAttribution(ap.Stream.Value(), ap.Workspace.WorkspaceID)` — a never-minted stream collapses to the zero Attribution, which is exactly "no live claims", with no branch needed.
 
 The token projection is `app.LiveCheckoutsOf`, the same function `(*App).LocalCheckouts` uses (`internal/cli/claims_context.go`). `addressesByAttribution` indexes live checkouts by `model.NewAttribution(checkout.Stream.Value(), workspaceID)`, skipping tokenless checkouts (`internal/cli/claims_context.go`).
 

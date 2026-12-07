@@ -482,15 +482,18 @@ prefix (`cli.go`).
 
 ### 1.18 Readiness / workability — the exact predicate
 
-**Step 1 — candidate set** (`classifyWorkable`, `cli.go`):
-`ListIssues` with `Statuses` = the categories `not_started` and `active`
-(`storage.CategoryCriteria`), `IncludeArchived=false`, `IncludeDeleted=false`,
-`Limit=0`, and nothing a caller narrowed (`cli.go`).
-The store's default ordering is `item_rank ASC` (`cli.go`).
+**Step 1 — candidate set** (`classifyWorkable(ctx, graph storage.IssueGraph, requiredFields)`, `cli.go`):
+`graph.Live()` — the live issues of the caller's `ReadIssueGraph` read
+(`storage.LiveFilter`: the categories `not_started` and `active`, neither
+archived nor deleted), each with its relations, and nothing a caller narrowed
+(`cli.go`). They come in tree order, the store's default `rank` ordering. Every
+listed row's relations, epics included, are kept as `held`.
 
-**Step 2 — leaves only**: `filterWorkableIssues` keeps issues whose
+**Step 2 — leaves only**: `isWorkable` keeps issues whose
 `Capabilities().Status != nil` (i.e. leaves, not containers) and that are
 `InPlay()` — not finished, not archived or deleted (`cli.go`). Epics are therefore never workable rows.
+The leaves go to `annotateRelations(ctx, graph, requiredFields, leaves, held)`,
+the graph answering its relation reads and dependency order (`cli.go`).
 
 **Step 3 — annotators** applied via `annotation.Annotate` (`cli.go`), in this
 order: the `blocking` set (1–3), then 4–6.
@@ -572,16 +575,25 @@ order: the `blocking` set (1–3), then 4–6.
    blocker never holds back an issue it waits on, itself included, and panics
    for a gate `settleWaits` did not settle.
 
-`annotateIssues` takes optional relation seeds that prime the memo
+`annotateIssues(ctx, st, requiredFields, issues, seeds...)` reads the issues'
+relations with `fetchIssueRelations` and annotates them as that read returned
+them, through `annotateRelations` (`cli.go`). `annotateRelations(ctx, st relationReader,
+requiredFields, subjects []storage.IssueRelations, seeds...)` annotates each
+subject as its relations' `Issue`, in the order given; `relationReader` is
+`GetRelationsByIDs` and `DependencyOrder`, which `storage.Store` and
+`storage.IssueGraph` both answer (`cli.go`). The seeds prime the memo
 `fetchHeldAncestry` reads through, with `details` copied in last; `buildEpicContext`
-passes the epic's relations (`cli.go`, `epic_context.go`).
+passes the epic's relations, and `classifyWorkable` every live row's
+(`cli.go`, `epic_context.go`).
 
 **Focus stamp** (`focusQueue`, `ready_state.go`): run by `gatherWorkableQueue`
 on the output of `classifyWorkable`, and by nothing else — not `annotateIssues`,
 the epic plan, `lit ls --columns blocked`, or the `lit stores --counts` rollup
 (`cli.go`). It appends `FocusPath{Message: goalID}`, after every readiness
 annotation, to each row on a focused goal's prerequisite closure, and returns
-`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`.
+`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`;
+`gatherWorkableQueue` sets its `graph` field to the `ReadIssueGraph` read the
+queue was classified from, which the claim context reads too.
 `gatherWorkableAnnotated` narrows the rows with `keepRows` and carries the scope
 through unchanged (`cli.go`).
 
@@ -593,7 +605,7 @@ prerequisite DAG, one `fetchWaitLinks` expansion per level. The
 first goal reached and cycles terminate. Relations are memoized through
 `memoizeRelations` over `relationsByID`, primed with the
 seeds; `focusQueue` passes the queue's `loaded` — every relation the memo
-`annotateIssues` built for `fetchHeldAncestry` read.
+`annotateRelations` built for `fetchHeldAncestry` read.
 
 **Wait links** (`fetchWaitLinks`, `ready_state.go`): for each frontier
 issue, in frontier order, a `waitLink{waiter, prereq, holds, kind}` for
@@ -1376,10 +1388,10 @@ including one whose claim has expired, prints nothing. Otherwise
   `"<done>/<total> done"`; empty for a zero LaneProgress
   (`claims_render.go`).
 
-`gatherClaimContext` (`claims_context.go`) lists **all** issues including
-archived and deleted (`claims_context.go`), fetches all relations, lists all
-events, builds evidence, reads config, enumerates live checkouts. If checkout
-enumeration fails it prints to **stdout**:
+`gatherClaimContext` (`claims_context.go`) builds evidence from the queue's
+issue graph — **all** issues including archived and deleted, and each one's
+parent — and all events (`readEvidence`, `claims_context.go`), reads config,
+enumerates live checkouts. If checkout enumeration fails it prints to **stdout**:
 `"warning: could not enumerate local checkouts (<err>) — claim liveness check and local addresses skipped, freshness alone governs\n"`
 and continues with zero local checkouts (`claims_context.go`).
 
@@ -1432,7 +1444,8 @@ line for `done` and `close`, each group omitted when empty:
   (`workableFilterFlags.parse`, `workable.go`; `cli.go`).
 - Prints the sync-staleness warning first (`workable.go`).
 - Runs the shared workable pipeline (§1.18) via `gatherWorkableAnnotated`
-  (`workable.go`), then `gatherClaimContext` (`workable.go`). The focus scope
+  (`workable.go`), then `gatherClaimContext` over the queue's `graph`
+  (`workable.go`). The focus scope
   then partitions the rows,
   `scopeFor(all).owning(ownScope(cc.standings, cc.self)).partition(rows, details)`
   (`ready_state.go`), which reads each row's lane as
@@ -1581,7 +1594,7 @@ Lane for the claim line is `model.LaneOf(entry.Issue, details[entry.ID].Parent)`
 - Parses the filter into `asked` (`workableFilter.criteria`), then gathers the
   whole workable queue, unfiltered — rows, relation details, **and the focus
   scope** — via `gatherWorkableQueue` (`next.go`, `cli.go`), then the claim
-  context (`next.go`), and then routes (`next.go`):
+  context over the queue's `graph` (`next.go`), and then routes (`next.go`):
   `routeNext(rows, details, epics, cc.standings, cc.self, scope.scopeFor(*all), asked)`.
   `scopeFor(true)` returns the zero `focusScope`, which holds every row
   (`ready_state.go`).
@@ -1858,8 +1871,8 @@ claim; this command claims nothing.
 - Refusal: any positional → `UsageError{"usage: lit orphaned [--assignee <user>]"}`
   → exit 2 (`cli.go`).
 - Query: `Statuses` = the `active` category, assignee filter, no archived, no deleted
-  (`cli.go`). Containers dropped via `filterWorkableIssues`
-  (`cli.go`).
+  (`cli.go`). Containers dropped via `filterWorkableIssues`, which keeps the
+  issues `isWorkable` accepts (`cli.go`).
 - Annotates with `newOrphanedAnnotator(orphanedThreshold)` only (`cli.go`) and
   keeps rows where `ClassifyReadiness(...).IsOrphaned()` (`cli.go`).
 - Sorted oldest-`UpdatedAt` first (`cli.go`).

@@ -1360,7 +1360,7 @@ func (s *Store) GetIssueAdjacency(ctx context.Context, id model.ID) (storage.Iss
 	// [LAW:one-source-of-truth] Structural edges (parent/child/blocks) are
 	// bucketed by the same helper the batch accessor uses, so the blocks
 	// convention has one definition. Related is this read's own concern.
-	structural := bucketRelations(id, relations, relatedByID)
+	structural := storage.BucketRelations(id, relations, relatedByID)
 	structural.Issue = issue
 	related := relatedFrom(id, relations, relatedByID)
 	if err := sortInTreeOrder(ctx, s.db, structural.BlockedBy, structural.Blocks, related); err != nil {
@@ -2757,27 +2757,27 @@ func nextRankForPlacement(ctx context.Context, tx *sql.Tx, p storage.RankPlaceme
 
 // issueColumns is the single authoritative ordered projection of the issues
 // table. Every read site selects exactly these columns in this order, and the
-// positional scanners below (scanIssue, scanIssueWithParent) consume them by
-// position — each scanner's Scan() argument order MUST match this slice. A
-// column added, removed, or reordered is one edit here that flows to every read
-// site through the derived projections, leaving only the two adjacent scanners
-// to move with it. [LAW:one-source-of-truth] [FRAMING:representation]
+// positional scanner below (scanIssue) consumes them by position — its Scan()
+// argument order MUST match this slice. A column added, removed, or reordered
+// is one edit here that flows to every read site through the derived
+// projections, leaving only the adjacent scanner to move with it.
+// [LAW:one-source-of-truth]
 var issueColumns = []string{
 	"id", "title", "description", "agent_prompt", "work_plan", "status_name", "priority",
 	"issue_type", "topic", "assignee", "item_rank", "lane", "created_at",
 	"updated_at", "closed_at", "resolution", "redirect_target", "follows_up", "archived_at", "deleted_at",
 }
 
-// issueProjection renders issueColumns as a SELECT list. A non-empty alias
-// qualifies every column (alias "i" yields "i.id, i.title, ..."); the empty
-// alias yields the bare form for single-table reads.
-func issueProjection(alias string) string {
+// projection renders columns as a SELECT list. A non-empty alias qualifies
+// every column (alias "i" yields "i.id, i.title, ..."); the empty alias yields
+// the bare form for single-table reads.
+func projection(columns []string, alias string) string {
 	qualifier := ""
 	if alias != "" {
 		qualifier = alias + "."
 	}
-	cols := make([]string, len(issueColumns))
-	for i, c := range issueColumns {
+	cols := make([]string, len(columns))
+	for i, c := range columns {
 		cols[i] = qualifier + c
 	}
 	return strings.Join(cols, ", ")
@@ -2786,13 +2786,51 @@ func issueProjection(alias string) string {
 // Derived once from issueColumns: the bare form for single-table reads and the
 // "i."-qualified form for reads that join the relations table.
 var (
-	issueColumnsBare      = issueProjection("")
-	issueColumnsQualified = issueProjection("i")
+	issueColumnsBare      = projection(issueColumns, "")
+	issueColumnsQualified = projection(issueColumns, "i")
 )
 
-// scanIssue and scanIssueWithParent consume a row positionally; the Scan()
-// argument order below is the other half of issueColumns' positional contract
-// and must stay in lockstep with that slice.
+// stateColumns is the projection of an issue its state is read from: what
+// makes it a container or a leaf, and the status a leaf's lifecycle is built
+// from. A reader that needs only states (model.State) reads only these.
+// scanState consumes them by position, as scanIssue does issueColumns.
+// [LAW:one-source-of-truth]
+var stateColumns = []string{"id", "issue_type", "status_name", "closed_at", "resolution", "redirect_target"}
+
+var (
+	stateColumnsBare      = projection(stateColumns, "")
+	stateColumnsQualified = projection(stateColumns, "i")
+)
+
+// stateRow is an issue as its state is read: its stateColumns.
+type stateRow struct {
+	id        model.ID
+	issueType model.IssueType
+	status    model.StatusView
+}
+
+// childStateRow is a child's stateRow beside the container it hangs from.
+type childStateRow struct {
+	parent model.ID
+	stateRow
+}
+
+// scanState consumes lead, the columns a query selects ahead of stateColumns,
+// and then stateColumns, in that order.
+func scanState(row issueScanner, lead ...any) (stateRow, error) {
+	var state stateRow
+	var status, closedAt, resolution, redirectTarget sql.NullString
+	if err := row.Scan(append(lead, &state.id, &state.issueType, &status, &closedAt, &resolution, &redirectTarget)...); err != nil {
+		return stateRow{}, err
+	}
+	var err error
+	state.status, err = parsedStatusView(state.id, state.issueType, status, closedAt, resolution, redirectTarget)
+	return state, err
+}
+
+// scanIssue consumes a row positionally; the Scan() argument order below is
+// the other half of issueColumns' positional contract and must stay in
+// lockstep with that slice.
 func scanIssue(row issueScanner) (issueRow, error) {
 	var issue partialIssue
 	var prompt sql.NullString
@@ -2808,23 +2846,6 @@ func scanIssue(row issueScanner) (issueRow, error) {
 	return parsedIssueRow(issue, status, assignee, createdAt, updatedAt, closedAt, resolution, redirectTarget, archivedAt, deletedAt)
 }
 
-func scanIssueWithParent(row issueScanner) (model.ID, issueRow, error) {
-	var parentID model.ID
-	var issue partialIssue
-	var prompt sql.NullString
-	var status sql.NullString
-	var assignee string
-	var createdAt, updatedAt string
-	var closedAt, resolution, redirectTarget, followsUp, archivedAt, deletedAt sql.NullString
-	if err := row.Scan(&parentID, &issue.ID, &issue.Title, &issue.Description, &prompt, &issue.Plan, &status, &issue.Priority, &issue.IssueType, &issue.Topic, &assignee, &issue.Rank, &issue.Lane, &createdAt, &updatedAt, &closedAt, &resolution, &redirectTarget, &followsUp, &archivedAt, &deletedAt); err != nil {
-		return "", issueRow{}, err
-	}
-	issue.Prompt = prompt.String
-	issue.FollowsUp = model.ID(followsUp.String)
-	parsed, err := parsedIssueRow(issue, status, assignee, createdAt, updatedAt, closedAt, resolution, redirectTarget, archivedAt, deletedAt)
-	return parentID, parsed, err
-}
-
 func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, createdAt string, updatedAt string, closedAt sql.NullString, resolution sql.NullString, redirectTarget sql.NullString, archivedAt sql.NullString, deletedAt sql.NullString) (issueRow, error) {
 	var err error
 	issue.CreatedAt, err = scanTime(createdAt)
@@ -2835,43 +2856,10 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	if err != nil {
 		return issueRow{}, err
 	}
-	// Container rows store NULL status; hydrateIssues ignores StatusView for them
-	// and constructs the lifecycle via HydrateAllOf instead.
-	// [LAW:single-enforcer] The decision "use StatusView vs derive from children"
-	// lives in hydrateIssues; here we just carry the row data as it appears.
 	issue.Assignee = assignee
-	statusView := model.StatusView{}
-	if !issue.IssueType.IsContainer() {
-		// A row a sync landed was written by another clone, so its status is
-		// parsed like any text that crosses into lit: a name no status could
-		// have is a damaged row, refused before it reaches a reader or a
-		// terminal. [LAW:parse-dont-validate]
-		if statusView.Value, err = model.ParseStatusName(status.String); err != nil {
-			return issueRow{}, fmt.Errorf("issue %s: %w", issue.ID, err)
-		}
-	}
-	if closedAt.Valid {
-		t, err := scanTime(closedAt.String)
-		if err != nil {
-			return issueRow{}, err
-		}
-		statusView.ClosedAt = &t
-	}
-	if resolution.Valid {
-		// Raw conversion on a read boundary: the bytes were sealed by
-		// ParseResolution at write time and the DB CHECK rejects anything else, so
-		// this salvage path conserves them without re-parsing. NewStatus drops the
-		// resolution for any non-closed state, so a stray value cannot leak onto a
-		// non-closed leaf. [LAW:types-are-the-program]
-		r := model.Resolution(resolution.String)
-		statusView.Resolution = &r
-	}
-	if redirectTarget.Valid {
-		// Same salvage contract as resolution: the value was validated at the
-		// write boundary and the DB CHECK pins it to a redirecting resolution;
-		// NewStatus drops it for any non-redirecting pairing.
-		t := redirectTarget.String
-		statusView.RedirectTarget = &t
+	statusView, err := parsedStatusView(issue.ID, issue.IssueType, status, closedAt, resolution, redirectTarget)
+	if err != nil {
+		return issueRow{}, err
 	}
 	var archivedTime, deletedTime *time.Time
 	if archivedAt.Valid {
@@ -2891,6 +2879,49 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	issue.Retention = model.RetentionFromTimestamps(archivedTime, deletedTime)
 	issue.Labels = []string{}
 	return issueRow{Issue: issue, Status: statusView}, nil
+}
+
+// parsedStatusView is a row's status fields as a leaf's lifecycle reads them.
+// A container stores no status name, its state being derived from its
+// children's, so its view carries none. Every scan of an issue's status
+// parses it here, so a child read only for its state is refused for a damaged
+// status exactly as a whole row is. [LAW:single-enforcer]
+func parsedStatusView(id model.ID, issueType model.IssueType, status, closedAt, resolution, redirectTarget sql.NullString) (model.StatusView, error) {
+	statusView := model.StatusView{}
+	if !issueType.IsContainer() {
+		// A row a sync landed was written by another clone, so its status is
+		// parsed like any text that crosses into lit: a name no status could
+		// have is a damaged row, refused before it reaches a reader or a
+		// terminal. [LAW:parse-dont-validate]
+		var err error
+		if statusView.Value, err = model.ParseStatusName(status.String); err != nil {
+			return model.StatusView{}, fmt.Errorf("issue %s: %w", id, err)
+		}
+	}
+	if closedAt.Valid {
+		t, err := scanTime(closedAt.String)
+		if err != nil {
+			return model.StatusView{}, err
+		}
+		statusView.ClosedAt = &t
+	}
+	if resolution.Valid {
+		// Raw conversion on a read boundary: the bytes were sealed by
+		// ParseResolution at write time and the DB CHECK rejects anything else, so
+		// this salvage path conserves them without re-parsing. NewStatus drops the
+		// resolution for any non-closed state, so a stray value cannot leak onto a
+		// non-closed leaf. [LAW:types-are-the-program]
+		r := model.Resolution(resolution.String)
+		statusView.Resolution = &r
+	}
+	if redirectTarget.Valid {
+		// Same salvage contract as resolution: the value was validated at the
+		// write boundary and the DB CHECK pins it to a redirecting resolution;
+		// NewStatus drops it for any non-redirecting pairing.
+		t := redirectTarget.String
+		statusView.RedirectTarget = &t
+	}
+	return statusView, nil
 }
 
 // scanTime parses an RFC3339Nano timestamp returned by a SQL row scan of a
@@ -2929,28 +2960,59 @@ func statusForStorage(issue model.Issue) sql.NullString {
 
 // hydrateIssues hydrates rows under set, the statuses in force the read call
 // that scanned them read once: a read call answers from one moment (doc.go,
-// ONE ROOT PER ENGINE), so the rows and the set are one config's.
+// ONE ROOT PER ENGINE), so the rows and the set are one config's. Each row is
+// hydrated whole; a container among them is handed its children's states
+// (childStatesBelow), because its state derives from their lifecycles and
+// nothing else of theirs.
 //
 // Each issue it returns carries the labels it inherits from the epics above it
-// as they stand at this read. Rows hydrated below only to derive an epic's
-// state are never handed out, so they carry none.
+// as they stand at this read.
 func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.StatusSet) ([]model.Issue, error) {
-	issues, err := s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+	if len(rows) == 0 {
+		return []model.Issue{}, nil
+	}
+	issueIDs := make([]model.ID, 0, len(rows))
+	for _, row := range rows {
+		issueIDs = append(issueIDs, row.Issue.ID)
+	}
+	labelsByID, err := loadLabelsByIssueIDs(ctx, s.db, issueIDs)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]model.ID, len(issues))
-	for i, issue := range issues {
-		ids[i] = issue.ID
+	containerIDs := make([]model.ID, 0, len(rows))
+	for _, row := range rows {
+		if row.Issue.IssueType.IsContainer() {
+			containerIDs = append(containerIDs, row.Issue.ID)
+		}
 	}
-	inherited, err := inheritedLabels(ctx, s.db, ids)
+	childStates, err := s.childStatesUnder(ctx, containerIDs, set)
 	if err != nil {
 		return nil, err
 	}
-	for i := range issues {
-		issues[i].Inherited = inherited[issues[i].ID]
+	inherited, err := inheritedLabels(ctx, s.db, issueIDs)
+	if err != nil {
+		return nil, err
 	}
-	return issues, nil
+	hydrated := make([]model.Issue, 0, len(rows))
+	for _, row := range rows {
+		base := rowFields(row.Issue, labelsByID[row.Issue.ID])
+		base.Inherited = inherited[row.Issue.ID]
+		// [LAW:single-enforcer] This store hydrator is the only read boundary
+		// that turns row status plus child relations into model lifecycle state.
+		// HydrateRow owns the container-vs-leaf dispatch.
+		issue, err := model.HydrateRow(base, row.Status, childStates[row.Issue.ID], set)
+		if err != nil {
+			return nil, err
+		}
+		// [LAW:single-enforcer] Hydrator post-condition: every returned Issue is
+		// fully hydrated. Consumers receive a typed value and never need to
+		// re-check IsHydrated() defensively.
+		if !issue.IsHydrated() {
+			return nil, fmt.Errorf("hydrateIssues: produced unhydrated issue %s", issue.ID)
+		}
+		hydrated = append(hydrated, issue)
+	}
+	return hydrated, nil
 }
 
 // descent is the chain of containers a hydration descended through to reach a
@@ -2976,96 +3038,60 @@ func (d *descent) loopTo(id model.ID) []model.ID {
 	return nil
 }
 
-// hydrateBelow hydrates rows, each reached through the containers in its
-// chain. A container's state is derived from its children's, so a container
-// that is its own descendant has none to derive; the descent refuses it there,
-// naming the loop, rather than descending into it again. The chain is what
-// bounds the descent: no row is hydrated below itself.
-// [LAW:no-silent-failure]
-func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*descent, set model.StatusSet) ([]model.Issue, error) {
-	if len(rows) == 0 {
-		return []model.Issue{}, nil
+// childStatesUnder reads the states of the children of each container in
+// containers, each container the top of its own chain.
+func (s *Store) childStatesUnder(ctx context.Context, containers []model.ID, set model.StatusSet) (map[model.ID][]model.State, error) {
+	below := make(map[model.ID]*descent, len(containers))
+	for _, id := range containers {
+		below[id] = &descent{id: id}
 	}
-	issueIDs := make([]model.ID, 0, len(rows))
-	for _, row := range rows {
-		issueIDs = append(issueIDs, row.Issue.ID)
-	}
-	labelsByID, err := loadLabelsByIssueIDs(ctx, s.db, issueIDs)
-	if err != nil {
-		return nil, err
-	}
-	epicIDs := make([]model.ID, 0, len(rows))
-	below := make(map[model.ID]*descent, len(rows))
-	for i, row := range rows {
-		if row.Issue.IssueType.IsContainer() {
-			epicIDs = append(epicIDs, row.Issue.ID)
-			below[row.Issue.ID] = &descent{id: row.Issue.ID, up: chains[i]}
-		}
-	}
-	childrenByEpicID, err := s.lifecycleChildrenByEpicIDs(ctx, epicIDs, below, set)
-	if err != nil {
-		return nil, err
-	}
-	hydrated := make([]model.Issue, 0, len(rows))
-	for _, row := range rows {
-		base := rowFields(row.Issue, labelsByID[row.Issue.ID])
-		// [LAW:single-enforcer] This store hydrator is the only read boundary
-		// that turns row status plus child relations into model lifecycle state.
-		// HydrateRow owns the container-vs-leaf dispatch.
-		issue, err := model.HydrateRow(base, row.Status, childrenByEpicID[row.Issue.ID], set)
-		if err != nil {
-			return nil, err
-		}
-		// [LAW:single-enforcer] Hydrator post-condition: every returned Issue is
-		// fully hydrated. Consumers receive a typed value and never need to
-		// re-check IsHydrated() defensively.
-		if !issue.IsHydrated() {
-			return nil, fmt.Errorf("hydrateIssues: produced unhydrated issue %s", issue.ID)
-		}
-		hydrated = append(hydrated, issue)
-	}
-	return hydrated, nil
+	return s.childStatesBelow(ctx, containers, below, set)
 }
 
-// lifecycleChildrenByEpicIDs hydrates the children of each epic in epicIDs,
-// grouped by epic. below holds each epic's chain, the epic itself nearest, and
-// every child is hydrated under its epic's.
-func (s *Store) lifecycleChildrenByEpicIDs(ctx context.Context, epicIDs []model.ID, below map[model.ID]*descent, set model.StatusSet) (map[model.ID][]model.Issue, error) {
-	out := make(map[model.ID][]model.Issue, len(epicIDs))
-
-	// [LAW:dataflow-not-control-flow] Hydrate every epic's children in a single
-	// pass rather than once per epic. A parallel parentID slice carries the epic
-	// each child row belongs to, so the per-recursion-level query count is one
-	// regardless of how many epics are open instead of scaling as one label query
-	// plus one child-relation query per epic. hydrateIssues preserves input order
-	// and the SELECT groups children by epic (dst_id) then item_rank, so
-	// re-bucketing the hydrated result by parentID reproduces the per-epic,
-	// rank-ordered grouping.
-	childRows, parentIDs, err := s.scanLifecycleChildRows(ctx, newIDSet(epicIDs))
+// childStatesBelow reads the states of the children of each container in
+// containers, grouped by container and rank-ordered, with one query per level
+// of the hierarchy whatever the number of containers on it. below holds each
+// container's chain, the container itself nearest. A container's state is
+// derived from its children's, so a container that is its own descendant has
+// none to derive; the descent refuses it there, naming the loop, rather than
+// descending into it again. The chain is what bounds the descent: no row is
+// read below itself, and a level with no containers on it is where it ends.
+// [LAW:no-silent-failure]
+func (s *Store) childStatesBelow(ctx context.Context, containers []model.ID, below map[model.ID]*descent, set model.StatusSet) (map[model.ID][]model.State, error) {
+	states := make(map[model.ID][]model.State, len(containers))
+	if len(containers) == 0 {
+		return states, nil
+	}
+	children, err := s.scanChildStates(ctx, newIDSet(containers))
 	if err != nil {
 		return nil, err
 	}
-	chains := make([]*descent, len(childRows))
-	for i, child := range childRows {
-		chains[i] = below[parentIDs[i]]
-		if loop := chains[i].loopTo(child.Issue.ID); len(loop) > 0 {
+	deeperIDs := make([]model.ID, 0, len(children))
+	deeper := make(map[model.ID]*descent, len(children))
+	for _, child := range children {
+		chain := below[child.parent]
+		if loop := chain.loopTo(child.id); len(loop) > 0 {
 			return nil, storage.ParentCycleError{Cycle: loop}
 		}
+		if child.issueType.IsContainer() {
+			deeperIDs = append(deeperIDs, child.id)
+			deeper[child.id] = &descent{id: child.id, up: chain}
+		}
 	}
-	hydrated, err := s.hydrateBelow(ctx, childRows, chains, set)
+	grandchildren, err := s.childStatesBelow(ctx, deeperIDs, deeper, set)
 	if err != nil {
 		return nil, err
 	}
-	for i, issue := range hydrated {
-		out[parentIDs[i]] = append(out[parentIDs[i]], issue)
+	for _, child := range children {
+		states[child.parent] = append(states[child.parent], model.StateOf(child.issueType, child.status, grandchildren[child.id], set))
 	}
-	return out, nil
+	return states, nil
 }
 
-// scanLifecycleChildRows runs the children query and reads its rows, returning
-// each child beside the epic it hangs from.
-func (s *Store) scanLifecycleChildRows(ctx context.Context, epics idSet) ([]issueRow, []model.ID, error) {
-	epicRows, arg := epics.rows("epics")
+// scanChildStates runs the children query and reads each child's state beside
+// the container it hangs from, grouped by container and in rank order.
+func (s *Store) scanChildStates(ctx context.Context, containers idSet) ([]childStateRow, error) {
+	containerRows, arg := containers.rows("epics")
 	// [LAW:one-source-of-truth] Active containers derive progress from active children; archived/deleted containers keep a full child snapshot so their lifecycle state does not collapse to empty/open.
 	// Children-of-epic visibility truth table:
 	//   parent live, child live -> include
@@ -3073,8 +3099,8 @@ func (s *Store) scanLifecycleChildRows(ctx context.Context, epics idSet) ([]issu
 	//   parent dead, child live -> include (snapshot semantics: container's state at archive)
 	//   parent dead, child dead -> include (snapshot semantics)
 	// The WHERE clause encodes "include if parent is dead OR child is live."
-	rows, err := s.db.QueryContext(ctx, `SELECT r.dst_id, `+issueColumnsQualified+`
-		FROM `+epicRows+`
+	rows, err := s.db.QueryContext(ctx, `SELECT r.dst_id, `+stateColumnsQualified+`
+		FROM `+containerRows+`
 		JOIN relations r ON r.dst_id = epics.id
 		JOIN issues i ON i.id = r.src_id
 		JOIN issues p ON p.id = r.dst_id
@@ -3082,23 +3108,19 @@ func (s *Store) scanLifecycleChildRows(ctx context.Context, epics idSet) ([]issu
 			AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
 		ORDER BY r.dst_id ASC, i.item_rank ASC`, arg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load lifecycle children: %w", err)
+		return nil, fmt.Errorf("load child states: %w", err)
 	}
 	defer rows.Close()
-	childRows := make([]issueRow, 0, len(epics.ids))
-	parentIDs := make([]model.ID, 0, len(epics.ids))
+	children := make([]childStateRow, 0, len(containers.ids))
 	for rows.Next() {
-		parentID, child, err := scanIssueWithParent(rows)
+		var child childStateRow
+		child.stateRow, err = scanState(rows, &child.parent)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		childRows = append(childRows, child)
-		parentIDs = append(parentIDs, parentID)
+		children = append(children, child)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	return childRows, parentIDs, nil
+	return children, rows.Err()
 }
 
 // loadLabelsByIssueIDs reads the labels of every issue in issueIDs, each

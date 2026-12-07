@@ -441,18 +441,10 @@ func (e *Engine) parentOf(childID model.ID) (model.ID, bool) {
 	return parent, found
 }
 
-// frames reports whether rel is an edge whose parent frames its child: a
-// parent-child edge to a parent that is not deleted. It is the one statement of
-// that rule, for the frame lookup and the listing's tree order alike.
+// frames reports whether rel is an edge whose parent frames its child, by
+// storage.Frames, for the frame lookup and the listing's tree order alike.
 // [LAW:one-source-of-truth]
 func (e *Engine) frames(rel model.Relation) bool {
-	if rel.Type != model.RelParentChild {
-		return false
-	}
 	parent, ok := e.issues[rel.DstID]
-	if !ok {
-		return false
-	}
-	_, gone := parent.retention.(model.Deleted)
-	return !gone
+	return ok && storage.Frames(rel, parent.retention)
 }

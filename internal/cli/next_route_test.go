@@ -92,7 +92,11 @@ func (h readyTestHarness) transition(id model.ID, action model.Action) {
 // routes under stay hand-built.
 func evidenceIn(t testing.TB, ctx context.Context, ap *app.App) claims.Evidence {
 	t.Helper()
-	evidence, err := readEvidence(ctx, ap)
+	graph, err := ap.Store.ReadIssueGraph(ctx)
+	if err != nil {
+		t.Fatalf("ReadIssueGraph error = %v", err)
+	}
+	evidence, err := readEvidence(ctx, ap, graph)
 	if err != nil {
 		t.Fatalf("readEvidence error = %v", err)
 	}

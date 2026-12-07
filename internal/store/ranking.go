@@ -1364,9 +1364,9 @@ type rowQueryer interface {
 }
 
 // liveIssueIDs returns the set of non-archived, non-deleted issue IDs whose
-// lifecycle State() is not Closed. Archived issues are user-deprioritized and
-// do not generate actionable inversions, for the same reason closed issues do
-// not.
+// lifecycle is not started or active. Archived issues are user-deprioritized
+// and do not generate actionable inversions, for the same reason finished
+// issues do not.
 //
 // The classification is settled in Go, never in SQL, and that is load-bearing.
 // Epics store status=NULL by design — the issues_status_check constraint in
@@ -1375,20 +1375,57 @@ type rowQueryer interface {
 // So a SQL-side `status != 'closed'` test evaluates to NULL rather than TRUE
 // for every epic and silently drops every blocks-edge pointing at one, so
 // Doctor would report zero inversions where ready flags the same edge.
-// Hydrating through the canonical path instead gets the AllOf rollup, never a
-// raw column peek that would lie about an epic.
+// Each issue's state is composed through the canonical path instead, an epic's
+// from its children's states as hydration composes it, never a raw column peek
+// that would lie about an epic. Only the states are read: the classification
+// needs nothing else of an issue.
 // [LAW:one-source-of-truth] State classification rides the lifecycle here,
 // the same predicate ready uses for its rank_inversion annotations.
 func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error) {
-	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
+	set, err := storage.StatusesInForce(ctx, s)
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}
-	out := make(map[model.ID]struct{}, len(issues))
-	for _, issue := range issues {
-		out[issue.ID] = struct{}{}
+	live, err := s.liveStateRows(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list live issues: %w", err)
+	}
+	containerIDs := make([]model.ID, 0, len(live))
+	for _, row := range live {
+		if row.issueType.IsContainer() {
+			containerIDs = append(containerIDs, row.id)
+		}
+	}
+	children, err := s.childStatesUnder(ctx, containerIDs, set)
+	if err != nil {
+		return nil, fmt.Errorf("list live issues: %w", err)
+	}
+	out := make(map[model.ID]struct{}, len(live))
+	for _, row := range live {
+		category := model.StateOf(row.issueType, row.status, children[row.id], set).Category()
+		if category == model.CategoryNotStarted || category == model.CategoryActive {
+			out[row.id] = struct{}{}
+		}
 	}
 	return out, nil
+}
+
+// liveStateRows reads the state of every non-archived, non-deleted issue.
+func (s *Store) liveStateRows(ctx context.Context) ([]stateRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+stateColumnsBare+` FROM issues WHERE archived_at IS NULL AND deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	live := make([]stateRow, 0)
+	for rows.Next() {
+		row, err := scanState(rows)
+		if err != nil {
+			return nil, err
+		}
+		live = append(live, row)
+	}
+	return live, rows.Err()
 }
 
 // loadBlocksEdges returns every blocked-by relation whose endpoints are both

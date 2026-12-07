@@ -50,7 +50,11 @@ func TestIssueOrderingByStatusFollowsCategoryThenDeclaredOrder(t *testing.T) {
 		return issue
 	}
 	doing, qa := leaf("f-doing", "doing"), leaf("e-qa", "qa")
-	epic, err := model.HydrateAllOf(model.Issue{ID: "z-epic", IssueType: model.TypeEpic}, []model.Issue{doing, leaf("x", "todo")})
+	states, err := model.StatesOf(doing, leaf("x", "todo"))
+	if err != nil {
+		t.Fatalf("StatesOf() error = %v", err)
+	}
+	epic, err := model.HydrateAllOf(model.Issue{ID: "z-epic", IssueType: model.TypeEpic}, states)
 	if err != nil {
 		t.Fatalf("HydrateAllOf() error = %v", err)
 	}

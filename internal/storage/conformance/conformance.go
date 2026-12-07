@@ -195,6 +195,7 @@ var cases = []engineCase{
 	{"events_are_totally_ordered", eventsAreTotallyOrdered},
 	{"relations_and_comments_are_totally_ordered", relationsAndCommentsAreTotallyOrdered},
 	{"adjacency_holds_what_its_edges_name", adjacencyHoldsWhatItsEdgesName},
+	{"the_graph_answers_as_the_engine_does", theGraphAnswersAsTheEngineDoes},
 	{"tree_order_reads_containers_a_row_does_not_show", treeOrderReadsContainersARowDoesNotShow},
 	{"rank_intents_reorder", rankIntentsReorder},
 	{"rank_intents_resolve_across_frames", rankIntentsResolveAcrossFrames},

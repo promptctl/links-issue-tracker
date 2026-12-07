@@ -297,7 +297,11 @@ func hydratedIssue(t *testing.T, issue model.Issue, status model.StatusName) mod
 // moves, while its persisted row stands still.
 func hydratedEpic(t *testing.T, issue model.Issue, children ...model.Issue) model.Issue {
 	t.Helper()
-	hydrated, err := model.HydrateAllOf(issue, children)
+	states, err := model.StatesOf(children...)
+	if err != nil {
+		t.Fatalf("StatesOf(%s): %v", issue.ID, err)
+	}
+	hydrated, err := model.HydrateAllOf(issue, states)
 	if err != nil {
 		t.Fatalf("HydrateAllOf(%s): %v", issue.ID, err)
 	}

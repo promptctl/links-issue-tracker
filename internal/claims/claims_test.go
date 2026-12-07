@@ -79,7 +79,11 @@ func customSet(t *testing.T) model.StatusSet {
 
 func container(t *testing.T, id model.ID, children ...model.Issue) model.Issue {
 	t.Helper()
-	issue, err := model.HydrateAllOf(model.Issue{ID: id, IssueType: model.TypeEpic}, children)
+	states, err := model.StatesOf(children...)
+	if err != nil {
+		t.Fatalf("child states of epic %s: %v", id, err)
+	}
+	issue, err := model.HydrateAllOf(model.Issue{ID: id, IssueType: model.TypeEpic}, states)
 	if err != nil {
 		t.Fatalf("hydrate epic %s: %v", id, err)
 	}

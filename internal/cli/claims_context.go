@@ -37,8 +37,8 @@ type claimContext struct {
 // gatherClaimContext is the one place `next` and `backlog` each read claim
 // evidence and local liveness — the store/filesystem boundary claim-aware
 // rendering and routing both sit behind. [LAW:effects-at-boundaries]
-func gatherClaimContext(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App) (claimContext, error) {
-	evidence, err := readEvidence(ctx, ap)
+func gatherClaimContext(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App, graph storage.IssueGraph) (claimContext, error) {
+	evidence, err := readEvidence(ctx, ap, graph)
 	if err != nil {
 		return claimContext{}, err
 	}
@@ -105,33 +105,18 @@ func enumerateCheckouts(env environ.Env, stdout io.Writer, ap *app.App, fresh cl
 	return checkoutFacts{fresh: fresh, local: local, addresses: addresses}, nil
 }
 
-// readEvidence reads the claim evidence out of the store: every issue, the
-// parent each sits under, and every event.
-func readEvidence(ctx context.Context, ap *app.App) (claims.Evidence, error) {
-	// IncludeArchived/IncludeDeleted: evidence.go is explicit that claim
-	// derivation needs every issue an event could name, closed ones
-	// included, because a checkout's hold on a lane can rest entirely on a
-	// `done` against a ticket no longer open — and a deleted or archived
-	// issue is exactly such a ticket, still named by its own historical
-	// events. The zero-value filter excludes both, so with it a repository
-	// holding even one deleted issue that ever carried an event would make
-	// NewEvidence fail outright on every `next` and `backlog` invocation.
-	allIssues, err := ap.Store.ListIssues(ctx, storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})
-	if err != nil {
-		return claims.Evidence{}, err
-	}
-	// Every parent is itself an issue, so it is already in allIssues: the edges
-	// are all this needs from the store, not a second hydrated copy of every
-	// issue. [LAW:one-source-of-truth]
-	parentByChild, err := ap.Store.ParentByChild(ctx)
-	if err != nil {
-		return claims.Evidence{}, err
-	}
+// readEvidence is the claim evidence: every issue, the parent each sits
+// under, and every event. The issues and parents come from graph, the read
+// the queue was drawn from, so evidence reads no issue a second time; the
+// events are the store's whole history. Every issue means archived and deleted
+// ones too, because a checkout's hold on a lane can rest entirely on a `done`
+// against a ticket no longer open, still named by its own historical events.
+func readEvidence(ctx context.Context, ap *app.App, graph storage.IssueGraph) (claims.Evidence, error) {
 	events, err := ap.Store.ListAllEvents(ctx)
 	if err != nil {
 		return claims.Evidence{}, err
 	}
-	return claims.NewEvidence(allIssues, parentByChild, events)
+	return claims.NewEvidence(graph.Issues(), graph.ParentByChild(), events)
 }
 
 // ownAttribution is the attribution this checkout's own work carries — the

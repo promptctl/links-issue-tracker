@@ -27,7 +27,7 @@ func (h readyTestHarness) runNextOutcome() NextOutcome {
 	if err != nil {
 		h.t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	cc, err := gatherClaimContext(h.ctx, runEnv(h.t), io.Discard, h.ap)
+	cc, err := gatherClaimContext(h.ctx, runEnv(h.t), io.Discard, h.ap, gathered.graph)
 	if err != nil {
 		h.t.Fatalf("gatherClaimContext error = %v", err)
 	}
@@ -910,10 +910,7 @@ func TestRenderNextOutcomeSpeaksOnlyInTheConditional(t *testing.T) {
 	rows, details, _ := h.gather()
 	// The reader is the checkout that started the row in flight, so resuming it
 	// is resuming its own work.
-	evidence, err := readEvidence(h.ctx, h.ap)
-	if err != nil {
-		t.Fatalf("read evidence: %v", err)
-	}
+	evidence := evidenceIn(t, h.ctx, h.ap)
 	started, _ := claims.LatestEstablisher(evidence.IssueEvents(inFlight.ID))
 	cc := claimContext{self: started.Attribution, evidence: evidence}
 	freshRow := rowByID(t, rows, fresh.ID)

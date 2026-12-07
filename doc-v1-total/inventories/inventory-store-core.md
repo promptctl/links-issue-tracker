@@ -16,7 +16,7 @@ Every claim carries a `file:line` citation. Line numbers refer to the files as o
 | Engine core & contract | `store.go`, `contract.go`, `doc.go`, `dolt_output.go` |
 | SQL schema | `schema_reconcile.go`, `schema_snapshot.sql`, DDL under `migrations/` |
 | Shapemap | `shapemap.go`, `shapemap_json.go`, `shapemap_known.go` |
-| Domain persistence | `issue_ids.go`, `labels.go`, `relations.go`, `ranking.go`, `purge.go` |
+| Domain persistence | `issue_ids.go`, `labels.go`, `relations.go`, `issue_graph.go`, `ranking.go`, `purge.go` |
 | Import / export | `import_export.go`, `import_bulk.go`, `import_tree.go`, `export_delta.go` |
 | Integrity & dumps | `verify.go`, `recover.go`, `rawdump.go`, `row_writes.go`, `checkpoint.go` |
 | Workspace bootstrap | `adopt.go`, `candidate.go`, `promote.go`, `downgrade.go` |
@@ -458,7 +458,9 @@ id, title, description, agent_prompt, work_plan, status, priority,
 issue_type, topic, assignee, item_rank, lane, created_at,
 updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, deleted_at
 ```
-`issueProjection(alias)` (`store.go`) joins them with `", "`, prefixing `alias+"."` when alias is non-empty. Derived once: `issueColumnsBare = issueProjection("")` and `issueColumnsQualified = issueProjection("i")` (`store.go`).
+`projection(columns, alias)` (`store.go`) joins `columns` with `", "`, prefixing `alias+"."` when alias is non-empty. Derived once: `issueColumnsBare = projection(issueColumns, "")` and `issueColumnsQualified = projection(issueColumns, "i")` (`store.go`).
+
+`stateColumns` (`store.go`), the projection an issue's state is read from, 6 columns: `id, issue_type, status_name, closed_at, resolution, redirect_target`. Derived once: `stateColumnsBare = projection(stateColumns, "")` and `stateColumnsQualified = projection(stateColumns, "i")` (`store.go`).
 
 #### 5.2 Row scanners
 
@@ -470,24 +472,29 @@ updated_at, closed_at, resolution, redirect_target, follows_up, archived_at, del
 
 `scanIssue(row)` (`store.go`) scans the 20 columns positionally in `issueColumns` order, `work_plan` straight into `issue.Plan`, with `prompt`, `status` (the `status_name` column), `closedAt`, `resolution`, `redirectTarget`, `followsUp`, `archivedAt`, `deletedAt` as `sql.NullString`; sets `issue.Prompt = prompt.String` and `issue.FollowsUp = followsUp.String` (NULL → `""`); delegates to `parsedIssueRow`.
 
-`scanIssueWithParent(row)` (`store.go`) — identical but with a leading `parentID string` column.
+`stateRow struct { id model.ID; issueType model.IssueType; status model.StatusView }` and `childStateRow struct { parent model.ID; stateRow }` (`store.go`).
+
+`scanState(row, lead ...any) (stateRow, error)` (`store.go`) scans `lead` (the columns a query selects ahead of `stateColumns`) and then the 6 `stateColumns` positionally, `status_name`, `closed_at`, `resolution`, `redirect_target` as `sql.NullString`, and builds `status` through `parsedStatusView`.
 
 `parsedIssueRow(...)` (`store.go`):
 - parses `created_at`/`updated_at` via `scanTime` (errors propagate);
-- for a leaf, `statusView.Value` is `model.ParseStatusName(status.String)`; a name it refuses → `issue <id>: <parse error>`. An epic's status (NULL, which the issues CHECK requires) is not read, and `HydrateRow` never reads it as a status;
-- valid `closed_at` → parsed into `statusView.ClosedAt`;
-- valid `resolution` → `model.Resolution(resolution.String)` raw-converted (no re-parse) into `statusView.Resolution` (`store.go`);
-- valid `redirect_target` → `statusView.RedirectTarget` (`store.go`);
+- builds the row's status through `parsedStatusView` (errors propagate);
 - `archived_at`/`deleted_at` parsed into `*time.Time` and folded through `model.RetentionFromTimestamps` (`store.go`);
 - `issue.Labels = []string{}` (`store.go`).
 
-#### 5.3 `hydrateIssues(ctx, rows []issueRow) ([]model.Issue, error)`
+`parsedStatusView(id, issueType, status, closedAt, resolution, redirectTarget) (model.StatusView, error)` (`store.go`), the one parse of an issue's status columns for `scanIssue` and `scanState` alike:
+- for a leaf, `statusView.Value` is `model.ParseStatusName(status.String)`; a name it refuses → `issue <id>: <parse error>`. An epic's status (NULL, which the issues CHECK requires) is not read, and `HydrateRow` never reads it as a status;
+- valid `closed_at` → parsed into `statusView.ClosedAt`;
+- valid `resolution` → `model.Resolution(resolution.String)` raw-converted (no re-parse) into `statusView.Resolution` (`store.go`);
+- valid `redirect_target` → `statusView.RedirectTarget` (`store.go`).
 
-`store.go`. `hydrateIssues` is `hydrateBelow(ctx, rows, make([]*descent, len(rows)))`: the rows the caller asked for carry no descent chain. `descent{id string; up *descent}` is the chain of containers a hydration came down through to reach a row, nearest first, sharing its tail. `hydrateBelow(ctx, rows, chains)` — query count is **fixed per recursion level**, not per epic:
+#### 5.3 `hydrateIssues(ctx, rows []issueRow, set model.StatusSet) ([]model.Issue, error)`
+
+`store.go`. Each row is hydrated whole; a container among them is handed only its children's states (`model.State`). Query count is **fixed per hierarchy level**, not per epic:
 1. Empty input → `([]model.Issue{}, nil)` with no query (`store.go`).
 2. One `loadLabelsByIssueIDs` query for all ids (`store.go`).
-3. Collects container ids, and for each container a chain `below[id] = &descent{id: id, up: chains[i]}`; one `lifecycleChildrenByEpicIDs(ctx, epicIDs, below)` call for all of them (`store.go`).
-4. Per row, builds a `model.Issue` copying every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry, and calls `model.HydrateRow(base, row.Status, childrenByEpicID[id], set)` under the status set in force (`store.go`).
+3. Collects the container ids and makes one `childStatesUnder(ctx, containerIDs, set)` call for all of them (`store.go`).
+4. Per row, `rowFields(row.Issue, labelsByID[id])` copies every `partialIssue` field, `SetRetention(row.Issue.Retention)`, `Labels` defaulted to `[]string{}` when the map has no entry; then `model.HydrateRow(base, row.Status, childStates[id], set)` under the status set in force (`store.go`).
 5. Post-condition: `!issue.IsHydrated()` → `fmt.Errorf("hydrateIssues: produced unhydrated issue %s", issue.ID)` (`store.go`).
 
 `loadLabelsByIssueIDs` (`store.go`):
@@ -496,9 +503,22 @@ SELECT l.issue_id, l.label FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PA
 ```
 failure → `fmt.Errorf("load labels by issue ids: %w", err)`.
 
-`lifecycleChildrenByEpicIDs(ctx, epicIDs, below)` (`store.go`) — one query however many epics, the epic ids joined as an `idSet` (an empty set is a join against no rows):
+`descent{id model.ID; up *descent}` (`store.go`) is the chain of containers a descent came down through to reach a row, nearest first, sharing its tail. `loopTo(id)` walks the chain from its nearest container upward and, when it reaches `id`, returns the ids walked; otherwise nil.
+
+`childStatesUnder(ctx, containers, set) (map[model.ID][]model.State, error)` (`store.go`) makes each container the top of its own chain, `below[id] = &descent{id: id}`, and calls `childStatesBelow(ctx, containers, below, set)`.
+
+`childStatesBelow(ctx, containers, below, set)` (`store.go`) — one query per level of the hierarchy whatever the number of containers on it:
+1. No containers → an empty map, no query.
+2. One `scanChildStates(ctx, newIDSet(containers))` call.
+3. For each child row, its chain is its container's, `below[child.parent]`; `chain.loopTo(child.id)` non-empty → `storage.ParentCycleError{Cycle: loop}` — the loop from the container nearest the child up to the child, each the child of the next. A child that is a container joins the next level with chain `&descent{id: child.id, up: chain}`.
+4. One recursive `childStatesBelow` call for the next level's containers.
+5. Each child's state is `model.StateOf(child.issueType, child.status, grandchildren[child.id], set)`, appended under `child.parent` in the order the query returned them.
+
+Only containers enter a chain, so the refusal is met by a loop of epics. Tests: `TestAReadRefusesAStoredLoopOfEpicsByName` (`ListIssues` and `GetIssue` over a two-epic loop return `ParentCycleError` naming exactly those two; `hierarchy_cycle_test.go`), `TestListRefusesAStoredLoopByName` (`lit ls`: exit 7, reason `parent_cycle`; `internal/cli/parent_cycle_test.go`).
+
+`scanChildStates(ctx, containers idSet) ([]childStateRow, error)` (`store.go`) — the container ids joined as an `idSet` (an empty set is a join against no rows):
 ```sql
-SELECT r.dst_id, <issueColumnsQualified>
+SELECT r.dst_id, <stateColumnsQualified>
 FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) AS epics
 JOIN relations r ON r.dst_id = epics.id
 JOIN issues i ON i.id = r.src_id
@@ -507,9 +527,9 @@ WHERE r.type = 'parent-child'
     AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
 ORDER BY r.dst_id ASC, i.item_rank ASC
 ```
-failure → `fmt.Errorf("load lifecycle children: %w", err)`. Visibility truth table (`store.go`): parent live + child live → include; parent live + child dead → exclude; parent dead (archived or deleted) + child either → include. Rows are scanned with `scanIssueWithParent`. Each child row's chain is its epic's, `below[parentIDs[i]]`; `chain.loopTo(child.ID)` walks that chain from the epic upward and, when it reaches the child's own id, returns the ids walked — the epic first, the child last, each the child of the next and the last the child of the first — and the call returns `storage.ParentCycleError{Cycle: loop}` before any child is hydrated. Otherwise the rows are hydrated in **one** recursive `hydrateBelow(ctx, childRows, chains)` call and re-bucketed by the parallel `parentIDs` slice (`store.go`). Only containers enter a chain, so the refusal is met by a loop of epics. Tests: `TestAReadRefusesAStoredLoopOfEpicsByName` (`ListIssues` and `GetIssue` over a two-epic loop return `ParentCycleError` naming exactly those two; `hierarchy_cycle_test.go`), `TestListRefusesAStoredLoopByName` (`lit ls`: exit 7, reason `parent_cycle`; `internal/cli/parent_cycle_test.go`).
+failure → `fmt.Errorf("load child states: %w", err)`. Rows are scanned with `scanState(rows, &child.parent)`. Visibility truth table (`store.go`): parent live + child live → include; parent live + child dead → exclude; parent dead (archived or deleted) + child either → include — `storage.VisibleUnder` rendered as a WHERE clause (`internal/storage/issue_graph.go`).
 
-Evidence: listing query count for 1 epic equals that for 5 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`).
+Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`).
 
 #### 5.4 `GetIssue(ctx, id) (model.Issue, error)`
 
@@ -517,7 +537,7 @@ Evidence: listing query count for 1 epic equals that for 5 epics, measured by a 
 ```sql
 SELECT <issueColumnsBare> FROM issues WHERE id = ?
 ```
-`sql.ErrNoRows` → `storage.NotFoundError{Entity: "issue", ID: id}`; any other scan error is returned raw; then `hydrateIssues([]issueRow{scanned})` and `hydrated[0]`. Total queries: 1 + 1 (labels) + 0-or-1 (children of a container).
+`sql.ErrNoRows` → `storage.NotFoundError{Entity: "issue", ID: id}`; any other scan error is returned raw; then `storage.StatusesInForce(ctx, s)`, `hydrateIssues(ctx, []issueRow{scanned}, set)` and `hydrated[0]`. Total queries: 1 + 1 (labels) + one `scanChildStates` per hierarchy level below a container (none for a leaf).
 
 #### 5.5 `getIssuesByIDs(ctx, ids) (map[string]model.Issue, error)`
 
@@ -543,7 +563,7 @@ Errors: `"load issues by id: %w"`, `"scan loaded issue: %w"`, `"iterate loaded i
 3. `collectRelatedIssueIDs(id, relations)` (`store.go`; defined `store.go`) — distinct counterparties of both `SrcID` and `DstID`, excluding `""` and the focal id, in first-seen order.
 4. If `issue.RedirectTargetValue()` or `issue.FollowsUp` is set and not already in the list, it is appended (`store.go`).
 5. `getIssuesByIDs(ctx, relatedIDs)` — one batch hydrate (`store.go`).
-6. `bucketRelations(id, relations, relatedByID)` → `structural` with `Parent`, `BlockedBy`, `Blocks`, and `Children` in sibling order (`internal/store/relations.go`).
+6. `storage.BucketRelations(id, relations, relatedByID)` → `structural` with `Parent`, `BlockedBy`, `Blocks`, and `Children` in sibling order (`internal/storage/issue_graph.go`).
 7. `related := relatedFrom(id, relations, relatedByID)` (`internal/store/relations.go`).
 8. `sortInTreeOrder(ctx, s.db, structural.BlockedBy, structural.Blocks, related)` (`internal/store/ranking.go`), which reads the ancestry only of groups holding two or more issues.
 9. If `structural.Parent != nil`: `childrenOf(ctx, structural.Parent.ID)` — `childIDsOfParents`, then `getIssuesByIDs`, then `storage.SortSiblings`, so the parent's children in every retention state on their own keys — then `siblingsOf(id, parentChildren)`; otherwise the empty slice (`store.go`).
@@ -607,7 +627,7 @@ failure → `fmt.Errorf("list topics: %w", err)`. Returns `[]string{}` (never ni
 ```sql
 SELECT id, topic FROM issues ORDER BY id ASC
 ```
-failure → `fmt.Errorf("list issue identities: %w", err)`. Returns `[]storage.IssueIdentity{}` (never nil) plus `rows.Err()`. No hydration, so it never reaches `lifecycleChildrenByEpicIDs`, which refuses a parent loop of epics with `storage.ParentCycleError`.
+failure → `fmt.Errorf("list issue identities: %w", err)`. Returns `[]storage.IssueIdentity{}` (never nil) plus `rows.Err()`. No hydration, so it never reaches `childStatesBelow`, which refuses a parent loop of epics with `storage.ParentCycleError`.
 
 #### 5.9 Relation, comment, and label reads
 
@@ -640,6 +660,22 @@ SELECT /*+ LOOKUP_JOIN(e, c) */ e.id, e.issue_id, e.action, e.reason, e.actor, e
 - a change row is kept only when its `event_id` is not NULL (`store.go`);
 - the kept rows are grouped (`groupStored`) and decoded by `model.Events().DecodeAll`: a NULL column reads as `""`, so a NULL `action`, `from_value` or `to_value` is `""`; `Attribution` is `model.NewAttribution(stream_id, workspace_id)`, which collapses a half pair to absent; an event with no change row carries an empty, non-nil `Changes`; the events come back in `model.EventOrdering` (`internal/model/record_collections.go`, `internal/model/records.go`).
 The `field` sort is deliberate so two reads of an unchanged event compare identical (`store.go`).
+
+#### 5.11 `ReadIssueGraph(ctx) (storage.IssueGraph, error)`
+
+`internal/store/issue_graph.go`. Reads the whole store with no id set to join against, every error wrapped `fmt.Errorf("read issue graph: %w", err)`, in order:
+1. `storage.StatusesInForce(ctx, s)`.
+2. `scanIssueRows(ctx, "SELECT <issueColumnsBare> FROM issues", nil)` — every issue, archived and deleted included (`store.go`).
+3. `loadAllLabels(ctx)`.
+4. `queryRelations(ctx, s.db, "relations WHERE type IN (?,?)", ...)` over `storage.StructuralRelationTypes` (`relations.go`).
+
+Each row becomes `storage.StoredIssue{Issue: rowFields(row.Issue, labels[id]), Status: row.Status}`, and `storage.NewIssueGraph(stored, relations, set)` builds the graph; its error is returned unwrapped. Then the rank observer on `ctx` gets `ReadParentEdges(graph.FramingEdges())` and `Ancestry(graph.AncestryShape())`, as `loadRankAncestry` reports them.
+
+`loadAllLabels(ctx) (map[model.ID][]string, error)` (`internal/store/issue_graph.go`):
+```sql
+SELECT issue_id, label FROM labels ORDER BY label ASC
+```
+failure → `fmt.Errorf("load labels: %w", err)`; each issue's labels in label order.
 
 ---
 
@@ -941,7 +977,8 @@ Called on every write open (`store.go`) and by the bootstrap (`store.go`).
 | `snapshotGuard` | `migrate_snapshot.go` | `store.go` |
 | `newIssueID` | `issue_ids.go` | `store.go` |
 | `writeLabelsTx` | `labels.go` | `store.go` |
-| `relationWrites` / `bucketRelations` / `relatedFrom` / `siblingsOf` | `relations.go` | `store.go` |
+| `relationWrites` / `relatedFrom` / `siblingsOf` | `relations.go` | `store.go` |
+| `storage.BucketRelations` | `internal/storage/issue_graph.go` | `store.go` |
 | `smoothRanksIfNeededTx` | `ranking.go` | `store.go` |
 | `insertRecord` / `recordsWhere` / `selectStored` / `deleteStored` / `groupStored` / `scanCells` | `records_sql.go` | `store.go` |
 
@@ -2695,15 +2732,15 @@ Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`delete
 - `SingleValuedFromSrc()` — `internal/model/relation_type.go`: true only for `parent-child`. blocked-by and related-to are many-valued from src.
 - `CanonicalEndpoints(src, dst)` — `internal/model/relation_type.go`: for `related-to`, if `dst < src` returns `(dst, src)` (lexicographic sort of the endpoint pair, giving an undirected edge exactly one representation); directed types unchanged.
 
-Bucketing convention, `bucketRelations(focalID, relations, issuesByID, ancestry)` — `internal/store/relations.go`:
-- `RelBlockedBy` with `rel.SrcID == focalID` → the counterpart lands in `BlockedBy`; with `rel.DstID == focalID` → counterpart lands in `Blocks`. Both branches run, so a blocked-by row from an issue to itself would populate both.
-- `RelParentChild` with `rel.SrcID == focalID` → `Parent = &<dst issue>`; with `rel.DstID == focalID` → append to `Children`.
-- Counterparts absent from `issuesByID` are silently skipped (every `if …, ok :=` guard).
+Bucketing convention, `storage.BucketRelations(focalID, relations, issuesByID)` — `internal/storage/issue_graph.go`, shared by both engines and the issue graph:
+- `RelBlockedBy` with `rel.SrcID == focalID` → the counterpart lands in `BlockedBy`; otherwise, with `rel.DstID == focalID` → counterpart lands in `Blocks`. The cases are one `switch`, so a blocked-by row from an issue to itself lands only in `BlockedBy`.
+- `RelParentChild` with `rel.DstID == focalID` → append to `Children`; otherwise, with `rel.SrcID == focalID` → `Parent = &<dst issue>`.
+- Counterparts absent from `issuesByID` are skipped.
 - `Children`, `BlockedBy`, `Blocks` are initialized to empty (non-nil) slices; `Parent` stays nil.
-- All three slices are sorted by `ancestry.Sort` — tree order, the listing's `rank` order (`storage.RankAncestry`, `internal/storage/rank.go`).
+- `Children` is sorted by `storage.SortSiblings`; `BlockedBy` and `Blocks` are left for the caller to sort in tree order (`sortInTreeOrder`, `internal/store/ranking.go`).
 - `related-to` is not bucketed here at all.
 
-`relatedFrom(focalID, relations, issuesByID, ancestry)` — `internal/store/relations.go`: keeps only `RelRelatedTo` rows; the counterpart is `rel.SrcID`, or `rel.DstID` when `rel.SrcID == focalID`; result sorted by `ancestry.Sort`; returns an empty non-nil slice.
+`relatedFrom(focalID, relations, issuesByID)` — `internal/store/relations.go`: keeps only `RelRelatedTo` rows; the counterpart is `rel.SrcID`, or `rel.DstID` when `rel.SrcID == focalID`; an absent counterpart is skipped; returns an empty non-nil slice in relation order, which the caller sorts with `sortInTreeOrder`.
 
 `siblingsOf(focalID, parentChildren)` — `internal/store/relations.go`: returns the input minus the focal ID, order preserved; an only child yields an empty slice.
 
@@ -2816,7 +2853,7 @@ Tests: `TestAddRelationRejectsBlocksCycle` (A→B then B→A rejected) — `inte
 
 ### 4.10 Batch relations
 
-`structuralRelationTypes = []model.RelationType{model.RelBlockedBy, model.RelParentChild}` — `internal/store/relations.go`. `related-to` is excluded from every batch path.
+`storage.StructuralRelationTypes = []model.RelationType{model.RelBlockedBy, model.RelParentChild}` — `internal/storage/issue_graph.go`. `related-to` is excluded from every batch path and from `ReadIssueGraph`.
 
 `relationEndpointColumns = map[string]struct{}{"src_id": {}, "dst_id": {}}` — `internal/store/relations.go`; a column not in that set → `fmt.Errorf("list relations by endpoint: unknown column %q", column)` (`internal/store/relations.go`).
 
@@ -2836,7 +2873,7 @@ via `fmt.Sprintf` for the FROM clause onward, read through `queryRelations` (`re
 - Builds a `subjectSet` and a `needed` set seeded with the subjects; every relation endpoint is added to `needed`.
 - Buckets rows per subject; a row whose src and dst are both the same subject is added once (`rel.DstID != rel.SrcID` guard).
 - Hydrates `s.getIssuesByIDs(ctx, mapKeys(needed))` (`mapKeys`, unspecified order).
-- For each subject present in `issuesByID`, produces `bucketRelations(id, bySubject[id], issuesByID)` with `.Issue` set; subjects that no longer exist are simply omitted from the result map.
+- For each subject present in `issuesByID`, produces `storage.BucketRelations(id, bySubject[id], issuesByID)` with `.Issue` set; subjects that no longer exist are simply omitted from the result map.
 - `sortInTreeOrder(ctx, s.db, ...)` over every subject's `BlockedBy` and `Blocks`, one climb however many subjects, and none when no group holds two or more.
 - `TestGetRelationsByIDsMatchesIssueDetail` asserts parity with `GetIssueDetail` for Children/BlockedBy/Blocks/Parent, absence of a nonexistent subject, epic children in rank order, and the BlockedBy/Blocks orientation — `internal/store/relations_batch_test.go`.
 
@@ -3027,7 +3064,9 @@ Smoothing is invoked from `RankToTop`, `RankToBottom`, `RankSet` (over each key 
 
 `rowQueryer` interface with just `QueryContext` so the same loaders run on `*sql.DB` and `*sql.Tx` — `internal/store/ranking.go`.
 
-`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})`; error → `fmt.Errorf("list live issues: %w", err)`. Archived and deleted issues are excluded by that listing; epics get their state by rollup over children rather than a column peek.
+`liveIssueIDs(ctx)` — `internal/store/ranking.go`: `storage.StatusesInForce(ctx, s)`, then `liveStateRows(ctx)`, then `childStatesUnder(ctx, containerIDs, set)` for the containers among those rows; each error → `fmt.Errorf("list live issues: %w", err)`. An id is kept when `model.StateOf(row.issueType, row.status, children[row.id], set).Category()` is `model.CategoryNotStarted` or `model.CategoryActive`. Epics get their state by composition over their children's states rather than a column peek; only state columns are read.
+
+`liveStateRows(ctx)` — `internal/store/ranking.go`: `SELECT <stateColumnsBare> FROM issues WHERE archived_at IS NULL AND deleted_at IS NULL`, each row through `scanState`; query and scan errors returned unwrapped.
 
 `loadRankOrder(ctx, q)` — `internal/store/ranking.go`: `SELECT id, item_rank FROM issues WHERE deleted_at IS NULL`, then `slices.SortFunc(order, compareRankedIssues)`; errors `fmt.Errorf("query rank order: %w", err)`, `fmt.Errorf("scan rank order: %w", err)`, `fmt.Errorf("rank order rows: %w", err)`. Every non-deleted issue, closed and archived ones included — the set the rank verbs place among — in key order.
 

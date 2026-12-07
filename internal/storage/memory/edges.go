@@ -344,13 +344,7 @@ func (e *Engine) ParentByChild(ctx context.Context) (map[model.ID]model.ID, erro
 
 // parentByChild is ParentByChild for callers already holding e.mu.
 func (e *Engine) parentByChild() map[model.ID]model.ID {
-	out := map[model.ID]model.ID{}
-	for _, rel := range e.relations {
-		if held, ok := out[rel.SrcID]; rel.Type == model.RelParentChild && (!ok || rel.DstID < held) {
-			out[rel.SrcID] = rel.DstID
-		}
-	}
-	return out
+	return storage.ParentsByChild(e.relations)
 }
 
 // LaneFamily reads the family model.LaneFamily names, retention ignored. This
@@ -454,7 +448,7 @@ func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	listed, err := e.listIssues(storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
+	listed, err := e.listIssues(storage.LiveFilter)
 	if err != nil {
 		return storage.DependencyOrder{}, err
 	}
@@ -462,15 +456,24 @@ func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, 
 	for _, issue := range listed {
 		live[issue.ID] = struct{}{}
 	}
-	var edges []storage.DependencyEdge
-	for _, rel := range e.relations {
-		_, srcLive := live[rel.SrcID]
-		_, dstLive := live[rel.DstID]
-		if rel.Type == model.RelBlockedBy && srcLive && dstLive {
-			edges = append(edges, storage.DependencyEdge{Dependent: rel.SrcID, Dependency: rel.DstID})
-		}
+	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.DependencyEdgesBetween(live, e.relations)), nil
+}
+
+// ReadIssueGraph is this engine's records and edges as one graph, read under
+// one hold of e.mu, so the graph is one state of the store.
+func (e *Engine) ReadIssueGraph(ctx context.Context) (storage.IssueGraph, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	set, err := e.statuses()
+	if err != nil {
+		return storage.IssueGraph{}, err
 	}
-	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), edges), nil
+	snap := e.snapshot()
+	rows := make([]storage.StoredIssue, 0, len(e.issues))
+	for _, rec := range e.issues {
+		rows = append(rows, e.stored(rec, snap))
+	}
+	return storage.NewIssueGraph(rows, e.relations, set)
 }
 
 // incidentRelations returns every edge touching issueID in either direction,
@@ -549,41 +552,21 @@ func (e *Engine) parentsLeftWithout(childID, parentID model.ID) int {
 // Blocks the two readings of one edge set) lives in exactly one place.
 // [LAW:single-enforcer]
 func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, snap snapshot, set model.StatusSet, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
-	out := storage.IssueRelations{Children: []model.Issue{}, BlockedBy: []model.Issue{}, Blocks: []model.Issue{}}
+	ends := map[model.ID]model.Issue{}
 	for _, rel := range relations {
-		// Which bucket an edge lands in is a function of its type and which
-		// end the focal issue is on — the four readings of two edge types,
-		// enumerated once. An edge whose counterpart has vanished is simply
-		// not in the result; callers iterating known-present ids never see
-		// the hole.
-		bucket, otherID := (*[]model.Issue)(nil), model.ID("")
-		switch {
-		case rel.Type == model.RelBlockedBy && rel.SrcID == focalID:
-			bucket, otherID = &out.BlockedBy, rel.DstID
-		case rel.Type == model.RelBlockedBy && rel.DstID == focalID:
-			bucket, otherID = &out.Blocks, rel.SrcID
-		case rel.Type == model.RelParentChild && rel.DstID == focalID:
-			bucket, otherID = &out.Children, rel.SrcID
-		case rel.Type == model.RelParentChild && rel.SrcID == focalID:
-			otherID = rel.DstID
-		default:
-			continue
+		for _, id := range []model.ID{rel.SrcID, rel.DstID} {
+			rec, present := e.issues[id]
+			if _, done := ends[id]; done || !present {
+				continue
+			}
+			issue, err := e.hydrate(rec, snap, set)
+			if err != nil {
+				return storage.IssueRelations{}, err
+			}
+			ends[id] = issue
 		}
-		rec, present := e.issues[otherID]
-		if !present {
-			continue
-		}
-		issue, err := e.hydrate(rec, snap, set)
-		if err != nil {
-			return storage.IssueRelations{}, err
-		}
-		if bucket == nil {
-			out.Parent = storage.ReadParent(out.Parent, issue)
-			continue
-		}
-		*bucket = append(*bucket, issue)
 	}
-	storage.SortSiblings(out.Children)
+	out := storage.BucketRelations(focalID, relations, ends)
 	ancestry.Sort(out.BlockedBy)
 	ancestry.Sort(out.Blocks)
 	return out, nil
