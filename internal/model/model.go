@@ -678,7 +678,7 @@ type issueJSON struct {
 	Labels    []Text    `json:"labels"`
 	// Inherited is derived on read, like Category; decoding ignores it, and
 	// an export never writes it (Export.MarshalJSON).
-	Inherited  []Inheritance      `json:"inherited_labels,omitempty"`
+	Inherited  []Inheritance         `json:"inherited_labels,omitempty"`
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
