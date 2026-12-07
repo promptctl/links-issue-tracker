@@ -50,8 +50,14 @@ func newBlockingLabelAnnotator() annotation.Annotator {
 // [LAW:one-source-of-truth] Single threshold for orphan detection.
 const orphanedThreshold = 6 * time.Hour
 
-// newFieldAnnotator validates requiredFields against model.Issue JSON fields,
-// then returns an annotator that checks those fields on each issue.
+// newFieldAnnotator validates requiredFields against the fields a ready
+// policy can require (model.RequirableWireFields), then returns an annotator
+// that checks those fields on each issue.
+// [LAW:one-source-of-truth] The wire struct behind Issue.MarshalJSON is the
+// ready-field schema. Issue's struct fields are the in-memory shape and
+// diverge from the wire (status, closed_at, resolution, and the retention pair
+// exist only on the wire), so validation and the check read the set
+// serialization writes, and the two cannot drift.
 func newFieldAnnotator(requiredFields []string) (annotation.Annotator, error) {
 	// [LAW:dataflow-not-control-flow] exception: with no required fields there is
 	// nothing to check, so skip the per-issue JSON marshal (issueFieldValues)
@@ -66,9 +72,9 @@ func newFieldAnnotator(requiredFields []string) (annotation.Annotator, error) {
 			return nil, nil
 		}, nil
 	}
-	validFields := issueJSONFieldNames()
+	requirable := model.RequirableWireFields()
 	for _, field := range requiredFields {
-		if _, ok := validFields[field]; !ok {
+		if _, ok := requirable[field]; !ok {
 			return nil, model.ValidationError{Message: fmt.Sprintf("required field %q does not exist on issue", field)}
 		}
 	}
@@ -79,7 +85,8 @@ func newFieldAnnotator(requiredFields []string) (annotation.Annotator, error) {
 		}
 		var annotations []annotation.Annotation
 		for _, field := range requiredFields {
-			if issue.HoldsWireField(field) && !isRequiredFieldSet(fields[field]) {
+			held := slices.ContainsFunc(requirable[field], func(name string) bool { return isRequiredFieldSet(fields[name]) })
+			if issue.HoldsWireField(field) && !held {
 				annotations = append(annotations, annotation.Annotation{
 					Kind:    annotation.MissingField,
 					Message: field,
@@ -1040,20 +1047,6 @@ func newOrphanedAnnotator(threshold time.Duration) annotation.Annotator {
 			Message: fmt.Sprintf("%s for %s with no update", issue.StatusName(), age.Truncate(time.Minute)),
 		}}, nil
 	}
-}
-
-func issueJSONFieldNames() map[string]struct{} {
-	// [LAW:one-source-of-truth] The wire struct behind Issue.MarshalJSON is the
-	// canonical ready-field schema. Issue's struct fields are the in-memory
-	// shape and diverge from the wire (status, closed_at, resolution, and the
-	// retention pair exist only on the wire), so validation reads the same set
-	// serialization writes and the two cannot drift.
-	names := model.IssueWireFields()
-	fields := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		fields[name] = struct{}{}
-	}
-	return fields
 }
 
 func issueFieldValues(issue model.Issue) (map[string]any, error) {

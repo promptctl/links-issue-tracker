@@ -678,7 +678,7 @@ type issueJSON struct {
 	Labels    []Text    `json:"labels"`
 	// Inherited is derived on read, like Category; decoding ignores it, and
 	// an export never writes it (Export.MarshalJSON).
-	Inherited  []Inheritance         `json:"inherited_labels,omitempty"`
+	Inherited  []Inheritance         `json:"inherited_labels,omitempty" inheritanceOf:"labels"`
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
@@ -708,18 +708,48 @@ func issueWireFields(keep func(reflect.StructField) bool) []string {
 	names := make([]string, 0, wire.NumField())
 	for i := 0; i < wire.NumField(); i++ {
 		field := wire.Field(i)
-		// encoding/json's tag contract: "-" excludes the field from the wire;
-		// an absent tag or empty tag name marshals under the Go field name.
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" || !keep(field) {
-			continue
+		if name, onWire := wireName(field); onWire && keep(field) {
+			names = append(names, name)
 		}
-		if name == "" {
-			name = field.Name
-		}
-		names = append(names, name)
 	}
 	return names
+}
+
+// wireName is the JSON key field marshals under, by encoding/json's tag
+// contract: "-" excludes the field from the wire, and an absent tag or empty
+// tag name marshals under the Go field name.
+func wireName(field reflect.StructField) (string, bool) {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	if name == "-" {
+		return "", false
+	}
+	if name == "" {
+		return field.Name, true
+	}
+	return name, true
+}
+
+// RequirableWireFields maps each wire field a ready policy may require to the
+// wire fields that satisfy it, any one of them holding a value: the field
+// itself, and the field holding what the issue inherits of it, tagged
+// inheritanceOf on issueJSON. An issue has the labels of the epics above it,
+// so inherited labels satisfy a policy requiring labels; and a field that is
+// only an inheritance is not one a policy can require, since no edit to the
+// issue sets it. [LAW:one-source-of-truth]
+func RequirableWireFields() map[string][]string {
+	wire := reflect.TypeOf(issueJSON{})
+	requirable := make(map[string][]string, wire.NumField())
+	for _, name := range issueWireFields(func(field reflect.StructField) bool { return field.Tag.Get("inheritanceOf") == "" }) {
+		requirable[name] = []string{name}
+	}
+	for i := 0; i < wire.NumField(); i++ {
+		field := wire.Field(i)
+		if of := field.Tag.Get("inheritanceOf"); of != "" {
+			name, _ := wireName(field)
+			requirable[of] = append(requirable[of], name)
+		}
+	}
+	return requirable
 }
 
 func (i Issue) MarshalJSON() ([]byte, error) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -474,6 +475,37 @@ func TestRunReadyErrorsOnInvalidRequiredField(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("error = %q, want 'does not exist' context", err.Error())
+	}
+}
+
+// An issue has the labels of the epics above it, so a policy requiring labels
+// is met by inherited ones; and the inherited labels are no field of the
+// issue's own a policy could require, since no edit to the issue sets them.
+func TestARequiredLabelIsMetByAnInheritedOne(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	h.writeReadyConfig("labels")
+	labeled := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Labeled epic"), Lane: storage.SharedLane, Topic: "home", IssueType: "epic", Labels: []string{"perf"}})
+	bare := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Bare epic"), Lane: storage.SharedLane, Topic: "home", IssueType: "epic"})
+	inherits := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Inherits perf"), Lane: storage.SharedLane, Topic: "home", IssueType: "task", ParentID: labeled.ID})
+	unlabeled := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Has no label"), Lane: storage.SharedLane, Topic: "home", IssueType: "task", ParentID: bare.ID})
+
+	missingLabels := func(row annotation.AnnotatedIssue) bool {
+		return slices.ContainsFunc(row.Annotations, func(a annotation.Annotation) bool {
+			return a.Kind == annotation.MissingField && a.Message == "labels" && a.Via == ""
+		})
+	}
+	rows := h.runWorkableAnnotated(workableFilter{}, 0)
+	if row := rowByID(t, rows, inherits.ID); missingLabels(row) {
+		t.Errorf("%s inherits perf but is missing labels: %#v", inherits.ID, row.Annotations)
+	}
+	if row := rowByID(t, rows, unlabeled.ID); !missingLabels(row) {
+		t.Errorf("%s has no label of any kind but is not missing labels: %#v", unlabeled.ID, row.Annotations)
+	}
+
+	h.writeReadyConfig("inherited_labels")
+	if err := h.runWorkableErr(); err == nil || !strings.Contains(err.Error(), "inherited_labels") {
+		t.Fatalf("a policy requiring inherited_labels: error = %v, want it refused by name", err)
 	}
 }
 
