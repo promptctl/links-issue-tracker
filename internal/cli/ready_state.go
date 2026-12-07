@@ -31,7 +31,8 @@ func newBlockingLabelAnnotator() annotation.Annotator {
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		var out []annotation.Annotation
 		for _, kind := range annotation.Kinds() {
-			reserved, ok := kind.Blocker().(annotation.ReservedLabel)
+			by, _ := kind.Blocker()
+			reserved, ok := by.(annotation.ReservedLabel)
 			if ok && slices.Contains(issue.Labels, model.Text(reserved.Label)) {
 				out = append(out, annotation.Annotation{Kind: kind, Message: reserved.Label})
 			}

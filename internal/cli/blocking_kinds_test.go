@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -27,8 +28,7 @@ func blockingKinds() []annotation.Kind {
 // hand: what every surface that reports or enforces a block reads off a reason
 // of that kind.
 type pinnedBlocking struct {
-	detail        string
-	dependencies  []string // DependencyLabels, formatted
+	dependencies  string // DependencyLabels, formatted and comma-joined
 	prerequisite  bool
 	inWaitersLane bool
 	heldByItself  bool
@@ -44,23 +44,27 @@ type pinnedBlocking struct {
 // so a dependency's clearing act names the epic's edge as well as its own.
 func TestBlockingKindRoutingIsPinned(t *testing.T) {
 	t.Parallel()
+	// detail is the annotation message each kind is classified from.
+	detail := map[annotation.Kind]string{
+		annotation.MissingField:          "title",
+		annotation.OpenDependency:        "gate-2",
+		annotation.InheritedDependency:   "gate-2",
+		annotation.EarlierSiblingPending: "gate-2",
+	}
 	pinned := map[annotation.Kind]pinnedBlocking{
 		annotation.MissingField: {
-			detail:       "title",
 			heldByItself: true,
 			phrase:       "missing title",
 			clears:       "clears when the ticket's title is set",
 		},
 		annotation.OpenDependency: {
-			detail:       "gate-2",
-			dependencies: []string{"gate-2"},
+			dependencies: "gate-2",
 			prerequisite: true,
 			phrase:       "blocker gate-2 still open",
 			clears:       "clears when gate-2 is done or closed, or when `lit dep rm gate-1 --blocked-by gate-2` and `lit dep rm epic-1 --blocked-by gate-2` drops every edge that holds it",
 		},
 		annotation.InheritedDependency: {
-			detail:       "gate-2",
-			dependencies: []string{"gate-2 (via epic)"},
+			dependencies: "gate-2 (via epic)",
 			prerequisite: true,
 			phrase:       "blocker gate-2 (via epic) still open",
 			clears:       "clears when gate-2 is done or closed, or when `lit dep rm epic-1 --blocked-by gate-2` drops every edge that holds it",
@@ -77,7 +81,6 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 			clears:        "clears when `lit label rm gate-1 external` removes the label, once the work it marks is settled",
 		},
 		annotation.EarlierSiblingPending: {
-			detail:        "gate-2",
 			prerequisite:  true,
 			inWaitersLane: true,
 			phrase:        "earlier sibling gate-2 still open",
@@ -105,7 +108,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 			if !ok {
 				t.Fatalf("blocking kind %s is not pinned", kind)
 			}
-			readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: want.detail}})
+			readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: detail[kind]}})
 			reasons, isBlocked := readiness.Blocked()
 			if !isBlocked {
 				t.Fatalf("a %s annotation classified as ready", kind)
@@ -116,8 +119,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 				dependencies = append(dependencies, fmt.Sprint(label))
 			}
 			got := pinnedBlocking{
-				detail:        want.detail,
-				dependencies:  dependencies,
+				dependencies:  strings.Join(dependencies, ", "),
 				prerequisite:  len(readiness.Prerequisites()) == 1,
 				inWaitersLane: reason.inWaitersLane(),
 				heldByItself:  readiness.HeldByItself(),
@@ -125,9 +127,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 				phrase:        reason.Phrase(),
 				clears:        reason.clears(blocked),
 			}
-			if !slices.Equal(got.dependencies, want.dependencies) || got.prerequisite != want.prerequisite ||
-				got.inWaitersLane != want.inWaitersLane || got.heldByItself != want.heldByItself ||
-				got.awaitsOutside != want.awaitsOutside || got.phrase != want.phrase || got.clears != want.clears {
+			if got != want {
 				t.Errorf("%s reads and routes as\n  %+v\nwant\n  %+v", kind, got, want)
 			}
 		})

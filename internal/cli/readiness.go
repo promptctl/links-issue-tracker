@@ -34,7 +34,15 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 
 // blocker is how the reason's kind holds the issue back, as the kind was
 // declared; every phrase, clearing act and routing answer below reads it.
-func (r BlockingReason) blocker() annotation.Blocker { return r.Kind.Blocker() }
+// [LAW:no-silent-failure] A reason of a kind that does not block is no
+// reason at all, and it panics naming its kind rather than routing as one.
+func (r BlockingReason) blocker() annotation.Blocker {
+	by, blocks := r.Kind.Blocker()
+	if !blocks {
+		panic("blocking reason of a kind that does not block: " + r.Kind.String())
+	}
+	return by
+}
 
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"

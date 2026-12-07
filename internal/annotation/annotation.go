@@ -9,14 +9,34 @@ import (
 )
 
 type kindDef struct {
-	key     string
-	role    ReadinessRole
-	blocker Blocker // how a RoleBlocking kind holds an issue back; nil for every other role
+	key         string
+	disposition disposition
 }
 
-// ReadinessRole is the readiness family a kind belongs to. Every kind declares
-// one at construction, so whether a kind blocks readiness is a property carried
-// by the kind itself — not a side-list a consumer maintains in parallel.
+// disposition is how a kind disposes toward readiness, declared where the kind
+// is minted: a Blocker for a kind that blocks pulling an issue, a signal for
+// one that does not. The kind's readiness role is read off it, so a kind is
+// RoleBlocking exactly when it says how it blocks.
+// [LAW:one-source-of-truth] One declaration answers both "does it block" and
+// "how"; they cannot disagree because neither is stored apart from the other.
+type disposition interface{ readinessRole() ReadinessRole }
+
+// signal is the disposition of a kind that informs readiness without blocking
+// it: a staleness signal, a rank-hygiene signal, or none.
+type signal ReadinessRole
+
+func (s signal) readinessRole() ReadinessRole { return ReadinessRole(s) }
+
+const (
+	orphanedSignal      = signal(RoleOrphaned)
+	rankInversionSignal = signal(RoleRankInversion)
+	noSignal            = signal(RoleNone)
+)
+
+// ReadinessRole is the readiness family a kind belongs to, read off the
+// disposition the kind was minted with, so whether a kind blocks readiness is
+// a property carried by the kind itself — not a side-list a consumer
+// maintains in parallel.
 // [LAW:types-are-the-program] The disposition a switch would otherwise infer
 // from a maintained slice is encoded where the kind is defined; a new kind
 // cannot be added without classifying it (register requires this argument).
@@ -37,13 +57,14 @@ type Kind struct {
 	def *kindDef
 }
 
-// Blocker is how a blocking kind holds an issue back, as registerBlocking
-// declared it, and nil for a kind of any other role.
-func (k Kind) Blocker() Blocker {
+// Blocker is how the kind holds an issue back, as it was minted, and false
+// for a kind that does not block.
+func (k Kind) Blocker() (Blocker, bool) {
 	if k.def == nil {
-		return nil
+		return nil, false
 	}
-	return k.def.blocker
+	by, blocks := k.def.disposition.(Blocker)
+	return by, blocks
 }
 
 // ReadinessRole reports the readiness family this kind belongs to. The zero
@@ -53,7 +74,7 @@ func (k Kind) ReadinessRole() ReadinessRole {
 	if k.def == nil {
 		return roleInvalid
 	}
-	return k.def.role
+	return k.def.disposition.readinessRole()
 }
 
 // String returns the serialization key for this kind.
@@ -93,54 +114,45 @@ var (
 	registeredKinds []Kind // canonical kinds in declaration order, for stable enumeration
 )
 
-// register mints a kind of a role that does not block, records it as the
-// single authority for kind validity, and requires its readiness role.
-// Requiring role at the one birth site is the compile-time gate: a new kind
-// line cannot be written without classifying how it disposes toward
-// readiness, and var, registry, and role are set together.
+// register mints a kind with its disposition and records it as the single
+// authority for kind validity. Requiring the disposition at the one birth site
+// is the compile-time gate: a new kind line cannot be written without saying
+// how it disposes toward readiness, and a blocking kind cannot be written
+// without saying how it blocks — its phrase, its clearing act and how routing
+// treats it are all read off its Blocker, so adding one is this one line.
 // [LAW:one-source-of-truth] One birth site for every kind.
-func register(key string, role ReadinessRole) Kind {
-	if role == roleInvalid {
-		panic("annotation: kind " + key + " registered without a readiness role")
+// [LAW:single-enforcer] Keys are unique here, and so are reserved labels: a
+// label is what the label annotator matches, so it raises one kind.
+func register(key string, d disposition) Kind {
+	if d == nil {
+		panic("annotation: kind " + key + " registered without a disposition")
 	}
-	if role == RoleBlocking {
-		panic("annotation: blocking kind " + key + " registered without how it blocks; use registerBlocking")
-	}
-	return mint(key, role, nil)
-}
-
-// registerBlocking mints a blocking kind together with how it blocks, so
-// adding a blocking kind is this one line: its phrase, its clearing act and
-// how routing treats it are all read off by.
-// [LAW:one-source-of-truth] The kind and its Blocker are one declaration;
-// no consumer keeps a second list of which kinds block or how.
-func registerBlocking(key string, by Blocker) Kind {
-	if by == nil {
-		panic("annotation: blocking kind " + key + " registered without a Blocker")
-	}
-	return mint(key, RoleBlocking, by)
-}
-
-func mint(key string, role ReadinessRole, by Blocker) Kind {
 	if _, exists := kindRegistry[key]; exists {
 		panic("annotation: duplicate kind key " + key)
 	}
-	k := Kind{def: &kindDef{key: key, role: role, blocker: by}}
+	if label, ok := d.(ReservedLabel); ok {
+		for _, other := range registeredKinds {
+			if taken, ok := other.def.disposition.(ReservedLabel); ok && taken.Label == label.Label {
+				panic("annotation: reserved label " + label.Label + " raises both " + other.def.key + " and " + key)
+			}
+		}
+	}
+	k := Kind{def: &kindDef{key: key, disposition: d}}
 	kindRegistry[key] = k
 	registeredKinds = append(registeredKinds, k)
 	return k
 }
 
 var (
-	MissingField          = registerBlocking("missing_field", RequiredField{})                                      // a required field is empty or unset
-	OpenDependency        = registerBlocking("open_dependency", Dependency{ViaEpic: false})                         // issue depends on an open ticket
-	InheritedDependency   = registerBlocking("inherited_dependency", Dependency{ViaEpic: true})                     // an open ticket blocks an epic this issue sits under
-	RankInversion         = register("rank_inversion", RoleRankInversion)                                           // dependency is ranked below the dependent
-	Orphaned              = register("orphaned", RoleOrphaned)                                                      // in_progress with no update past the orphaned threshold
-	NeedsDesign           = registerBlocking("needs_design", ReservedLabel{Label: NeedsDesignLabel})                // carries the needs-design label
-	External              = registerBlocking("external", ReservedLabel{Label: ExternalLabel, SettledOutside: true}) // carries the external label: the issue waits on an event outside this repo
-	EarlierSiblingPending = registerBlocking("earlier_sibling_pending", EarlierSibling{})                           // an earlier same-lane sibling under the parent epic is still open
-	FocusPath             = register("focus_path", RoleNone)                                                        // a focused goal or a derived prerequisite of one; the backlog/next focus-scope membership fact
+	MissingField          = register("missing_field", RequiredField{})                                      // a required field is empty or unset
+	OpenDependency        = register("open_dependency", Dependency{ViaEpic: false})                         // issue depends on an open ticket
+	InheritedDependency   = register("inherited_dependency", Dependency{ViaEpic: true})                     // an open ticket blocks an epic this issue sits under
+	RankInversion         = register("rank_inversion", rankInversionSignal)                                 // dependency is ranked below the dependent
+	Orphaned              = register("orphaned", orphanedSignal)                                            // in_progress with no update past the orphaned threshold
+	NeedsDesign           = register("needs_design", ReservedLabel{Label: NeedsDesignLabel})                // carries the needs-design label
+	External              = register("external", ReservedLabel{Label: ExternalLabel, SettledOutside: true}) // carries the external label: the issue waits on an event outside this repo
+	EarlierSiblingPending = register("earlier_sibling_pending", EarlierSibling{})                           // an earlier same-lane sibling under the parent epic is still open
+	FocusPath             = register("focus_path", noSignal)                                                // a focused goal or a derived prerequisite of one; the backlog/next focus-scope membership fact
 )
 
 func init() {
