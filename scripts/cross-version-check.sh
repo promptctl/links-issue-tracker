@@ -101,7 +101,7 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # TestNoCIJobWritesToTheTracker holds this line before any write.
 export GIT_ALLOW_PROTOCOL=file
 git init -q --bare "$work/remote.git"
-git clone -q "$work/remote.git" "$work/producer" 2>/dev/null
+git clone -q "$work/remote.git" "$work/producer"
 cd "$work/producer"
 git config user.email ci@example.invalid
 git config user.name cross-version-check
@@ -191,7 +191,7 @@ remote_holds_only_lits_refs "this tree raised it"
 # with lifeboat dump, which never migrates, and the release could not raise it
 # past v$target anyway, so what it reads is what the remote holds.
 git clone -q "$work/remote.git" "$work/stale"
-remote_schema="$(cd "$work/stale" && "$previous" init --skip-hooks >/dev/null 2>&1 &&
+remote_schema="$(cd "$work/stale" && "$previous" init --skip-hooks >/dev/null &&
     "$previous" lifeboat dump | jq '[.tables[] | select(.name == "goose_db_version") | .rows[][1]] | max')"
 [ "$remote_schema" = "$tree_max" ] ||
     fail "the remote is at schema v$remote_schema after the raise, not v$tree_max"
