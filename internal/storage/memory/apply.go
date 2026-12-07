@@ -57,8 +57,8 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
-	pos := e.positions()
-	current, err := e.hydrate(rec, pos, set)
+	snap := e.snapshot()
+	current, err := e.hydrate(rec, snap, set)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}
@@ -90,7 +90,7 @@ func (e *Engine) apply(id model.ID, plan storage.ChangePlan) (storage.Change, st
 	e.writeIssue(rec, patch.issue)
 	e.setLabels(rec.id, model.RawTexts(patch.issue.Labels), now, patch.actor)
 	e.recordEvents(events)
-	issue, err := e.hydrate(rec, e.positions(), set)
+	issue, err := e.hydrate(rec, e.snapshot(), set)
 	if err != nil {
 		return storage.Change{}, storage.Applied{}, err
 	}

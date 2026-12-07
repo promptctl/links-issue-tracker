@@ -84,14 +84,14 @@ func (e *Engine) currentState(ids []model.ID) (storage.CurrentState, error) {
 	if err != nil {
 		return storage.CurrentState{}, err
 	}
-	pos := e.positions()
+	snap := e.snapshot()
 	now := storage.CurrentState{Issues: map[model.ID]model.Issue{}, Parents: map[model.ID][]model.ID{}, BlockedBy: map[model.ID][]model.ID{}}
 	for _, id := range ids {
 		rec, ok := e.issues[id]
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos, set)
+		issue, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return storage.CurrentState{}, err
 		}

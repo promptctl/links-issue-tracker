@@ -82,13 +82,18 @@ func Carriers(inherited []Inheritance, label Text) []ID {
 	return carriers
 }
 
-// AllLabels is every label the issue has: its own, then each it inherits that
-// it does not also carry itself, once. It is what "does this ticket have label
-// X" reads — a filter, a workflow binding — while Labels stays the ticket's
-// own, the ones it stores and an edit can change.
-func (i Issue) AllLabels() []Text {
-	all := slices.Clone(i.Labels)
-	for _, from := range i.Inherited {
+// AllLabels is every label the issue has (HeldLabels). It is what "does this
+// ticket have label X" reads — a filter, a workflow binding — while Labels
+// stays the ticket's own, the ones it stores and an edit can change.
+func (i Issue) AllLabels() []Text { return HeldLabels(i.Labels, i.Inherited) }
+
+// HeldLabels is every label an issue carrying own and inheriting inherited
+// has: its own, then each it inherits that it does not also carry itself,
+// once. [LAW:one-source-of-truth] The one rule for which labels an issue has,
+// read off a hydrated issue (AllLabels) and off its stored rows alike.
+func HeldLabels(own []Text, inherited []Inheritance) []Text {
+	all := slices.Clone(own)
+	for _, from := range inherited {
 		for _, label := range from.Labels {
 			if !slices.Contains(all, label) {
 				all = append(all, label)

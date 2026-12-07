@@ -1191,8 +1191,8 @@ func (s *Store) selectedIssueIDs(ctx context.Context, filter storage.ListIssuesF
 	if err != nil {
 		return nil, false, err
 	}
-	for _, label := range labels {
-		holders, err := s.labelHolders(ctx, label)
+	if len(labels) > 0 {
+		holders, err := s.labelHolders(ctx, labels)
 		if err != nil {
 			return nil, false, err
 		}

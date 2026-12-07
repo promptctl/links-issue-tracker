@@ -81,34 +81,35 @@ func inheritedLabels(ctx context.Context, q rowQueryer, ids []model.ID) (map[mod
 	return out, nil
 }
 
-// labelHolders is every issue that has label, its own or inherited: the issues
-// carrying it, and each issue under one of them whose chain of epics
-// (epicChains, the climb hydration reads too) passes through a carrier. The
-// descent from the carriers only finds candidates; the climb decides, so a
-// child restored data gives two parents has the label only through the parent
-// it is read under. [LAW:one-source-of-truth]
-func (s *Store) labelHolders(ctx context.Context, label string) ([]model.ID, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT issue_id FROM labels WHERE label = ?`, label)
+// labelHolders is every issue that has every one of labels, its own or
+// inherited, judged by the rule hydration reads (model.HeldLabels over the
+// issue's own labels and inheritedLabels). An issue has the first label only
+// by carrying it or by sitting under an epic that does, so the carriers of the
+// first and everything below them are the only candidates: one descent finds
+// them, and one read of their labels and one climb judge them all.
+// [LAW:one-source-of-truth]
+func (s *Store) labelHolders(ctx context.Context, labels []string) ([]model.ID, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT issue_id FROM labels WHERE label = ?`, labels[0])
 	if err != nil {
-		return nil, fmt.Errorf("list the issues labeled %s: %w", label, err)
+		return nil, fmt.Errorf("list the issues labeled %s: %w", labels[0], err)
 	}
 	defer rows.Close()
-	carriers := map[model.ID]bool{}
-	var holders []model.ID
+	var candidates []model.ID
 	for rows.Next() {
 		var id model.ID
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan an issue labeled %s: %w", label, err)
+			return nil, fmt.Errorf("scan an issue labeled %s: %w", labels[0], err)
 		}
-		carriers[id] = true
-		holders = append(holders, id)
+		candidates = append(candidates, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var candidates []model.ID
-	seen := maps.Clone(carriers)
-	for frontier := slices.Clone(holders); len(frontier) > 0; {
+	seen := map[model.ID]bool{}
+	for _, id := range candidates {
+		seen[id] = true
+	}
+	for frontier := slices.Clone(candidates); len(frontier) > 0; {
 		children, err := s.childIDsOfParents(ctx, frontier)
 		if err != nil {
 			return nil, err
@@ -122,14 +123,15 @@ func (s *Store) labelHolders(ctx context.Context, label string) ([]model.ID, err
 			}
 		}
 	}
-	chains, err := epicChains(ctx, s.db, candidates)
+	own, err := loadLabelsByIssueIDs(ctx, s.db, candidates)
 	if err != nil {
 		return nil, err
 	}
-	for _, candidate := range candidates {
-		if slices.ContainsFunc(chains[candidate], func(epic model.ID) bool { return carriers[epic] }) {
-			holders = append(holders, candidate)
-		}
+	inherited, err := inheritedLabels(ctx, s.db, candidates)
+	if err != nil {
+		return nil, err
 	}
-	return holders, nil
+	return slices.DeleteFunc(candidates, func(id model.ID) bool {
+		return !storage.HasEveryLabel(model.HeldLabels(model.Texts(own[id]), inherited[id]), labels)
+	}), nil
 }

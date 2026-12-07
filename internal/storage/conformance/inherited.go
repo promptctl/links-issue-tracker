@@ -48,6 +48,7 @@ func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, s
 	}
 	holders("an outer epic's label", storage.ListIssuesFilter{LabelsAll: []string{"perf"}}, outer.ID, inner.ID, ticket.ID)
 	holders("an inherited and an own label", storage.ListIssuesFilter{LabelsAll: []string{"perf", "own"}}, ticket.ID)
+	holders("labels from two epics", storage.ListIssuesFilter{LabelsAll: []string{"ui", "perf"}}, inner.ID, ticket.ID)
 	if got := mustList(t, ctx, st, storage.ListIssuesFilter{LabelsAll: []string{"perf"}, Limit: 1}); len(got) != 1 {
 		t.Errorf("ListIssues(labels [perf], limit 1) returned %d issues, want 1", len(got))
 	}

@@ -23,10 +23,10 @@ func (e *Engine) ApplyConfig(ctx context.Context, in storage.ApplyConfigInput) (
 		return model.ConfigApplied{}, nil, err
 	}
 	plan, err := storage.PlanApply(held, model.ConfigHeads(applies), in, func(prior model.StatusSet) ([]model.Issue, error) {
-		pos := e.positions()
+		snap := e.snapshot()
 		leaves := make([]model.Issue, 0, len(e.issues))
 		for _, rec := range e.issues {
-			issue, err := e.hydrate(rec, pos, prior)
+			issue, err := e.hydrate(rec, snap, prior)
 			if err != nil {
 				return nil, err
 			}

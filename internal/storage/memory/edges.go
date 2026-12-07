@@ -309,8 +309,8 @@ func (e *Engine) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[mod
 		return nil, err
 	}
 
-	pos := e.positions()
-	ancestry := e.rankAncestry(pos)
+	snap := e.snapshot()
+	ancestry := e.rankAncestry(snap)
 	out := map[model.ID]storage.IssueRelations{}
 	for _, id := range ids {
 		if _, done := out[id]; done {
@@ -320,11 +320,11 @@ func (e *Engine) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[mod
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos, set)
+		issue, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return nil, err
 		}
-		bucketed, err := e.bucketRelations(id, e.incidentRelations(id), pos, set, ancestry)
+		bucketed, err := e.bucketRelations(id, e.incidentRelations(id), snap, set, ancestry)
 		if err != nil {
 			return nil, err
 		}
@@ -379,7 +379,7 @@ func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Famil
 			recs = append(recs, rec)
 		}
 	}
-	issues, err := e.hydrateAll(recs, e.positions(), set)
+	issues, err := e.hydrateAll(recs, e.snapshot(), set)
 	if err != nil {
 		return claims.Family{}, err
 	}
@@ -470,7 +470,7 @@ func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, 
 			edges = append(edges, storage.DependencyEdge{Dependent: rel.SrcID, Dependency: rel.DstID})
 		}
 	}
-	return storage.NewDependencyOrder(e.rankAncestry(e.positions()), edges), nil
+	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), edges), nil
 }
 
 // incidentRelations returns every edge touching issueID in either direction,
@@ -548,7 +548,7 @@ func (e *Engine) parentsLeftWithout(childID, parentID model.ID) int {
 // (a blocked-by edge reads "src blocked-by dst", which makes BlockedBy and
 // Blocks the two readings of one edge set) lives in exactly one place.
 // [LAW:single-enforcer]
-func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, pos map[model.ID]int, set model.StatusSet, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
+func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, snap snapshot, set model.StatusSet, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
 	out := storage.IssueRelations{Children: []model.Issue{}, BlockedBy: []model.Issue{}, Blocks: []model.Issue{}}
 	for _, rel := range relations {
 		// Which bucket an edge lands in is a function of its type and which
@@ -573,7 +573,7 @@ func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, p
 		if !present {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos, set)
+		issue, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return storage.IssueRelations{}, err
 		}
@@ -592,7 +592,7 @@ func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, p
 // relatedIssues returns the hydrated related-to counterparts of focalID. It is
 // GetIssueAdjacency's concern alone — no batch consumer wants peer links, which
 // is why they stay out of the shared IssueRelations shape.
-func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, pos map[model.ID]int, set model.StatusSet, ancestry storage.RankAncestry) ([]model.Issue, error) {
+func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, snap snapshot, set model.StatusSet, ancestry storage.RankAncestry) ([]model.Issue, error) {
 	out := []model.Issue{}
 	for _, rel := range relations {
 		if rel.Type != model.RelRelatedTo {
@@ -606,7 +606,7 @@ func (e *Engine) relatedIssues(focalID model.ID, relations []model.Relation, pos
 		if !ok {
 			continue
 		}
-		issue, err := e.hydrate(rec, pos, set)
+		issue, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return nil, err
 		}
