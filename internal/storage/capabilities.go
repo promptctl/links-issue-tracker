@@ -526,13 +526,19 @@ type Operability struct {
 	// LockingContract clears every contract that can lock this lit out. Read
 	// beside MinWriterSchema, on the same terms.
 	LockingContract int64
+	// ReadErr is why the verdict could not be read from a remote head: its
+	// shape, minimum writer or contract read failed. The lit then may not
+	// read or write the head on it; a landing still adopts the head, as it
+	// does at any schema. An open that cannot read its own store fails
+	// instead, so a workspace's verdict never carries one.
+	ReadErr error
 }
 
 // Ahead reports whether the store's schema is above the lit's support.
 func (o Operability) Ahead() bool { return o.Schema > o.MaxSupported }
 
 // Readable reports whether the lit may read the store.
-func (o Operability) Readable() bool { return len(o.MissingShape) == 0 }
+func (o Operability) Readable() bool { return o.ReadErr == nil && len(o.MissingShape) == 0 }
 
 // Writable reports whether the lit may write the store.
 func (o Operability) Writable() bool {
@@ -553,6 +559,9 @@ func (o Operability) SchemaAhead() int64 {
 // [LAW:one-source-of-truth] one wording for one fact.
 func (o Operability) Reasons() []string {
 	var reasons []string
+	if o.ReadErr != nil {
+		reasons = append(reasons, fmt.Sprintf("what it holds could not be read (%v)", o.ReadErr))
+	}
 	if len(o.MissingShape) > 0 {
 		reasons = append(reasons, "its schema lacks tables or columns this binary reads: "+strings.Join(o.MissingShape, ", "))
 	}
@@ -578,14 +587,15 @@ func (o Operability) StepBack() (contract int64, ok bool) {
 
 // EventRecord is why the lit may or may not write the store, as event facts
 // under prefix: its minimum writer schema, why that could not be read, the
-// shape it lacks, and whether the lit may not write it. Each surface names
-// the store's schema under a key of its own.
+// shape it lacks, whether the lit may not write it, and why the verdict could
+// not be read. Each surface names the store's schema under a key of its own.
 func (o Operability) EventRecord(prefix string) map[string]any {
 	return map[string]any{
 		prefix + "min_writer_schema":       o.MinWriterSchema,
 		prefix + "min_writer_schema_error": telemetry.ErrorText(o.MinWriterSchemaErr),
 		prefix + "missing_shape":           append([]string{}, o.MissingShape...),
 		prefix + "read_only":               !o.Writable(),
+		prefix + "read_error":              telemetry.ErrorText(o.ReadErr),
 	}
 }
 

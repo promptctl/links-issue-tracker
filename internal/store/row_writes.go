@@ -26,7 +26,9 @@ type column[T any] struct {
 }
 
 // bind is the column name, bound to value.
-func bind[T any](name string, value func(T) any) column[T] { return column[T]{name: name, value: value} }
+func bind[T any](name string, value func(T) any) column[T] {
+	return column[T]{name: name, value: value}
+}
 
 // rowWrites are one table's whole-row statements, all built from one list of
 // its columns and one list of its primary key's columns: the insert, the
@@ -181,7 +183,9 @@ func (w rowWrites[K, R]) removeRow(ctx context.Context, x execer, key K) error {
 func applyRowDelta[K comparable, R any](ctx context.Context, tx *sql.Tx, w rowWrites[K, R], delta tableDelta[K, R]) error {
 	return applyTableDelta(ctx, tx, delta,
 		func(ctx context.Context, tx *sql.Tx, key K) error { return w.removeRow(ctx, tx, key) },
-		func(ctx context.Context, tx *sql.Tx, change rowChange[R]) error { return w.updateRow(ctx, tx, change.now) },
+		func(ctx context.Context, tx *sql.Tx, change rowChange[R]) error {
+			return w.updateRow(ctx, tx, change.now)
+		},
 		func(ctx context.Context, tx *sql.Tx, row R) error { return w.insertRow(ctx, tx, row) })
 }
 

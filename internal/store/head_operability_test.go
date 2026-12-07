@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,27 @@ func TestARemoteThisStoreHoldsNoHeadOfReadsNoVerdict(t *testing.T) {
 	}
 	if !sameOperability(op, storage.Operability{}) {
 		t.Fatalf("headOperability(unknown) = %+v, want the zero value", op)
+	}
+}
+
+// A head whose verdict cannot be read is judged by that failure: the settle
+// gets an unwritable verdict naming it, not an error, so a landing still
+// adopts the head and only a reconcile refuses it. A read cut off by its
+// context is the failure here.
+func TestAHeadWhoseVerdictCannotBeReadIsUnwritable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	ahead := st.schemaSupport().Max + 1
+	head := remoteSchema{version: ahead, known: true, head: headCommit(t, ctx, st)}
+	cut, cancel := context.WithCancel(ctx)
+	cancel()
+	op, err := st.headOperability(cut, head)
+	if err != nil {
+		t.Fatalf("headOperability(a read that fails) error = %v, want the failure as the verdict", err)
+	}
+	if op.Writable() || !errors.Is(op.ReadErr, context.Canceled) || op.Schema != ahead {
+		t.Fatalf("headOperability(a read that fails) = %+v, want an unwritable verdict at schema %d carrying the read's error", op, ahead)
 	}
 }
 

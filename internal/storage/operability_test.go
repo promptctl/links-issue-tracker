@@ -36,6 +36,8 @@ func TestAStoreIsWritableUnlessItsShapeOrMinimumWriterSaysOtherwise(t *testing.T
 			[]string{"its minimum writer schema cannot be read (not a version)"}},
 		{"a newer store lacking what the lit reads", newer(Operability{MissingShape: []string{"issues.title", "labels"}}), true, false,
 			[]string{"its schema lacks tables or columns this binary reads: issues.title, labels"}},
+		{"a newer store whose verdict could not be read", newer(Operability{ReadErr: errors.New("read failed")}), true, false,
+			[]string{"what it holds could not be read (read failed)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.op.Ahead(); got != tc.ahead {
@@ -101,7 +103,10 @@ func TestOperabilityEventFactsSayWhyUnderThePrefix(t *testing.T) {
 	if !slices.Equal(unreadable["m.missing_shape"].([]string), []string{"labels"}) || *unreadable["m.min_writer_schema_error"].(*string) != "x" || unreadable["m.read_only"] != true {
 		t.Errorf("unreadable facts = %v", unreadable)
 	}
-	if writable := (Operability{Schema: 12, MaxSupported: 12}).EventRecord("m."); writable["m.read_only"] != false {
+	if writable := (Operability{Schema: 12, MaxSupported: 12}).EventRecord("m."); writable["m.read_only"] != false || writable["m.read_error"].(*string) != nil {
 		t.Errorf("writable facts = %v", writable)
+	}
+	if unread := (Operability{Schema: 13, MaxSupported: 12, ReadErr: errors.New("y")}).EventRecord("m."); unread["m.read_only"] != true || *unread["m.read_error"].(*string) != "y" {
+		t.Errorf("unread verdict facts = %v", unread)
 	}
 }

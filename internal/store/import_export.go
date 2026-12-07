@@ -628,4 +628,3 @@ var labelWrites = rowWritesOf("labels",
 	bind("created_at", func(l model.Label) any { return l.CreatedAt.Format(time.RFC3339Nano) }),
 	bind("created_by", func(l model.Label) any { return l.CreatedBy }),
 )
-

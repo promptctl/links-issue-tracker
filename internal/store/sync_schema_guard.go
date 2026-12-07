@@ -110,7 +110,11 @@ func (s *Store) freshnessHeadSchema(ctx context.Context, fresh storage.SyncFresh
 // headOperability is what this binary may do with the remote head the
 // caller read, judged as the open judges a workspace (operability) on data
 // read AS OF that head, so a sync and an open of one schema give one verdict.
-// A remote this store holds no head of has none read, which is not ahead.
+// A remote this store holds no head of has none read, which is not ahead. A
+// verdict whose read fails is a verdict, not a failed settle: the head is
+// unwritable for that reason, which its event records, and a landing adopts
+// it as it adopts a head at any schema. [LAW:no-silent-failure] the failure
+// is the verdict's reason, refused on and reported, never dropped.
 // Every settle reports it, and the reconcile's replay refuses on it
 // (refuseSchemaAhead), so the owner channel ends the episode on the same
 // judgement the guard raised it from. A push reads no operability: it is
@@ -125,7 +129,12 @@ func (s *Store) headOperability(ctx context.Context, remoteHead remoteSchema) (s
 	if err != nil {
 		return storage.Operability{}, err
 	}
-	return s.operability(ctx, at, remoteHead.version, s.schemaSupport().Max)
+	max := s.schemaSupport().Max
+	op, err := s.operability(ctx, at, remoteHead.version, max)
+	if err != nil {
+		return storage.Operability{Schema: remoteHead.version, MaxSupported: max, ReadErr: err}, nil
+	}
+	return op, nil
 }
 
 // refuseSchemaAhead refuses a reconcile's replay onto remote/branch whose

@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
-	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
 
 // declareMinWriterSchema writes meta.min_writer_schema as value directly,
@@ -263,13 +261,10 @@ func TestRollbackSnapshotIsOneTheOlderLitWrites(t *testing.T) {
 	}
 }
 
-// sameOperability compares two verdicts field by field: an operability holds
-// a slice and an error, so it is not comparable with ==. Errors compare by
-// their text, the form a verdict reports them in.
+// sameOperability compares two verdicts by every field: an operability holds
+// a slice and errors, so it is not comparable with ==. Its printed form names
+// every field, errors by their text, the form a verdict reports them in, so a
+// field added to the verdict is compared without a hand-kept list.
 func sameOperability(a, b storage.Operability) bool {
-	return a.Schema == b.Schema && a.MaxSupported == b.MaxSupported &&
-		slices.Equal(a.MissingShape, b.MissingShape) &&
-		a.MinWriterSchema == b.MinWriterSchema &&
-		telemetry.ErrorText(a.MinWriterSchemaErr) == telemetry.ErrorText(b.MinWriterSchemaErr) &&
-		a.LockingContract == b.LockingContract
+	return fmt.Sprintf("%+v", a) == fmt.Sprintf("%+v", b)
 }
