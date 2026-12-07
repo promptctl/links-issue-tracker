@@ -670,6 +670,25 @@ func containerStateFollowsLiveChildren(t *testing.T, ctx context.Context, st sto
 		t.Fatalf("Apply archive epic error = %v", err)
 	}
 	assertState(t, ctx, st, epic.ID, model.CategoryActive, "an archived epic keeps its whole child set")
+
+	// Deletion reads the same way: a deleted child leaves a live epic's
+	// reading, and a deleted epic counts every child again.
+	other := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	done := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("done"), Lane: storage.SharedLane, Topic: "core", ParentID: other.ID})
+	gone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("gone"), Lane: storage.SharedLane, Topic: "core", ParentID: other.ID})
+	for _, step := range []struct {
+		id     model.ID
+		action model.Action
+	}{{done.ID, model.Done{}}, {gone.ID, model.Delete{}}} {
+		if _, err := st.Apply(ctx, step.id, storage.Change{Action: step.action, Actor: "ada"}); err != nil {
+			t.Fatalf("Apply %T to %s error = %v", step.action, step.id, err)
+		}
+	}
+	assertState(t, ctx, st, other.ID, model.CategoryFinished, "the deleted child is out of a live epic's reading")
+	if _, err := st.Apply(ctx, other.ID, storage.Change{Action: model.Delete{}, Actor: "ada"}); err != nil {
+		t.Fatalf("Apply delete epic error = %v", err)
+	}
+	assertState(t, ctx, st, other.ID, model.CategoryActive, "a deleted epic keeps its whole child set")
 }
 
 // aMoveRecordsItsEvent: a move takes a ticket to another status of its

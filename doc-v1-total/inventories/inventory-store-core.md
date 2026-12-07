@@ -520,7 +520,7 @@ ORDER BY r.dst_id ASC, i.item_rank ASC
 ```
 failure → `fmt.Errorf("load child states: %w", err)`. Rows are scanned with `scanState(rows, &parent)` and grouped by parent in rank order.
 
-Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`). A live epic, its listing, the live set and Doctor answer over an archived child whose `archived_at` does not parse, and over a damaged top-level archived row (`TestADamagedArchivedRowFailsNoReadOfLiveWork`, `damaged_frozen_rows_test.go`).
+Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`). A live epic's listing, the live set and Doctor answer over an archived child and a deleted child whose timestamps do not parse, and over a damaged top-level archived row (`TestADamagedRowOutOfTheFlowFailsNoReadOfLiveWork`, `damaged_frozen_rows_test.go`).
 
 #### 5.4 `GetIssue(ctx, id) (model.Issue, error)`
 
