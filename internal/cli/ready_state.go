@@ -355,9 +355,10 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 }
 
 // holdsBack reports whether an epic's gate holds subject back: every issue
-// under the epic but one the gate already waits on.
+// under the epic but the gate itself, since nothing waits on itself, and one
+// the gate already waits on.
 func (h heldAncestry) holdsBack(gate model.ID, subject storage.IssueRelations) bool {
-	return !h.waitsOn[gate][subject.Issue.ID]
+	return gate != subject.Issue.ID && !h.waitsOn[gate][subject.Issue.ID]
 }
 
 // fetchWaitGraph loads the links that can hold of every issue reachable from

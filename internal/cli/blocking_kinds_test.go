@@ -23,6 +23,17 @@ func blockingKinds() []annotation.Kind {
 	return blocking
 }
 
+// blockingAnnotation is an annotation of kind, as the annotators raise it: a
+// kind an epic passes down names the epic it came from, epic-1.
+func blockingAnnotation(kind annotation.Kind, message string) annotation.Annotation {
+	by, _ := kind.Blocker()
+	var via model.ID
+	if _, passed := by.(annotation.ViaEpic); passed {
+		via = "epic-1"
+	}
+	return annotation.Annotation{Kind: kind, Message: message, Via: via}
+}
+
 // pinnedBlocking is how one blocking kind reads and routes, written out by
 // hand: what every surface that reports or enforces a block reads off a reason
 // of that kind.
@@ -123,12 +134,7 @@ func TestBlockingKindRoutingIsPinned(t *testing.T) {
 			if !ok {
 				t.Fatalf("blocking kind %s is not pinned", kind)
 			}
-			by, _ := kind.Blocker()
-			var via model.ID
-			if _, passed := by.(annotation.ViaEpic); passed {
-				via = "epic-1"
-			}
-			readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: detail[kind], Via: via}})
+			readiness := ClassifyReadiness([]annotation.Annotation{blockingAnnotation(kind, detail[kind])})
 			reasons, isBlocked := readiness.Blocked()
 			if !isBlocked {
 				t.Fatalf("a %s annotation classified as ready", kind)

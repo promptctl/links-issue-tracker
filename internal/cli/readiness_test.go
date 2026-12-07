@@ -107,7 +107,7 @@ func TestClassifyReadinessCoversEveryRegisteredKind(t *testing.T) {
 	t.Parallel()
 	for _, kind := range annotation.Kinds() {
 		t.Run(kind.String(), func(t *testing.T) {
-			r := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "x"}})
+			r := ClassifyReadiness([]annotation.Annotation{blockingAnnotation(kind, "x")})
 			switch kind.ReadinessRole() {
 			case annotation.RoleBlocking:
 				if r.IsReady() {

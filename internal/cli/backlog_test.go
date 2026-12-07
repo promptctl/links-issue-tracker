@@ -411,7 +411,7 @@ func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 func TestBacklogPhrasesEveryBlockingKind(t *testing.T) {
 	t.Parallel()
 	for _, kind := range blockingKinds() {
-		readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail"}})
+		readiness := ClassifyReadiness([]annotation.Annotation{blockingAnnotation(kind, "test-detail")})
 		reasons := nonDependencyBlockingReasons(readiness)
 		if labels := readiness.DependencyLabels(); len(labels) != 0 {
 			if len(labels) != 1 || !strings.HasPrefix(fmt.Sprint(labels[0]), "test-detail") || len(reasons) != 0 {
