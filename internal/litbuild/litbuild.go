@@ -37,9 +37,9 @@ func (b Binary) Path() string { return b.path }
 // nothing.
 const buildWaitDelay = 10 * time.Second
 
-// Build compiles ./cmd/lit into dir as dir/lit (dir/lit.exe on Windows),
-// under ctx, with the race detector when race is set, and proves the result
-// runs. The compiler's output goes to output.
+// Build compiles ./cmd/lit into dir for the host it runs on, under ctx, with
+// the race detector when race is set, and proves the result runs. The
+// compiler's output goes to output.
 //
 // The build is deliberately unstamped — no -ldflags version metadata, unlike
 // `just build` and goreleaser. Claiming release provenance is goreleaser's
@@ -49,18 +49,20 @@ const buildWaitDelay = 10 * time.Second
 // and a date would also make the binary depend on the checkout's index rather
 // than its source.
 //
-// The environment is inherited untouched: the cgo ICU/zstd search paths this
-// build needs live in `go env` or in what scripts/cgo-env.sh exported, the
-// repository's one home for them. [LAW:single-enforcer] re-deriving them here
-// would be a second copy to drift from that script.
+// The environment is inherited, all but the target platform: the cgo ICU/zstd
+// search paths this build needs live in `go env` or in what scripts/cgo-env.sh
+// exported, the repository's one home for them. [LAW:one-source-of-truth]
+// re-deriving them here would be a second copy to drift from that script.
 func Build(ctx context.Context, dir string, output io.Writer, race bool) (Binary, error) {
 	root, err := ModuleRoot()
 	if err != nil {
 		return Binary{}, err
 	}
-	// The binary is named as this host names an executable, because this host
-	// runs it: the probe below, and every caller after it. Windows runs only a
-	// file whose extension PATHEXT lists, whatever its path says.
+	// A Binary is one this host runs, so this host decides both what the build
+	// targets and what the file is called: a GOOS or GOARCH set in the
+	// environment or by `go env -w` would otherwise build for a platform the
+	// file's name does not match, and Windows runs only a file whose extension
+	// PATHEXT lists. [LAW:one-source-of-truth]
 	name := "lit"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -75,6 +77,7 @@ func Build(ctx context.Context, dir string, output io.Writer, race bool) (Binary
 	// caller could hand it. [LAW:types-are-the-program]
 	build := exec.CommandContext(ctx, "go", args...)
 	build.Dir = root
+	build.Env = append(os.Environ(), "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH)
 	build.Stdout, build.Stderr = output, output
 	build.WaitDelay = buildWaitDelay
 	if err := build.Run(); err != nil {
