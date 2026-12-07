@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/store"
@@ -56,10 +57,11 @@ func mirrorRefs(t *testing.T, base string) map[string]string {
 	}
 	refs := map[string]string{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+		repo := filepath.Join(base, entry.Name(), "repo.git")
+		if _, err := os.Stat(repo); err != nil {
+			continue // not a mirror: the base's root file, Dolt's spools
 		}
-		out, err := exec.Command("git", "--git-dir", filepath.Join(base, entry.Name(), "repo.git"), "for-each-ref").CombinedOutput()
+		out, err := exec.Command("git", "--git-dir", repo, "for-each-ref").CombinedOutput()
 		if err != nil {
 			t.Fatalf("list refs of mirror %s: %v: %s", entry.Name(), err, out)
 		}
@@ -93,6 +95,24 @@ func TestAReceiveCloneStartsWithTheLiveMirrorsAndTakesItsOwnAwayWithIt(t *testin
 		if seeded[key] != refs {
 			t.Fatalf("the clone's mirror %s holds refs\n%s\nbefore its fetch; want the live mirror's\n%s", key, seeded[key], refs)
 		}
+	}
+	// The seed is the mirrors and nothing else of the live base: its root
+	// file is the clone's own, and Dolt's spools are one process's scratch.
+	want := []string{"root"}
+	for key := range live {
+		want = append(want, key)
+	}
+	entries, err := os.ReadDir(cloneBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the clone's base holds %v before its fetch; want exactly %v", got, want)
 	}
 
 	removeReceiveClone(testStderr(t), clone)

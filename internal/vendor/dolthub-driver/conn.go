@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/dolthub/dolt/go/cmd/dolt/commands/engine"
@@ -27,28 +28,34 @@ import (
 )
 
 var _ driver.Conn = (*DoltConn)(nil)
+var _ driver.Pinger = (*DoltConn)(nil)
+var _ driver.ConnPrepareContext = (*DoltConn)(nil)
+var _ driver.ExecerContext = (*DoltConn)(nil)
+var _ driver.QueryerContext = (*DoltConn)(nil)
+
+// globalQueryPid is a monotonically-increasing counter used to assign each query
+// a unique PID, mirroring SessionManager.nextPid() in the go-mysql-server server path.
+var globalQueryPid atomic.Uint64
 
 // DoltConn is a driver.Conn implementation that represents a connection to a dolt database located on the filesystem
 type DoltConn struct {
-	se         *engine.SqlEngine
-	gmsCtx     *gms.Context
-	DataSource *DoltDataSource
-	cfg        *Config
+	se     *engine.SqlEngine
+	gmsCtx *gms.Context
+	cfg    *Config
+
+	// non-nil while a query is active.  database/sql serializes
+	// all calls to Conn and any object returned by that Conn
+	// (Rows, Result, Tx, etc.), so use without explicit locking
+	// here is safe.
+	activeQueryCtx *gms.Context
 }
 
 // Prepare packages up |query| as a *doltStmt so it can be executed. If multistatements mode
 // has been enabled, then a *doltMultiStmt will be returned, capable of executing multiple statements.
 func (d *DoltConn) Prepare(query string) (driver.Stmt, error) {
-	// Reuse the same ctx instance, but update the QueryTime to the current time.
-	// Statements are executed serially on a connection, so it's safe to reuse
-	// the same ctx instance and update the time.
-	d.gmsCtx.SetQueryTime(time.Now())
-
 	multi := false
 	if d.cfg != nil {
 		multi = d.cfg.MultiStatements
-	} else if d.DataSource != nil {
-		multi = d.DataSource.ParamIsTrue(MultiStatementsParam)
 	}
 
 	if multi {
@@ -61,9 +68,8 @@ func (d *DoltConn) Prepare(query string) (driver.Stmt, error) {
 // prepareSingleStatement creates a doltStmt from |query|.
 func (d *DoltConn) prepareSingleStatement(query string) (*doltStmt, error) {
 	return &doltStmt{
-		query:   query,
-		se:      d.se,
-		session: d.gmsCtx,
+		conn:  d,
+		query: query,
 	}, nil
 }
 
@@ -93,8 +99,56 @@ func (d *DoltConn) prepareMultiStatement(query string) (*doltMultiStmt, error) {
 	return &doltMultiStmt, nil
 }
 
+// beginQuery creates a fresh per-query context with a new unique PID and registers
+// the query with the ProcessList. It enforces serial semantics by ending any
+// previously active query before starting the new one. The provided ctx is used
+// as the parent context so that both user cancellation and KILL commands work.
+func (d *DoltConn) beginQuery(ctx context.Context, query string) (*gms.Context, error) {
+	// Create a per-query context with a new unique PID. Use the caller's
+	// ctx as the parent so that user cancellation propagates into the query.
+	res := d.gmsCtx.WithContext(ctx)
+	gms.WithPid(globalQueryPid.Add(1))(res) // Unconventional; *Context.WithPid() does not exist yet.
+
+	// If an existing query might still be running, kill it.
+	// Removing it from the ProcessList also cancels the
+	// context associated with the query.
+	if d.activeQueryCtx != nil {
+		if res.ProcessList != nil {
+			res.ProcessList.EndQuery(d.activeQueryCtx)
+		}
+		d.activeQueryCtx = nil
+	}
+	if res.ProcessList != nil {
+		var err error
+		res, err = res.ProcessList.BeginQuery(res, query)
+		if err != nil {
+			return nil, translateError(err)
+		}
+	}
+	d.activeQueryCtx = res
+	return res, nil
+}
+
+// endQuery transitions the connection back to Sleep in the ProcessList.
+func (d *DoltConn) endQuery(queryCtx *gms.Context) {
+	if d.activeQueryCtx == queryCtx {
+		d.activeQueryCtx = nil
+	}
+	if d.gmsCtx.ProcessList != nil {
+		d.gmsCtx.ProcessList.EndQuery(queryCtx)
+	}
+}
+
 // Close releases the resources held by the DoltConn instance
 func (d *DoltConn) Close() error {
+	if d.gmsCtx == nil || d.gmsCtx.ProcessList == nil || d.gmsCtx.Session == nil {
+		return nil
+	}
+	if d.activeQueryCtx != nil {
+		d.gmsCtx.ProcessList.EndQuery(d.activeQueryCtx)
+		d.activeQueryCtx = nil
+	}
+	d.gmsCtx.ProcessList.RemoveConnection(d.gmsCtx.Session.ID())
 	return nil
 }
 
@@ -102,7 +156,7 @@ func (d *DoltConn) Close() error {
 //
 // Deprecated: Use BeginTx instead
 func (d *DoltConn) Begin() (driver.Tx, error) {
-	return d.BeginTx(context.Background(), driver.TxOptions{
+	return d.BeginTx(d.gmsCtx, driver.TxOptions{
 		Isolation: driver.IsolationLevel(sql.LevelSerializable),
 		ReadOnly:  false,
 	})
@@ -115,17 +169,126 @@ func (d *DoltConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.T
 		return nil, fmt.Errorf("isolation level not supported '%d'", opts.Isolation)
 	}
 
-	// [LAW:no-ambient-temporal-coupling] Modified by lit (README.lit-patch.md,
-	// Patch 6): BEGIN runs on ctx. Commit and Rollback run on the session's own
-	// context, because database/sql rolls a transaction back after ctx is
-	// cancelled, and that rollback must not inherit the cancellation.
-	_, _, _, err := d.se.Query(d.gmsCtx.WithContext(ctx), "BEGIN;")
+	queryCtx, _, iter, err := d.queryWithBindings(ctx, "begin", nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := iter.Close(queryCtx); err != nil {
 		return nil, translateError(err)
 	}
 
 	return &doltTx{
-		se:     d.se,
-		gmsCtx: d.gmsCtx,
+		// doltTx inherits the raw Context of this connection.
+		// The ctx given in this BeginTx call being canceled
+		// should not cause future Commit() or Rollback()
+		// calls on the transaction to fail. database/sql is
+		// responsible for the responding to the actual
+		// transaction context lifecycle and it will make
+		// appropriate callbacks to our driver.Tx instance.
+		ctx:  d.gmsCtx.Context,
+		conn: d,
 	}, nil
+}
+
+// Ping implements driver.Pinger. It verifies the connection is still alive by
+// executing a lightweight query against the engine.
+func (d *DoltConn) Ping(ctx context.Context) error {
+	queryCtx, _, itr, err := d.queryWithBindings(ctx, "select 1", nil)
+	if err != nil {
+		return driver.ErrBadConn
+	}
+	if err := itr.Close(queryCtx); err != nil {
+		return driver.ErrBadConn
+	}
+	return nil
+}
+
+// PrepareContext implements driver.ConnPrepareContext. The supplied context
+// governs the preparation step only; the returned statement inherits the
+// connection's ambient context for its executions.
+func (d *DoltConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	return d.Prepare(query)
+}
+
+// ExecContext implements driver.ExecerContext.
+func (d *DoltConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	stmt, err := d.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	return stmt.(driver.StmtExecContext).ExecContext(ctx, args)
+}
+
+// QueryContext implements driver.QueryerContext.
+func (d *DoltConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	stmt, err := d.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	// While the driver.Rows will live beyond this call, the stmt
+	// we just prepared can be closed.
+	defer stmt.Close()
+	return stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
+}
+
+func (d *DoltConn) IsValid() bool {
+	// See |ResetSession|. We do not currently reuse sessions in
+	// `dolthub/driver`.
+	return false
+}
+
+func (d *DoltConn) ResetSession(ctx context.Context) error {
+	// Do not try to reuse connections.  dsess.DoltSession has a
+	// ton of in-memory state, including potentially working set
+	// heads for different branches across different databases.
+	//
+	// It's simpler to just throw the session away and get a new
+	// one.
+	return driver.ErrBadConn
+}
+
+func (d *DoltConn) queryWithBindings(ctx context.Context, query string, bindings map[string]sqlparser.Expr) (*gms.Context, gms.Schema, gms.RowIter, error) {
+	queryCtx, err := d.beginQuery(ctx, query)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	queryCtx.SetQueryTime(time.Now())
+	sch, itr, _, err := d.se.QueryWithBindings(queryCtx, query, nil, bindings, nil)
+	if err != nil {
+		d.endQuery(queryCtx)
+		return nil, nil, nil, translateError(err)
+	}
+	return queryCtx, sch, &callbackOnCloseIter{
+		iter: itr,
+		callback: func(ctx *gms.Context) {
+			d.endQuery(ctx)
+		},
+	}, nil
+}
+
+type callbackOnCloseIter struct {
+	iter     gms.RowIter
+	callback func(*gms.Context)
+}
+
+func (c callbackOnCloseIter) Next(ctx *gms.Context) (gms.Row, error) {
+	return c.iter.Next(ctx)
+}
+
+// Close closes the query's iterator on the query's context detached from its
+// cancellation, then ends the query.
+//
+// [LAW:no-ambient-temporal-coupling] Modified by lit (README.lit-patch.md,
+// Patch 4): an autocommit statement commits its implicit transaction inside
+// Close, and go-mysql-server leaves the transaction on the session when that
+// commit fails. Closed on a cancelled caller's context, a statement whose rows
+// were all written would report the cancellation while its transaction stayed
+// behind for the next statement to adopt and commit. Detached, the close always
+// finishes, so a cancellation lands either in the work, which writes nothing,
+// or after it, and the statement completes.
+func (c callbackOnCloseIter) Close(ctx *gms.Context) error {
+	err := c.iter.Close(ctx.WithContext(context.WithoutCancel(ctx.Context)))
+	c.callback(ctx)
+	return err
 }

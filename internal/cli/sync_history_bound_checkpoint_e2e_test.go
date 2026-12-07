@@ -345,7 +345,7 @@ func (c *boundCheckout) remoteStateBytes(t *testing.T) (size int64) {
 				t.Fatal(err)
 			}
 		}
-		state, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_Default, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, map[string]any{dbfactory.DisableSingletonCacheParam: struct{}{}})
+		state, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, map[string]any{dbfactory.DisableSingletonCacheParam: struct{}{}})
 		if err != nil {
 			t.Fatalf("open a scratch store for %s's state: %v", c.name, err)
 		}
@@ -377,7 +377,7 @@ func (c *boundCheckout) atSyncHead(t *testing.T, read func(ctx context.Context, 
 	ctx := context.Background()
 	nomsDir := filepath.Join(c.ws.DoltRepoPath, dbfactory.DoltDataDir)
 	params := map[string]any{dbfactory.ChunkJournalParam: struct{}{}, dbfactory.DisableSingletonCacheParam: struct{}{}}
-	ddb, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_Default, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, params)
+	ddb, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_DOLT, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, params)
 	if err != nil {
 		t.Fatalf("open %s's chunk store: %v", c.name, err)
 	}

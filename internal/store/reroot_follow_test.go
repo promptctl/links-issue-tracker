@@ -1006,7 +1006,7 @@ func TestADeclinedFollowRecordsItsCutAndReason(t *testing.T) {
 			t.Fatalf("the cut has no parent to fork a side line from: %v", err)
 		}
 		meta := func(description string, at uint64) *datas.CommitMeta {
-			return &datas.CommitMeta{Name: "t", Email: "t@links.local", Description: description, Timestamp: at, UserTimestamp: int64(at)}
+			return testCommitMeta(description, int64(at))
 		}
 		side, err := ddb.CommitDanglingWithParentCommits(ctx, value, []*doltdb.Commit{readCommit(t, ctx, ddb, belowCut[0])}, meta("side line", 1_900_000_000_000))
 		if err != nil {

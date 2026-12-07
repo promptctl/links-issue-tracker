@@ -504,8 +504,8 @@ func acquireStoreLockOn(ctx context.Context, stderr io.Writer, notices noticeSch
 // DoltJournalLockPath returns Dolt's own journal-manifest lock path for a
 // Dolt root directory: <databasePath>/<database>/.dolt/noms/LOCK. This is not
 // a lit-minted lock — the embedded driver takes it (a kernel flock through
-// the same promptctl/primitives/filelock package lit's own locks use)
-// whenever a write engine opens and holds it for the engine's lifetime. A
+// dolthub/file-locks, the same lock lit's own locks take through
+// promptctl/primitives/filelock) whenever a write engine opens and holds it for the engine's lifetime. A
 // read engine never tries it: it opens Dolt read-only, the state in which an
 // engine performs no lifecycle writes — no journal crash-recovery truncate,
 // no journal-index rewrite, no close-time manifest flush (promptctl/dolt

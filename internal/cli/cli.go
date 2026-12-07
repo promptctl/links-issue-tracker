@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -1258,16 +1259,9 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	// Which open dependencies are rank inversions is a reading of every live
-	// edge, not of these rows alone, so it is the store's one answer rather
-	// than one derived here. [LAW:single-enforcer]
-	dependencies, err := st.DependencyOrder(ctx)
-	if err != nil {
-		return annotatedRows{}, err
-	}
 	annotated, err := annotation.Annotate(ctx, subjects,
 		fieldAnnotator,
-		newBlockerAnnotator(details, held, dependencies),
+		newBlockerAnnotator(details, held, dependencyOrderOnce(ctx, st)),
 		newSiblingGateAnnotator(details, pendingSiblingsByEpic(held.ancestry.relations)),
 		newOrphanedAnnotator(orphanedThreshold),
 		newBlockingLabelAnnotator(),
@@ -1275,23 +1269,43 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	return annotatedRows{rows: annotated, details: details, epics: held.ancestry.relations, loaded: loaded}, nil
+	return annotatedRows{rows: annotated, details: details, ancestry: held, loaded: loaded}, nil
+}
+
+// dependencyOrderOnce reads which open dependencies are rank inversions the
+// first time it is asked, and answers every later ask from that read. That is a
+// reading of every live edge, not of the subjects alone, so it is the store's
+// one answer rather than one derived here. [LAW:single-enforcer]
+//
+// It is a whole-store read, so it is made only when the blocker annotator meets
+// an open direct dependency, the one question it answers: the annotator decides
+// when the order is needed, and a pass that never asks — a start's one ready
+// issue — never reads it, keeping a start off the store's size as authorizeHold
+// holds every transition. A failed read is every later ask's error too.
+func dependencyOrderOnce(ctx context.Context, st storage.Store) func() (storage.DependencyOrder, error) {
+	return sync.OnceValues(func() (storage.DependencyOrder, error) { return st.DependencyOrder(ctx) })
 }
 
 // annotatedRows is one annotateIssues pass. Named rather than positional
-// because details and epics share a type: as two map results in a row, a
-// caller that crossed them would compile and route on the wrong map.
+// because details and the epics' relations share a type: as two map results in
+// a row, a caller that crossed them would compile and route on the wrong map.
 // [LAW:types-are-the-program]
 type annotatedRows struct {
 	rows    []annotation.AnnotatedIssue
 	details map[model.ID]storage.IssueRelations
-	// epics is the relations of every epic above a row, keyed by epic id — the
-	// chain epicsAbove climbs.
-	epics map[model.ID]storage.IssueRelations
+	// ancestry is every epic above a row — its relations, keyed by epic id, the
+	// chain epicsAbove climbs — each epic's gates, and which rows they hold
+	// back, as readiness read them.
+	ancestry heldAncestry
 	// loaded is every relation the pass read — the subjects, the epics above
 	// them, and the blockers' wait walks — the seed a later walk over the same
 	// graph reuses rather than re-reading.
 	loaded map[model.ID]storage.IssueRelations
+}
+
+// epics is the relations of every epic above a row, keyed by epic id.
+func (r annotatedRows) epics() map[model.ID]storage.IssueRelations {
+	return r.ancestry.ancestry.relations
 }
 
 // runOrphaned lists active issues whose last update is older than
@@ -1942,13 +1956,13 @@ var (
 				return model.Start{Assignee: actor}, nil
 			}
 		},
-		authorize: withHoldGate(authorizeStart),
+		authorize: withHoldGate(refuseBlockedStart, authorizeStart),
 	}
 	doneSpec = transitionSpec{
 		name:          "done",
 		synopsis:      " [--take]",
 		registerFlags: fixedAction(model.Done{}),
-		authorize:     withHoldGate(authorizeDone),
+		authorize:     withHoldGate(admitAll, authorizeDone),
 	}
 	closeSpec = transitionSpec{
 		name:     "close",
@@ -1979,7 +1993,7 @@ var (
 				return model.Move{To: name}, nil
 			}
 		},
-		authorize: withHoldGate(authorizeMove),
+		authorize: withHoldGate(admitAll, authorizeMove),
 	}
 	archiveSpec   = transitionSpec{name: "archive", registerFlags: fixedAction(model.Archive{}), authorize: noAuthorize}
 	unarchiveSpec = transitionSpec{name: "unarchive", registerFlags: fixedAction(model.Unarchive{}), authorize: noAuthorize}

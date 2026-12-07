@@ -19,8 +19,8 @@ import (
 // an Open artifact [LAW:one-source-of-truth]), then handed to tests as
 // per-test directory copies. Copying ~0.1MB costs ~6ms where replaying the
 // bootstrap+migration chain costs ~390ms, and every creation skipped is also
-// one fewer pass through the process-wide engine-construction mutex
-// (vendored-driver patch 5), so the savings compound under t.Parallel.
+// one fewer pass through the driver's process-wide open semaphore, which
+// opens one engine at a time, so the savings compound under t.Parallel.
 //
 // There are two templates, not one, because copies of a single template share
 // its Dolt root commit: two stores seeded from the same template have RELATED

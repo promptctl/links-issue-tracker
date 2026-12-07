@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/dolt/go/store/chunks"
 	"github.com/sirupsen/logrus"
 
 	"github.com/promptctl/links-issue-tracker/internal/store"
@@ -39,7 +40,7 @@ func TestAReadThatPassedOverTheJournalIndexSaysSoOnItsEvent(t *testing.T) {
 
 	out := runCLIInDir(t, repo, "ls")
 
-	requireJournalWarning(t, "lit ls", noms, "passed over its index", logged, out)
+	requireJournalWarning(t, "lit ls", noms, "rebuilding from journal", logged, out)
 }
 
 // A write whose store recovered a journal tail an interrupted write left, one
@@ -50,17 +51,13 @@ func TestAWriteThatRecoveredAJournalTailSaysSoOnItsEvent(t *testing.T) {
 	repo := newInitTestRepo(t)
 	epic := newEpicInDir(t, repo, "Torn epic")
 	noms := nomsDir(t, repo)
-	appendUnparseableTail(t, filepath.Join(noms, doltChunkJournalName))
+	appendUnparseableTail(t, filepath.Join(noms, chunks.JournalFileID))
 	logged := captureDoltLogger(t)
 
 	out := runCLIInDir(t, repo, "new", "--title", "after the tear", "--topic", "demo", "--type", "task", "--parent", epic)
 
 	requireJournalWarning(t, "lit new", noms, "invalid journal record length", logged, out)
 }
-
-// doltChunkJournalName is the chunk journal's file name in a store's noms
-// directory: Dolt's journal address, thirty-two v's.
-var doltChunkJournalName = strings.Repeat("v", 32)
 
 // nomsDir is the noms directory of the workspace store at repo, where Dolt
 // keeps its chunk journal and journal.idx.

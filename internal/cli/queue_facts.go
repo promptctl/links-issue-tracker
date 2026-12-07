@@ -84,7 +84,7 @@ func (g workableGather) keepRows(criteria storage.IssueCriteria) workableGather 
 			details[row.ID] = g.details[row.ID]
 		}
 	}
-	// epics is kept whole: routing asks which kept rows sit under an epic the
+	// ancestry is kept whole: routing asks which kept rows sit under an epic the
 	// gather never returns as a row.
-	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, epics: g.epics}, facts: g.facts}
+	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, ancestry: g.ancestry}, facts: g.facts}
 }

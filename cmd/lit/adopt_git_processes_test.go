@@ -136,7 +136,9 @@ func (r *adoptRig) adoptGitProcesses(t *testing.T, pushed string) gitProcesses {
 }
 
 // gitSubcommand splits a logged git into its subcommand and the subcommand's
-// arguments. Before the subcommand a git may carry only a repository scope:
+// arguments. Before the subcommand a git may carry config for that one run
+// (`-c name=value` pairs, as the fork's git blobstore turns off automatic
+// maintenance on its fetch), then only a repository scope:
 // `--git-dir D`, as lit's mirrors (internal/store/remotecache.go) and the
 // fork's git remote factory name the repository they work in, then
 // `--work-tree D` when lit's workspace asks a repository-wide question
@@ -147,6 +149,9 @@ func (r *adoptRig) adoptGitProcesses(t *testing.T, pushed string) gitProcesses {
 func gitSubcommand(t *testing.T, spawn gitSpawn) (string, []string) {
 	t.Helper()
 	args := spawn.args
+	for len(args) >= 2 && args[0] == "-c" {
+		args = args[2:]
+	}
 	if len(args) >= 2 && args[0] == "--git-dir" {
 		gitDir := args[1]
 		args = args[2:]

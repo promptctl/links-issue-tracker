@@ -42,7 +42,20 @@ func newLocalContext(se *engine.SqlEngine, ctx context.Context) (*gmssql.Context
 	if newLocalContextForConnector != nil {
 		return newLocalContextForConnector(se, ctx)
 	}
-	return se.NewLocalContext(ctx)
+	baseSession := gmssql.NewBaseSessionWithVariables(se.GetUnderlyingEngine().Variables())
+	doltSession, err := se.NewDoltSession(ctx, baseSession)
+	if err != nil {
+		return nil, err
+	}
+	pl := se.GetUnderlyingEngine().ProcessList
+	gmsCtx := se.ContextFactory(ctx,
+		gmssql.WithSession(doltSession),
+		gmssql.WithProcessList(pl),
+	)
+	gmsCtx.Session.SetClient(gmssql.Client{User: "root", Address: "%", Capabilities: 0})
+	pl.AddConnection(gmsCtx.Session.ID(), "%")
+	pl.ConnectionReady(gmsCtx.Session)
+	return gmsCtx, nil
 }
 
 // Connector is a database/sql driver connector for embedded Dolt.
@@ -107,12 +120,12 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 
 	// [LAW:no-ambient-temporal-coupling] Modified by lit (README.lit-patch.md,
-	// Patch 6): the session is built on a context of its own, not on ctx.
+	// Patch 4): the session is built on a context of its own, not on ctx.
 	// database/sql passes Connect the context of whichever call first needed a
 	// connection, and driver.Connector's contract is that it serves the dial
-	// alone and is not stored. Each statement runs on the session with its own
-	// caller's ctx (doltStmt.ExecContext), so no caller's cancellation outlives
-	// its call.
+	// alone and is not stored. Each statement runs on its own caller's ctx
+	// (DoltConn.beginQuery), and a transaction's Commit and Rollback run on the
+	// session's context, so no caller's cancellation outlives its call.
 	gmsCtx, err := newLocalContext(se, context.Background())
 	if err != nil {
 		return nil, err
@@ -132,10 +145,9 @@ func (c *Connector) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 
 	return &DoltConn{
-		se:         se,
-		gmsCtx:     gmsCtx,
-		DataSource: nil,
-		cfg:        &c.cfg,
+		se:     se,
+		gmsCtx: gmsCtx,
+		cfg:    &c.cfg,
 	}, nil
 }
 
@@ -227,33 +239,36 @@ func (c *Connector) openEngineWithRetry(ctx context.Context) (*engine.SqlEngine,
 		ServerUser: "root",
 		Autocommit: true,
 
-		GitCacheBaseFor: c.cfg.GitCacheBaseFor,
+		// Modified by lit (README.lit-patch.md, Patch 6): the forked engine's
+		// git-remote knobs are reachable from Config.
+		GitCacheBaseFor:            c.cfg.GitCacheBaseFor,
+		DisableGitRemoteInfoBranch: c.cfg.DisableGitRemoteInfoBranch,
 	}
 
-	// For deterministic retries on lock contention. A non-nil BackOff implies both
-	// underlying load params (upstream behavior); the singleton cache is also
-	// independently addressable via Config, so an embedder can choose
-	// deterministic open/close lifecycles without fail-fast. The journal lock
-	// policy is exactly one of dbfactory's: read-only without trying the lock,
-	// fail-fast under a BackOff, or upstream's try-then-fall-back.
-	disableCache := c.cfg.BackOff != nil || c.cfg.DisableSingletonCache
-	var lockParam string
+	if seCfg.DBLoadParams == nil {
+		seCfg.DBLoadParams = make(map[string]interface{})
+	}
+	// The SqlEngine always owns the DoltDB instances it is
+	// operating against.  We don't want two different sql.DB
+	// instances opened in the same process against the same
+	// directory sharing their DoltDB instances, and
+	// correspondingly the NomsBlockStore, journal, files they
+	// open.
+	seCfg.DBLoadParams[dbfactory.DisableSingletonCacheParam] = struct{}{}
+
+	// The journal lock policy is exactly one of dbfactory's: read-only without
+	// trying the lock, fail-fast under a BackOff (for deterministic retries on
+	// lock contention), or try-then-fall-back-to-read-only.
+	//
+	// [LAW:dataflow-not-control-flow] Modified by lit (README.lit-patch.md,
+	// Patch 2): JournalReadOnly selects the read-only policy in place of
+	// fail-fast. A read-only open never contends for the lock, so a BackOff
+	// beside it has nothing to retry.
 	switch {
 	case c.cfg.JournalReadOnly:
-		lockParam = dbfactory.JournalReadOnlyParam
+		seCfg.DBLoadParams[dbfactory.JournalReadOnlyParam] = struct{}{}
 	case c.cfg.BackOff != nil:
-		lockParam = dbfactory.FailOnJournalLockTimeoutParam
-	}
-	if disableCache || lockParam != "" {
-		if seCfg.DBLoadParams == nil {
-			seCfg.DBLoadParams = make(map[string]interface{})
-		}
-		if disableCache {
-			seCfg.DBLoadParams[dbfactory.DisableSingletonCacheParam] = struct{}{}
-		}
-		if lockParam != "" {
-			seCfg.DBLoadParams[lockParam] = struct{}{}
-		}
+		seCfg.DBLoadParams[dbfactory.FailOnJournalLockTimeoutParam] = struct{}{}
 	}
 
 	var fs filesys.Filesys = filesys.LocalFS
@@ -306,5 +321,4 @@ func (c *Connector) openEngineWithRetry(ctx context.Context) (*engine.SqlEngine,
 // legitimate reason to phone home to a third party, and an opt-out gated by an
 // env var read once at package init is too late for an embedding process to
 // set reliably, so the emission path is deleted outright rather than defaulted
-// off. See internal/vendor/dolthub-driver/README.lit-patch.md for provenance
-// and how to refresh this vendor copy.
+// off.

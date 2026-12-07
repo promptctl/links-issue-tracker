@@ -15,10 +15,16 @@
 package embedded
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,10 +35,12 @@ import (
 
 // TestPreparedStatements tests that values can be plugged into "?" placeholders in queries.
 func TestPreparedStatements(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "create table prepTest (id int, name varchar(256));")
 	require.NoError(t, err)
 	for rows.Next() {
@@ -49,10 +57,12 @@ func TestPreparedStatements(t *testing.T) {
 }
 
 func TestMultiStatements(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "show tables like 'schema_migrations'")
 	require.NoError(t, err)
 	for rows.Next() {
@@ -116,17 +126,17 @@ func TestMultiStatements(t *testing.T) {
 	// error in the second result set. This is the same behavior as the MySQL driver
 	require.False(t, rows.NextResultSet())
 	require.NotNil(t, rows.Err())
-
-	require.NoError(t, conn.Close())
 }
 
 // TestMultiStatementsExecContext tests that using ExecContext to run a multi-statement query works as expected and
 // matches the behavior of the MySQL driver.
 func TestMultiStatementsExecContext(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err := conn.ExecContext(ctx, "CREATE TABLE example_table (id int, name varchar(256));")
 	require.NoError(t, err)
 
@@ -160,11 +170,13 @@ func TestMultiStatementsExecContext(t *testing.T) {
 // TestMultiStatementsQueryContext tests that using QueryContext to run a multi-statement query works as expected and
 // matches the behavior of the MySQL driver.
 func TestMultiStatementsQueryContext(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
 	// QueryContext returns the results from the FIRST statement executed. This differs from the behavior for ExecContext.
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "SELECT 1 FROM dual; SELECT 2 FROM dual; ")
 	require.NoError(t, err)
 	require.NoError(t, rows.Err())
@@ -252,11 +264,13 @@ func TestMultiStatementsQueryContext(t *testing.T) {
 // TestMultiStatementsWithNoSpaces tests that multistatements are parsed correctly, even when
 // there is no space between the statement delimiter and the next statement.
 func TestMultiStatementsWithNoSpaces(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
 	var v int
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "select 42 from dual;select 43 from dual;")
 
 	// Check the first result set
@@ -281,11 +295,13 @@ func TestMultiStatementsWithNoSpaces(t *testing.T) {
 // TestMultiStatementsWithEmptyStatements tests that any empty statements in a multistatement query are skipped over.
 // This includes statements that are entirely empty, as well as statements that contain only comments.
 func TestMultiStatementsWithEmptyStatements(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
 	var v int
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Test that empty statements don't return errors and don't return result sets
 	rows, err := conn.QueryContext(ctx, "select 42 from dual; # This is an empty statement")
@@ -321,10 +337,12 @@ func TestMultiStatementsWithEmptyStatements(t *testing.T) {
 }
 
 func TestMultiStatementsStoredProc(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "create procedure p() begin select 1; end; call p(); call p(); call p();")
 	require.NoError(t, err)
 
@@ -362,10 +380,12 @@ func TestMultiStatementsStoredProc(t *testing.T) {
 }
 
 func TestMultiStatementsTrigger(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	res, err := conn.ExecContext(ctx, "create table t (i int primary key, j int);")
 	require.NoError(t, err)
 	_, err = res.RowsAffected()
@@ -415,9 +435,11 @@ func TestClientFoundRows(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			conn, cleanupFunc := initializeTestDatabaseConnection(t, test.clientFoundRows)
-			defer cleanupFunc()
-			ctx := context.Background()
+			_, conn := initializeTestDatabaseConnection(t, test.clientFoundRows)
+			t.Cleanup(func() {
+				require.NoError(t, conn.Close())
+			})
+			ctx := t.Context()
 
 			res, err := conn.ExecContext(ctx, "create table testtable (id int primary key, name varchar(256))")
 			require.NoError(t, err)
@@ -438,10 +460,12 @@ func TestClientFoundRows(t *testing.T) {
 // TestQueryContextInitialization asserts that the context is correctly initialized for each query, including
 // setting the current time at query execution start.
 func TestQueryContextInitialization(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	rows, err := conn.QueryContext(ctx, "select NOW()")
 	require.NoError(t, err)
 	require.True(t, rows.Next())
@@ -463,16 +487,16 @@ func TestQueryContextInitialization(t *testing.T) {
 	require.False(t, rows.Next())
 	require.NoError(t, rows.Err())
 	require.NoError(t, rows.Close())
-
-	require.NoError(t, conn.Close())
 }
 
 // TestTypes asserts that various MySQL types are returned as the expected Go type by the driver.
 func TestTypes(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err := conn.ExecContext(ctx, `
 create table testtable (
 	enum_col ENUM('a', 'b', 'c'),
@@ -504,19 +528,663 @@ insert into testtable values ('b', 'a,c', '{"key": 42}', 'data', 'text', Point(5
 	require.IsType(t, time.Time{}, vals[6])
 }
 
-// initializeTestDatabaseConnection create a test database called testdb and initialize a database/sql connection
-// using the Dolt driver. The connection, |conn|, is returned, and |cleanupFunc| is a function that the test function
-// should defer in order to properly dispose of test resources.
-func initializeTestDatabaseConnection(t *testing.T, clientFoundRows bool) (conn *sql.Conn, cleanUpFunc func()) {
-	dir, err := os.MkdirTemp("", "dolthub-driver-tests-db*")
-	require.NoError(t, err)
+// adaptiveHelperEnvKey guards the helper-process test below so it only runs when this test
+// binary is re-executed as a child process by TestAdaptiveEncoding.
+const adaptiveHelperEnvKey = "DOLT_DRIVER_ADAPTIVE_HELPER"
 
-	cleanUpFunc = func() {
-		os.RemoveAll(dir)
+// adaptiveHelperDSNEnvKey carries the DSN of the database the helper process should re-verify.
+const adaptiveHelperDSNEnvKey = "DOLT_DRIVER_ADAPTIVE_DSN"
+
+// adaptiveRow describes one row inserted by TestAdaptiveEncoding. The values are entirely
+// determined by |id| and these flags, so the helper process can recompute the expected
+// values without any data being passed across the process boundary.
+type adaptiveRow struct {
+	id        int
+	textLarge bool
+	blobLarge bool
+	jsonLarge bool
+	isNull    bool
+}
+
+// adaptiveRows is the fixed set of rows exercised by TestAdaptiveEncoding: all eight
+// small/large combinations across the three adaptive types, plus an all-NULL row.
+func adaptiveRows() []adaptiveRow {
+	return []adaptiveRow{
+		{id: 1, textLarge: false, blobLarge: false, jsonLarge: false},
+		{id: 2, textLarge: true, blobLarge: false, jsonLarge: false},
+		{id: 3, textLarge: false, blobLarge: true, jsonLarge: false},
+		{id: 4, textLarge: false, blobLarge: false, jsonLarge: true},
+		{id: 5, textLarge: true, blobLarge: true, jsonLarge: false},
+		{id: 6, textLarge: true, blobLarge: false, jsonLarge: true},
+		{id: 7, textLarge: false, blobLarge: true, jsonLarge: true},
+		{id: 8, textLarge: true, blobLarge: true, jsonLarge: true},
+		{id: 9, isNull: true},
+	}
+}
+
+// adaptiveLargeText, adaptiveLargeBlob, and adaptiveLargeJSON each produce a value comfortably
+// larger than the 2048 byte tuple length target, so any row containing one is guaranteed to
+// spill that field out-of-band. The content is keyed off |id| so we can assert exact
+// round-tripping rather than just matching lengths.
+func adaptiveLargeText(id int) string {
+	seed := fmt.Sprintf("row-%d-text|", id)
+	var sb strings.Builder
+	for sb.Len() < 16384 {
+		sb.WriteString(seed)
+	}
+	return sb.String()[:16384]
+}
+
+func adaptiveLargeBlob(id int) []byte {
+	out := make([]byte, 16384)
+	for i := range out {
+		out[i] = byte(id + i)
+	}
+	return out
+}
+
+func adaptiveLargeJSON(id int) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, `{"id": %d, "size": "large", "data": [`, id)
+	for i := 0; i < 4096; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, "%d", i)
+	}
+	sb.WriteString("]}")
+	return sb.String()
+}
+
+func adaptiveSmallText(id int) string { return fmt.Sprintf("small-text-%d", id) }
+func adaptiveSmallBlob(id int) []byte { return []byte(fmt.Sprintf("small-blob-%d", id)) }
+func adaptiveSmallJSON(id int) string { return fmt.Sprintf(`{"id": %d, "size": "small"}`, id) }
+
+// adaptiveExpected holds the values we expect to read back for a row.
+type adaptiveExpected struct {
+	txt any // string or nil
+	blb any // []byte or nil
+	jsn any // JSON string or nil
+}
+
+// adaptiveWant computes the expected read-back values for every row. Because the values are
+// deterministic in |id|, both the parent test and the helper process derive the same map.
+func adaptiveWant() map[int]adaptiveExpected {
+	rows := adaptiveRows()
+	want := make(map[int]adaptiveExpected, len(rows))
+	for _, r := range rows {
+		if r.isNull {
+			want[r.id] = adaptiveExpected{txt: nil, blb: nil, jsn: nil}
+			continue
+		}
+		txt := adaptiveSmallText(r.id)
+		if r.textLarge {
+			txt = adaptiveLargeText(r.id)
+		}
+		blb := adaptiveSmallBlob(r.id)
+		if r.blobLarge {
+			blb = adaptiveLargeBlob(r.id)
+		}
+		jsn := adaptiveSmallJSON(r.id)
+		if r.jsonLarge {
+			jsn = adaptiveLargeJSON(r.id)
+		}
+		want[r.id] = adaptiveExpected{txt: txt, blb: blb, jsn: jsn}
+	}
+	return want
+}
+
+// jsonEqual reports whether two JSON documents are semantically equal, ignoring formatting
+// differences such as whitespace introduced when the server re-serializes a value.
+func jsonEqual(a, b string) (bool, error) {
+	var av, bv any
+	if err := json.Unmarshal([]byte(a), &av); err != nil {
+		return false, fmt.Errorf("unmarshal expected JSON: %w", err)
+	}
+	if err := json.Unmarshal([]byte(b), &bv); err != nil {
+		return false, fmt.Errorf("unmarshal actual JSON: %w", err)
+	}
+	return reflect.DeepEqual(av, bv), nil
+}
+
+// verifyAdaptive reads every row back over |conn| and checks exact round-tripping against
+// |want|. Large fields take the out-of-band ValueContext read path; small fields are inline.
+// Both must produce identical values. It returns an error describing the first mismatch so it
+// can be used both with require (in the parent test) and with an exit code (in the helper
+// process), rather than depending on a *testing.T.
+func verifyAdaptive(ctx context.Context, conn *sql.Conn, want map[int]adaptiveExpected) error {
+	sqlRows, err := conn.QueryContext(ctx, "select id, txt, blb, jsn from adaptive order by id")
+	if err != nil {
+		return fmt.Errorf("query adaptive: %w", err)
+	}
+
+	seen := 0
+	err = func() (err error) {
+		defer func() {
+			if cerr := sqlRows.Close(); cerr != nil {
+				if err == nil {
+					err = cerr
+				}
+			}
+		}()
+		for sqlRows.Next() {
+			var id int
+			var txt sql.NullString
+			var blb []byte
+			var jsn sql.NullString
+			if err := sqlRows.Scan(&id, &txt, &blb, &jsn); err != nil {
+				return fmt.Errorf("scan: %w", err)
+			}
+
+			exp, ok := want[id]
+			if !ok {
+				return fmt.Errorf("unexpected row id %d", id)
+			}
+
+			if exp.txt == nil {
+				if txt.Valid {
+					return fmt.Errorf("row %d: expected NULL txt, got non-NULL", id)
+				}
+			} else {
+				if !txt.Valid {
+					return fmt.Errorf("row %d: expected non-NULL txt", id)
+				}
+				if txt.String != exp.txt.(string) {
+					return fmt.Errorf("row %d: txt mismatch (got len=%d, want len=%d)",
+						id, len(txt.String), len(exp.txt.(string)))
+				}
+			}
+
+			if exp.blb == nil {
+				if blb != nil {
+					return fmt.Errorf("row %d: expected NULL blb, got non-NULL", id)
+				}
+			} else {
+				if !bytes.Equal(blb, exp.blb.([]byte)) {
+					return fmt.Errorf("row %d: blb mismatch (got len=%d, want len=%d)",
+						id, len(blb), len(exp.blb.([]byte)))
+				}
+			}
+
+			if exp.jsn == nil {
+				if jsn.Valid {
+					return fmt.Errorf("row %d: expected NULL jsn, got non-NULL", id)
+				}
+			} else {
+				if !jsn.Valid {
+					return fmt.Errorf("row %d: expected non-NULL jsn", id)
+				}
+				eq, err := jsonEqual(exp.jsn.(string), jsn.String)
+				if err != nil {
+					return fmt.Errorf("row %d: %w", id, err)
+				}
+				if !eq {
+					return fmt.Errorf("row %d: jsn mismatch: got %s want %s", id, jsn.String, exp.jsn.(string))
+				}
+			}
+			seen++
+		}
+		if err := sqlRows.Err(); err != nil {
+			return fmt.Errorf("rows err: %w", err)
+		}
+		return nil
+	}()
+	if err != nil {
+		return err
+	}
+	if want := len(adaptiveRows()); seen != want {
+		return fmt.Errorf("expected to read back %d rows, saw %d", want, seen)
+	}
+
+	// Also exercise a filtered read that returns only a subset, mixing inline and out-of-band
+	// values, to ensure the read path works outside of a full table scan.
+	subRows, err := conn.QueryContext(ctx, "select id from adaptive where id in (2, 8) order by id")
+	if err != nil {
+		return fmt.Errorf("subset query: %w", err)
+	}
+	defer subRows.Close()
+	var gotIDs []int
+	for subRows.Next() {
+		var id int
+		if err := subRows.Scan(&id); err != nil {
+			return fmt.Errorf("subset scan: %w", err)
+		}
+		gotIDs = append(gotIDs, id)
+	}
+	if err := subRows.Err(); err != nil {
+		return fmt.Errorf("subset rows err: %w", err)
+	}
+	if len(gotIDs) != 2 || gotIDs[0] != 2 || gotIDs[1] != 8 {
+		return fmt.Errorf("subset mismatch: got %v want [2 8]", gotIDs)
+	}
+	return nil
+}
+
+// TestAdaptiveEncoding exercises the adaptive encoding read path for TEXT, BLOB, and JSON
+// columns. Dolt stores these "adaptive" types either inline in the row tuple or out-of-band
+// as an address, deciding per-row based on the total tuple size: once a row's inline size
+// exceeds the tuple length target (2048 bytes), the largest adaptive fields are spilled
+// out-of-band. Out-of-band values are returned by the row iterator as values that must be
+// dereferenced against the value store via ValueContext, which is the path rows.go handles.
+//
+// The test creates a table with one column of each adaptive type and inserts rows covering
+// every combination of small (inline) and large (out-of-band) values, plus an all-NULL row,
+// then queries them back and asserts the values round-trip exactly.
+//
+// Every database operation runs in a separate child process, never in this test process:
+//
+//   - The first child writes the table and rows, then verifies them in that same process
+//     (a "warm" read served partly from the process-wide adaptive value cache populated by
+//     the writes).
+//   - The second child re-verifies against a freshly opened database. Because it is a new
+//     process, its adaptive value cache is *cold*, so the out-of-band values must be reloaded
+//     from the on-disk value store. That is the read path we actually want to exercise: a
+//     warm in-process cache would serve the correct values and mask an incorrect on-disk read.
+//
+// Running each step in its own process also means this test process never holds the embedded
+// journal lock, so the second child can open the same directory. This mirrors the os/exec
+// machinery used by the cross-process flock tests.
+func TestAdaptiveEncoding(t *testing.T) {
+	dir := t.TempDir()
+
+	// Write and warm-verify the initial database in one process, then cold-verify in another.
+	runAdaptiveHelperProcess(t, "TestHelperProcess_WriteAdaptive", dir)
+	runAdaptiveHelperProcess(t, "TestHelperProcess_VerifyAdaptive", dir)
+}
+
+// runAdaptiveHelperProcess re-executes this test binary, running only the named helper test
+// against the database at |dir|. It fails the test if the child exits non-zero, surfacing the
+// child's combined output for diagnosis.
+func runAdaptiveHelperProcess(t *testing.T, name, dir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+name+"$") // #nosec G204 -- test binary
+	cmd.Env = append(os.Environ(),
+		adaptiveHelperEnvKey+"=1",
+		adaptiveHelperDSNEnvKey+"="+adaptiveDSN(dir),
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoErrorf(t, err, "%s failed:\n%s", name, strings.TrimSpace(string(out)))
+}
+
+// adaptiveDSN builds the DSN used to open the embedded database created by TestAdaptiveEncoding,
+// matching the query parameters used by openTestDatabaseConnectionAt.
+func adaptiveDSN(dir string) string {
+	query := url.Values{
+		"commitname":      []string{"Billy Batson"},
+		"commitemail":     []string{"shazam@gmail.com"},
+		"database":        []string{"testdb"},
+		"multistatements": []string{"true"},
+	}
+	dsn := url.URL{Scheme: "file", Path: encodeDir(dir), RawQuery: query.Encode()}
+	return dsn.String()
+}
+
+// openAdaptiveHelperDB opens the embedded database named by the helper DSN environment variable
+// and returns a ready connection. It is used only by the helper-process tests below; on any
+// failure it prints a diagnostic and exits the process non-zero so the parent can observe it.
+func openAdaptiveHelperDB(ctx context.Context) (*sql.DB, *sql.Conn) {
+	dsn := os.Getenv(adaptiveHelperDSNEnvKey)
+	if dsn == "" {
+		fmt.Fprintln(os.Stderr, "missing "+adaptiveHelperDSNEnvKey)
+		os.Exit(2)
+	}
+	db, err := sql.Open(DoltDriverName, dsn)
+	if err != nil {
+		fmt.Printf("ERR: sql.Open: %v\n", err)
+		os.Exit(1)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		fmt.Printf("ERR: Ping: %v\n", err)
+		os.Exit(1)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		fmt.Printf("ERR: Conn: %v\n", err)
+		os.Exit(1)
+	}
+	return db, conn
+}
+
+// TestHelperProcess_WriteAdaptive is executed in a separate process by TestAdaptiveEncoding. It
+// creates the testdb database and adaptive table, inserts every row, then verifies the values in
+// this same process (a warm read). It only runs when the guard environment variable is set;
+// otherwise it is skipped during normal test runs. On success it prints "OK" and exits 0; on any
+// failure it prints a diagnostic and exits non-zero.
+func TestHelperProcess_WriteAdaptive(t *testing.T) {
+	if os.Getenv(adaptiveHelperEnvKey) != "1" {
+		t.Skip("helper process only")
 	}
 
 	ctx := context.Background()
+	db, conn := openAdaptiveHelperDB(ctx)
+	defer db.Close()
+	defer conn.Close()
 
+	setup := []string{
+		"drop database if exists testdb",
+		"create database testdb",
+		"use testdb",
+		"create table adaptive (id int primary key, txt TEXT, blb BLOB, jsn JSON)",
+	}
+	for _, stmt := range setup {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			fmt.Printf("ERR: %q: %v\n", stmt, err)
+			t.FailNow()
+		}
+	}
+
+	want := adaptiveWant()
+	for _, r := range adaptiveRows() {
+		exp := want[r.id]
+		if _, err := conn.ExecContext(ctx,
+			"insert into adaptive (id, txt, blb, jsn) values (?, ?, ?, ?)",
+			r.id, exp.txt, exp.blb, exp.jsn); err != nil {
+			fmt.Printf("ERR: insert id=%d: %v\n", r.id, err)
+			t.FailNow()
+		}
+	}
+
+	// Verify the freshly-written database in this same process, while the adaptive value cache
+	// is warm from the writes above.
+	if err := verifyAdaptive(ctx, conn, want); err != nil {
+		fmt.Printf("ERR: warm verify: %v\n", err)
+		t.FailNow()
+	}
+
+	fmt.Println("OK")
+}
+
+// TestHelperProcess_VerifyAdaptive is executed in a separate process by TestAdaptiveEncoding to
+// re-verify the adaptive-encoding rows against a cold process-wide cache. It only runs when the
+// guard environment variable is set; otherwise it is skipped during normal test runs. On success
+// it prints "OK" and exits 0; on any failure it prints a diagnostic and exits non-zero so the
+// parent can surface it via the child's exit status and combined output.
+func TestHelperProcess_VerifyAdaptive(t *testing.T) {
+	if os.Getenv(adaptiveHelperEnvKey) != "1" {
+		t.Skip("helper process only")
+	}
+
+	ctx := context.Background()
+	db, conn := openAdaptiveHelperDB(ctx)
+	defer db.Close()
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "use testdb"); err != nil {
+		fmt.Printf("ERR: use testdb: %v\n", err)
+		t.FailNow()
+	}
+
+	if err := verifyAdaptive(ctx, conn, adaptiveWant()); err != nil {
+		fmt.Printf("ERR: verify: %v\n", err)
+		t.FailNow()
+	}
+
+	fmt.Println("OK")
+}
+
+func TestSleepCancel(t *testing.T) {
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var rows *sql.Rows
+	var err error
+	done := make(chan struct{})
+	go func() {
+		rows, err = conn.QueryContext(ctx, "select sleep(60)")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		require.FailNow(t, "select sleep(60) should return rows quickly.")
+	}
+	require.NoError(t, err)
+	cancel()
+	errCh := make(chan error)
+	go func() {
+		for rows.Next() {
+		}
+		errCh <- rows.Err()
+	}()
+	select {
+	case err = <-errCh:
+	case <-time.After(1 * time.Second):
+		require.FailNow(t, "canceling the query context should have made rows.Next() return quickly.")
+	}
+	require.Error(t, rows.Err())
+	rows.Close()
+
+	// Connection still works.
+	r := conn.QueryRowContext(t.Context(), "select 3+4")
+	require.NoError(t, r.Err())
+	var i int
+	require.NoError(t, r.Scan(&i))
+	require.Equal(t, 7, i)
+
+	// Canceling the context after the rows.Next call is blocked still unblocks it.
+	ctx, cancel = context.WithCancel(t.Context())
+	rows, err = conn.QueryContext(ctx, "select sleep(60)")
+	require.NoError(t, err)
+	var next bool
+	done = make(chan struct{})
+	go func() {
+		next = rows.Next()
+		close(done)
+	}()
+	select {
+	case <-time.After(128 * time.Millisecond):
+		// This is racey, but in general we are testing the case we want to here...
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(128 * time.Millisecond):
+			require.FailNow(t, "should have quickly finished after canceling the query context.")
+		}
+	case <-done:
+		cancel()
+		require.FailNow(t, "should not have finished rows.Next() until the context was canceled")
+	}
+	require.False(t, next)
+	require.Error(t, rows.Err())
+	rows.Close()
+}
+
+// TestNextResultSetSkipsExpensiveIteration verifies that calling NextResultSet() in the
+// middle of a slow result set does not block waiting for remaining rows to be consumed.
+// For example, "select 1 union select sleep(60); select 2" should allow advancing to
+// the second result set without waiting 60 seconds for the sleep to complete.
+func TestNextResultSetSkipsExpensiveIteration(t *testing.T) {
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
+
+	ctx := t.Context()
+
+	// Wrap QueryContext in a goroutine in case the UNION is evaluated eagerly.
+	var rows *sql.Rows
+	var err error
+	done := make(chan struct{})
+	go func() {
+		rows, err = conn.QueryContext(ctx, "select 1 union select sleep(60); select 2;")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		require.FailNow(t, "QueryContext should return quickly for a lazy iterator")
+	}
+	require.NoError(t, err)
+
+	// Read the first row of the first result set.
+	var v any
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&v))
+	require.EqualValues(t, 1, v)
+
+	// Call NextResultSet() without consuming the rest of the first result set.
+	// This should return quickly — it must not wait for sleep(60) to complete.
+	nextDone := make(chan bool)
+	go func() {
+		nextDone <- rows.NextResultSet()
+	}()
+	select {
+	case hasNext := <-nextDone:
+		require.True(t, hasNext)
+	case <-time.After(1 * time.Second):
+		require.FailNow(t, "NextResultSet() must not wait for sleep(60) to complete")
+	}
+
+	// The second result set should be accessible.
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&v))
+	require.EqualValues(t, 2, v)
+	require.False(t, rows.Next())
+	require.False(t, rows.NextResultSet())
+	require.NoError(t, rows.Close())
+
+	// Connection must still work after the abandoned sleep.
+	r := conn.QueryRowContext(ctx, "select 3+4")
+	var i int
+	require.NoError(t, r.Scan(&i))
+	require.Equal(t, 7, i)
+}
+
+// TestShowProcesslistAndKill tests the SHOW PROCESSLIST and KILL QUERY functionality.
+// It verifies that active connections appear in the processlist with the correct info
+// and command, and that a running query can be killed while both connections continue
+// to work afterward.
+func TestShowProcesslistAndKill(t *testing.T) {
+	ctx := t.Context()
+
+	dir := t.TempDir()
+
+	// Step 1: Create database
+	db, conn1 := initializeTestDatabaseConnectionAt(t, dir, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn1.Close())
+	})
+
+	type entry struct {
+		id      int64
+		user    sql.NullString
+		host    sql.NullString
+		dbName  sql.NullString
+		command sql.NullString
+		state   sql.NullString
+		info    sql.NullString
+		tm      sql.NullInt64
+	}
+	scanEntries := func(rows *sql.Rows) []entry {
+		res := make([]entry, 0)
+		for rows.Next() {
+			var e entry
+			require.NoError(t, rows.Scan(&e.id, &e.user, &e.host, &e.dbName, &e.command, &e.tm, &e.state, &e.info))
+			res = append(res, e)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		return res
+	}
+
+	// Step 2: Run SHOW PROCESSLIST on conn1 and assert that exactly one connection is present.
+	rows, err := conn1.QueryContext(ctx, "show processlist")
+	require.NoError(t, err)
+	entries := scanEntries(rows)
+	require.Len(t, entries, 1, "expected exactly one connection in processlist before conn2 is opened")
+
+	// Step 3: Open a new, concurrent connection (conn2).
+	conn2, err := db.Conn(ctx)
+	require.NoError(t, err)
+
+	// Step 4: Run SELECT SLEEP(60) on conn2 concurrently.
+	sleepErrCh := make(chan error, 1)
+	go func() {
+		_, sleepErr := conn2.ExecContext(ctx, "select sleep(60)")
+		sleepErrCh <- sleepErr
+	}()
+
+	// Steps 5 & 6: Poll SHOW PROCESSLIST on conn1 until both connections appear,
+	// then assert that the sleeping connection shows the correct state.
+	var sleepConnID int64
+	require.Eventually(t, func() bool {
+		pRows, pErr := conn1.QueryContext(ctx, "show processlist")
+		if pErr != nil {
+			return false
+		}
+		newEntries := scanEntries(pRows)
+		if len(newEntries) < 2 {
+			return false
+		}
+		foundSleep := false
+		for _, e := range newEntries {
+			if e.info.Valid && strings.EqualFold(strings.TrimSpace(e.info.String), "select sleep(60)") {
+				require.True(t, e.command.Valid)
+				require.True(t, strings.EqualFold(strings.TrimSpace(e.command.String), "query"), "running queries are in command 'Query'")
+				sleepConnID = e.id
+				foundSleep = true
+			}
+		}
+		return foundSleep
+	}, 5*time.Second, 100*time.Millisecond, "expected both connections to appear in processlist with sleep query running")
+
+	require.NotZero(t, sleepConnID, "expected to find the connection ID of the sleeping query")
+
+	// Step 7: Kill the sleep query from conn1, leaving conn2's connection alive.
+	_, err = conn1.ExecContext(ctx, fmt.Sprintf("kill query %d", sleepConnID))
+	require.NoError(t, err)
+
+	// Step 8: Assert the sleep query is killed in a timely manner.
+	select {
+	case sleepErr := <-sleepErrCh:
+		require.Error(t, sleepErr, "expected an error after the sleep query was killed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("sleep query was not killed within the expected timeout")
+	}
+
+	// Step 9: Assert both connections continue to work after the kill.
+	row := conn1.QueryRowContext(ctx, "select 1")
+	var v int
+	require.NoError(t, row.Scan(&v))
+	require.Equal(t, 1, v)
+
+	row = conn2.QueryRowContext(ctx, "select 1")
+	require.NoError(t, row.Scan(&v))
+	require.Equal(t, 1, v)
+
+	rows, err = conn1.QueryContext(ctx, "show full processlist")
+	require.NoError(t, err)
+	entries = scanEntries(rows)
+	require.Len(t, entries, 2, "both connections show up in full processlist")
+	hasCommandSleep := false
+	for _, e := range entries {
+		if e.command.Valid && strings.EqualFold(strings.TrimSpace(e.command.String), "sleep") {
+			hasCommandSleep = true
+		}
+	}
+	require.True(t, hasCommandSleep, "the processlist entry for conn2 is in Command = Sleep")
+
+	require.NoError(t, conn2.Close())
+
+	rows, err = conn1.QueryContext(ctx, "show full processlist")
+	require.NoError(t, err)
+	entries = scanEntries(rows)
+	require.Len(t, entries, 1, "conn2 was removed from full processlist when it was closed")
+}
+
+func initializeTestDatabaseConnection(t *testing.T, clientFoundRows bool) (*sql.DB, *sql.Conn) {
+	dir := t.TempDir()
+	return initializeTestDatabaseConnectionAt(t, dir, clientFoundRows)
+}
+
+func openTestDatabaseConnectionAt(t *testing.T, dir string, clientFoundRows bool) *sql.DB {
+	ctx := t.Context()
 	query := url.Values{
 		"commitname":      []string{"Billy Batson"},
 		"commitemail":     []string{"shazam@gmail.com"},
@@ -527,11 +1195,20 @@ func initializeTestDatabaseConnection(t *testing.T, clientFoundRows bool) (conn 
 		query["clientfoundrows"] = []string{"true"}
 	}
 	dsn := url.URL{Scheme: "file", Path: encodeDir(dir), RawQuery: query.Encode()}
-	db, err := sql.Open(DoltDriverName, dsn.String())
+	doltDB, err := sql.Open(DoltDriverName, dsn.String())
 	require.NoError(t, err)
-	require.NoError(t, db.PingContext(ctx))
+	t.Cleanup(func() {
+		doltDB.Close()
+	})
+	require.NoError(t, doltDB.PingContext(ctx))
+	return doltDB
+}
 
-	conn, err = db.Conn(ctx)
+func initializeTestDatabaseConnectionAt(t *testing.T, dir string, clientFoundRows bool) (*sql.DB, *sql.Conn) {
+	ctx := t.Context()
+	db := openTestDatabaseConnectionAt(t, dir, clientFoundRows)
+
+	conn, err := db.Conn(ctx)
 	require.NoError(t, err)
 
 	res, err := conn.ExecContext(ctx, "drop database if exists testdb")
@@ -549,13 +1226,13 @@ func initializeTestDatabaseConnection(t *testing.T, clientFoundRows bool) (conn 
 	_, err = res.RowsAffected()
 	require.NoError(t, err)
 
-	return conn, cleanUpFunc
+	return db, conn
 }
 
 // requireResults uses |conn| to run the specified |query| and asserts that the results
 // match |expected|. If any differences are encountered, the current test fails.
 func requireResults(t *testing.T, conn *sql.Conn, query string, expected [][]any) {
-	ctx := context.Background()
+	ctx := t.Context()
 	vals := make([]any, len(expected[0]))
 
 	rows, err := conn.QueryContext(ctx, query)
@@ -586,10 +1263,12 @@ func encodeDir(dir string) string {
 
 // TestTransactionCommit tests that transactions can be committed successfully and changes are persisted.
 func TestTransactionCommit(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Create a test table
 	_, err := conn.ExecContext(ctx, "CREATE TABLE tx_test (id int primary key, value varchar(256));")
@@ -613,10 +1292,12 @@ func TestTransactionCommit(t *testing.T) {
 
 // TestTransactionRollback tests that transactions can be rolled back and changes are discarded.
 func TestTransactionRollback(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Create a test table and insert initial data
 	_, err := conn.ExecContext(ctx, "CREATE TABLE tx_test (id int primary key, value varchar(256));")
@@ -643,10 +1324,12 @@ func TestTransactionRollback(t *testing.T) {
 // TestTransactionMultipleOperations tests that multiple operations within a transaction
 // are all committed or rolled back together.
 func TestTransactionMultipleOperations(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Create a test table
 	_, err := conn.ExecContext(ctx, "CREATE TABLE tx_test (id int primary key, value varchar(256));")
@@ -688,10 +1371,12 @@ func TestTransactionMultipleOperations(t *testing.T) {
 
 // TestBeginTxUnsupportedIsolationLevel tests that BeginTx returns an error for unsupported isolation levels.
 func TestBeginTxUnsupportedIsolationLevel(t *testing.T) {
-	conn, cleanupFunc := initializeTestDatabaseConnection(t, false)
-	defer cleanupFunc()
+	_, conn := initializeTestDatabaseConnection(t, false)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Try to begin a transaction with an unsupported isolation level
 	_, err := conn.BeginTx(ctx, &sql.TxOptions{
@@ -699,4 +1384,141 @@ func TestBeginTxUnsupportedIsolationLevel(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "isolation level not supported")
+}
+
+// Opening a Dolt database with the driver should always have its
+// own copy of the files. Closing the database should close those
+// files.
+func TestOpenFDsAfterClose(t *testing.T) {
+	dir := t.TempDir()
+	nomsDir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	openFiles, supported, err := openFilesUnderDir(nomsDir)
+	if !supported {
+		t.SkipNow()
+	}
+	require.NoError(t, err)
+	require.Empty(t, openFiles)
+
+	t.Cleanup(func() {
+		require.EventuallyWithT(t, func(t *assert.CollectT) {
+			openFiles, _, err := openFilesUnderDir(nomsDir)
+			require.NoError(t, err)
+			assert.Empty(t, openFiles)
+		}, 1*time.Second, 50*time.Millisecond)
+	})
+
+	_, connOne := initializeTestDatabaseConnectionAt(t, nomsDir, false)
+	t.Cleanup(func() {
+		require.NoError(t, connOne.Close())
+	})
+
+	openFiles, _, err = openFilesUnderDir(nomsDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, openFiles)
+	numDbOne := len(openFiles)
+
+	dbTwo := openTestDatabaseConnectionAt(t, nomsDir, false)
+
+	openFiles, _, err = openFilesUnderDir(nomsDir)
+	require.NoError(t, err)
+	require.Greater(t, len(openFiles), numDbOne)
+
+	// TODO: require.NoError after Close signals errors appropriately.
+	dbTwo.Close()
+
+	openFiles, _, err = openFilesUnderDir(nomsDir)
+	require.NoError(t, err)
+
+	// The way fslock is implemented, we can't actually currently cancel the LockWithTimeout syscall
+	// which will have happened against the noms directory LOCK file. The LOCK file from the previous
+	// database stays open until we close the holder.
+	//
+	// TODO: If we care, fix this. The only way I know of is Cgo and pthread_kill to EINTR the
+	// blocked flock call. On Linux, Cgo and io_uring for the flock call might be another option.
+	assert.True(t, len(openFiles) == numDbOne || len(openFiles) == (numDbOne+1), "We are left with at most one more open file.")
+}
+
+func TestBranchSelectedOnConnectionReuse(t *testing.T) {
+	db, conn := initializeTestDatabaseConnection(t, false)
+
+	ctx := t.Context()
+
+	// Read current branch name
+	var originalBranch string
+	rows, err := conn.QueryContext(ctx, "select active_branch()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&originalBranch))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "main", originalBranch)
+
+	// Check out a new branch.
+	_, err = conn.ExecContext(ctx, "call dolt_checkout('-b', 'new_branch')")
+	require.NoError(t, err)
+	var newBranch string
+	rows, err = conn.QueryContext(ctx, "select active_branch()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&newBranch))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "new_branch", newBranch)
+
+	require.NoError(t, conn.Close())
+
+	conn, err = db.Conn(ctx)
+	require.NoError(t, err)
+
+	var secondConnBranch string
+	rows, err = conn.QueryContext(ctx, "select active_branch()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&secondConnBranch))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "main", secondConnBranch)
+
+	require.NoError(t, conn.Close())
+}
+
+func TestDatabaseSelectedOnConnectionReuse(t *testing.T) {
+	db, conn := initializeTestDatabaseConnection(t, false)
+
+	ctx := t.Context()
+
+	// Read current database name
+	var originalDatabase string
+	rows, err := conn.QueryContext(ctx, "select database()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&originalDatabase))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "testdb", originalDatabase)
+
+	// Check out a new branch.
+	_, err = conn.ExecContext(ctx, "create database new_database")
+	require.NoError(t, err)
+	_, err = conn.ExecContext(ctx, "use new_database")
+	require.NoError(t, err)
+	var newDatabase string
+	rows, err = conn.QueryContext(ctx, "select database()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&newDatabase))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "new_database", newDatabase)
+
+	require.NoError(t, conn.Close())
+
+	conn, err = db.Conn(ctx)
+	require.NoError(t, err)
+
+	var secondConnDatabase string
+	rows, err = conn.QueryContext(ctx, "select database()")
+	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&secondConnDatabase))
+	require.NoError(t, rows.Close())
+	require.Equal(t, "testdb", secondConnDatabase)
+
+	require.NoError(t, conn.Close())
 }

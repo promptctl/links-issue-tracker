@@ -67,8 +67,10 @@ func TestStartRefusesAFrozenTicketBeforeTheTakeoverGate(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Held"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "epic"})
-	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Theirs"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+	// The live sibling ranks ahead of theirs, so no open lane-mate blocks its
+	// start and the takeover gate is the one it meets.
 	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Live sibling"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Theirs"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
 	archived := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Archived"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
 	h.applyAction(archived.ID, model.Archive{}, "")
 	h.asCheckout("otherstream01")

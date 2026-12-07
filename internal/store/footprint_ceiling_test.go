@@ -1,13 +1,16 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -177,7 +180,8 @@ func TestTheCeilingAgainstOrdinaryUse(t *testing.T) {
 
 		over, isOver := outcome.Footprint.Over()
 		if !isOver || over.Largest.Name != "chunk store" {
-			t.Fatalf("outcome over = %v naming %q, want over naming the chunk store (%+v)", isOver, over.Largest.Name, outcome.Footprint)
+			t.Fatalf("outcome over = %v naming %q, want over naming the chunk store (%+v); the largest files in the store:\n%sand in its snapshots:\n%s",
+				isOver, over.Largest.Name, outcome.Footprint, largestFiles(t, rootB, 8), largestFiles(t, dbsnapshot.DirFor(rootB), 12))
 		}
 		if held := newestPerKind(measureOrFatal(t, rootB)); len(held) != len(newest) {
 			t.Fatalf("after MaintainIfDue the newest snapshot per kind = %v, want %v kept", held, newest)
@@ -201,6 +205,38 @@ func TestTheCeilingAgainstOrdinaryUse(t *testing.T) {
 			t.Fatalf("doctor footprint = %+v, want one measured under the handle's ceiling %d", report.Footprint, st.sizeCeiling)
 		}
 	})
+}
+
+// largestFiles lists the n largest files under dir with their sizes, for a
+// failure that has to say which bytes a footprint's part is made of.
+func largestFiles(t *testing.T, dir string, n int) string {
+	t.Helper()
+	type sized struct {
+		rel  string
+		size int64
+	}
+	var files []sized
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		files = append(files, sized{rel, info.Size()})
+		return nil
+	})
+	if err != nil {
+		return fmt.Sprintf("(walking %s failed: %v)", dir, err)
+	}
+	slices.SortFunc(files, func(a, b sized) int { return cmp.Compare(b.size, a.size) })
+	var b strings.Builder
+	for _, f := range files[:min(n, len(files))] {
+		fmt.Fprintf(&b, "  %10d %s\n", f.size, f.rel)
+	}
+	return b.String()
 }
 
 func snapshotNames(f footprint) []string {

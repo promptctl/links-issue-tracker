@@ -298,7 +298,7 @@ func TestRenderEpicContextEarlierLaneMateHoldsSiblingBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	rows, details, epics, focus := gathered.rows, gathered.details, gathered.epics, gathered.scope
+	rows, details, epics, focus := gathered.rows, gathered.details, gathered.epics(), gathered.scope
 	outcome := routeNext(rows, details, epics, claims.Standings{}, evidenceIn(t, f.ctx, f.ap), selfAttribution, focus, storage.IssueCriteria{})
 	served, ok := outcome.(ServedFromNewLane)
 	if !ok {

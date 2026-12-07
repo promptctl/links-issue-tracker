@@ -499,8 +499,7 @@ func TestCompactWithinLockReportsWhetherThePassLanded(t *testing.T) {
 // embedded-Dolt bump moved either name, OldGenArchives would read 0 forever,
 // archivesDueCount would never fire, and the deep pass would simply stop
 // happening — no error, no red test, just a backstop quietly doing nothing.
-// [LAW:no-silent-failure] The same pinning TestRemoteCacheKeyMatchesDoltLayout
-// does for the remote-cache key.
+// [LAW:no-silent-failure] that silence is what this test reports.
 func TestMeasureCompactionSignalsMatchesDoltsRealOldGenLayout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -587,31 +586,6 @@ func TestMeasureCompactionSignalsMatchesDoltsRealOldGenLayout(t *testing.T) {
 	}
 	if got.OldGenArchives != archives {
 		t.Fatalf("OldGenArchives = %d, but Dolt wrote %d archive(s) — the signals and the disk disagree", got.OldGenArchives, archives)
-	}
-}
-
-func TestValidateEmbeddedSyncSupportAcceptsRequiredVersions(t *testing.T) {
-	t.Parallel()
-	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
-		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
-	})
-	if err != nil {
-		t.Fatalf("validateEmbeddedSyncSupport() error = %v", err)
-	}
-}
-
-func TestValidateEmbeddedSyncSupportRejectsOlderVersions(t *testing.T) {
-	t.Parallel()
-	err := validateEmbeddedSyncSupport(map[string]string{
-		"github.com/dolthub/dolt/go": "v0.40.5-0.20240702155756-bcf4dd5f5cc1",
-		"github.com/dolthub/driver":  "v0.2.0",
-	})
-	if err == nil {
-		t.Fatal("validateEmbeddedSyncSupport() error = nil, want version failure")
-	}
-	if !strings.Contains(err.Error(), "embedded sync requires") {
-		t.Fatalf("validateEmbeddedSyncSupport() error = %v, want embedded sync guidance", err)
 	}
 }
 
