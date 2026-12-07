@@ -53,36 +53,60 @@ func anchorRef(remoteRef string) string {
 }
 
 // mirrorRefKind is what a ref under refs/dolt/ in a mirror is, read off its
-// name, with the two facts the sweep acts on. [LAW:types-are-the-program] a
-// kind is its facts, so none exists without stating both.
-type mirrorRefKind struct {
-	name string
-	// orphaned: the sweep deletes a ref of this kind once no blobstore is
-	// open on its mirror.
-	orphaned bool
-	// heldByRemote: a ref of this kind names a state the remote really held,
-	// so it can stand as its remote ref's anchor.
-	heldByRemote bool
-}
+// name.
+type mirrorRefKind uint8
 
-var (
+const (
 	// refUnknown is a name none of the shapes below matches. It is not a ref
 	// this code is unsure about; it is not one lit or the blobstore writes, so
 	// nothing here copies or deletes it.
-	refUnknown = mirrorRefKind{name: "unknown"}
+	refUnknown mirrorRefKind = iota
 	// refAnchor is the one ref a mirror keeps per remote ref between
 	// operations.
-	refAnchor = mirrorRefKind{name: "anchor"}
+	refAnchor
 	// refTrackingInstance is the view of the remote of an instance whose store
 	// was never torn down.
-	refTrackingInstance = mirrorRefKind{name: "tracking instance", orphaned: true, heldByRemote: true}
+	refTrackingInstance
 	// refLocalInstance is the local working ref of such an instance, which can
 	// name a commit the remote never received.
-	refLocalInstance = mirrorRefKind{name: "local instance", orphaned: true}
+	refLocalInstance
 	// refLegacyAnchor is the anchor an older lit kept per remote ref,
 	// `<legacyAnchorNamespace><remote>/<ref>`, which the anchor replaced.
-	refLegacyAnchor = mirrorRefKind{name: "legacy anchor", orphaned: true, heldByRemote: true}
+	refLegacyAnchor
 )
+
+// mirrorRefFacts are what the sweep and the landing do with a ref of one kind.
+type mirrorRefFacts struct {
+	// orphaned: the sweep deletes the ref once no blobstore is open on its
+	// mirror.
+	orphaned bool
+	// heldByRemote: the ref names a state the remote really held, so it can
+	// stand as its remote ref's anchor.
+	heldByRemote bool
+	// landed: a landing copies the ref from a receive clone's mirror into
+	// the live one.
+	landed bool
+}
+
+// facts are what every consumer of a mirror ref acts on, for kind k.
+// [LAW:types-are-the-program] each kind states all of its facts in one place,
+// and a kind added without a case fails the first classification that meets
+// it rather than taking a default.
+func (k mirrorRefKind) facts() mirrorRefFacts {
+	switch k {
+	case refUnknown:
+		return mirrorRefFacts{}
+	case refAnchor:
+		return mirrorRefFacts{landed: true}
+	case refTrackingInstance:
+		return mirrorRefFacts{orphaned: true, heldByRemote: true}
+	case refLocalInstance:
+		return mirrorRefFacts{orphaned: true}
+	case refLegacyAnchor:
+		return mirrorRefFacts{orphaned: true, heldByRemote: true}
+	}
+	panic(fmt.Sprintf("mirror ref kind %d states no facts", k))
+}
 
 // classifiedRef is a mirror ref with what its name says it is.
 type classifiedRef struct {
@@ -124,7 +148,7 @@ func classifyMirrorRef(ref mirrorRef) classifiedRef {
 			return classifiedRef{mirrorRef: ref, kind: namespace.kind, anchor: anchorRef(remoteRef)}
 		}
 	}
-	return classifiedRef{mirrorRef: ref}
+	return classifiedRef{mirrorRef: ref, kind: refUnknown}
 }
 
 // refSweepOutcome is what one sweep of orphaned refs has to say for itself.
@@ -148,7 +172,7 @@ func (o refSweepOutcome) plus(next refSweepOutcome) refSweepOutcome {
 	}
 }
 
-// sweepOrphanedRefs removes every orphaned ref (mirrorRefKind.orphaned) from
+// sweepOrphanedRefs removes every orphaned ref (mirrorRefFacts.orphaned) from
 // the mirrors of this store's configured remotes and collects what they alone
 // kept alive.
 //
@@ -200,7 +224,7 @@ func (s *Store) sweepOrphanedRefs(ctx context.Context) refSweepOutcome {
 //
 // Before deleting, it makes sure the mirror keeps one ref per remote ref: one
 // whose anchor is absent gets the newest of its orphans the remote held
-// (mirrorRefKind.heldByRemote) recorded there. That is the state of a mirror
+// (mirrorRefFacts.heldByRemote) recorded there. That is the state of a mirror
 // no store was ever torn down on — instance refs and nothing else — and of one
 // an older lit left holding its own anchors. Deleting them all would leave it
 // negotiating its next fetch with no haves, which downloads the whole remote
@@ -221,7 +245,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 	var orphans []classifiedRef
 	for _, listed := range refs {
 		present[listed.name] = true
-		if ref := classifyMirrorRef(listed); ref.kind.orphaned {
+		if ref := classifyMirrorRef(listed); ref.kind.facts().orphaned {
 			orphans = append(orphans, ref)
 		}
 	}
@@ -231,7 +255,7 @@ func sweepMirror(ctx context.Context, env environ.Env, gitDir string) (removed i
 
 	var transaction strings.Builder
 	for _, ref := range orphans {
-		if ref.kind.heldByRemote && !present[ref.anchor] {
+		if ref.kind.facts().heldByRemote && !present[ref.anchor] {
 			// `create` fails if the ref exists, and the whole transaction
 			// with it, so nothing is deleted. An anchor appearing since the
 			// listing means a store was torn down on this mirror mid-sweep,

@@ -676,7 +676,7 @@ func planRemoteCacheLanding(ctx context.Context, env environ.Env, live mirrorBas
 		}
 		var refspecs []string
 		for name, object := range cloneRefs {
-			if classifyMirrorRef(mirrorRef{name: name, object: object}).kind == refAnchor && liveRefs[name] != object {
+			if classifyMirrorRef(mirrorRef{name: name, object: object}).kind.facts().landed && liveRefs[name] != object {
 				// Forced, because an anchor moves to wherever the remote
 				// was, which need not descend from where it had been.
 				refspecs = append(refspecs, "+"+name+":"+name)
