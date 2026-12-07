@@ -58,9 +58,10 @@ func (h readyTestHarness) startIn(checkout string, id model.ID, by string) {
 }
 
 // heldByForeign is the line the hold gate names a ticket held by
-// foreignStream with: the checkout, and nobody acting in it.
+// foreignStream with: the checkout, nobody acting in it, and the work that
+// verifies the claim — the start of id that took the lane, just now.
 func (h readyTestHarness) heldByForeign(id model.ID) string {
-	return id.Raw() + " is held by " + nameCheckout(model.NewAttribution(foreignStream, h.ap.Workspace.WorkspaceID)) + " (active under a minute ago)"
+	return id.Raw() + " is held by " + nameCheckout(model.NewAttribution(foreignStream, h.ap.Workspace.WorkspaceID)) + " (verified: start " + id.Raw() + " under a minute ago)"
 }
 
 // assertRefused is the refusal a checkout that does not hold a ticket meets:

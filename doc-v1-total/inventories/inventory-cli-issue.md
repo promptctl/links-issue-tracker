@@ -1652,12 +1652,12 @@ when `ClassifyReadiness(row.Annotations).AwaitsOutside()`, `reachHeldFresh` when
 (`next_route.go`) is what `Exhausted` and `NoWork` carry.
 
 `exhaustedNotes` (`next_route.go`), with no `reachTakeable` entry — exhaustion reports the very walk step 2b declined:
-- `reachHeldFresh`: `"on your path but claimed by another checkout right now"`
+- `reachHeldFresh`: `"on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim"`
 - `reachNotReady`: ``"on your path but not startable right now — `lit show` it"``
 - `reachAwaitingOutside`: ``"on your path but waiting on an event outside this repository — `lit show` it names the event"``
 
 `poolNotes` (`next_route.go`):
-- `reachHeldFresh`: `"in progress or claimed in a lane another checkout holds right now"`
+- `reachHeldFresh`: `"in progress or claimed in a lane another checkout holds right now — `lit show` it names the holder and the work that verifies the claim"`
 - `reachNotReady`: ``"not startable right now — `lit show` it names what blocks it"``
 - `reachAwaitingOutside`: ``"waiting on an event outside this repository — `lit show` it names the event"``
 

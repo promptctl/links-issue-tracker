@@ -33,14 +33,31 @@ type Unclaimed struct{}
 // Tenure is the evidence trail behind a holder. Since is when the checkout last
 // took the lane — the timestamp of the establishing event that put it there,
 // which is what "claim on A#1 moved to 7f3a at 14:02" reports. LastActivity is
-// the most recent mutation of any kind the checkout made in the lane, which is
-// what freshness is measured against: ordinary working commentary keeps a claim
-// alive through a long stretch on one ticket, so the two timestamps drift apart
+// the newest act of the checkout's unbroken run of activity in the lane, the
+// evidence freshness is measured against: ordinary working commentary keeps a
+// claim alive through a long stretch on one ticket, so it and Since drift apart
 // on exactly the lanes someone is really working.
 type Tenure struct {
 	By           model.Attribution
 	Since        time.Time
-	LastActivity time.Time
+	LastActivity Activity
+}
+
+// Activity is one act of a holder in its lane, as a claim's evidence names it:
+// what was done, to which ticket, and when — the three facts every surface that
+// shows a claim prints. It is not the whole event: what an act changed is no
+// part of the evidence, and a reading of one lane carries events without it, so
+// a Tenure holding more would read differently from the same lane read whole.
+// Action is the event's verb, empty for a plain field edit.
+type Activity struct {
+	Action  string
+	IssueID model.ID
+	At      time.Time
+}
+
+// activityOf is the evidence an event is.
+func activityOf(event model.IssueEvent) Activity {
+	return Activity{Action: event.Action, IssueID: event.IssueID, At: event.CreatedAt}
 }
 
 // Held is a lane a checkout holds right now: all four legs of the predicate

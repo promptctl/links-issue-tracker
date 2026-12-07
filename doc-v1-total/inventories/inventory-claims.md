@@ -509,7 +509,7 @@ Steps 1-3 walk every gathered row; step 4 walks the focus-scoped pool. The row s
 **`describeReach(rows, lead, notes)`** renders `"<lead><names> (<note>)"` for each kind that has rows, joined by `"; "`, from the highest `reachKind` down, through `clause(lead, ids, note)`, which renders nothing for no ids, and `joinClauses`, which joins the non-empty clauses with `"; "`. An entry's name (`rowReach.name`) is its `ID`, or `"<Row.ID> under <ID>"` when it carries a `Row` whose id differs — a dependency read through a ticket under it. `nameCapped(items, sep)` names at most `maxNamedPerKind = 12` items, joined by `sep`, and states how many it left out. `reachNotes` is `[reachTakeable]string`, indexed by the kind itself.
 
 `exhaustedNotes`, exact strings (no `reachTakeable`: exhaustion reports the very walk step 2b declined, so it never holds one):
-- `reachHeldFresh`: `on your path but claimed by another checkout right now`
+- `reachHeldFresh`: `on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim`
 - `reachNotReady`: ``on your path but not startable right now — `lit show` it``
 - `reachAwaitingOutside`: ``on your path but waiting on an event outside this repository — `lit show` it names the event``
 

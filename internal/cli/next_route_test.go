@@ -337,7 +337,7 @@ func TestRouteNextTerminalExhaustionNamesTheStayRouteAgainstABlock(t *testing.T)
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the only row outside epic A is another checkout's", outcome, outcome)
 	}
 	want := "no ready work in epic(s) " + epicA.ID.Raw() + " (1/2 done) — blocked by " + blocker.ID.Raw() +
-		" (on your path but claimed by another checkout right now); `lit next` has nothing ready outside it either" +
+		" (on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim); `lit next` has nothing ready outside it either" +
 		" — to stay, file the ticket that clears a blocker under the epic with `lit new --parent " + epicA.ID.Raw() + " --top`, then make that blocker blocked by it with `lit dep add " + blocker.ID.Raw() + " --blocked-by <new>`"
 	if msg := exhausted.Error(); msg != want {
 		t.Fatalf("exhausted.Error() = %q, want exactly %q", msg, want)
@@ -485,7 +485,7 @@ func TestRouteNextExhaustionNamesTheOutsideBlockerBehindASibling(t *testing.T) {
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the only row outside epic A is another checkout's", outcome, outcome)
 	}
 	want := "no ready work in epic(s) " + epicA.ID.Raw() + " (1/3 done) — blocked by " + blocker.ID.Raw() +
-		" (on your path but claimed by another checkout right now); `lit next` has nothing ready outside it either" +
+		" (on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim); `lit next` has nothing ready outside it either" +
 		" — to stay, file the ticket that clears a blocker under the epic with `lit new --parent " + epicA.ID.Raw() + " --top`, then make that blocker blocked by it with `lit dep add " + blocker.ID.Raw() + " --blocked-by <new>`"
 	if msg := exhausted.Error(); msg != want {
 		t.Fatalf("exhausted.Error() = %q, want exactly %q — naming %s alone, not sibling %s", msg, want, blocker.ID, a2.ID)
@@ -1467,7 +1467,7 @@ func TestExhaustionNamesEachLinkOfAStuckChainByItsOwnReach(t *testing.T) {
 	if want := "blocked by " + dep.ID.Raw() + " (on your path but not startable right now"; !strings.Contains(msg, want) {
 		t.Fatalf("exhausted.Error() = %q, want %q", msg, want)
 	}
-	if want := "blocked by " + deeper.ID.Raw() + " (on your path but claimed by another checkout right now)"; !strings.Contains(msg, want) {
+	if want := "blocked by " + deeper.ID.Raw() + " (on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim)"; !strings.Contains(msg, want) {
 		t.Fatalf("exhausted.Error() = %q, want %q — the walk reaches the blocker's own blocker and names who holds it", msg, want)
 	}
 	if strings.Contains(msg, "`lit start` it") {

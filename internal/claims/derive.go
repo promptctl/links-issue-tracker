@@ -91,45 +91,55 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 		return Unclaimed{}
 	}
 	holder := establisher.Attribution
-	tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: lastActivityOf(establisher, admissible)}
+	tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: activityOf(lastActivityOf(establisher, admissible, fresh.Window))}
 
-	// Leg 3 — the claim is fresh. Freshness is measured from the holder's last
-	// mutation of any kind in the lane, not from the establishing event, so
-	// ordinary working commentary carries a claim through a long stretch on a
-	// single ticket. Past the window the claim is over and the lane is
-	// Unclaimed — the same value a lane nobody ever started derives, because
-	// an expired claim is not a claim and nothing downstream is owed the fact
-	// that one existed (links-claims-y6yz).
-	//
-	// The one thing that carries a claim past the window is a lock on the
-	// holder's worktree. Every other liveness signal this machine has says a
-	// tree EXISTS, which a dead session leaves behind just as readily, but
-	// `git worktree lock` is the holder speaking — a deliberate do-not-disturb
-	// nobody sets by walking away — so leg 3 defers to leg 4's finding in that
-	// one case and in no other (links-claims-2wk2). Mere presence deliberately
-	// does not sustain a claim: a worktree outliving its session is ordinary,
-	// and the age-out exists precisely for that case.
+	// Leg 3 — the claim is verified: its holder's last activity in the lane is
+	// inside the window. That activity is the evidence that work is happening on
+	// the claim, and it is the only evidence lit reads: a session that has gone
+	// quiet longer than the window may be working or may be dead, lit cannot
+	// tell which, and a wrong refusal stops the next session outright while a
+	// wrong release costs at most two sessions on one ticket, which the second
+	// notices. It is measured from the last activity, not the establishing
+	// event, so ordinary working commentary carries a claim through a long
+	// stretch on a single ticket. A claim it does not verify is over, and the
+	// lane is Unclaimed — the same value a lane nobody ever started derives,
+	// because an expired claim is not a claim and nothing downstream is owed the
+	// fact that one existed (links-claims-y6yz).
 	// [LAW:single-enforcer] This is the one place a claim's liveness is
-	// decided; consumers read Held or Unclaimed and never a clock or a
-	// presence of their own.
-	if !fresh.Covers(tenure.LastActivity) && local.PresenceOf(holder) != Locked {
+	// decided; consumers read Held or Unclaimed and never a clock of their own.
+	if !fresh.Covers(tenure.LastActivity.At) {
 		return Unclaimed{}
 	}
 	return Held{Tenure: tenure}
 }
 
-// lastActivityOf is when the establisher's checkout last did anything in the
-// lane: its newest event, which is never older than the establishing one. The
-// events are ordered oldest first, so the last of the checkout's own is its
-// latest. Any session's activity in the checkout keeps the checkout's hold
-// fresh; an event nobody decided (IssueEvent.Decided) is no activity, so it
-// keeps no hold fresh and revives none that expired.
-func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent) time.Time {
-	last := establisher.CreatedAt
-	for _, event := range events {
-		if event.Attribution == establisher.Attribution && event.Decided() {
-			last = event.CreatedAt
+// lastActivityOf is the newest event of the establisher's checkout's unbroken
+// run of activity in the lane: the establishing event, then each event of the
+// same checkout that follows the one before it within the window. The first gap
+// the window does not cover ends the run, because the claim lapsed in that gap,
+// and a lapsed claim is over: a later edit by the same checkout — a grooming
+// pass labelling the lane's tickets weeks on — is no activity of a claim that
+// no longer exists, and only a new establishing event takes the lane again.
+// Read without the cut, one such edit revives a claim dead for weeks, and the
+// checkout that made it finds its `lit next` narrowed to a lane nobody works.
+//
+// The events are ordered oldest first, so the run is read forward from the
+// establisher. Any session's activity in the checkout continues the run; an
+// event nobody decided (IssueEvent.Decided) is no activity, so it continues
+// none. A gap is judged by Freshness.Covers at the later event's instant, so
+// "inside the window" means one thing whether the far end is now or an event.
+// [LAW:single-enforcer]
+func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent, window time.Duration) model.IssueEvent {
+	last := establisher
+	after := slices.IndexFunc(events, func(event model.IssueEvent) bool { return event.ID == establisher.ID }) + 1
+	for _, event := range events[after:] {
+		if event.Attribution != establisher.Attribution || !event.Decided() {
+			continue
 		}
+		if !(Freshness{Now: event.CreatedAt, Window: window}).Covers(last.CreatedAt) {
+			break
+		}
+		last = event
 	}
 	return last
 }

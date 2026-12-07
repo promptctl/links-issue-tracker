@@ -1133,13 +1133,13 @@ type reachNotes [reachTakeable]string
 // the very walk step 2b just declined, so it never holds a takeable one.
 var (
 	exhaustedNotes = reachNotes{
-		reachHeldFresh:       "on your path but claimed by another checkout right now",
+		reachHeldFresh:       "on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim",
 		reachHeldByItself:    "on your path but held by something about the ticket itself — `lit show` it names what",
 		reachNotReady:        "on your path but not startable right now — `lit show` it",
 		reachAwaitingOutside: "on your path but waiting on an event outside this repository — `lit show` it names the event",
 	}
 	poolNotes = reachNotes{
-		reachHeldFresh:       "in progress or claimed in a lane another checkout holds right now",
+		reachHeldFresh:       "in progress or claimed in a lane another checkout holds right now — `lit show` it names the holder and the work that verifies the claim",
 		reachHeldByItself:    "held by something about the ticket itself — `lit show` it names what",
 		reachNotReady:        "not startable right now — `lit show` it names what blocks it",
 		reachAwaitingOutside: "waiting on an event outside this repository — `lit show` it names the event",

@@ -213,7 +213,13 @@ func printIssueLines(w io.Writer, issues []model.Issue, columns []columnSpec, ce
 	return nil
 }
 
-func printIssueDetail(w io.Writer, detail model.IssueDetail) error {
+// printIssueDetail prints a ticket's full detail view. claim is the claim line
+// of the ticket's lane — none when nobody holds it — printed after the status
+// block, beside the assignee it is so often mistaken for: the assignee names
+// who last took the ticket, and the claim names the checkout holding its lane
+// now and the work that verifies it. [LAW:dataflow-not-control-flow] the lines
+// are printed, however many there are; none is an empty list, not a mode.
+func printIssueDetail(w io.Writer, detail model.IssueDetail, claim []string) error {
 	issue := detail.Issue
 	archivedAt, deletedAt := model.RetentionTimestamps(issue.Retention())
 	if _, err := fmt.Fprintf(w, "%s\n%s\n\ntype: %s\ntopic: %s\npriority: %s\nlabels: %s\narchived: %s\ndeleted: %s\n", issue.ID, issue.Title, issue.IssueType, issue.Topic, issue.Priority, emptyDash(joinTexts(issue.Labels, ", ")), formatOptionalTime(archivedAt), formatOptionalTime(deletedAt)); err != nil {
@@ -240,6 +246,11 @@ func printIssueDetail(w io.Writer, detail model.IssueDetail) error {
 	} else {
 		progress := issue.Progress()
 		if _, err := fmt.Fprintf(w, "children: %d finished, %d active, %d not started (%d total)\n", progress.Finished, progress.Active, progress.NotStarted, progress.Total); err != nil {
+			return err
+		}
+	}
+	for _, line := range claim {
+		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
 	}
@@ -431,6 +442,18 @@ func printIssueFields(w io.Writer, detail model.IssueDetail, fields []string) er
 	return nil
 }
 
+// eventVerb names what an event did, from its Action, as the history trail and
+// a claim's evidence both print it. Plain field updates carry no Action;
+// "update" is their label. [LAW:dataflow-not-control-flow] absence of intent is
+// data, not a mode. [LAW:one-source-of-truth] one word for one event wherever
+// it shows.
+func eventVerb(action string) string {
+	if action == "" {
+		return "update"
+	}
+	return action
+}
+
 // printHistoryTrail renders the transition trail: one
 // "- [actor @ time] action reason" line per event, followed by that event's
 // indented change lines, with each plan review's line placed among the events
@@ -456,13 +479,7 @@ func printHistoryTrail(w io.Writer, events []model.IssueEvent, reviews []model.P
 	}
 	rows := make([]row, 0, len(events)+len(reviews))
 	for _, event := range events {
-		// Plain field updates carry no Action; "update" is their display label.
-		// [LAW:dataflow-not-control-flow] absence of intent is data, not a mode.
-		action := event.Action
-		if action == "" {
-			action = "update"
-		}
-		text := fmt.Sprintf("- [%s @ %s] %s %s\n", event.Actor, formatHistoryTimestamp(event.CreatedAt), model.HoldRow(action), event.Reason)
+		text := fmt.Sprintf("- [%s @ %s] %s %s\n", event.Actor, formatHistoryTimestamp(event.CreatedAt), model.HoldRow(eventVerb(event.Action)), event.Reason)
 		for _, change := range event.Changes {
 			from, to := emptyDash(change.From), emptyDash(change.To)
 			if texts, long := versions[change.Field]; long {

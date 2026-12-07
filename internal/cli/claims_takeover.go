@@ -289,10 +289,10 @@ func landable(prior ticketState, action model.Action, self model.Attribution, se
 }
 
 // heldByLine names who holds a ticket the caller is about to act on: the
-// checkout — its path and branch when this machine can address it — and how
-// recently it last acted in the lane.
+// checkout — its path and branch when this machine can address it — and the
+// evidence that verifies the claim.
 func heldByLine(issueID model.ID, held claims.Held, addresses map[model.Attribution]workspace.Checkout, now time.Time) string {
-	return fmt.Sprintf("%s is held by %s (active %s ago)", issueID, checkoutAddress(held.By, addresses), humanizeCoarseDuration(now.Sub(held.LastActivity)))
+	return fmt.Sprintf("%s is held by %s (%s)", issueID, checkoutAddress(held.By, addresses), claimEvidence(held, now))
 }
 
 // authorizeStart is what `lit start` owes once the hold gate has passed: the

@@ -37,9 +37,9 @@ func (a *App) LocalCheckouts(env environ.Env) (claims.LocalCheckouts, error) {
 	return claims.NewLocalCheckouts(a.Workspace.WorkspaceID, LiveCheckoutsOf(checkouts)), nil
 }
 
-// LiveCheckoutsOf projects enumerated checkouts onto the values claim
-// derivation's liveness leg reads: the token it compares evidence against, and
-// whether the holder has locked the tree.
+// LiveCheckoutsOf projects enumerated checkouts onto what claim derivation's
+// liveness leg reads: the stream token of each, which it compares evidence
+// against.
 //
 // It is exported because the CLI enumerates for itself — it needs the addresses
 // off the same listing — and a second, mirrored copy of this projection would
@@ -55,13 +55,13 @@ func (a *App) LocalCheckouts(env environ.Env) (claims.LocalCheckouts, error) {
 // through a lookup anyway. It is here because the set means "the live
 // checkouts", and one standing for no checkout makes the set's own description
 // false for whatever reads it next. [LAW:types-are-the-program]
-func LiveCheckoutsOf(checkouts []workspace.Checkout) []claims.LiveCheckout {
-	live := make([]claims.LiveCheckout, 0, len(checkouts))
+func LiveCheckoutsOf(checkouts []workspace.Checkout) []string {
+	live := make([]string, 0, len(checkouts))
 	for _, checkout := range checkouts {
 		if !checkout.Stream.Present() {
 			continue
 		}
-		live = append(live, claims.LiveCheckout{Stream: checkout.Stream.Value(), Locked: checkout.Locked})
+		live = append(live, checkout.Stream.Value())
 	}
 	return live
 }

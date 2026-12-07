@@ -336,7 +336,7 @@ func TestAStartAfterTheCheckoutsOwnClaimExpiredTakesTheLaneBack(t *testing.T) {
 // startUnderCheckouts runs the hold gate on a start of id by this checkout as
 // the machine's enumeration finds live — the seam an enumeration fills — and
 // returns the action Apply would write.
-func (f gateFixture) startUnderCheckouts(id model.ID, live []claims.LiveCheckout) (model.Action, error) {
+func (f gateFixture) startUnderCheckouts(id model.ID, live []string) (model.Action, error) {
 	f.t.Helper()
 	ctx := telemetry.With(f.ctx, telemetry.Begin(telemetry.Event{}))
 	prior, err := readTicketState(ctx, f.ap.Store, f.issueDetail(id))
@@ -354,16 +354,13 @@ func (f gateFixture) startUnderCheckouts(id model.ID, live []claims.LiveCheckout
 }
 
 // Whether this checkout holds its lane is the standing the machine's checkouts
-// give, as `lit next` reads it: a lock on this checkout's worktree keeps its
-// claim past the window, and a deleted checkout's later start is voided. Either
-// way this checkout still holds the lane, so its start of its own blocked work
-// in flight takes nothing — no reclaim — and lands.
+// give, as `lit next` reads it: a deleted checkout's later start is voided, so
+// this checkout still holds the lane, and its start of its own blocked work in
+// flight takes nothing — no reclaim — and lands.
 func TestTheMachinesCheckoutsDecideWhetherThisCheckoutHoldsItsLane(t *testing.T) {
 	t.Parallel()
-	self := func(f gateFixture) claims.LiveCheckout {
-		return claims.LiveCheckout{Stream: ownAttribution(f.ap).Stream().Raw()}
-	}
-	held := func(t *testing.T, f gateFixture, id model.ID, live []claims.LiveCheckout) {
+	self := func(f gateFixture) string { return ownAttribution(f.ap).Stream().Raw() }
+	held := func(t *testing.T, f gateFixture, id model.ID, live []string) {
 		t.Helper()
 		action, err := f.startUnderCheckouts(id, live)
 		if err != nil {
@@ -374,19 +371,6 @@ func TestTheMachinesCheckoutsDecideWhetherThisCheckoutHoldsItsLane(t *testing.T)
 		}
 	}
 
-	t.Run("a locked worktree past the window", func(t *testing.T) {
-		t.Parallel()
-		f := newGateFixture(t)
-		f.useProjectConfig("[claims]\nfreshness_window = \"1ns\"\n")
-		blocker := f.loose("Blocker")
-		ours := f.task("Ours", "ours")
-		f.started(ours.ID)
-		f.addDependency(ours.ID, blocker.ID)
-		locked := self(f)
-		locked.Locked = true
-		held(t, f, ours.ID, []claims.LiveCheckout{locked})
-	})
-
 	t.Run("a deleted checkout's later start", func(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture(t)
@@ -396,7 +380,7 @@ func TestTheMachinesCheckoutsDecideWhetherThisCheckoutHoldsItsLane(t *testing.T)
 		f.started(ours.ID)
 		f.startIn(foreignStream, laneMate.ID, "other")
 		f.addDependency(ours.ID, blocker.ID)
-		held(t, f, ours.ID, []claims.LiveCheckout{self(f)})
+		held(t, f, ours.ID, []string{self(f)})
 	})
 }
 

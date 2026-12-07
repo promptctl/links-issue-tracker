@@ -1,6 +1,7 @@
 package claims_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -33,20 +34,12 @@ var (
 	// bothLive is a machine that enumerated its worktrees and found both local
 	// streams present. assumeLive is the zero value — a machine that cannot
 	// check and therefore prunes nothing.
-	bothLive   = claims.NewLocalCheckouts(workspaceID, unlocked(streamA.Stream().Raw(), streamB.Stream().Raw()))
+	bothLive   = claims.NewLocalCheckouts(workspaceID, live(streamA.Stream().Raw(), streamB.Stream().Raw()))
 	assumeLive = claims.LocalCheckouts{}
 )
 
-// unlocked enumerates the given streams as live working trees none of which
-// carries a lock — the ordinary shape, spelled once so a fixture that DOES
-// lock one stands out as the deliberate case it is.
-func unlocked(streams ...string) []claims.LiveCheckout {
-	live := make([]claims.LiveCheckout, len(streams))
-	for i, stream := range streams {
-		live[i] = claims.LiveCheckout{Stream: stream}
-	}
-	return live
-}
+// live enumerates the given streams as the machine's live checkouts.
+func live(streams ...string) []string { return streams }
 
 func ago(d time.Duration) time.Time { return now.Add(-d) }
 
@@ -134,7 +127,7 @@ func derive(t *testing.T, issues []model.Issue, parents map[model.ID]model.ID, e
 
 // held is shorthand for the expected standing of a holder.
 func held(by model.Attribution, since, last time.Time) claims.Held {
-	return claims.Held{Tenure: claims.Tenure{By: by, Since: since, LastActivity: last}}
+	return claims.Held{Tenure: claims.Tenure{By: by, Since: since, LastActivity: claims.Activity{At: last}}}
 }
 
 // TestPredicateGrid drops each leg of the claim predicate in turn and watches
@@ -220,7 +213,7 @@ func TestPredicateGrid(t *testing.T) {
 			events: []model.IssueEvent{
 				event("e1", "T1", model.ActionStart, ago(2*time.Hour), streamA),
 			},
-			local: claims.NewLocalCheckouts(workspaceID, unlocked(streamB.Stream().Raw())),
+			local: claims.NewLocalCheckouts(workspaceID, live(streamB.Stream().Raw())),
 			want:  claims.Unclaimed{},
 		},
 	}
@@ -255,7 +248,7 @@ func TestUnattributedLatestStopsRatherThanScanning(t *testing.T) {
 	}, bothLive)
 
 	assertStanding(t, standings.Of(laneIn(epicID, "")), claims.Held{
-		Tenure: claims.Tenure{By: public, Since: ago(time.Hour), LastActivity: ago(time.Hour)},
+		Tenure: claims.Tenure{By: public, Since: ago(time.Hour), LastActivity: claims.Activity{At: ago(time.Hour)}},
 	})
 }
 
@@ -267,19 +260,17 @@ func TestVoidEvidenceFallsThroughToTheNextEstablisher(t *testing.T) {
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(4*time.Hour), streamB),
 		event("e2", "T2", model.ActionStart, ago(time.Hour), streamA),
-	}, claims.NewLocalCheckouts(workspaceID, unlocked(streamB.Stream().Raw())))
+	}, claims.NewLocalCheckouts(workspaceID, live(streamB.Stream().Raw())))
 
 	assertStanding(t, standings.Of(laneIn(epicID, "")), held(streamB, ago(4*time.Hour), ago(4*time.Hour)))
 }
 
 // TestExpiredClaimPresenceGrid runs one expired claim against every state its
-// holder's worktree can be in, because the clock is held identical across all
-// four rows and the worktree is the only thing that moves. Three rows derive
-// Unclaimed and one derives Held, and the grid exists to pin which is which:
-// a lock is the one local finding that speaks for the holder rather than
-// merely about them, so it is the one that carries a claim past the window
-// (links-claims-2wk2). Everything else — a worktree merely on disk, a
-// worktree this machine cannot see at all — leaves the expired claim exactly
+// holder's worktree can be in, because the clock is held identical across the
+// rows and the worktree is the only thing that moves. Every row derives
+// Unclaimed: nothing this machine can see of a worktree is evidence that work
+// is happening in it — a tree on disk outlives its session, and a tree this
+// machine cannot see proves nothing — so each leaves the expired claim exactly
 // what it is, which is nothing (links-claims-y6yz).
 //
 // The gone row is the reason this is a grid and not a pair. A proven-absent
@@ -294,8 +285,6 @@ func TestExpiredClaimPresenceGrid(t *testing.T) {
 		event("e1", "T1", model.ActionStart, ago(72*time.Hour), streamA),
 		event("e2", "T1", "", ago(48*time.Hour), streamA),
 	}
-	tenure := claims.Tenure{By: streamA, Since: ago(72 * time.Hour), LastActivity: ago(48 * time.Hour)}
-
 	for _, tc := range []struct {
 		name  string
 		local claims.LocalCheckouts
@@ -303,18 +292,13 @@ func TestExpiredClaimPresenceGrid(t *testing.T) {
 	}{
 		{
 			name:  "absent — git lists no such worktree, so the evidence is disproven and the lane reverts",
-			local: claims.NewLocalCheckouts(workspaceID, unlocked(streamB.Stream().Raw())),
+			local: claims.NewLocalCheckouts(workspaceID, live(streamB.Stream().Raw())),
 			want:  claims.Unclaimed{},
 		},
 		{
 			name:  "present — a worktree on disk outlives its session routinely, so it sustains nothing",
-			local: claims.NewLocalCheckouts(workspaceID, unlocked(streamA.Stream().Raw())),
+			local: claims.NewLocalCheckouts(workspaceID, live(streamA.Stream().Raw())),
 			want:  claims.Unclaimed{},
-		},
-		{
-			name:  "locked — the holder set an explicit do-not-disturb, and the hold stands past the clock",
-			local: claims.NewLocalCheckouts(workspaceID, []claims.LiveCheckout{{Stream: streamA.Stream().Raw(), Locked: true}}),
-			want:  claims.Held{Tenure: tenure},
 		},
 		{
 			name:  "unenumerable — a machine that checked nothing proves nothing, and freshness alone governs",
@@ -328,24 +312,6 @@ func TestExpiredClaimPresenceGrid(t *testing.T) {
 			assertStanding(t, standings.Of(laneIn(epicID, "")), tc.want)
 		})
 	}
-}
-
-// TestLockDoesNotOutrankProvenAbsence pins the one precedence that could be got
-// backwards. A lock is the strongest thing a HOLDER can say, and this leg is
-// not about deference: git withholds `prunable` from a locked record, so a
-// checkout reaching the derivation as locked was listed, and a stream absent
-// from the listing is absent no matter what else it once claimed about itself.
-// Read the other way, a lock would be an unkillable claim — set it once, delete
-// the tree, and the lane could never be taken again.
-func TestLockDoesNotOutrankProvenAbsence(t *testing.T) {
-	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
-	// streamB is enumerated and locked; streamA, the holder, is not listed at all.
-	local := claims.NewLocalCheckouts(workspaceID, []claims.LiveCheckout{{Stream: streamB.Stream().Raw(), Locked: true}})
-	standings := derive(t, issues, parents, []model.IssueEvent{
-		event("e1", "T1", model.ActionStart, ago(72*time.Hour), streamA),
-	}, local)
-
-	assertStanding(t, standings.Of(laneIn(epicID, "")), claims.Unclaimed{})
 }
 
 // TestForeignWorkspaceIsNeverPruned holds the other half of the liveness rule: a
@@ -362,15 +328,52 @@ func TestForeignWorkspaceIsNeverPruned(t *testing.T) {
 
 // TestAnyMutationRefreshes covers leg 3's other half: ordinary working
 // commentary keeps a claim alive through a long stretch on one ticket, even
-// though the establishing event itself has aged well out of the window.
+// though the establishing event itself has aged well out of the window — as
+// long as no gap in the run is longer than the window. The run here spans
+// more than three windows, and each step of it is inside one.
 func TestAnyMutationRefreshes(t *testing.T) {
 	issues, parents := epicOf(t, leaf(t, "T1", "", "plan"))
 	standings := derive(t, issues, parents, []model.IssueEvent{
 		event("e1", "T1", model.ActionStart, ago(80*time.Hour), streamA),
-		event("e2", "T1", "", ago(30*time.Minute), streamA),
+		event("e2", "T1", "", ago(60*time.Hour), streamA),
+		event("e3", "T1", "", ago(40*time.Hour), streamA),
+		event("e4", "T1", "", ago(20*time.Hour), streamA),
+		event("e5", "T1", "", ago(30*time.Minute), streamA),
 	}, bothLive)
 
 	assertStanding(t, standings.Of(laneIn(epicID, "")), held(streamA, ago(80*time.Hour), ago(30*time.Minute)))
+}
+
+// TestALapsedClaimStaysLapsed is a claim that went quiet for longer than the
+// window and then saw one more edit from its own checkout: weeks later, a
+// grooming pass in that checkout labels the lane's tickets. The claim lapsed in
+// the gap, a lapse is the end of a claim, and an edit is no establishing act, so
+// the lane is nobody's — the edit, read as fresh activity, would hand the
+// checkout a lane it stopped working weeks ago and narrow its `lit next` to it.
+//
+// The gap is read the same way however recent the edit is, so the case is
+// derived at the edit's own instant, where it is as fresh as an edit can be.
+func TestALapsedClaimStaysLapsed(t *testing.T) {
+	issues, parents := epicOf(t, leaf(t, "T1", "", "open"), leaf(t, "T2", "", "open"))
+	events := []model.IssueEvent{
+		event("e1", "T1", model.ActionStart, ago(47*24*time.Hour), streamA),
+		event("e2", "T2", "", now, streamA),
+	}
+	evidence, err := claims.NewEvidence(issues, parents, events)
+	if err != nil {
+		t.Fatalf("NewEvidence() error = %v", err)
+	}
+	lane := laneIn(epicID, "")
+
+	assertStanding(t, claims.Derive(evidence, fresh, bothLive).Of(lane), claims.Unclaimed{})
+
+	// Taking the lane again is an establishing act, and it holds at once.
+	retaken := append(slices.Clone(events), event("e3", "T2", model.ActionStart, now, streamA))
+	evidence, err = claims.NewEvidence(issues, parents, retaken)
+	if err != nil {
+		t.Fatalf("NewEvidence() error = %v", err)
+	}
+	assertStanding(t, claims.Derive(evidence, fresh, bothLive).Of(lane), held(streamA, now, now))
 }
 
 // TestASettleIsNotActivity: a settle is lit carrying the lane's tickets onto a
@@ -665,7 +668,7 @@ func assertTenure(t *testing.T, got, want claims.Tenure) {
 	if !got.Since.Equal(want.Since) {
 		t.Fatalf("since = %s, want %s", got.Since, want.Since)
 	}
-	if !got.LastActivity.Equal(want.LastActivity) {
-		t.Fatalf("last activity = %s, want %s", got.LastActivity, want.LastActivity)
+	if !got.LastActivity.At.Equal(want.LastActivity.At) {
+		t.Fatalf("last activity at %s, want %s", got.LastActivity.At, want.LastActivity.At)
 	}
 }
