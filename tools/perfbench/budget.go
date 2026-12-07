@@ -45,12 +45,16 @@ func (b breach) String() string {
 }
 
 // budgeted splits r's samples into those the latency budget judges at r's
-// size and those it does not (probe.budgetedAt), each in the order measured.
+// size and those it does not, each in the order measured. What goes unjudged
+// is a completed figure of a probe the budget does not hold at this size
+// (probe.budgetedAt); a kill is judged at every size, because a command that
+// never finished left no figure to exempt.
 // [LAW:single-enforcer] The verdict and the report's account of what it did
 // not judge read this one split.
 func (r result) budgeted() (judged, unjudged []sample) {
 	for _, s := range r.samples {
-		if s.probe.budgetedAt(r.size.rows) {
+		_, finished := s.outcome.(completed)
+		if !finished || s.probe.budgetedAt(r.size.rows) {
 			judged = append(judged, s)
 		} else {
 			unjudged = append(unjudged, s)

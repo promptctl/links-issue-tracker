@@ -298,4 +298,10 @@ func TestDoctorIsJudgedUpToTheDesignSizeAndTimedPastIt(t *testing.T) {
 	if n := strings.Count(report, "2.52s (2.64s)"); n != 4 {
 		t.Errorf("report prints the 2.52s figure %d times, want 4: backlog and doctor at both sizes:\n%s", n, report)
 	}
+	// A doctor that never finished at ten times left no figure to exempt: the
+	// kill is a breach there as at every size.
+	hung := result{size: tenfoldStore, samples: []sample{{probe: doctor, outcome: killed{round: 1, after: 30 * time.Second}}}}
+	if got := breaches(hung, latencyBudget); len(got) != 1 || got[0].probe != "doctor" {
+		t.Errorf("breaches over a killed doctor at %s = %v, want the kill", tenfoldStore, got)
+	}
 }
