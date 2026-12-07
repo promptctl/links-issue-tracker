@@ -808,16 +808,22 @@ Wire struct `issueJSON` — `model.go`. Keys in declaration order:
 `id`, `title`, `description`, `prompt` (omitempty), `plan` (omitempty),
 `status` (`*StatusName`, omitempty), `category` (`*Category`, omitempty),
 `priority`, `issue_type`, `topic`, `assignee`
-(omitempty), `rank`, `lane`, `labels`, `follows_up` (omitempty), `created_at`,
+(omitempty), `rank`, `lane`, `labels`, `inherited_labels` (`[]Inheritance`,
+omitempty, tagged `inheritanceOf:"labels"`), `follows_up` (omitempty), `created_at`,
 `updated_at`, `closed_at` (omitempty),
 `resolution` (omitempty), `redirect_target` (omitempty), `archived_at`
 (omitempty), `deleted_at` (omitempty). Notably: no `progress` key (pinned by
 `TestIssueJSONOmitsProgress`, `model_test.go`).
 
 `IssueWireFields() []string` — `model.go`: reflects over `issueJSON`,
-cuts each `json` tag at the first comma; skips fields tagged `-`; falls back to
-the Go field name when the tag name is empty. Pinned by
-`TestIssueWireFieldsCoverMarshalOutput`, `model_test.go`.
+naming each field by `wireName`, which cuts the `json` tag at the first comma,
+skips fields tagged `-`, and falls back to the Go field name when the tag name
+is empty. Pinned by `TestIssueWireFieldsCoverMarshalOutput`, `model_test.go`.
+
+`RequirableWireFields() map[string][]string` — `model.go`: each wire field not
+tagged `inheritanceOf` maps to itself; each field tagged
+`inheritanceOf:"<field>"` is appended to that field's list. So `labels` maps to
+`labels` and `inherited_labels`, and `inherited_labels` is no key.
 
 `(Issue).MarshalJSON()` — `model.go`:
 - `pendingHydration` → error `issue %s requires store hydration`.
