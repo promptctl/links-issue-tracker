@@ -568,7 +568,7 @@ WHERE clauses, appended in this exact order:
 | `filter.UpdatedBefore != nil` | `i.updated_at <= ?` same formatting | `store.go` |
 | `filter.HasComments != nil`, true | `EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
 | `filter.HasComments != nil`, false | `NOT EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
-| each canonicalized label in `filter.LabelsAll` | `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (one clause per label — AND semantics) | `store.go` |
+| each canonicalized label in `filter.LabelsAll` | no clause of its own: `selectedIssueIDs` resolves each label to the issues that have it, carried or inherited (`labelHolders`), and intersects them into the id filter below — AND semantics | `store.go`, `inherited.go` |
 | `len(filter.ParentIDs) > 0` (after `requireIssues(ctx, filter.ParentIDs)` passes) | no clause of its own: `selectedIssueIDs` resolves the parents to their children's ids and folds them into the id filter below | `store.go` |
 | `selectedIssueIDs` reports the ids restricted (even to none) | no clause: the scan's row source becomes the `idSet` joined to `issues i ON i.id = sel.id`, so the listing is one query however many ids it names | `store.go` |
 | each non-blank `filter.SearchTerms` term, lowercased & trimmed | `(LOWER(i.title) LIKE ? OR LOWER(i.description) LIKE ? OR LOWER(COALESCE(i.agent_prompt, '')) LIKE ? OR LOWER(i.work_plan) LIKE ? OR LOWER(i.topic) LIKE ?)` with `%term%` bound five times | `store.go` |
@@ -2658,7 +2658,7 @@ Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`delete
 
 - `loadLabelsByIssueIDs` — `internal/store/store.go`: one query, the ids joined as an `idSet` — `SELECT l.issue_id, l.label FROM <idSet> named JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`; error → `fmt.Errorf("load labels by issue ids: %w", err)`.
 - `listAllLabels` — `internal/store/store.go`: `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC`; error → `fmt.Errorf("list all labels: %w", err)`.
-- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `canonicalizeLabels` and each label adds a conjunct `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (AND semantics, one clause per label).
+- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `canonicalizeLabels`, and `selectedIssueIDs` intersects, per label, the ids `labelHolders` (`internal/store/inherited.go`) returns: the issues carrying the label (`SELECT issue_id FROM labels WHERE label = ?`) and each issue under one of them whose chain of epics (`epicChains`) passes through a carrier (AND semantics).
 - Insert (`labelWrites.insertRow`, shared by `writeLabelsTx`, import/restore and the delta replay): `labelWrites`, built by `rowWritesOf("labels", []string{"issue_id", "label", "created_at", "created_by"}, []string{"issue_id", "label"}, labelRowValues)` (`internal/store/import_export.go`): an INSERT naming those four columns, each bound `?`, with error `"insert labels [<issue> <name>]: <err>"` — `internal/store/row_writes.go`.
 - In-place write (`labelWrites.updateRow`, the delta replay's changed label): an UPDATE setting `created_at` and `created_by` where `issue_id` and `label` match, which must change exactly one row — `internal/store/row_writes.go`.
 - Orphan check: `SELECT COUNT(*) FROM labels l LEFT JOIN issues i ON i.id = l.issue_id WHERE i.id IS NULL` — `internal/store/import_export.go`.
