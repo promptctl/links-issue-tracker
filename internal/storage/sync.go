@@ -380,8 +380,8 @@ type SyncPullResult struct {
 	// reads apart from a fast-forward along shared history.
 	Base ReconcileBaseSource `json:"base"`
 	// RemoteOperability is carried from the receive that settled, as
-	// SyncReceiveResult carries it.
-	RemoteOperability HeadOperability      `json:"remote_operability"`
+	// SyncReceiveResult carries it. It renders through EventRecord, not JSON.
+	RemoteOperability HeadOperability      `json:"-"`
 	Pending           []merge.ProsePending `json:"pending,omitempty"`
 	// OldestDivergedUnix dates the divergence this pull observed (Unix seconds),
 	// so a held-conflict surface can escalate by age. Zero unless the pull met a

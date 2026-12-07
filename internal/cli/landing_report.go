@@ -130,7 +130,8 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 // for an outcome that folds nothing; and, by table, the rows its landings
 // removed, wrote in place and added (rows_<table>_removed, _changed, _added),
 // each zero where it touched none and every table absent when nothing was
-// replayed. [LAW:single-enforcer] every reconcile surface records it here.
+// replayed. A removed row counts under its own table only: the rows a
+// foreign key cascades away with it are not counted. [LAW:single-enforcer] every reconcile surface records it here.
 // [LAW:nothing-unseen] a head whose rows were kept in place reads apart from
 // one whose rows were re-created.
 func replayMetadata(metadata map[string]string, replayed int, rows map[string]storage.RowWrites) {

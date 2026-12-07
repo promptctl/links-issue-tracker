@@ -151,6 +151,8 @@ func (d exportDelta) rowWrites() map[string]storage.RowWrites {
 // table: a removed record is its main row, whose nested rows cascade with it
 // as an issue's children do; a changed record is each table's diff, the diff
 // updateStored writes; an added record is that diff from no rows at all.
+// Counting the diff of no rows against no rows puts each of the shape's
+// tables in rows at zero, so a table the delta touches none of is present.
 func (d recordDelta) countRows(rows map[string]storage.RowWrites) {
 	none := make([][]model.Cells, 1+len(d.shape.Nested))
 	count := func(was, now [][]model.Cells) {
