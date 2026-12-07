@@ -185,7 +185,13 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 	// focus label would otherwise report "ready" totals that silently meant
 	// "ready on that project's focus path" — the same number, a different fact.
 	// [LAW:no-silent-failure]
-	gathered, err := classifyWorkable(ctx, st, cfg.Ready.RequiredFields)
+	graph, err := st.ReadIssueGraph(ctx)
+	if err != nil {
+		row.Err = err
+		return row
+	}
+	telemetry.Add(ctx, "stores.issues_read", graph.IssueCount())
+	gathered, err := classifyWorkable(ctx, graph, cfg.Ready.RequiredFields)
 	if err != nil {
 		row.Err = err
 		return row

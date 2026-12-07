@@ -12,52 +12,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// bucketRelations sorts the structural edges incident to focalID into the four
-// relation slices, hydrating counterparts from issuesByID. It is the single
-// definition of how a relation row maps to parent / child / blocked-by / blocks
-// — shared by single-issue detail loading and batch relation loading so the
-// reading "src blocked-by dst" lives in exactly one place.
-// [LAW:single-enforcer] Relation-direction semantics decided once, here.
-// Children come back in order, because siblings compare on their own keys; the
-// edges that cross frames wait for the caller's sortInTreeOrder, which reads
-// once for every subject.
-func bucketRelations(focalID model.ID, relations []model.Relation, issuesByID map[model.ID]model.Issue) storage.IssueRelations {
-	out := storage.IssueRelations{
-		Children:  []model.Issue{},
-		BlockedBy: []model.Issue{},
-		Blocks:    []model.Issue{},
-	}
-	for _, rel := range relations {
-		switch rel.Type {
-		case model.RelBlockedBy:
-			// src blocked-by dst: src waits, dst is what it waits for.
-			if rel.SrcID == focalID {
-				if dep, ok := issuesByID[rel.DstID]; ok {
-					out.BlockedBy = append(out.BlockedBy, dep)
-				}
-			}
-			if rel.DstID == focalID {
-				if dependent, ok := issuesByID[rel.SrcID]; ok {
-					out.Blocks = append(out.Blocks, dependent)
-				}
-			}
-		case model.RelParentChild:
-			if rel.SrcID == focalID {
-				if parent, ok := issuesByID[rel.DstID]; ok {
-					out.Parent = storage.ReadParent(out.Parent, parent)
-				}
-			}
-			if rel.DstID == focalID {
-				if child, ok := issuesByID[rel.SrcID]; ok {
-					out.Children = append(out.Children, child)
-				}
-			}
-		}
-	}
-	storage.SortSiblings(out.Children)
-	return out
-}
-
 // relatedFrom returns the hydrated "related-to" counterparts of focalID. It is
 // GetIssueAdjacency's concern only — no batch consumer needs related edges, so
 // it stays out of the shared IssueRelations shape.
@@ -101,7 +55,7 @@ func siblingsOf(focalID model.ID, parentChildren []model.Issue) []model.Issue {
 // level of the climb sortInTreeOrder makes. Subjects that no longer exist are
 // simply absent from the result, mirroring getIssuesByIDs; callers iterating
 // known-present ids never observe the hole.
-// [LAW:dataflow-not-control-flow] Those queries feed a pure bucketing pass — the
+// [LAW:dataflow-not-control-flow] The queries feed a pure bucketing pass — the
 // per-subject work is map lookups, not extra round-trips.
 func (s *Store) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]storage.IssueRelations, error) {
 	subjects := dedupeStrings(ids)
@@ -140,7 +94,7 @@ func (s *Store) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[mode
 		if !ok {
 			continue
 		}
-		rel := bucketRelations(id, bySubject[id], issuesByID)
+		rel := storage.BucketRelations(id, bySubject[id], issuesByID)
 		rel.Issue = issue
 		out[id] = rel
 		crossFrame = append(crossFrame, rel.BlockedBy, rel.Blocks)
@@ -177,12 +131,6 @@ func queryParentByChild(ctx context.Context, q rowQueryer, from string, args ...
 	}
 	return out, rows.Err()
 }
-
-// structuralRelationTypes are the edge types bucketRelations interprets and
-// GetRelationsByIDs returns. related-to is excluded so its endpoints are never
-// pulled into the batch's hydration set — that is the whole point of the
-// lightweight accessor vs GetIssueDetail.
-var structuralRelationTypes = []model.RelationType{model.RelBlockedBy, model.RelParentChild}
 
 // listRelationsForIDs returns every structural relation row incident to any of
 // the given ids — the batch counterpart of listRelations, scoped to the edge
@@ -230,16 +178,17 @@ func (s *Store) relationsByEndpoint(ctx context.Context, column string, ids []mo
 		return nil, fmt.Errorf("list relations by endpoint: unknown column %q", column)
 	}
 	// The type list is bounded by a closed domain, so it stays an IN clause:
-	// structuralRelationTypes is a package-level constant list of two, and no
+	// storage.StructuralRelationTypes is a list of two the caller cannot lengthen, and no
 	// caller can lengthen it. The id list is not, so it is a join; see idSet.
 	ends, arg := newIDSet(ids).rows("ends")
 	args := []any{arg}
-	for _, relType := range structuralRelationTypes {
+	types := storage.StructuralRelationTypes()
+	for _, relType := range types {
 		args = append(args, string(relType))
 	}
 	// The SELECT list is unprefixed, and unambiguous: the id set has only an
 	// id column, and relations has none.
-	from := fmt.Sprintf(`%s JOIN relations r ON r.%s = ends.id WHERE r.type IN (%s)`, ends, column, placeholders(len(structuralRelationTypes)))
+	from := fmt.Sprintf(`%s JOIN relations r ON r.%s = ends.id WHERE r.type IN (%s)`, ends, column, placeholders(len(types)))
 	return queryRelations(ctx, s.db, from, args...)
 }
 
@@ -576,8 +525,9 @@ func rejectParentCycle(ctx context.Context, tx *sql.Tx, childID, parentID model.
 // child -> every parent it can climb to. Two details of that are load-bearing.
 //
 // No lifecycle predicate narrows it. Consumers each climb their own subset —
-// lifecycleChildrenByEpicIDs, for one, keeps a dead container's membership and
-// so traverses edges whose parent is archived or deleted — and a detector
+// the container-state descent (childStatesOf), for one, keeps a dead
+// container's membership and so traverses edges whose parent is archived or
+// deleted — and a detector
 // scoped to any single consumer's subset reports a clean hierarchy while some
 // other walk still meets a loop. Reading every stored edge makes this a
 // superset of all of them, which is the only version that cannot drift as

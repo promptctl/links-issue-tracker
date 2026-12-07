@@ -16,12 +16,41 @@ import (
 // loads are the contract under test.
 type countingGraphSource struct {
 	storage.Store
-	fetched []model.ID
+	fetched  []model.ID
+	graphs   int
+	listings int
+}
+
+func (c *countingGraphSource) ReadIssueGraph(ctx context.Context) (storage.IssueGraph, error) {
+	c.graphs++
+	return c.Store.ReadIssueGraph(ctx)
+}
+
+func (c *countingGraphSource) ListIssues(ctx context.Context, filter storage.ListIssuesFilter) ([]model.Issue, error) {
+	c.listings++
+	return c.Store.ListIssues(ctx, filter)
 }
 
 func (c *countingGraphSource) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]storage.IssueRelations, error) {
 	c.fetched = append(c.fetched, ids...)
 	return c.Store.GetRelationsByIDs(ctx, ids)
+}
+
+// liveFocusGoals is the focus goals among st's live issues, as a gather
+// hands them to the walk.
+func liveFocusGoals(t *testing.T, ctx context.Context, st storage.Store) []model.Issue {
+	t.Helper()
+	live, err := st.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
+	if err != nil {
+		t.Fatalf("ListIssues error = %v", err)
+	}
+	return focusGoals(live)
+}
+
+// storeFocusPath is the focus path over st's live goals, read through st.
+func storeFocusPath(t *testing.T, ctx context.Context, st storage.Store) (map[model.ID]model.ID, error) {
+	t.Helper()
+	return fetchFocusPathGoals(ctx, liveFocusGoals(t, ctx, st), st.GetRelationsByIDs)
 }
 
 func (c *countingGraphSource) fetchCounts() map[model.ID]int {
@@ -65,7 +94,7 @@ func TestFocusPathWalkReusesFetchedRelations(t *testing.T) {
 	// Unseeded walk: the canonical result, and proof the memo fetches each
 	// recurring subject at most once within one walk.
 	bare := &countingGraphSource{Store: h.ap.Store}
-	wantPath, err := fetchFocusPathGoals(h.ctx, bare)
+	wantPath, err := fetchFocusPathGoals(h.ctx, liveFocusGoals(t, h.ctx, h.ap.Store), bare.GetRelationsByIDs)
 	if err != nil {
 		t.Fatalf("fetchFocusPathGoals(unseeded) error = %v", err)
 	}
@@ -83,7 +112,7 @@ func TestFocusPathWalkReusesFetchedRelations(t *testing.T) {
 		t.Fatalf("GetRelationsByIDs(seed) error = %v", err)
 	}
 	seeded := &countingGraphSource{Store: h.ap.Store}
-	gotPath, err := fetchFocusPathGoals(h.ctx, seeded, seed)
+	gotPath, err := fetchFocusPathGoals(h.ctx, liveFocusGoals(t, h.ctx, h.ap.Store), seeded.GetRelationsByIDs, seed)
 	if err != nil {
 		t.Fatalf("fetchFocusPathGoals(seeded) error = %v", err)
 	}
@@ -104,12 +133,12 @@ func TestFocusPathWalkReusesFetchedRelations(t *testing.T) {
 	}
 }
 
-// One gather of the workable queue loads each subject's relations at most once,
-// across the readiness pass and the focus walk together. The blocker here is an
-// epic with no children: it is neither a workable row nor an epic above one, so
-// only the readiness pass's wait walk loads it — and the focus walk, which
-// reaches it through the focused epic's dependency, must reuse that load.
-func TestWorkableQueueLoadsEachSubjectOnce(t *testing.T) {
+// One gather of the workable queue reads the store's graph once and asks the
+// store for nothing else: the readiness pass and the focus walk both read
+// their relations, and the walk its goals, from that graph. A walk that listed
+// its goals from the store, as it once did, shows here as a listing; the
+// blocker, an epic with no children, puts the walk past the focused epic.
+func TestWorkableQueueReadsTheStoreOnce(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
@@ -125,7 +154,7 @@ func TestWorkableQueueLoadsEachSubjectOnce(t *testing.T) {
 	h.setLabels(goal.ID, FocusLabel)
 
 	// The gate must be on the walk, or the test exercises nothing.
-	path, err := fetchFocusPathGoals(h.ctx, h.ap.Store)
+	path, err := storeFocusPath(t, h.ctx, h.ap.Store)
 	if err != nil {
 		t.Fatalf("fetchFocusPathGoals error = %v", err)
 	}
@@ -139,9 +168,7 @@ func TestWorkableQueueLoadsEachSubjectOnce(t *testing.T) {
 	if _, err := gatherWorkableQueue(h.ctx, runEnv(t), &ap); err != nil {
 		t.Fatalf("gatherWorkableQueue error = %v", err)
 	}
-	for id, n := range counting.fetchCounts() {
-		if n > 1 {
-			t.Fatalf("subject %s loaded %d times in one gather (%v); the focus walk must reuse the readiness pass's loads", id, n, counting.fetched)
-		}
+	if counting.graphs != 1 || counting.listings != 0 || len(counting.fetched) != 0 {
+		t.Fatalf("one gather read %d graphs, listed %d times and loaded relations for %v; want one graph read and nothing else", counting.graphs, counting.listings, counting.fetched)
 	}
 }

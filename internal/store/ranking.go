@@ -1364,9 +1364,9 @@ type rowQueryer interface {
 }
 
 // liveIssueIDs returns the set of non-archived, non-deleted issue IDs whose
-// lifecycle State() is not Closed. Archived issues are user-deprioritized and
-// do not generate actionable inversions, for the same reason closed issues do
-// not.
+// lifecycle is not started or active. Archived issues are user-deprioritized
+// and do not generate actionable inversions, for the same reason finished
+// issues do not.
 //
 // The classification is settled in Go, never in SQL, and that is load-bearing.
 // Epics store status=NULL by design — the issues_status_check constraint in
@@ -1375,20 +1375,57 @@ type rowQueryer interface {
 // So a SQL-side `status != 'closed'` test evaluates to NULL rather than TRUE
 // for every epic and silently drops every blocks-edge pointing at one, so
 // Doctor would report zero inversions where ready flags the same edge.
-// Hydrating through the canonical path instead gets the AllOf rollup, never a
-// raw column peek that would lie about an epic.
+// Each issue's state is composed through the canonical path instead, an epic's
+// from its children's states as hydration composes it, never a raw column peek
+// that would lie about an epic. Only the states are read: the classification
+// needs nothing else of an issue.
 // [LAW:one-source-of-truth] State classification rides the lifecycle here,
 // the same predicate ready uses for its rank_inversion annotations.
 func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error) {
-	issues, err := s.ListIssues(ctx, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
+	set, err := storage.StatusesInForce(ctx, s)
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}
-	out := make(map[model.ID]struct{}, len(issues))
-	for _, issue := range issues {
-		out[issue.ID] = struct{}{}
+	rows, err := s.inFlowStateRows(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list live issues: %w", err)
+	}
+	children, err := s.childStatesUnder(ctx, rows, set)
+	if err != nil {
+		return nil, fmt.Errorf("list live issues: %w", err)
+	}
+	out := make(map[model.ID]struct{}, len(rows))
+	for _, row := range rows {
+		state, err := model.StateOf(row.IssueType, row.Status, children[row.ID], set)
+		if err != nil {
+			return nil, fmt.Errorf("list live issues: %w", err)
+		}
+		if model.InPlay(row.Retention, state.Category()) {
+			out[row.ID] = struct{}{}
+		}
 	}
 	return out, nil
+}
+
+// inFlowStateRows reads the state row of every issue neither archived nor
+// deleted: the only rows model.InPlay can keep, so a damaged row that is out
+// of the flow cannot fail a read that has no use for it. The WHERE clause is
+// model.InPlay's retention half rendered for the planner.
+func (s *Store) inFlowStateRows(ctx context.Context) ([]storage.StateRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+stateColumnsBare+` FROM issues WHERE archived_at IS NULL AND deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]storage.StateRow, 0)
+	for rows.Next() {
+		row, err := scanState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 // loadBlocksEdges returns every blocked-by relation whose endpoints are both
@@ -1516,7 +1553,7 @@ func (s *Store) DependencyOrder(ctx context.Context) (storage.DependencyOrder, e
 	if err != nil {
 		return storage.DependencyOrder{}, fmt.Errorf("dependency order: %w", err)
 	}
-	return storage.NewDependencyOrder(ancestry, liveEdges(edges, liveIDs)), nil
+	return storage.NewDependencyOrder(ancestry, storage.LiveDependencies(edges, liveIDs)), nil
 }
 
 // FixRankInversions re-ranks the backlog so every dependency outranks its
@@ -1557,7 +1594,7 @@ func (s *Store) FixRankInversions(ctx context.Context) (int, error) {
 		if err != nil {
 			return fmt.Errorf("fix rank inversions: load blocked-by edges: %w", err)
 		}
-		live := liveEdges(edges, liveIDs)
+		live := storage.LiveDependencies(edges, liveIDs)
 		if cycle := blocksCycle(order, live); len(cycle) > 0 {
 			return fmt.Errorf("fix rank inversions: %w", &blocksCycleError{path: cycle})
 		}

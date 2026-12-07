@@ -99,9 +99,9 @@ Summary of the legs (all under a 24 h window; from the pinned test grid):
 
 ## Gathering the claim context in the CLI
 
-`gatherClaimContext` assembles everything a command needs (`internal/cli/claims_context.go`): list issues with **both** `IncludeArchived` and `IncludeDeleted` set (an establishing event can sit on a deleted or archived issue, and evidence assembly refuses partial reads); fetch parents; list all events; build evidence; load config; enumerate live checkouts — on enumeration failure it prints `warning: could not enumerate local checkouts (…) — claim liveness check and local addresses skipped, freshness alone governs` and proceeds with the zero `LocalCheckouts`; derive standings with `Now = time.Now()`; and compute `self` as `NewAttribution(stream, workspaceID)` — a never-minted stream collapses to the zero attribution, which reads as "no live claims" with no special branch (`claims_context.go`). It also builds an `addresses` map from attribution to live local checkout (path + branch) that never reaches the shared database and lives only for the process (`claims_context.go`).
+`gatherClaimContext` assembles everything a command needs (`internal/cli/claims_context.go`): it builds evidence from the issue graph the queue was read from — every issue, archived and deleted included (an establishing event can sit on a deleted or archived issue, and evidence assembly refuses partial reads), and each issue's parent — and from every event (`ListAllEvents`); load config; enumerate live checkouts — on enumeration failure it prints `warning: could not enumerate local checkouts (…) — claim liveness check and local addresses skipped, freshness alone governs` and proceeds with the zero `LocalCheckouts`; derive standings with `Now = time.Now()`; and compute `self` as `NewAttribution(stream, workspaceID)` — a never-minted stream collapses to the zero attribution, which reads as "no live claims" with no special branch (`claims_context.go`). It also builds an `addresses` map from attribution to live local checkout (path + branch) that never reaches the shared database and lives only for the process (`claims_context.go`).
 
-Callers: `lit next`, the backlog/workable runner, and `lit start`'s authorization.
+Callers: `lit next` and the backlog/workable runner.
 
 ## Gates: where claims change behavior
 

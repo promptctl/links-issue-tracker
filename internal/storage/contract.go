@@ -166,6 +166,14 @@ type RelationStore interface {
 	// for edges they could read together.
 	GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]IssueRelations, error)
 
+	// ReadIssueGraph reads the whole store once, every issue and every
+	// structural relation, as an [IssueGraph] whose answers are this engine's
+	// own: ListIssues of everything, GetRelationsByIDs, DependencyOrder and
+	// ParentByChild. It exists for a command that needs all of them over the
+	// whole queue (backlog, next, stores --counts), which would otherwise read
+	// each issue once per answer.
+	ReadIssueGraph(ctx context.Context) (IssueGraph, error)
+
 	// ParentByChild maps every issue that sits under a parent to that parent's
 	// id, archived and deleted issues included at either end; a parentless
 	// issue is absent. It reads the parent-child edges and nothing else, for a

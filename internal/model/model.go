@@ -189,7 +189,14 @@ func (i Issue) Progress() Progress {
 // would eventually disagree about whether a lane was finished, which is a claim
 // on work that is over. [LAW:one-source-of-truth]
 func (i Issue) InPlay() bool {
-	return !lifecycle.Frozen(i.Retention()) && i.Category() != CategoryFinished
+	return InPlay(i.Retention(), i.Category())
+}
+
+// InPlay is Issue.InPlay for a reader that holds an issue's retention and
+// category rather than the issue: a state-only read classifies by the same
+// rule.
+func InPlay(retention Retention, category Category) bool {
+	return !lifecycle.Frozen(retention) && category != CategoryFinished
 }
 
 // LaneID names a lane: the declared unit of serialization, and therefore the
@@ -610,7 +617,7 @@ func (i Issue) IsHydrated() bool {
 // through here.
 // [LAW:single-enforcer] Row status fields become lifecycle state only through this model API.
 func HydrateStatus(issue Issue, view StatusView, set StatusSet) (Issue, error) {
-	issue.replaceLifecycle(lifecycle.NewStatus(view.Value, set, view.ClosedAt, view.Resolution, view.RedirectTarget))
+	issue.replaceLifecycle(leafLifecycle(view, set))
 	return issue, nil
 }
 
@@ -623,30 +630,94 @@ func (i *Issue) replaceLifecycle(next lifecycle.Lifecycle) {
 // HydrateRow is the single shape-dispatch entry point: it picks AllOf vs the
 // leaf status primitive based on issue type and applies the matching hydrator. Callers
 // that have already loaded both the row's status view and (for containers) the
-// child issues should route through this function instead of repeating the
-// container discriminator.
+// states of its children should route through this function instead of
+// repeating the container discriminator.
 // [LAW:single-enforcer] Container-vs-leaf hydration dispatch lives here so
 // read paths don't grow parallel branches that drift apart.
-func HydrateRow(issue Issue, view StatusView, children []Issue, set StatusSet) (Issue, error) {
-	if issue.IssueType.IsContainer() {
-		return HydrateAllOf(issue, children)
+func HydrateRow(issue Issue, view StatusView, children []State, set StatusSet) (Issue, error) {
+	lifecycle, err := rowLifecycle(issue.IssueType, view, children, set)
+	if err != nil {
+		return Issue{}, fmt.Errorf("issue %s: %w", issue.ID, err)
 	}
-	return HydrateStatus(issue, view, set)
+	issue.replaceLifecycle(lifecycle)
+	return issue, nil
 }
 
-// HydrateAllOf composes child issue lifecycles into a non-actionable container.
+// HydrateAllOf composes its children's states into a non-actionable container.
 // [LAW:one-source-of-truth] Container state is derived from child lifecycles, never copied into another persisted field.
-func HydrateAllOf(issue Issue, children []Issue) (Issue, error) {
+func HydrateAllOf(issue Issue, children []State) (Issue, error) {
+	composed, err := allOf(children)
+	if err != nil {
+		return Issue{}, fmt.Errorf("issue %s: %w", issue.ID, err)
+	}
+	issue.replaceLifecycle(composed)
+	return issue, nil
+}
+
+// State is an issue's lifecycle state and nothing else of it: what a
+// container composes from each of its children, since a container's state
+// derives from their lifecycles and from nothing else of theirs, and what a
+// reader that only classifies issues needs of them. A read that wants only
+// states loads no title, description or labels. [LAW:types-are-the-program]
+type State struct{ lifecycle lifecycle.Lifecycle }
+
+// StateOf is the state of an issue whose row has issueType and view, and whose
+// children, if it is a container, have the given states. It applies the same
+// container-or-leaf dispatch HydrateRow does, and refuses the same way.
+func StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) (State, error) {
+	lifecycle, err := rowLifecycle(issueType, view, children, set)
+	if err != nil {
+		return State{}, err
+	}
+	return State{lifecycle: lifecycle}, nil
+}
+
+// Category is the category the state is in, as Issue.Category reads it of a
+// hydrated issue.
+func (s State) Category() Category {
+	return s.lifecycle.Category()
+}
+
+// StatesOf is the states of hydrated issues: each one's own lifecycle, which
+// an issue still awaiting store hydration does not yet have. A caller holding
+// the issues derives their states from them, so the two cannot disagree.
+func StatesOf(issues ...Issue) ([]State, error) {
+	states := make([]State, 0, len(issues))
+	for _, issue := range issues {
+		lifecycle, err := issue.lifecycleOrError()
+		if err != nil {
+			return nil, err
+		}
+		states = append(states, State{lifecycle: lifecycle})
+	}
+	return states, nil
+}
+
+// rowLifecycle is the one container-or-leaf dispatch: a container is AllOf its
+// children's states, and a leaf is its own status. [LAW:single-enforcer]
+func rowLifecycle(issueType IssueType, view StatusView, children []State, set StatusSet) (lifecycle.Lifecycle, error) {
+	if issueType.IsContainer() {
+		return allOf(children)
+	}
+	return leafLifecycle(view, set), nil
+}
+
+func leafLifecycle(view StatusView, set StatusSet) lifecycle.Lifecycle {
+	return lifecycle.NewStatus(view.Value, set, view.ClosedAt, view.Resolution, view.RedirectTarget)
+}
+
+// allOf composes children's states. A zero State carries no lifecycle, and
+// composing one would count nothing for that child without a word, so it is
+// refused. [LAW:no-silent-failure]
+func allOf(children []State) (lifecycle.AllOf, error) {
 	members := make([]lifecycle.Lifecycle, 0, len(children))
 	for _, child := range children {
-		lifecycle, err := child.lifecycleOrError()
-		if err != nil {
-			return Issue{}, err
+		if child.lifecycle == nil {
+			return lifecycle.AllOf{}, errors.New("a State was composed that StateOf did not build: it carries no lifecycle")
 		}
-		members = append(members, lifecycle)
+		members = append(members, child.lifecycle)
 	}
-	issue.replaceLifecycle(lifecycle.AllOf{Members: members})
-	return issue, nil
+	return lifecycle.AllOf{Members: members}, nil
 }
 
 func (i Issue) lifecycleOrError() (lifecycle.Lifecycle, error) {

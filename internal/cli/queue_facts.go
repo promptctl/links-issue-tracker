@@ -21,8 +21,8 @@ import (
 //
 // It is a PROJECTION, not a copy. The queue has to be materialized to derive
 // these, but what survives the derivation is a map of ids and an int; the rows
-// and their relations are released with the gather that built them, so what a
-// command retains is its own view plus a few kilobytes.
+// and their relations are released with the gather that built them, so the
+// facts add a few kilobytes to what a command retains.
 // [LAW:polishing-by-subtraction] carry the answer, never the set it came from.
 type queueFacts struct {
 	unblocks       map[model.ID][]model.ID
@@ -56,7 +56,8 @@ func deriveQueueFacts(queue []annotation.AnnotatedIssue) queueFacts {
 }
 
 // workableGather is one run of the workable pipeline: the rows the caller asked
-// for, the relations behind exactly those rows, and the whole-queue facts.
+// for, the relations behind exactly those rows, the whole-queue facts, and the
+// graph of the store the queue was read from.
 //
 // [LAW:types-are-the-program] the rows and the queue facts have different types
 // and cannot be crossed at a call site. As two []annotation.AnnotatedIssue
@@ -65,13 +66,18 @@ func deriveQueueFacts(queue []annotation.AnnotatedIssue) queueFacts {
 type workableGather struct {
 	annotatedRows
 	facts queueFacts
+	// graph is the read of the store the queue was drawn from, which the claim
+	// evidence beside the queue reads too.
+	graph storage.IssueGraph
 }
 
-// keepRows narrows the gather to the rows the criteria select and RELEASES
-// everything else: the dropped rows' relations go with them, so what this
-// returns retains a view, not a queue. The facts derived before the narrowing
-// are carried through unchanged, which is the whole point of deriving them
-// first. [LAW:one-source-of-truth]
+// keepRows narrows the gather to the rows the criteria select and releases
+// the dropped rows' annotations and relations, so what this returns holds a
+// view, not a queue. Two things are carried through whole: the facts derived
+// before the narrowing, which is the point of deriving them first
+// [LAW:one-source-of-truth], and the graph the queue was read from, which the
+// claim evidence beside the view reads and which holds the whole store until
+// the command ends.
 func (g workableGather) keepRows(criteria storage.IssueCriteria) workableGather {
 	// Sized for what is kept rather than for what was gathered: hinting the
 	// queue's length would leave a filter that keeps ten of 590 rows holding a
@@ -86,5 +92,5 @@ func (g workableGather) keepRows(criteria storage.IssueCriteria) workableGather 
 	}
 	// ancestry is kept whole: routing asks which kept rows sit under an epic the
 	// gather never returns as a row.
-	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, ancestry: g.ancestry}, facts: g.facts}
+	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, ancestry: g.ancestry}, facts: g.facts, graph: g.graph}
 }

@@ -46,10 +46,10 @@ func epicChains(ctx context.Context, q rowQueryer, ids []model.ID) (map[model.ID
 	}
 	chains := make(map[model.ID][]model.ID, len(ids))
 	for _, id := range ids {
-		chain, err := storage.EpicsAbove(id, func(child model.ID) (storage.Parent, bool) {
-			parent, ok := parents[child]
-			return storage.Parent{ID: parent, Container: types[parent].IsContainer()}, ok
-		})
+		chain, err := storage.EpicsAbove(id, storage.ParentsOf(parents, func(parent model.ID) (model.IssueType, bool) {
+			issueType, ok := types[parent]
+			return issueType, ok
+		}))
 		if err != nil {
 			return nil, err
 		}

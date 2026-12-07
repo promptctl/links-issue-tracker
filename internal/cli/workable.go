@@ -203,7 +203,8 @@ func workableLeaf(view workableView) appLeaf {
 		// The view's workload, as `lit next` records its own: what a duration
 		// on this event was spent over. [LAW:one-source-of-truth] one key shape.
 		telemetry.Count(ctx, view.name+".rows_gathered", len(gathered.rows))
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
+		telemetry.Count(ctx, view.name+".issues_read", gathered.graph.IssueCount())
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, gathered.graph)
 		if err != nil {
 			return err
 		}

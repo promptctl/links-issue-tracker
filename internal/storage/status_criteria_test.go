@@ -118,7 +118,11 @@ func TestFilterByStatusMatchesCategoriesAndNames(t *testing.T) {
 		return issue
 	}
 	icebox, qa, dropped := leaf("icebox", "icebox"), leaf("qa", "qa"), leaf("dropped", "dropped")
-	epic, err := model.HydrateAllOf(model.Issue{ID: "epic", IssueType: model.TypeEpic}, []model.Issue{icebox, qa})
+	states, err := model.StatesOf(icebox, qa)
+	if err != nil {
+		t.Fatalf("StatesOf() error = %v", err)
+	}
+	epic, err := model.HydrateAllOf(model.Issue{ID: "epic", IssueType: model.TypeEpic}, states)
 	if err != nil {
 		t.Fatalf("HydrateAllOf() error = %v", err)
 	}

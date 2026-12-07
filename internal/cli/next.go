@@ -12,6 +12,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workflows"
 )
 
@@ -53,7 +54,8 @@ func nextLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap)
+		telemetry.Count(ctx, "next.issues_read", gathered.graph.IssueCount())
+		cc, err := gatherClaimContext(ctx, inv.Env, inv.Stdout, ap, gathered.graph)
 		if err != nil {
 			return err
 		}

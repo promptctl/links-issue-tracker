@@ -40,7 +40,11 @@ func laneWithProgress(t *testing.T, done, total int, activeID model.ID) (claims.
 		}
 		children = append(children, issue)
 	}
-	epicHydrated, err := model.HydrateAllOf(epic, children)
+	states, err := model.StatesOf(children...)
+	if err != nil {
+		t.Fatalf("child states: %v", err)
+	}
+	epicHydrated, err := model.HydrateAllOf(epic, states)
 	if err != nil {
 		t.Fatalf("hydrate epic: %v", err)
 	}

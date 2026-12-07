@@ -48,6 +48,10 @@ func TestAnInvocationsDurationIsItsWallClock(t *testing.T) {
 	if got := writtenEvent(t, ev).Counts["backlog.rows_gathered"]; got != printed {
 		t.Errorf("backlog.rows_gathered = %d, want the %d rows a backlog narrowed by nothing printed", got, printed)
 	}
+	// The read the view was drawn from held every issue: the epic and its three.
+	if got := writtenEvent(t, ev).Counts["backlog.issues_read"]; got != 4 {
+		t.Errorf("backlog.issues_read = %d, want the store's 4 issues", got)
+	}
 	assertStoreMeasured(t, ev)
 }
 

@@ -1100,14 +1100,18 @@ func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (foc
 	// lets the cross-project rollup run the SAME pipeline over a read-only
 	// foreign store — which has no repo root and so no per-repo config — by
 	// passing the policy as a value. [LAW:single-enforcer]
-	queue, err := classifyWorkable(ctx, ap.Store, requiredFields)
+	graph, err := ap.Store.ReadIssueGraph(ctx)
+	if err != nil {
+		return focusedQueue{}, err
+	}
+	queue, err := classifyWorkable(ctx, graph, requiredFields)
 	if err != nil {
 		return focusedQueue{}, err
 	}
 	// The focus walk runs here and nowhere below: `lit next` and `lit backlog`
 	// are the views that answer over a focus scope, and the rollup that shares
 	// classifyWorkable reports whole-project counts. [LAW:decomposition]
-	return focusQueue(ctx, ap.Store, queue)
+	return focusQueue(ctx, queue)
 }
 
 // readyRequiredFields reads this repo's ready required-fields policy. Every
@@ -1152,11 +1156,12 @@ func readReadyPolicy(read configRead) readyPolicy {
 	}
 }
 
-// classifyWorkable is the store-facing core of the workable pipeline: list
-// workable leaves, fetch details, annotate against the given required-fields
-// policy, sort into canonical order, enrich with parent epics. It takes the
-// store and the policy directly — not an *app.App — so any opened store drives
-// it, including a read-only foreign store the process is not cd'd into.
+// classifyWorkable is the core of the workable pipeline: list workable leaves
+// with their relations, annotate against the given required-fields policy,
+// sort into canonical order, enrich with parent epics. It reads one graph of
+// the store and takes the policy as a value — not an *app.App — so any opened
+// store drives it, including a read-only foreign store the process is not
+// cd'd into.
 // [LAW:one-source-of-truth] `lit next`/`backlog` and the cross-project
 // rollup share this one definition of "what is workable, annotated how".
 //
@@ -1166,28 +1171,20 @@ func readReadyPolicy(read configRead) readyPolicy {
 // would leave the counts reading as project totals while meaning something
 // else — a query silently swapped for a similar-looking one with different
 // semantics. [LAW:no-silent-failure]
-func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []string) (workableGather, error) {
-	// The query asks for the workable population and nothing a caller wants
-	// narrowed. A narrowed query is upstream of everything: it would put the
-	// queue facts below out of reach of every consumer at once, and no wider
-	// list handed to a renderer could reach back past it. The caller narrows —
-	// and releases the rest — once those facts are derived.
+func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFields []string) (workableGather, error) {
+	// The queue is the live issues and nothing a caller wants narrowed. A
+	// narrowed listing is upstream of everything: it would put the queue facts
+	// below out of reach of every consumer at once, and no wider list handed to
+	// a renderer could reach back past it. The caller narrows — and releases
+	// the rest — once those facts are derived.
 	//
-	// [LAW:one-source-of-truth] rank is the canonical ordering, and the store's
-	// default sort is it: tree order, so every epic's leaves arrive together at
-	// the epic's own place in the queue.
-	listFilter := storage.ListIssuesFilter{
-		Statuses:        storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive),
-		IncludeArchived: false,
-		IncludeDeleted:  false,
-		Limit:           0,
-	}
-	issues, err := st.ListIssues(ctx, listFilter)
-	if err != nil {
-		return workableGather{}, err
-	}
-	issues = filterWorkableIssues(issues)
-	queue, err := annotateIssues(ctx, st, requiredFields, issues)
+	// [LAW:one-source-of-truth] rank is the canonical ordering, and the graph
+	// lists in it: tree order, so every epic's leaves arrive together at the
+	// epic's own place in the queue. Each row comes with its relations, and the
+	// climb to the epics above the leaves reads the graph too.
+	listed := graph.Live()
+	leaves := slices.DeleteFunc(listed, func(rel storage.IssueRelations) bool { return !isWorkable(rel.Issue) })
+	queue, err := annotateRelations(ctx, graph, requiredFields, leaves)
 	if err != nil {
 		return workableGather{}, err
 	}
@@ -1199,7 +1196,7 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 	// Derived over the queue, so the facts are true of the queue whatever the
 	// caller narrows it to: keepRows lets the rest go, and the facts outlive the
 	// set they came from as a map of ids and an int.
-	return workableGather{annotatedRows: queue, facts: deriveQueueFacts(queue.rows)}, nil
+	return workableGather{annotatedRows: queue, facts: deriveQueueFacts(queue.rows), graph: graph}, nil
 }
 
 // annotateIssues runs every registered annotator over the given issues and
@@ -1229,10 +1226,6 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 // — so the ancestry climb reuses them rather than fetching them again. The
 // subjects themselves are always read fresh, below.
 func annotateIssues(ctx context.Context, st storage.Store, requiredFields []string, issues []model.Issue, seeds ...map[model.ID]storage.IssueRelations) (annotatedRows, error) {
-	fieldAnnotator, err := newFieldAnnotator(requiredFields)
-	if err != nil {
-		return annotatedRows{}, err
-	}
 	details, err := fetchIssueRelations(ctx, st, issues)
 	if err != nil {
 		return annotatedRows{}, err
@@ -1246,9 +1239,29 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	// the annotations and for everything downstream that renders from either.
 	// [LAW:one-source-of-truth] fetchIssueRelations fails loudly on a subject it
 	// cannot resolve, so every input issue has an entry here.
-	subjects := make([]model.Issue, len(issues))
+	subjects := make([]storage.IssueRelations, len(issues))
 	for i, issue := range issues {
-		subjects[i] = details[issue.ID].Issue
+		subjects[i] = details[issue.ID]
+	}
+	return annotateRelations(ctx, st, requiredFields, subjects, seeds...)
+}
+
+// annotateRelations is annotateIssues for subjects whose relations the caller
+// read: each subject is annotated as its relations' Issue, in the order given.
+// The workable queue is the caller that holds them, read with its graph.
+//
+// st is the read the annotators climb and walk: the store, or the graph the
+// subjects came from, which answers both reads as the store does.
+func annotateRelations(ctx context.Context, st relationReader, requiredFields []string, subjects []storage.IssueRelations, seeds ...map[model.ID]storage.IssueRelations) (annotatedRows, error) {
+	fieldAnnotator, err := newFieldAnnotator(requiredFields)
+	if err != nil {
+		return annotatedRows{}, err
+	}
+	details := make(map[model.ID]storage.IssueRelations, len(subjects))
+	issues := make([]model.Issue, len(subjects))
+	for i, rel := range subjects {
+		details[rel.Issue.ID] = rel
+		issues[i] = rel.Issue
 	}
 	// The prerequisite and epic block annotators read the ancestor epics' FULL
 	// relations (unfiltered by the CLI assignee/type/label narrowing), so an
@@ -1272,7 +1285,7 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 		newPrerequisiteAnnotator(related, held.ancestry.pending),
 		newBlockingLabelAnnotator(),
 	}
-	annotated, err := annotation.Annotate(ctx, subjects, append(blocking,
+	annotated, err := annotation.Annotate(ctx, issues, append(blocking,
 		newRankInversionAnnotator(details, dependencyOrderOnce(ctx, st)),
 		newOrphanedAnnotator(orphanedThreshold),
 		newEpicBlockAnnotator(details, held, blocking),
@@ -1293,8 +1306,16 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 // when the order is needed, and a pass that never asks — a start's one ready
 // issue — never reads it, keeping a start off the store's size as authorizeHold
 // holds every transition. A failed read is every later ask's error too.
-func dependencyOrderOnce(ctx context.Context, st storage.Store) func() (storage.DependencyOrder, error) {
+func dependencyOrderOnce(ctx context.Context, st relationReader) func() (storage.DependencyOrder, error) {
 	return sync.OnceValues(func() (storage.DependencyOrder, error) { return st.DependencyOrder(ctx) })
+}
+
+// relationReader is what annotation reads beyond its subjects: the relations
+// of the epics above them and of their blockers, and the dependency order.
+// storage.Store and storage.IssueGraph both answer it.
+type relationReader interface {
+	GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[model.ID]storage.IssueRelations, error)
+	DependencyOrder(ctx context.Context) (storage.DependencyOrder, error)
 }
 
 // annotatedRows is one annotateIssues pass. Named rather than positional
@@ -1816,13 +1837,12 @@ func printRankSet(stdout io.Writer, result storage.RankSetResult) error {
 // by the callers' IncludeDeleted:false, which is a filter elsewhere, not an
 // invariant here.
 func filterWorkableIssues(issues []model.Issue) []model.Issue {
-	filtered := make([]model.Issue, 0, len(issues))
-	for _, issue := range issues {
-		if issue.Capabilities().Status != nil && issue.InPlay() {
-			filtered = append(filtered, issue)
-		}
-	}
-	return filtered
+	return slices.DeleteFunc(slices.Clone(issues), func(issue model.Issue) bool { return !isWorkable(issue) })
+}
+
+// isWorkable is filterWorkableIssues' test for one issue.
+func isWorkable(issue model.Issue) bool {
+	return issue.Capabilities().Status != nil && issue.InPlay()
 }
 
 // resolveIdentity returns the identity this lit invocation acts as — used for

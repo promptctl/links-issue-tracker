@@ -19,10 +19,19 @@ func hydratedIssue(t *testing.T, issue Issue, status StatusName) Issue {
 	return hydrated
 }
 
+func mustStatesOf(t *testing.T, children ...Issue) []State {
+	t.Helper()
+	states, err := StatesOf(children...)
+	if err != nil {
+		t.Fatalf("StatesOf() error = %v", err)
+	}
+	return states
+}
+
 func TestApplyRefusesContainerForEveryAction(t *testing.T) {
 	childA := hydratedIssue(t, Issue{ID: "a", IssueType: "task"}, "open")
 	childB := hydratedIssue(t, Issue{ID: "b", IssueType: "task"}, "open")
-	container, err := HydrateAllOf(Issue{ID: "epic", IssueType: "epic"}, []Issue{childA, childB})
+	container, err := HydrateAllOf(Issue{ID: "epic", IssueType: "epic"}, mustStatesOf(t, childA, childB))
 	if err != nil {
 		t.Fatalf("HydrateAllOf() error = %v", err)
 	}
@@ -88,7 +97,7 @@ func TestApplyRefusesFrozenLeafNamingTheThaw(t *testing.T) {
 // only to the next refusal.
 func TestApplyOnFrozenContainerRefusesAsContainer(t *testing.T) {
 	child := hydratedIssue(t, Issue{ID: "a", IssueType: "task"}, "open")
-	container, err := HydrateAllOf(Issue{ID: "epic", IssueType: "epic"}, []Issue{child})
+	container, err := HydrateAllOf(Issue{ID: "epic", IssueType: "epic"}, mustStatesOf(t, child))
 	if err != nil {
 		t.Fatalf("HydrateAllOf() error = %v", err)
 	}

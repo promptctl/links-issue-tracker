@@ -449,7 +449,7 @@ func TestDoctorNamesTicketsOutsideAnEpic(t *testing.T) {
 // delete is reversible, so a loop tolerated because one member is deleted is a
 // loop waiting to come back: restoring that member yields exactly the hierarchy
 // the guard promised could not exist. Consumers also disagree about which dead
-// edges they climb — lifecycleChildrenByEpicIDs keeps a dead container's
+// edges they climb — the container-state descent keeps a dead container's
 // membership — so a detector scoped to any one of them misses loops another
 // still walks.
 func TestTheCycleRuleSeesAnEdgeThroughADeletedIssue(t *testing.T) {
