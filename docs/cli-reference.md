@@ -365,13 +365,14 @@ anything else: startable work and work already in flight there alike, the latter
 handed back to resume rather than started fresh. Next comes a dependency outside
 those lanes that gates one of them. After that the epic continues into any of its
 other lanes no other checkout holds right now. A claim lives on its holder's
-own activity in the lane: the `lit start` or `lit done` that took the lane, then
-each later event of the holder's checkout in the lane, each within the freshness
-window (`claims.freshness_window`, six hours by default) of the one before. A
-claim whose holder has been silent in the lane for the window has expired; a
-later edit from the same checkout does not revive it, and neither the holder's
-worktree on disk nor a `git worktree lock` keeps it. Every place that shows a
-claim prints the activity that verifies it, as `verified: <what it did>
+own work in the lane: the `lit start` or `lit done` that took the lane, then
+each `lit start`, `lit move` or `lit done` the holder's checkout runs in the
+lane, each within the freshness window (`claims.freshness_window`, six hours by
+default) of the one before. Editing, labelling, ranking, commenting on, filing
+or closing the lane's tickets is not work on the claim and keeps nothing. A
+claim whose holder has done no work in the lane for the window has expired,
+and later work from the same checkout does not revive it. Every place that
+shows a claim prints the work that verifies it, as `verified: <what it did>
 <ticket> <ago> ago`. An expired claim is not a claim: the lane is unclaimed, nothing about the old claim is printed, and
 `lit start` on it needs no ceremony unless the ticket is blocked, which `next`
 never serves, started or not, because `lit start` refuses it. Only a lane another checkout holds right now

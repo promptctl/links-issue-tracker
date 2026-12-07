@@ -16,11 +16,9 @@ import "github.com/promptctl/links-issue-tracker/internal/model"
 // and is never pruned by this one.
 //
 // Presence proves nothing in the other direction. A worktree on disk outlives
-// the session that made it as a matter of course, and a `git worktree lock` is
-// a holder's declaration, not work: a session that dies leaves both behind, and
-// either one read as liveness would hold the lane for as long as the tree sits
-// there. So nothing here can carry a claim; only the holder's own recent
-// activity does (leg 3).
+// the session that made it as a matter of course, so read as liveness it would
+// hold the lane for as long as the tree sits there. Nothing here can carry a
+// claim; only the holder's own recent work does (leg 3).
 //
 // The zero value is a machine that has enumerated nothing and therefore proves
 // nothing: no holder is void, which is precisely the "where uncheckable, let

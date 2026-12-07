@@ -1349,8 +1349,9 @@ including one whose claim has expired, prints nothing. Otherwise
   "elsewhere" from
 - evidence: `claimEvidence(held, now)` (`claims_render.go`),
   `"verified: <verb> <issue-id> <age> ago"` from `held.LastActivity` — `<verb>`
-  is `eventVerb(Action)` (`output.go`, shared with the history trail), `update`
-  for an empty action; `<age>` is `humanizeCoarseDuration(now - LastActivity.At)`
+  is `Action.Verb()`, the command the holder ran: `start`, `done` or `move`;
+  `<age>` is
+  `humanizeCoarseDuration(now - LastActivity.At)`
 - lane progress: `"<activeID> in progress, <done>/<total> done"` or
   `"<done>/<total> done"`; empty for a zero LaneProgress
   (`claims_render.go`).
@@ -1660,13 +1661,15 @@ when `ClassifyReadiness(row.Annotations).AwaitsOutside()`, `reachHeldFresh` when
 (`next_route.go`). `rowReach{ID string, Row annotation.AnnotatedIssue, Kind reachKind}`
 (`next_route.go`) is what `Exhausted` and `NoWork` carry.
 
+`showsTheHolder` (`next_route.go`) is ``" — `lit show` it names the holder and the work that verifies the claim"``, the end of a held row's note in both diagnostics.
+
 `exhaustedNotes` (`next_route.go`), with no `reachTakeable` entry — exhaustion reports the very walk step 2b declined:
-- `reachHeldFresh`: ``"on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim"``
+- `reachHeldFresh`: ``"on your path but claimed by another checkout right now"`` + `showsTheHolder`
 - `reachNotReady`: ``"on your path but not startable right now — `lit show` it"``
 - `reachAwaitingOutside`: ``"on your path but waiting on an event outside this repository — `lit show` it names the event"``
 
 `poolNotes` (`next_route.go`):
-- `reachHeldFresh`: ``"in progress or claimed in a lane another checkout holds right now — `lit show` it names the holder and the work that verifies the claim"``
+- `reachHeldFresh`: ``"in progress or claimed in a lane another checkout holds right now"`` + `showsTheHolder`
 - `reachNotReady`: ``"not startable right now — `lit show` it names what blocks it"``
 - `reachAwaitingOutside`: ``"waiting on an event outside this repository — `lit show` it names the event"``
 

@@ -41,7 +41,7 @@ var (
 )
 
 func heldBy(who model.Attribution) claims.Standing {
-	return claims.Held{Tenure: claims.Tenure{By: who}}
+	return claims.Held{Tenure: claims.Tenure{By: who, LastActivity: claims.Activity{Action: model.ActionStart}}}
 }
 
 // expired is the standing of a lane whose claim has aged out: the same

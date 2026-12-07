@@ -48,12 +48,12 @@ type Tenure struct {
 }
 
 type Activity struct {
-	Action  string
+	Action  model.ActionName
 	IssueID model.ID
 	At      time.Time
 }
 ```
-`internal/claims/standing.go`. `Since` = timestamp of the establishing event that put the holder there; `LastActivity` = the newest event of the holder checkout's unbroken run of activity in the lane (§6, `lastActivityOf`), and freshness is measured against `LastActivity.At`, not `Since` (`internal/claims/standing.go`). `Activity` is what a claim's evidence names: the event's `Action` (empty for a plain field edit), its `IssueID`, and its `CreatedAt` as `At`, built by `activityOf(event)` (`internal/claims/standing.go`).
+`internal/claims/standing.go`. `Since` = timestamp of the establishing event that put the holder there; `LastActivity` = the newest act of the holder checkout's unbroken run of work in the lane (§6, `lastActivityOf`), and freshness is measured against `LastActivity.At`, not `Since` (`internal/claims/standing.go`). `Activity` is what a claim's evidence names: the event's `Action` as a `model.ActionName` (a verb §3.3 counts as work, never an edit's empty one), its `IssueID`, and its `CreatedAt` as `At`, built by `activityOf(event)` (`internal/claims/standing.go`).
 
 `Standings map[model.LaneID]Standing` with total read `Of(lane)`: a missing key returns `Unclaimed{}` rather than a nil interface (`internal/claims/standing.go`).
 
@@ -181,29 +181,39 @@ type LaneProgress struct { Progress; Active *model.Issue }
 
 Pinned: finished+active+not-started lane → `{Done:1, Total:3, Active:T2}` (`internal/claims/evidence_progress_test.go`); no active member → `Active == nil`; unseen lane → zero.
 
-### 3.3 What counts as an establishing act
+### 3.3 What an act does to a claim
 
 ```go
-var establishing = map[model.ActionName]bool{
-	model.ActionStart: true,
-	model.ActionDone:  true,
-	model.ActionClose:     false,
-	model.ActionReopen:    false,
-	model.ActionArchive:   false,
-	model.ActionUnarchive: false,
-	model.ActionDelete:    false,
-	model.ActionRestore:   false,
-	// A move between statuses of one category is work on a ticket already
-	// held; it takes nothing.
-	model.ActionMove: false,
+type role int
+
+const (
+	none role = iota
+	refreshes
+	establishes
+)
+
+var roles = map[model.ActionName]role{
+	model.ActionStart: establishes,
+	model.ActionDone:  establishes,
+	model.ActionMove:  refreshes,
+
+	model.ActionClose:     none,
+	model.ActionReopen:    none,
+	model.ActionArchive:   none,
+	model.ActionUnarchive: none,
+	model.ActionDelete:    none,
+	model.ActionRestore:   none,
 }
 ```
 `internal/claims/establish.go`.
 
-- **Exactly two verbs establish**: `start` and `done` (`internal/claims/establish.go`). `start` is the act of taking work; `done` is the neutral success close, so a checkout that just completed a ticket mid-lane still holds the lane (`internal/claims/establish.go`).
-- `close` (which carries an Outcome: duplicate/superseded/obsolete/wontfix), `reopen`, `move`, and the four retention verbs never establish (`internal/claims/establish.go`).
-- `establishes(event)` looks up `establishing[model.ActionName(event.Action)]`; an empty `Action` (plain field update) and an unrecognized verb both read false through the same lookup (`internal/claims/establish.go`). Pinned by `TestAbsentVerbDoesNotEstablish` (`internal/claims/establish_internal_test.go`).
-- A map rather than a switch so `TestEstablishingCoversEveryAction` can assert every verb in `model.Actions()` is classified and that the map names no retired verb (`internal/claims/establish_internal_test.go`). `TestOnlyStartAndDoneEstablish` pins the exact classification.
+- **Two verbs establish**: `start` and `done` (`internal/claims/establish.go`). `start` is the act of taking work; `done` is the neutral success close, so a checkout that just completed a ticket mid-lane still holds the lane (`internal/claims/establish.go`).
+- **One more verb is work**: `move`, a ticket advancing through the statuses of its category. It refreshes a claim of its checkout and takes nothing (`internal/claims/establish.go`).
+- `close` (which carries an Outcome: duplicate/superseded/obsolete/wontfix), `reopen`, and the four retention verbs are `none`: they neither take a lane nor keep a claim alive (`internal/claims/establish.go`).
+- The roles nest: an establishing verb is work too, so no verb takes a lane without counting as work on the claim it takes (`internal/claims/establish.go`).
+- `roleOf(event)` looks up `roles[model.ActionName(event.Action)]`; an empty `Action` (plain field update), `created`, `settle`, and an unrecognized verb all read `none` through the same lookup (`internal/claims/establish.go`). Pinned by `TestAVerbOutsideTheSetIsNoPartOfAClaim` (`internal/claims/establish_internal_test.go`).
+- `Establishes(name)` is `roles[name] == establishes`; the hold gate reads it to say whether `--take` takes the lane over (`crossingOf`, `internal/cli/claims_takeover.go`).
+- A map rather than a switch so `TestRolesCoverEveryAction` can assert every verb in `model.Actions()` is classified and that the map names no retired verb (`internal/claims/establish_internal_test.go`). `TestTheRoleOfEachVerb` pins the exact classification.
 - Actions vocabulary: `ActionStart = "start"` etc. (`internal/model/lifecycle/lifecycle.go`), sealed list at `internal/model/lifecycle/lifecycle.go`.
 
 ---
@@ -212,12 +222,14 @@ var establishing = map[model.ActionName]bool{
 
 ```go
 type Freshness struct { Now time.Time; Window time.Duration }
-func (f Freshness) Covers(t time.Time) bool { return !t.Before(f.Now.Add(-f.Window)) }
+func (f Freshness) Covers(t time.Time) bool { return f.Spans(t, f.Now) }
+func (f Freshness) Spans(earlier, later time.Time) bool { return !earlier.Before(later.Add(-f.Window)) }
 ```
 `internal/claims/derive.go`.
 
 - Both the clock reading and the window travel as data; the derivation reads no clock (`internal/claims/derive.go`).
 - **Boundary rule: evidence exactly on the boundary is covered** — `!t.Before(Now-Window)`, i.e. `t >= Now-Window` (`internal/claims/derive.go`).
+- `Spans` is the one comparison of the window against a timestamp: `Covers` is `Spans` with `Now` as the later end, and a run's gap is `Spans` between two of its acts (`internal/claims/derive.go`).
 - `Covers` is the single place a timestamp is compared against the window (`internal/claims/derive.go`).
 
 **Configuration**: `claims.freshness_window`, default `"6h"` (`internal/config/config.go`). Field `ClaimsConfig.FreshnessWindow time.Duration` with `mapstructure:"-"` — deliberately NOT struct-tag decoded (`internal/config/config.go`). Parsed once by `parseFreshnessWindow` (`internal/config/config.go`):
@@ -236,7 +248,7 @@ E2E manipulation of the window: a test commits and applies a `.lit/config.toml` 
 ### 5.1 `claims.LocalCheckouts`
 
 ```go
-type LocalCheckouts struct { workspace string; live map[string]bool }
+type LocalCheckouts struct { workspace string; live map[string]struct{} }
 ```
 `internal/claims/local.go`. Constructed by `NewLocalCheckouts(workspaceID string, liveStreams []string)`, which records each live checkout by the stream token it holds (`internal/claims/local.go`).
 
@@ -302,26 +314,26 @@ Ordering rationale: leg 4 must run before leg 2 asks which establishing event is
 
 **Leg 2 — the holder produced the latest establishing event.**
 ```go
-establisher, found := LatestEstablisher(admissible)
+at, found := latestEstablisherAt(admissible)
 if !found { return Unclaimed{} }
-holder := establisher.Attribution
+establisher := admissible[at]
 ```
-`internal/claims/derive.go`. `LatestEstablisher` is exported and lives in `internal/claims/establish.go`, not `derive.go` — it scans the whole slice for the newest event by `model.EventOrdering` (in `internal/model/record_collections.go`, shared with the events declaration) for which `establishes` is true, **regardless of attribution**.
+`internal/claims/derive.go`. `latestEstablisherAt` lives in `internal/claims/establish.go`, not `derive.go` — it scans the whole slice for the index of the newest event by `model.EventOrdering` (in `internal/model/record_collections.go`, shared with the events declaration) whose role is `establishes`, **regardless of attribution**. The exported `LatestEstablisher(events)` returns that event, for the write side's `ClaimantOf` (`internal/claims/establish.go`).
 
 **The derivation stops at the latest establisher, attributed or not; it never scans back to an older ancestor** (`internal/claims/derive.go`). An establishing event with no attribution belongs to the public checkout — `model.Attribution`'s zero value — and holds the lane exactly like any other holder: an older attributed event is positively known to be superseded, so scanning past the newest establisher would hand the lane to a checkout that has demonstrably moved on. Pinned by `TestUnattributedLatestStopsRatherThanScanning` (`internal/claims/claims_test.go`): A starts then completes T1, then the public checkout starts T2 later — the lane reads `Held{By: public}`, **not** `Held{By: A}`. Contrast with a *void* event, which is disproven rather than merely superseded and therefore falls through at leg 4, before leg 2 ever runs (`internal/claims/local.go`).
 
-`lastActivityOf(establisher, admissible, fresh.Window) model.IssueEvent` returns the newest event of the establisher's checkout's unbroken run of activity in the lane (`internal/claims/derive.go`). It starts at the establisher and reads the events after it, oldest first (the establisher found by `ID`): an event whose `Attribution` differs from the establisher's, or that is not `Decided()` (`internal/model/model.go`: false only for a `settle` event, `model.ActionSettle`), is skipped; any other event, whichever actor recorded it, continues the run when `Freshness{Now: event.CreatedAt, Window: window}.Covers(last.CreatedAt)` — the gap is judged by `Freshness.Covers` at the later event's instant — and the first gap the window does not cover ends the run (`break`). A lapsed claim therefore stays lapsed: a later edit by the same checkout does not revive it, and only a new establishing event takes the lane again. A settle is lit carrying the lane's tickets onto a changed status set, so it continues no run and revives none that expired.
+`lastActivityOf(run []model.IssueEvent, fresh Freshness) Activity` returns the newest act of the establisher's checkout's unbroken run of work in the lane (`internal/claims/derive.go`). `run` is `admissible[at:]`, the lane's events from the establisher on, oldest first. It reads `run[1:]` forward from `run[0]`: an event whose `Attribution` differs from the establisher's, or whose role is `none` (§3.3), is skipped; any other event, whichever actor recorded it, continues the run when `fresh.Spans(last.CreatedAt, event.CreatedAt)`, and the first gap the window does not span ends the run (`break`). A lapsed claim therefore stays lapsed: later work by the same checkout does not revive it, and only a new establishing event takes the lane again. Edits, creations, settles, closes, reopens and retention verbs neither continue nor break a run.
 
-`tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: activityOf(lastActivityOf(establisher, admissible, fresh.Window))}` (`internal/claims/derive.go`).
+`tenure := Tenure{By: establisher.Attribution, Since: establisher.CreatedAt, LastActivity: lastActivityOf(admissible[at:], fresh)}` (`internal/claims/derive.go`).
 
 **Leg 3 — the claim is fresh.**
 ```go
 if !fresh.Covers(tenure.LastActivity.At) { return Unclaimed{} }
 return Held{Tenure: tenure}
 ```
-`internal/claims/derive.go`. Freshness is measured from the end of the holder's **unbroken run of activity in the lane**, not from the establishing event, so ordinary commentary carries a claim through a long stretch as long as no gap in the run exceeds the window (`internal/claims/derive.go`). Pinned by `TestAnyMutationRefreshes`: `start` 80 h ago, then bare field edits 60 h, 40 h, 20 h and 30 min ago → Held with `Since = -80h`, `LastActivity.At = -30m` under a 24 h window. Pinned by `TestALapsedClaimStaysLapsed`: `start` 47 days ago plus an edit by the same checkout now → `Unclaimed{}`; a `start` now on top of them → `Held` with `Since` and `LastActivity.At` both now (`internal/claims/claims_test.go`).
+`internal/claims/derive.go`. Freshness is measured from the end of the holder's **unbroken run of work in the lane**, not from the establishing event, so the moves of a session working one ticket carry its claim through a long stretch as long as no gap in the run exceeds the window (`internal/claims/derive.go`). Pinned by `TestWorkRefreshes`: `start` 80 h ago, then moves 60 h, 40 h, 20 h and 30 min ago → Held with `Since = -80h`, `LastActivity` = the move at −30m under a 24 h window. Pinned by `TestOnlyWorkKeepsAClaimAlive`: `start` at −30 h, then one act by the same checkout at −7 h — a move holds the lane; a field edit, `created`, `settle`, `close`, `reopen`, `archive`, `unarchive`, `delete` or `restore` leaves it `Unclaimed{}`. Pinned by `TestAnActThatIsNotWorkMovesNoEvidence`: an edit and a settle after a move leave `LastActivity` at the move. Pinned by `TestALapsedClaimStaysLapsed`: `start` 47 days ago plus a move by the same checkout now → `Unclaimed{}`; a `start` now on top of them → `Held` with `Since` and `LastActivity.At` both now (`internal/claims/claims_test.go`).
 
-Expired example: `start` at −72 h plus a field edit at −48 h under a 24 h window → `Unclaimed{}` (`TestPredicateGrid`'s "leg 3 dropped" case). The same fixture with streamA's worktree present, gone, or unenumerable → `Unclaimed{}` (`TestExpiredClaimPresenceGrid`).
+Expired example: `start` at −72 h plus a move at −48 h under a 24 h window → `Unclaimed{}` (`TestPredicateGrid`'s "leg 3 dropped" case). `TestExpiredClaimPresenceGrid`: B starts at −30 h and moves at −20 h, −10 h and −1 h; A starts at −25 h and does nothing more. With A's worktree absent the lane reverts to B, `Held{B, Since:-30h}` with the move at −1 h; with it present or unenumerable → `Unclaimed{}`.
 
 **Cold start.** A repository whose whole history predates attribution derives every lane `Held` by the public checkout, subject to freshness. Real pre-attribution history is almost always older than the freshness window, so in practice those claims have expired and the lanes read `Unclaimed`. Pinned by `TestColdStartDerivesThePublicCheckout`: recent all-public-checkout history reads `Held{public}`; the same shape 89-90 days old under a 24 h window reads `Unclaimed`.
 
@@ -335,7 +347,7 @@ Expired example: `start` at −72 h plus a field edit at −48 h under a 24 h wi
 | 1 (closed) | both tickets closed | `Unclaimed` |
 | 1 (archived) | sole open ticket archived | `Unclaimed` |
 | 2 (no establishing verb) | `reopen`, `archive`, `close`, bare edit | `Unclaimed` |
-| 3 (expired) | start −72 h, edit −48 h | `Unclaimed` |
+| 3 (expired) | start −72 h, move −48 h | `Unclaimed` |
 | 4 (checkout gone) | start by A, live set = {B} | `Unclaimed` |
 
 An unattributed latest establisher is no longer a fifth "dropped leg" row in this grid: it drops no leg at all. `TestUnattributedLatestStopsRatherThanScanning` above derives `Held{public}`, and `TestColdStartDerivesThePublicCheckout` shows the all-unattributed case reads `Held` by the public checkout while fresh — the public checkout is a real holder, never a way of spelling "nobody".
@@ -512,13 +524,15 @@ Steps 1-3 walk every gathered row; step 4 walks the focus-scoped pool. The row s
 
 **`describeReach(rows, lead, notes)`** renders `"<lead><names> (<note>)"` for each kind that has rows, joined by `"; "`, from the highest `reachKind` down, through `clause(lead, ids, note)`, which renders nothing for no ids, and `joinClauses`, which joins the non-empty clauses with `"; "`. An entry's name (`rowReach.name`) is its `ID`, or `"<Row.ID> under <ID>"` when it carries a `Row` whose id differs — a dependency read through a ticket under it. `nameCapped(items, sep)` names at most `maxNamedPerKind = 12` items, joined by `sep`, and states how many it left out. `reachNotes` is `[reachTakeable]string`, indexed by the kind itself.
 
+`showsTheHolder` (`internal/cli/next_route.go`) is ``" — `lit show` it names the holder and the work that verifies the claim"``, the end of a held row's note in both diagnostics.
+
 `exhaustedNotes`, exact strings (no `reachTakeable`: exhaustion reports the very walk step 2b declined, so it never holds one):
-- `reachHeldFresh`: ``on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim``
+- `reachHeldFresh`: ``on your path but claimed by another checkout right now`` + `showsTheHolder`
 - `reachNotReady`: ``on your path but not startable right now — `lit show` it``
 - `reachAwaitingOutside`: ``on your path but waiting on an event outside this repository — `lit show` it names the event``
 
 `poolNotes`, exact strings:
-- `reachHeldFresh`: ``in progress or claimed in a lane another checkout holds right now — `lit show` it names the holder and the work that verifies the claim``
+- `reachHeldFresh`: ``in progress or claimed in a lane another checkout holds right now`` + `showsTheHolder`
 - `reachNotReady`: ``not startable right now — `lit show` it names what blocks it``
 - `reachAwaitingOutside`: ``waiting on an event outside this repository — `lit show` it names the event``
 
@@ -592,7 +606,7 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 `internal/cli/claims_render.go`. Returns `("", false)` for anything that is not `Held` — an Unclaimed lane renders **no line at all**, not an empty or placeholder one; and a lane whose claim has expired is Unclaimed, so nothing is printed about it even when its holder's worktree is still on this machine and resolvable through `cc.addresses` (pinned `TestFormatClaimLineUnclaimedLaneRendersNothing`, `TestFormatClaimLineExpiredClaimRendersNothingEvenWithAnAddress`, `internal/cli/claims_render_test.go`).
 
 - `Held` → `claimLineOf(held, cc.evidence.Lane(lane), cc.addresses, now)`: `parts := []string{claimPrefix(held.By, addresses), claimEvidence(held, now)}`; if `formatLaneProgress(lane.Progress())` is non-empty, append it; join with `" · "`.
-- `claimEvidence(held, now)` = `fmt.Sprintf("verified: %s %s %s ago", eventVerb(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))` with `last = held.LastActivity` — the work that verifies the claim. `eventVerb(action)` (`internal/cli/output.go`) is the word the history trail prints for an event: the action itself, or `update` when it is empty. `heldByLine` prints the same text.
+- `claimEvidence(held, now)` = `fmt.Sprintf("verified: %s %s %s ago", last.Action.Verb(), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))` with `last = held.LastActivity` — the work that verifies the claim, named by the command the holder ran: `start`, `done` or `move`. `heldByLine` prints the same text.
 
 **Two tiers**: the dossier (holder badge, freshness, lane progress) comes entirely from `cc.evidence` and `cc.standings` — the shared, synced data — so it renders identically on any clone; the address renders only when `cc.addresses` resolves the holder to a live worktree **this machine** enumerated (`internal/cli/claims_render.go`).
 

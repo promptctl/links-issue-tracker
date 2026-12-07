@@ -113,19 +113,23 @@ hold:
    behind still outranks the start it took over. Under the event store,
    ordering and stamping follow event-store design §events instead, which
    also states how clock skew then reaches leg 3.
-3. **The claim is fresh.** Once established, *any* mutation by S on L's
-   tickets refreshes it — ordinary working commentary keeps a claim alive
-   through a long stretch on a single ticket — provided each comes within T
-   of the one before. A claim whose last refresh is older than T no longer
-   holds, and a gap longer than T ends it for good: a later mutation by S is
-   no refresh of a claim that already lapsed, so only a new establishing
-   event takes the lane again. The last refresh is the claim's evidence that
-   work is happening on it, and every surface that shows a claim prints it.
-   It is the only evidence: a holder silent for longer than T may be working
-   or may be gone, and lit cannot tell which, so the claim does not hold — a
-   wrong refusal stops the next session outright, while a wrong release costs
-   at most two sessions on one ticket, which the second notices (owner,
-   2026-12-07).
+3. **The claim is fresh.** Once established, S's work on L's tickets keeps
+   it alive — starting one, moving one to another status of its category, and
+   completing one — provided each comes within T of the one before, so the
+   moves of a session working one ticket carry its claim through a long
+   stretch. Nothing else S does refreshes it. Filing a ticket, editing its
+   fields, ranking, labelling, commenting, closing, reopening and archiving
+   are what a grooming pass does as often as work, and a grooming pass runs
+   in a checkout as readily as a working session does. A claim whose last
+   work is older than T no longer holds, and a gap longer than T ends it for
+   good: later work by S is no refresh of a claim that already lapsed, so
+   only a new establishing event takes the lane again. The last work is the
+   claim's evidence that it is being worked, and every surface that shows a
+   claim prints it. It is the only evidence: a holder silent for longer than
+   T may be working or may be gone, and lit cannot tell which, so the claim
+   does not hold — a wrong refusal stops the next session outright, while a
+   wrong release costs at most two sessions on one ticket, which the second
+   notices (owner, 2026-12-07).
 4. **S is live, as far as this machine can tell.** See the liveness prune
    below; machines that cannot check assume liveness and rely on freshness.
    The prune can only void a holder; nothing it finds carries a claim past T.
@@ -191,18 +195,17 @@ workspace id and is never pruned by this one.
 
 The enumeration decides one thing: whether a holder of this workspace is
 *gone* — enumerated and absent, the void above. Nothing it finds sustains a
-claim. A worktree on disk outlives its session as a matter of course, and a
-`git worktree lock` is the holder's declaration, which a dead session leaves
-behind just as readily; neither is evidence that work is happening, and a
-claim held on either would strand its lane for as long as the tree sat there,
-with the age-out that exists to release it never firing. Another clone, and
+claim. A worktree on disk outlives its session as a matter of course, so it
+is no evidence that work is happening, and a claim held on it would strand
+its lane for as long as the tree sat there, with the age-out that exists to
+release it never firing. Another clone, and
 the public checkout, which names no worktree to look for, are never void:
 their claims age out.
 
 Past T the claim has expired and the lane is unclaimed whatever this machine
 can see of the worktree. The enumeration once decided what an expired claim
 was called — "stale, worktree present" against "orphaned" — which presupposed
-that an expired claim was something to describe (links-claims-2wk2). It is
+that an expired claim was something to describe. It is
 not, so the enumeration is read for the void and nothing else.
 
 ### Granularity: why the lane

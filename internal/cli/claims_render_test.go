@@ -106,7 +106,7 @@ func TestFormatClaimLineNamesOnlyTheCheckout(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 0, 1, "")
 	cc := claimContext{
-		standings: claims.Standings{lane: claims.Held{Tenure: claims.Tenure{By: hereHolder, LastActivity: claims.Activity{At: renderNow}}}},
+		standings: claims.Standings{lane: claims.Held{Tenure: claims.Tenure{By: hereHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow}}}},
 		evidence:  evidence,
 		addresses: map[model.Attribution]workspace.Checkout{hereHolder: {Path: "../wt", Branch: "topic"}},
 	}
@@ -127,7 +127,7 @@ func TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 0, 1, "")
 	standings := claims.Standings{lane: claims.Held{Tenure: claims.Tenure{
-		By: hereHolder, Since: renderNow.Add(-time.Hour), LastActivity: claims.Activity{At: renderNow.Add(-time.Hour)},
+		By: hereHolder, Since: renderNow.Add(-time.Hour), LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-time.Hour)},
 	}}}
 	cc := claimContext{
 		standings: standings,
@@ -259,13 +259,13 @@ func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 		{
 			name:     "held, asked by an identified checkout",
 			self:     hereHolder,
-			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{At: renderNow.Add(-2 * time.Hour)}}},
+			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)}}},
 			want:     "claimed: the public checkout (unaddressed)",
 		},
 		{
 			name:     "held, asked by a checkout that minted no token of its own",
 			self:     model.Attribution{},
-			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{At: renderNow.Add(-2 * time.Hour)}}},
+			standing: claims.Held{Tenure: claims.Tenure{By: publicHolder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)}}},
 			want:     "claimed: the public checkout (unaddressed)",
 		},
 	} {

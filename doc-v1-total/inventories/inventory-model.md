@@ -869,7 +869,7 @@ Pinned by `TestIssueJSONDecodesOnlyInsideAnExport` (`model_test.go`).
   `Attribution` (`attribution,omitzero`), `Changes []FieldChange` (`changes`).
   `Decided()` is false for a `settle` event (`ActionSettle`) and true for
   every other: a settle is nobody's choice, so readers that weigh events as
-  activity or decisions skip it.
+  decisions skip it.
 - `IssueDetail` — `model.go`: `Issue` (`issue`), `Relations`
   (`relations`), `Comments` (`comments`), `Children` (`children`), `Siblings`
   (`siblings`), `BlockedBy` (`blocked_by`), `Related` (`related`), `Blocks`
