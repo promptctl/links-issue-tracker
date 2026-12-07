@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -74,12 +73,12 @@ func (h backlogTestHarness) addDependencyWithinEpic(dependentID, dependencyID mo
 	storagetest.StoreBlocksWithinEpic(h.t, h.ctx, h.ap.Store, prefix.Value(), dependentID, dependencyID)
 }
 
-// runBacklogIDs renders the backlog and extracts the issue ID leading each row,
-// in render order — the structured probe over the command's logic (which items,
-// in what order) read from the one canonical text surface.
+// runBacklogIDs renders the backlog and extracts the id of each row, in render
+// order — the structured probe over the command's logic (which items, in what
+// order) read from the one canonical text surface.
 func (h backlogTestHarness) runBacklogIDs(args ...string) []model.ID {
 	h.t.Helper()
-	return model.IDsOf(issueIDsFromText(h.runBacklogText(args...)))
+	return backlogRowIDs(h.runBacklogText(args...))
 }
 
 func (h backlogTestHarness) runBacklogText(args ...string) string {
@@ -225,7 +224,7 @@ func TestBacklogTextShowsPreamble(t *testing.T) {
 	h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Anything"), Lane: storage.SharedLane, Topic: "any", IssueType: "task", Priority: 1, ParentID: epic})
 
 	text := h.runBacklogText()
-	if !strings.Contains(text, "backlog in priority/rank order") {
+	if !strings.Contains(text, "Backlog in rank order") {
 		t.Fatalf("missing preamble; got:\n%s", text)
 	}
 	// The completeness claim is in the notice, so that it can say the other
@@ -371,9 +370,10 @@ func isIssueIDToken(s string) bool {
 }
 
 // The sibling gate is a blocking annotation like any other, and the backlog
-// owes it a line. The backlog is the surface that tells an agent what `lit
-// next` will serve, so this pins both halves at once, the rendered reason and
-// the pick it explains.
+// owes the reader its reason: here the layout gives it, the second link reading
+// queued directly under the first. The backlog is the surface that tells an
+// agent what `lit next` will serve, so this pins both halves at once, the
+// verdicts and the pick they explain.
 func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
@@ -382,8 +382,11 @@ func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 	second := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Second"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", Priority: 1, ParentID: epic})
 
 	text := h.runBacklogText()
-	if want := "blocked: earlier sibling " + first.Raw() + " still open"; !strings.Contains(text, want) {
-		t.Fatalf("backlog does not say why %s is held back: want %q; got:\n%s", second, want, text)
+	if got := rowVerdictOf(t, text, first); got != "ready" {
+		t.Fatalf("%s reads %q, want ready; got:\n%s", first, got, text)
+	}
+	if got := rowVerdictOf(t, text, second); got != "queued" {
+		t.Fatalf("backlog does not say why %s is held back: it reads %q, want queued under %s; got:\n%s", second, got, first, text)
 	}
 
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(t), h.ap, workableFilter{})
@@ -403,24 +406,32 @@ func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 
 // The gate, driven off the annotation registry rather than a list maintained
 // beside it: every kind the registry classifies as blocking must reach the
-// reader. Dependencies, direct and inherited, are the one deliberate silence
-// here — printBacklogContext gives them their own "blocked by:" line — so each
-// one must reach that line instead, rather than being left to a length check
-// that would pass for a kind nobody phrased.
+// reader, whether the reason is the row's own or passed down from an epic — on
+// a row or on an epic's header, both of which say reasons through reasonLines.
+// A dependency belongs on the "blocked by:" line, named by its id; every other
+// kind on the "blocked:" line. Each must produce exactly one line, rather than
+// being left to a length check that would pass for a kind nobody phrased.
 // [LAW:one-source-of-truth] [LAW:verifiable-goals]
 func TestBacklogPhrasesEveryBlockingKind(t *testing.T) {
 	t.Parallel()
 	for _, kind := range blockingKinds() {
-		readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail"}})
-		reasons := nonDependencyBlockingReasons(readiness)
-		if labels := readiness.DependencyLabels(); len(labels) != 0 {
-			if len(labels) != 1 || !strings.HasPrefix(fmt.Sprint(labels[0]), "test-detail") || len(reasons) != 0 {
-				t.Errorf("kind %s rendered %v on \"blocked by:\" and %v in \"blocked:\"; a dependency belongs on \"blocked by:\" alone, named by its id", kind, labels, reasons)
+		for _, via := range []model.ID{"", "test-epic"} {
+			lines := reasonLines(ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail", Via: via}}).BlockingReasons())
+			if len(lines) != 1 {
+				t.Errorf("kind %s (via %q) rendered %v, want exactly one line — a blocking kind the backlog cannot phrase is a blocker the reader never sees", kind, via, lines)
+				continue
 			}
-			continue
-		}
-		if len(reasons) != 1 || reasons[0] == "" {
-			t.Errorf("kind %s rendered %v, want exactly one non-empty phrase — a blocking kind the backlog cannot phrase is a blocker the reader never sees", kind, reasons)
+			blocker, _ := kind.Blocker()
+			want := "blocked: "
+			if _, isDependency := blocker.(annotation.Dependency); isDependency {
+				want = "blocked by: test-detail"
+			}
+			if !strings.HasPrefix(lines[0], want) || lines[0] == "blocked: " {
+				t.Errorf("kind %s (via %q) rendered %q, want a non-empty line beginning %q", kind, via, lines[0], want)
+			}
+			if via != "" && !strings.Contains(lines[0], via.Raw()) {
+				t.Errorf("kind %s passed down from %s rendered %q, which does not name the epic it came through", kind, via, lines[0])
+			}
 		}
 	}
 }
@@ -505,7 +516,7 @@ func TestBacklogUnblocksLinesSurviveTheStoreSideNarrowings(t *testing.T) {
 			}
 
 			text := h.runBacklogText(tc.args...)
-			if ids := issueIDsFromText(text); len(ids) != 1 || ids[0] != prerequisite.Raw() {
+			if ids := backlogRowIDs(text); len(ids) != 1 || ids[0] != prerequisite {
 				t.Fatalf("`lit backlog %v` printed %v, want exactly [%s] — the case needs the dependent gone and the prerequisite kept", tc.args, ids, prerequisite)
 			}
 			if !unblocksLineNames(text, dependent) {
@@ -541,7 +552,7 @@ func TestRankInversionCountIsIndependentOfTheStoreSideNarrowings(t *testing.T) {
 	// renderer that reads "nothing to list" as "nothing to say" returns before
 	// it, and the repo-wide finding disappears behind a flag about the view.
 	empty := h.runBacklogText("--type", "epic")
-	if ids := issueIDsFromText(empty); len(ids) != 0 {
+	if ids := backlogRowIDs(empty); len(ids) != 0 {
 		t.Fatalf("`lit backlog --type epic` listed %v, want no rows — the case needs an empty view to say anything; got:\n%s", ids, empty)
 	}
 	if got := rankInversionWarning(empty); got != whole {

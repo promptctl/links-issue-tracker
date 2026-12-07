@@ -101,7 +101,8 @@ func TestFormatClaimLineDossierNeedsNoLocalAddress(t *testing.T) {
 }
 
 // TestFormatClaimLineNamesOnlyTheCheckout: the holder is the checkout, so the
-// line names the checkout's address and nobody acting in it.
+// line names the checkout's address and nobody acting in it. The reader is
+// another checkout, so the line says whose it is before where it is.
 func TestFormatClaimLineNamesOnlyTheCheckout(t *testing.T) {
 	t.Parallel()
 	evidence, lane := laneWithProgress(t, 0, 1, "")
@@ -114,7 +115,7 @@ func TestFormatClaimLineNamesOnlyTheCheckout(t *testing.T) {
 	if !ok {
 		t.Fatalf("formatClaimLine on a Held lane returned ok=false")
 	}
-	if want := "claimed here: ../wt (topic) · "; !strings.HasPrefix(line, want) {
+	if want := "claimed by another checkout on this machine: ../wt (topic) · "; !strings.HasPrefix(line, want) {
 		t.Fatalf("claim line = %q, want it to open with %q", line, want)
 	}
 }
@@ -141,7 +142,7 @@ func TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine(t *testing.T) {
 	if !ok {
 		t.Fatalf("formatClaimLine on a Held lane returned ok=false")
 	}
-	if !strings.Contains(line, "claimed here: ../links-wt-pgct (links-claims-1ihf.11)") {
+	if !strings.Contains(line, "claimed by another checkout on this machine: ../links-wt-pgct (links-claims-1ihf.11)") {
 		t.Fatalf("line = %q, want the resolved local address", line)
 	}
 
@@ -241,11 +242,11 @@ func TestTransferNoticeNamesAPredecessorThatMintedNoToken(t *testing.T) {
 // A zero Attribution is both a legitimate holder and the zero value of
 // claimContext.self, and the two coincide on exactly the reports that build a
 // context carrying no Stream at all. Reading that coincidence as proof of
-// ownership would announce a foreign lane as "claimed here: this checkout".
+// ownership would announce a foreign lane as "claimed by this checkout".
 //
-// So cc.self varies down the rows and the expected badge does not: rendering
-// reads the holder and the addresses this machine actually resolved, never who
-// is asking. An identified self must not make the public lane foreign, and an
+// So cc.self varies down the rows and the expected badge does not: whose lane
+// it is, is relationOf's ruling, and a zero self equal to a zero holder proves
+// nothing. An identified self must not make the public lane its own, and an
 // absent self must not make it ours.
 func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 	t.Parallel()
@@ -280,8 +281,55 @@ func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 			if !strings.Contains(line, row.want) {
 				t.Fatalf("line = %q, want it to contain %q", line, row.want)
 			}
-			if strings.Contains(line, "claimed here") {
+			if strings.Contains(line, "this checkout") {
 				t.Fatalf("line = %q, must never announce the public checkout as this one", line)
+			}
+		})
+	}
+}
+
+// The claim line tells its reader whose checkout holds the lane, because an
+// agent acts on that word: its own lane it works, any other it leaves. The
+// three holders a reader meets read three ways, and none can pass for
+// another — above all, another worktree on this machine never reads as this
+// checkout, which is what "claimed here" once let it do, and this checkout
+// reads as itself even though this machine enumerated its address too.
+func TestClaimLineNamesWhoseCheckoutHoldsIt(t *testing.T) {
+	t.Parallel()
+	addresses := map[model.Attribution]workspace.Checkout{
+		hereHolder:      {Path: "../this", Branch: "mine"},
+		elsewhereHolder: {Path: "../other", Branch: "theirs"},
+	}
+	remote := model.NewAttribution("eeeeeeeeffff", "ws-remote")
+	for _, row := range []struct {
+		name   string
+		holder model.Attribution
+		want   string
+		absent []string
+	}{
+		{name: "this checkout", holder: hereHolder, want: "claimed by this checkout · ", absent: []string{"../this", "another checkout", "elsewhere"}},
+		{name: "another checkout on this machine", holder: elsewhereHolder, want: "claimed by another checkout on this machine: ../other (theirs) · ", absent: []string{"this checkout ·"}},
+		{name: "a checkout elsewhere", holder: remote, want: "claimed elsewhere: stream eeeeeeee · ", absent: []string{"this checkout", "this machine"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			evidence, lane := laneWithProgress(t, 0, 1, "")
+			cc := claimContext{
+				standings: claims.Standings{lane: claims.Held{Tenure: claims.Tenure{By: row.holder, LastActivity: claims.Activity{Action: model.ActionStart, At: renderNow}}}},
+				evidence:  evidence,
+				self:      hereHolder,
+				addresses: addresses,
+			}
+			line, ok := formatClaimLine(cc, lane, renderNow)
+			if !ok {
+				t.Fatalf("formatClaimLine on a Held lane returned ok=false")
+			}
+			if !strings.HasPrefix(line, row.want) {
+				t.Fatalf("claim line = %q, want it to open with %q", line, row.want)
+			}
+			for _, absent := range row.absent {
+				if strings.Contains(line, absent) {
+					t.Fatalf("claim line = %q, must not say %q", line, absent)
+				}
 			}
 		})
 	}

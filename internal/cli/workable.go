@@ -60,7 +60,9 @@ type workableView struct {
 	// silently. They are separate TYPES because with the queue as a second
 	// []annotation.AnnotatedIssue, reading the wrong one would compile, run and
 	// print a shorter truth. [LAW:types-are-the-program]
-	render func(w io.Writer, columns []columnSpec, rows []annotation.AnnotatedIssue, facts queueFacts, details map[model.ID]storage.IssueRelations, cells map[model.ID]derivedColumns, cc claimContext, notice focusNotice) error
+	render func(w io.Writer, in viewInput) error
+	// columns is the projection a caller who names none gets.
+	columns []columnSpec
 	// occasion builds the workflow event this view fires once render has
 	// already succeeded on the same rows — backlog's is a constant (a
 	// backlog-wide view names no single ticket), next's reads the one row
@@ -129,9 +131,14 @@ func keepAll(rows []annotation.AnnotatedIssue) []annotation.AnnotatedIssue { ret
 var backlogView = workableView{
 	name:     "backlog",
 	hasLimit: true, hasColumns: true,
-	order:    orderCanonical,
-	keep:     keepAll,
-	render:   printBacklogOutput,
+	order:  orderCanonical,
+	keep:   keepAll,
+	render: printBacklogOutput,
+	// The epic a row sits under is its header, and the verdict says whether it
+	// is startable, so topic — which mostly restates the epic — is left to
+	// --columns. state stays: the not-started statuses are configurable, so a
+	// row's status cannot be read off anything else on it.
+	columns:  mustColumns("id", "state", "title"),
 	occasion: func([]annotation.AnnotatedIssue) workflows.Occasion { return backlogOccasion() },
 }
 
@@ -165,7 +172,7 @@ func workableLeaf(view workableView) appLeaf {
 		// Parsed alongside the other flag boundaries, and so before the staleness
 		// warning below prints: a bad column name must not reach the caller as a
 		// rejection that already emitted output.
-		columns, err := parseColumnSelection(*columnsExpr)
+		columns, err := parseColumnSelection(*columnsExpr, view.columns)
 		if err != nil {
 			return err
 		}
@@ -248,7 +255,17 @@ func workableLeaf(view workableView) appLeaf {
 		// Derived unconditionally from the rows and graph data already gathered
 		// above: no extra query, and no branch deciding whether the renderer gets
 		// its data. [LAW:dataflow-not-control-flow]
-		if err := view.render(inv.Stdout, knobs.columns, rows, gathered.facts, gathered.details, readinessColumnsFor(rows, gathered.details), cc, notice); err != nil {
+		if err := view.render(inv.Stdout, viewInput{
+			columns: knobs.columns,
+			rows:    rows,
+			facts:   gathered.facts,
+			details: gathered.details,
+			cells:   readinessColumnsFor(rows, gathered.details),
+			paths:   epicPathsOf(rows, gathered.ancestry.ancestry),
+			cc:      cc,
+			notice:  notice,
+			now:     time.Now(),
+		}); err != nil {
 			return err
 		}
 		return dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, view.occasion(rows))

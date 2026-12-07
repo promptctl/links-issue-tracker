@@ -182,14 +182,15 @@ func columnsFlagUsage() string {
 // default projection would return a well-formed table under exit 0 for
 // `--columns bogus` — a value with the exact shape of a real answer meaning "I
 // could not do my job". [LAW:parse-dont-validate] [LAW:no-silent-failure]
-func parseColumnSelection(expr string) ([]columnSpec, error) {
+func parseColumnSelection(expr string, fallback []columnSpec) ([]columnSpec, error) {
 	names := splitCSV(strings.ToLower(expr))
 	if len(names) == 0 {
 		// An empty expression is the caller asking for nothing in particular,
 		// which the default projection answers. splitCSV also drops empty
 		// elements, so a stray comma lands here rather than in the reject set.
-		// Only a NAMED column can be wrong.
-		return defaultColumns(), nil
+		// Only a NAMED column can be wrong. Which projection answers it is the
+		// command's to say.
+		return fallback, nil
 	}
 	out := make([]columnSpec, 0, len(names))
 	for _, name := range names {

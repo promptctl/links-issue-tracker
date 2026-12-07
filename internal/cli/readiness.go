@@ -197,8 +197,16 @@ func (r IssueReadiness) AwaitsOutside() bool {
 // DependencyLabels returns the same dependencies as DependencyIDs, in the same
 // order, worded for the "blocked by:" lines a reader sees.
 func (r IssueReadiness) DependencyLabels() []annotation.DependencyLabel {
+	return dependencyLabels(r.blocking)
+}
+
+// dependencyLabels is the dependencies among reasons, in order, worded for a
+// "blocked by:" line: what DependencyLabels reads off a whole verdict, and the
+// backlog reads off the part of one a row or an epic's header still has to say.
+// [LAW:one-source-of-truth]
+func dependencyLabels(reasons []BlockingReason) []annotation.DependencyLabel {
 	var labels []annotation.DependencyLabel
-	for _, reason := range r.blocking {
+	for _, reason := range reasons {
 		if label, ok := reason.dependency(); ok {
 			labels = append(labels, label)
 		}

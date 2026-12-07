@@ -879,9 +879,17 @@ func TestRunReadyCarriesParentEpic(t *testing.T) {
 		t.Errorf("nested-child row has ParentEpic=%+v; want %q (the epic directly over it, not %q)", nestedRow.ParentEpic, nestedEpic.ID, epic.ID)
 	}
 
+	// The backlog draws the same fact as a hierarchy: each row under the header
+	// of the epic directly over it, and that header naming the epic and its
+	// title.
 	text := h.runWorkableText()
-	if !strings.Contains(text, "epic: "+epic.ID.Raw()+"  "+fmt.Sprint(epic.Title)) {
-		t.Errorf("text output missing 'epic: %s  %s' line; output:\n%s", epic.ID, epic.Title, text)
+	if !strings.Contains(text, "\n"+epic.ID.Raw()+"  "+fmt.Sprint(epic.Title)+"\n") {
+		t.Errorf("text output missing the '%s  %s' header; output:\n%s", epic.ID, epic.Title, text)
+	}
+	for row, want := range map[model.ID]model.ID{leaf.ID: epic.ID, childOfNested.ID: nestedEpic.ID, bugUnderOtherEpic.ID: otherEpic.ID} {
+		if got := headerAbove(t, text, row); got != want {
+			t.Errorf("%s sits under %q, want %q — the epic directly over it; output:\n%s", row, got, want, text)
+		}
 	}
 }
 

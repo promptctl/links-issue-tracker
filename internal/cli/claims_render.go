@@ -28,15 +28,16 @@ func formatClaimLine(cc claimContext, lane model.LaneID, now time.Time) (string,
 	if !ok {
 		return "", false
 	}
-	return claimLineOf(held, cc.evidence.Lane(lane), cc.addresses, now), true
+	return claimLineOf(held, cc.self, cc.evidence.Lane(lane), cc.addresses, now), true
 }
 
 // claimLineOf is formatClaimLine for a lane already known to be held, on the
 // values it reads, for a reader holding one lane and no claimContext. It takes
 // the hold because a listing asks once a row, so an unclaimed lane has to cost
-// nothing and counting a lane's progress has to wait for one.
-func claimLineOf(held claims.Held, lane claims.Lane, addresses map[model.Attribution]workspace.Checkout, now time.Time) string {
-	parts := []string{claimPrefix(held.By, addresses), claimEvidence(held, now)}
+// nothing and counting a lane's progress has to wait for one. self is the
+// reading checkout, because whose claim it is depends on who is asking.
+func claimLineOf(held claims.Held, self model.Attribution, lane claims.Lane, addresses map[model.Attribution]workspace.Checkout, now time.Time) string {
+	parts := []string{claimPrefix(held, self, addresses), claimEvidence(held, now)}
 	if progress := formatLaneProgress(lane.Progress()); progress != "" {
 		parts = append(parts, progress)
 	}
@@ -56,16 +57,30 @@ func claimEvidence(held claims.Held, now time.Time) string {
 	return fmt.Sprintf("verified: %s %s %s ago", string(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))
 }
 
-// claimPrefix is the badge half of the claim line: where a listing can walk
-// over to the claimant, or, failing that, the opaque discriminator the
-// shared database actually carries. The address is checkoutAddress's, so a
-// claim line and a hold-gate refusal name one checkout the same way.
-// [LAW:one-source-of-truth]
-func claimPrefix(by model.Attribution, addresses map[model.Attribution]workspace.Checkout) string {
-	if _, ok := addresses[by]; ok {
-		return "claimed here: " + checkoutAddress(by, addresses)
+// claimPrefix is the badge half of the claim line: whose checkout holds the
+// lane, as seen from the one reading it. An agent acts on this word — its own
+// lane it works, anyone else's it leaves — so the three holders a reader can
+// meet read three different ways: this checkout, another checkout this machine
+// enumerated (with the path and branch to walk over to), and a holder that
+// is neither. "Is this mine" is relationOf's to answer, the same judge the hold
+// gate asks, so the line and the gate cannot disagree about whose lane it is,
+// and the public checkout — a bucket every unattributed write shares — never
+// reads as this checkout. [LAW:single-enforcer]
+//
+// A holder nobody can address is named, not located: an identified one by its
+// stream, and the public checkout as itself, since being unaddressable is a
+// fact worth printing rather than a gap. [LAW:parse-dont-validate]
+func claimPrefix(held claims.Held, self model.Attribution, addresses map[model.Attribution]workspace.Checkout) string {
+	if relationOf(held, self) == laneOurs {
+		return "claimed by this checkout"
 	}
-	return fmt.Sprintf("claimed: %s (%s)", checkoutAddress(by, addresses), holdState(by))
+	if _, ok := addresses[held.By]; ok {
+		return "claimed by another checkout on this machine: " + checkoutAddress(held.By, addresses)
+	}
+	if held.By.Present() {
+		return "claimed elsewhere: " + nameCheckout(held.By)
+	}
+	return "claimed: " + nameCheckout(held.By) + " (unaddressed)"
 }
 
 // checkoutAddress names a holder as a reader can find it: its path and branch
@@ -87,23 +102,6 @@ func branchOf(checkout workspace.Checkout) model.Text {
 		return "detached HEAD"
 	}
 	return checkout.Branch
-}
-
-// holdState is the parenthetical half of a claim line a listing cannot walk
-// over to: how much the reader can conclude about a holder they cannot address.
-//
-// "elsewhere" asserts the hold is not this checkout's, and only an addressable
-// holder supports that. The public checkout is a bucket every unattributed
-// write shares, so comparing it against this checkout's own identity
-// establishes that both are unaddressable and nothing more. Reading it as proof
-// the lane is ours would render "claimed here: this checkout" where the
-// identity being compared is the zero Attribution rather than any real
-// checkout's. [LAW:parse-dont-validate]
-func holdState(by model.Attribution) string {
-	if by.Present() {
-		return "elsewhere"
-	}
-	return "unaddressed"
 }
 
 // formatLaneProgress renders the "how is it going" fraction. A lane with no

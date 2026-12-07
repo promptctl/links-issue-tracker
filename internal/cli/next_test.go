@@ -345,7 +345,7 @@ func TestRunNextServesTheNextTicketOfALaneWeHold(t *testing.T) {
 	if !strings.Contains(text, nextUp.ID.Raw()) {
 		t.Fatalf("next output = %q, want %q served", text, nextUp.ID)
 	}
-	// The claim line beneath the row still prints "claimed here: …" — that is a
+	// The claim line beneath the row still prints "claimed by this checkout …" — that is a
 	// true report of a hold we already have. What must be absent is every phrase
 	// that offers a commitment, because there is none left to make.
 	for _, advice := range []string{"run `lit start", "to claim", "to take over", "is already in progress"} {

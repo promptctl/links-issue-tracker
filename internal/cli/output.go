@@ -143,7 +143,7 @@ func parseListFormat(formatExpr, columnsExpr string) (string, issueListRenderer,
 // loading the derived cells the columns name.
 func columnar(print func(w io.Writer, issues []model.Issue, columns []columnSpec, cells map[model.ID]derivedColumns) error) listFormat {
 	return func(columnsExpr string) (issueListRenderer, error) {
-		columns, err := parseColumnSelection(columnsExpr)
+		columns, err := parseColumnSelection(columnsExpr, defaultColumns())
 		if err != nil {
 			return nil, err
 		}

@@ -282,7 +282,7 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	via := func(phrase string, epic model.Issue) string { return phrase + " (via epic " + epic.ID.Raw() + ")" }
 	cases := []agreementCase{
 		{kind: "open dependency", id: byDependency.ID, want: "blocker " + depBlocker.ID.Raw() + " still open", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []reasonHeld{{annotation.OpenDependency, ""}}, epic: home.ID},
-		{kind: "epic's open dependency", id: byInherited.ID, want: via("blocker "+epicBlocker.ID.Raw()+" still open", gatedEpic), fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic " + gatedEpic.ID.Raw() + ")", refusedFor: []reasonHeld{{annotation.OpenDependency, gatedEpic.ID}}, epic: gatedEpic.ID},
+		{kind: "epic's open dependency", id: byInherited.ID, want: via("blocker "+epicBlocker.ID.Raw()+" still open", gatedEpic), fired: "blocked by: " + epicBlocker.ID.Raw(), refusedFor: []reasonHeld{{annotation.OpenDependency, gatedEpic.ID}}, epic: gatedEpic.ID},
 		{kind: "earlier sibling pending", id: bySibling.ID, want: "earlier sibling " + firstSibling.ID.Raw() + " still open", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []reasonHeld{{annotation.EarlierSiblingPending, ""}}, epic: epic.ID},
 		{kind: "epic's earlier sibling pending", id: byEpicSibling.ID, want: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), fired: via("earlier sibling "+aheadEpic.ID.Raw()+" still open", behindEpic), refusedFor: []reasonHeld{{annotation.EarlierSiblingPending, behindEpic.ID}}, epic: behindEpic.ID},
 		{kind: "missing required field", id: byMissingField.ID, want: "missing description", fired: "missing description", refusedFor: []reasonHeld{{annotation.MissingField, ""}}, epic: home.ID},

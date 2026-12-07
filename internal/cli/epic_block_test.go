@@ -61,9 +61,22 @@ func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 		t.Fatalf("next = %q, want the gate %q — the only unblocked row", pick.ID, gate.ID)
 	}
 
+	// The gate holds every child, so it is the epic's line: said once, on the
+	// epic's header, and each child reads blocked without repeating it.
 	text := h.runWorkableText()
-	if want := "blocked by: " + gate.ID + " (via epic " + epic.ID + ")"; strings.Count(text, want.Raw()) != 2 {
-		t.Fatalf("backlog should name the inherited gate once under each child as %q; got:\n%s", want, text)
+	if want := "blocked by: " + gate.ID.Raw(); strings.Count(text, want) != 1 {
+		t.Fatalf("backlog should name the inherited gate once, on the epic's header, as %q; got:\n%s", want, text)
+	}
+	for _, child := range []model.ID{laneA.ID, laneB.ID} {
+		if got := rowVerdictOf(t, text, child); got != "blocked" {
+			t.Fatalf("%s reads %q under an epic blocked by %s, want blocked; got:\n%s", child, got, gate.ID, text)
+		}
+		if got := headerAbove(t, text, child); got != epic.ID {
+			t.Fatalf("%s sits under %q, want the blocked epic %s whose header names the gate; got:\n%s", child, got, epic.ID, text)
+		}
+	}
+	if got := rowVerdictOf(t, text, gate.ID); got != "ready" {
+		t.Fatalf("the gate %s reads %q, want ready — it is what next serves; got:\n%s", gate.ID, got, text)
 	}
 	if !unblocksLineNames(text, laneA.ID) || !unblocksLineNames(text, laneB.ID) {
 		t.Fatalf("the gate's row should say closing it unblocks both children; got:\n%s", text)
@@ -532,4 +545,86 @@ func TestHoldsBackRefusesAGateThatWasNeverSettled(t *testing.T) {
 		}
 	}()
 	held.holdsBack("gate-unsettled", child)
+}
+
+// A label an epic carries holds every row beneath it, nested epics included, so
+// the backlog says it once, on the epic's header, and no row repeats it. Each
+// row still reads blocked: the verdict is the row's, the reason the epic's.
+func TestAnEpicsBlockingLabelIsSaidOnceOnItsHeader(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "label", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Topic: "label", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("a")})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Topic: "label", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("b")})
+	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "label", IssueType: "epic", ParentID: outer.ID})
+	nested := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Lane: storage.SharedLane, Topic: "label", IssueType: "task", ParentID: inner.ID})
+
+	text := h.runWorkableText()
+	if got := strings.Count(text, "blocked: "+annotation.NeedsDesignLabel); got != 1 {
+		t.Fatalf("%q appears %d times, want once — on %s's header, which holds every row beneath it:\n%s", "blocked: "+annotation.NeedsDesignLabel, got, outer.ID, text)
+	}
+	for _, row := range []model.ID{first.ID, second.ID, nested.ID} {
+		if got := rowVerdictOf(t, text, row); got != "blocked" {
+			t.Errorf("%s reads %q under an epic labelled %s, want blocked:\n%s", row, got, annotation.NeedsDesignLabel, text)
+		}
+		if got := rowContext(text, row); strings.Contains(got, annotation.NeedsDesignLabel) {
+			t.Errorf("%s repeats its epic's label as %q; the header above it already says it:\n%s", row, got, text)
+		}
+	}
+	if got := headerAbove(t, text, nested.ID); got != inner.ID {
+		t.Errorf("%s sits under %q, want %s, nested under %s:\n%s", nested.ID, got, inner.ID, outer.ID, text)
+	}
+}
+
+// What an epic's header says holds for every row beneath it, so a reason the
+// epic passes to only some of its rows is not the header's to say. An epic
+// blocked by one of its own leaves does not hold that leaf, nor the lane-mate
+// ahead of it; the reason stays on the row it holds, naming the epic it came
+// through, and the rows it spares read as their own reasons make them.
+func TestAReasonSomeRowsAreSparedStaysOnTheRowsItHolds(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic"})
+	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic", ParentID: outer.ID})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
+	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("other"), Topic: "spare", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("other")})
+	h.dependThenReparent(outer.ID, second.ID, inner.ID, outer.ID)
+
+	text := h.runWorkableText()
+	held := "blocked by: " + second.ID.Raw() + " (via epic " + outer.ID.Raw() + ")"
+	if got := rowContext(text, other.ID); !strings.Contains(got, held) {
+		t.Fatalf("%s states %q, want %q — the epic's block holds it and not its siblings:\n%s", other.ID, got, held, text)
+	}
+	if got := rowVerdictOf(t, text, other.ID); got != "blocked" {
+		t.Errorf("%s reads %q, want blocked:\n%s", other.ID, got, text)
+	}
+	if got := rowVerdictOf(t, text, first.ID); got != "ready" {
+		t.Errorf("%s reads %q, want ready — the epic's block spares the lane it waits on:\n%s", first.ID, got, text)
+	}
+	if got := strings.Count(text, "blocked by: "+second.ID.Raw()); got != 1 {
+		t.Errorf("%q appears %d times, want once, on the one row it holds — a header saying it would claim it holds %s too:\n%s", "blocked by: "+second.ID.Raw(), got, first.ID, text)
+	}
+}
+
+// A queued row waits for the row directly above it, and that is all the word
+// says: any further reason it has still reaches the reader, beneath it.
+func TestAQueuedRowStillSaysItsOtherReasons(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "queue", IssueType: "epic"})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID, Labels: []string{annotation.NeedsDesignLabel}})
+
+	text := h.runWorkableText()
+	if got := rowVerdictOf(t, text, second.ID); got != "queued" {
+		t.Fatalf("%s reads %q, want queued — %s is directly above it:\n%s", second.ID, got, first.ID, text)
+	}
+	got := rowContext(text, second.ID)
+	if !strings.Contains(got, "blocked: "+annotation.NeedsDesignLabel) {
+		t.Errorf("%s states %q, want its own %s reason beneath it:\n%s", second.ID, got, annotation.NeedsDesignLabel, text)
+	}
+	if strings.Contains(got, "earlier sibling") {
+		t.Errorf("%s states %q; the sibling it waits for is the row above, which queued already says:\n%s", second.ID, got, text)
+	}
 }
