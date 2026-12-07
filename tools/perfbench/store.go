@@ -346,10 +346,8 @@ func importBatches(rows int) [][]storage.ImportTreeSpec {
 		if i%rowsPerEpic != 0 {
 			rec.IssueType = "task"
 			rec.Parent = localID(i - i%rowsPerEpic)
-			// The first group has no group before it to depend on, which is
-			// why the blocked share is "roughly" a third rather than exactly.
-			if i >= rowsPerEpic && i%blockedEveryNth == 0 {
-				rec.BlockedBy = []string{localID(i - rowsPerEpic)}
+			if blocker, blocked := blockerOf(i); blocked {
+				rec.BlockedBy = []string{localID(blocker)}
 			}
 		}
 		records = append(records, rec)
@@ -358,6 +356,15 @@ func importBatches(rows int) [][]storage.ImportTreeSpec {
 		return nil
 	}
 	return [][]storage.ImportTreeSpec{records}
+}
+
+// blockerOf is the row task row i is blocked by, and false for a task the
+// generator leaves unblocked. The first group has no group before it to depend
+// on, which is why the blocked share is "roughly" a third rather than exactly.
+// The import and the write probes both read it, so a probe that needs a ticket
+// lit holds ready names one the generated store has. [LAW:one-source-of-truth]
+func blockerOf(i int) (int, bool) {
+	return i - rowsPerEpic, i >= rowsPerEpic && i%blockedEveryNth == 0
 }
 
 // localID is the name row i goes by inside its import spec.

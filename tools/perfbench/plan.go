@@ -174,8 +174,9 @@ var probes = []probe{
 }
 
 // midStore is what the write probes act on, a third of the way into a store's
-// rows: two epics, a ticket, and two tickets no edge joins yet. The generator
-// blocks a task on the one rowsPerEpic before it, so blocker sits one past that.
+// rows: two epics, a ticket lit holds ready, and two tickets no edge joins yet.
+// The generator blocks a task on the one rowsPerEpic before it, so blocker sits
+// one past that.
 type midStore struct {
 	epic, earlierEpic, ticket, dependent, blocker string
 }
@@ -185,17 +186,31 @@ type midStore struct {
 func inMidStore(args func(midStore) []string) argvRule {
 	return func(store generatedStore) ([]string, bool) {
 		epic := max(store.rows()/rowsPerEpic/3, 1)
+		head := readyHead(epic)
 		row := func(epic, at int) string { return store.ids[epic*rowsPerEpic+at] }
-		if epic*rowsPerEpic+5 >= store.rows() {
+		if max(epic*rowsPerEpic+5, head*rowsPerEpic+1) >= store.rows() {
 			return nil, false
 		}
 		return args(midStore{
 			epic:        row(epic, 0),
 			earlierEpic: row(epic-1, 0),
-			ticket:      row(epic, 1),
+			ticket:      row(head, 1),
 			dependent:   row(epic, 4),
 			blocker:     row(epic-1, 5),
 		}), true
+	}
+}
+
+// readyHead is the first epic at or after from whose head, its first task,
+// the generator leaves unblocked: a ticket `lit start` takes rather than
+// refuses. Rank order holds every other task behind its head, and a head is
+// blocked only by a dependency (blockerOf). blockedEveryNth and rowsPerEpic
+// share no factor, so one turns up within blockedEveryNth epics.
+func readyHead(from int) int {
+	for epic := from; ; epic++ {
+		if _, blocked := blockerOf(epic*rowsPerEpic + 1); !blocked {
+			return epic
+		}
 	}
 }
 
