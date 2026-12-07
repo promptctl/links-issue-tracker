@@ -4992,7 +4992,7 @@ All paths below are relative to `/Users/bmf/code/links-issue-tracker`.
 
 ### 1. The lock primitive: `github.com/promptctl/primitives/filelock`
 
-Vendored in the module cache at `/Users/bmf/go/pkg/mod/github.com/promptctl/primitives@v0.2.0/filelock/`. Every lit-minted lock in `internal/store` goes through `filelock.Acquire`.
+Vendored in the module cache at `/Users/bmf/go/pkg/mod/github.com/promptctl/primitives@v0.2.1/filelock/`. Every lit-minted lock in `internal/store` goes through `filelock.Acquire`.
 
 #### 1.1 `Acquire` contract
 

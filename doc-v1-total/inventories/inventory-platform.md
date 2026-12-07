@@ -21,7 +21,7 @@ to `/Users/bmf/code/links-issue-tracker`.
   - `github.com/package-url/packageurl-go v0.1.7` (`go.mod`)
   - `github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2` (`go.mod`)
   - `github.com/pressly/goose/v3 v3.29.0` (`go.mod`)
-  - `github.com/promptctl/primitives v0.2.0` (`go.mod`)
+  - `github.com/promptctl/primitives v0.2.1` (`go.mod`)
   - `github.com/sirupsen/logrus v1.10.2` (`go.mod`)
   - `github.com/spf13/cobra v1.10.2`, `github.com/spf13/pflag v1.1.0`,
     `github.com/spf13/viper v1.21.0` (`go.mod`)
