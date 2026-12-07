@@ -3481,7 +3481,7 @@ Each child table's `live` side is then `prev`'s rows **filtered to survivors** (
 
 Purge records are diffed against `prev.Purges` **unfiltered**: the purge declaration is store-wide, so the cut leaves it — a purge record references no issue row and nothing cascades into it (`export_delta.go`).
 
-Nested `issue_event_changes` get no layer: an event's stored form carries its change rows, so an event whose `Changes` differ is a changed value under `sameStored`, written in place by `updateStored` (`records_sql.go`): its main row and then each nested table go through `applyCellsDelta`, which diffs the table's rows by key with `diffTable` and applies them through `applyRowDelta` over `cellWrites(table)` — a dropped row deleted, a row whose cells differ written in place, a new row inserted. The main row is diffed like a nested table, so an event whose only change is in its change rows writes no `issue_events` row (`records_sql.go`).
+Nested `issue_event_changes` get no layer: an event's stored form carries its change rows, so an event whose `Changes` differ is a changed value under `sameStored`, written in place by `updateStored` (`records_sql.go`): `storedDelta` (`records_sql.go`) diffs its main row and then each nested table's rows by key with `diffTable`, and each is applied through `applyRowDelta` over `cellWrites(table)` — a dropped row deleted, a row whose cells differ written in place, a new row inserted. The main row is diffed like a nested table, so an event whose only change is in its change rows writes no `issue_events` row (`records_sql.go`).
 
 ### 2.5 Application order and SQL
 

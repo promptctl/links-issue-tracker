@@ -84,21 +84,44 @@ func cellWrites(shape model.Shape) rowWrites[model.RowKey, model.Cells] {
 // cascade fires on a row it keeps. [LAW:one-type-per-behavior] the main row is
 // one more table of the record, diffed like the nested ones.
 func updateStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, was, now model.Stored) error {
-	if err := applyCellsDelta(ctx, tx, shape.Main, []model.Cells{was.Cells}, []model.Cells{now.Cells}); err != nil {
-		return err
-	}
-	for i, nested := range shape.Nested {
-		if err := applyCellsDelta(ctx, tx, nested, was.Nested(i), now.Nested(i)); err != nil {
+	for _, table := range storedDelta(shape, tableRows(shape, was), tableRows(shape, now)) {
+		if err := applyRowDelta(ctx, tx, table.writes, table.delta); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// applyCellsDelta turns one declared table's rows from was into now.
-func applyCellsDelta(ctx context.Context, tx *sql.Tx, table model.Shape, was, now []model.Cells) error {
-	w := cellWrites(table)
-	return applyRowDelta(ctx, tx, w, diffTable(was, now, table.KeyOf, w.same))
+// cellsDelta is the change to one declared table's rows, with the statements
+// that make it.
+type cellsDelta struct {
+	table  string
+	writes rowWrites[model.RowKey, model.Cells]
+	delta  tableDelta[model.RowKey, model.Cells]
+}
+
+// storedDelta turns a record's rows from was into now, table by table: its
+// main table, then each nested table, in the shape's order. was and now are
+// tableRows. [LAW:one-source-of-truth] the one diff a changed record is
+// written by and counted by.
+func storedDelta(shape model.TableShape, was, now [][]model.Cells) []cellsDelta {
+	tables := append([]model.Shape{shape.Main}, shape.Nested...)
+	deltas := make([]cellsDelta, len(tables))
+	for i, table := range tables {
+		w := cellWrites(table)
+		deltas[i] = cellsDelta{table: table.Table, writes: w, delta: diffTable(was[i], now[i], table.KeyOf, w.same)}
+	}
+	return deltas
+}
+
+// tableRows is a record's rows table by table, in storedDelta's order: its
+// main row, then the rows of each nested table.
+func tableRows(shape model.TableShape, stored model.Stored) [][]model.Cells {
+	rows := [][]model.Cells{{stored.Cells}}
+	for i := range shape.Nested {
+		rows = append(rows, stored.Nested(i))
+	}
+	return rows
 }
 
 // deleteStored deletes one record by its key. The rows nested under it go

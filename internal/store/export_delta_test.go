@@ -670,6 +670,58 @@ func TestADeltaLeavesWhatANewerSchemaAddedStanding(t *testing.T) {
 	}
 }
 
+// A record's rows are counted under their own tables, by the diff its write
+// runs: an added record is its main row and every nested row, a changed one is
+// what each of its tables' diffs writes, its main row only when the main row's
+// own cells changed, and a removed one is its main row, whose nested rows
+// cascade with it.
+func TestARecordsRowsAreCountedUnderTheirOwnTables(t *testing.T) {
+	t.Parallel()
+	named := func(name string) model.ColumnSpec { return model.ColumnSpec{Name: name, Kind: model.TextColumn} }
+	shape := model.TableShape{
+		Main:   model.Shape{Table: "parents", Columns: []model.ColumnSpec{named("id"), named("v")}, Key: []string{"id"}},
+		Nested: []model.Shape{{Table: "kids", Columns: []model.ColumnSpec{named("parent"), named("n"), named("v")}, Key: []string{"parent", "n"}, Parent: "parent"}},
+	}
+	cells := func(texts ...string) model.Cells {
+		row := make(model.Cells, len(texts))
+		for i, text := range texts {
+			row[i] = model.TextCell(text)
+		}
+		return row
+	}
+	records := func(main, kids []model.Cells) []model.Row {
+		t.Helper()
+		stored, orphans := shape.Group(main, [][]model.Cells{kids})
+		if len(orphans) > 0 {
+			t.Fatalf("orphans %v", orphans)
+		}
+		rows := make([]model.Row, len(stored))
+		for i, s := range stored {
+			rows[i] = model.Row{Key: shape.Main.KeyOf(s.Cells), Stored: s}
+		}
+		return rows
+	}
+	live := records(
+		[]model.Cells{cells("a", "1"), cells("b", "1"), cells("c", "1")},
+		[]model.Cells{cells("a", "1", "x"), cells("a", "2", "x"), cells("b", "1", "x"), cells("c", "1", "x")})
+	wanted := records(
+		[]model.Cells{cells("a", "1"), cells("b", "2"), cells("d", "1")},
+		[]model.Cells{cells("a", "1", "y"), cells("a", "3", "x"), cells("b", "1", "x"), cells("d", "1", "x"), cells("d", "2", "x")})
+	delta := exportDelta{records: []recordDelta{{shape: shape, rows: diffTable(live, wanted, func(r model.Row) model.RowKey { return r.Key }, sameStored)}}}
+
+	// a keeps its main row and changes, drops and adds one nested row each;
+	// b changes only its main row; c goes, its nested row cascading; d lands
+	// with two nested rows.
+	want := map[string]storage.RowWrites{
+		"issues": {}, "relations": {}, "labels": {},
+		"parents": {Removed: 1, Changed: 1, Added: 1},
+		"kids":    {Removed: 1, Changed: 1, Added: 3},
+	}
+	if got := delta.rowWrites(); !maps.Equal(got, want) {
+		t.Fatalf("rowWrites() = %+v, want %+v", got, want)
+	}
+}
+
 // A replay reports, by table, every row its landings removed, wrote in place
 // and added, summed over the landings, every table present and zero where no
 // landing touched it: a retitle is one issue written in place, a new label is
@@ -705,7 +757,9 @@ func TestASpineWriterCountsTheRowsItsLandingsWrite(t *testing.T) {
 
 	want := map[string]storage.RowWrites{"issues": {Changed: 1}, "relations": {}, "labels": {Added: 1}}
 	for _, c := range model.Declared().All() {
-		want[c.Shape().Main.Table] = storage.RowWrites{}
+		for _, table := range append([]model.Shape{c.Shape().Main}, c.Shape().Nested...) {
+			want[table.Table] = storage.RowWrites{}
+		}
 	}
 	if !maps.Equal(writer.rows, want) {
 		t.Fatalf("rows = %+v, want %+v", writer.rows, want)

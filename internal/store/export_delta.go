@@ -134,17 +134,38 @@ type recordDelta struct {
 }
 
 // rowWrites counts the rows the delta removes, writes in place and adds, by
-// table: a record collection's under its main table.
+// table, every table present.
 func (d exportDelta) rowWrites() map[string]storage.RowWrites {
 	rows := map[string]storage.RowWrites{
-		"issues":    d.issues.rowWrites(),
-		"relations": d.relations.rowWrites(),
-		"labels":    d.labels.rowWrites(),
+		issueWrites.table:    d.issues.rowWrites(),
+		relationWrites.table: d.relations.rowWrites(),
+		labelWrites.table:    d.labels.rowWrites(),
 	}
 	for _, r := range d.records {
-		rows[r.shape.Main.Table] = r.rows.rowWrites()
+		r.countRows(rows)
 	}
 	return rows
+}
+
+// countRows adds the rows the record delta writes to rows, each under its own
+// table: a removed record is its main row, whose nested rows cascade with it
+// as an issue's children do; a changed record is each table's diff, the diff
+// updateStored writes; an added record is that diff from no rows at all.
+func (d recordDelta) countRows(rows map[string]storage.RowWrites) {
+	none := make([][]model.Cells, 1+len(d.shape.Nested))
+	count := func(was, now [][]model.Cells) {
+		for _, table := range storedDelta(d.shape, was, now) {
+			rows[table.table] = rows[table.table].Plus(table.delta.rowWrites())
+		}
+	}
+	count(none, none)
+	rows[d.shape.Main.Table] = rows[d.shape.Main.Table].Plus(storage.RowWrites{Removed: len(d.rows.remove)})
+	for _, change := range d.rows.change {
+		count(tableRows(d.shape, change.was.Stored), tableRows(d.shape, change.now.Stored))
+	}
+	for _, row := range d.rows.add {
+		count(none, tableRows(d.shape, row.Stored))
+	}
 }
 
 // empty reports whether the two exports hold the same rows, so a caller can tell

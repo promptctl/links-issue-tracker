@@ -905,8 +905,7 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 	}
 	w.landed = landed
 	for table, n := range delta.rowWrites() {
-		sum := w.rows[table]
-		w.rows[table] = storage.RowWrites{Removed: sum.Removed + n.Removed, Changed: sum.Changed + n.Changed, Added: sum.Added + n.Added}
+		w.rows[table] = w.rows[table].Plus(n)
 	}
 	return landing, nil
 }

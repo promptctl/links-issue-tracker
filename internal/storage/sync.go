@@ -726,15 +726,20 @@ const (
 	SyncReconcileCombined SyncReconcileState = "combined"
 )
 
-// SyncReconcileResult reports the reconcile outcome, the ahead/behind counts it
-// was decided from, and the three commit anchors it merged. Pending is non-empty
-// only for SyncReconcileProsePending.
 // RowWrites counts the rows a replay removed, wrote in place, and added in
 // one table.
 type RowWrites struct {
 	Removed, Changed, Added int
 }
 
+// Plus is the two counts summed.
+func (n RowWrites) Plus(m RowWrites) RowWrites {
+	return RowWrites{Removed: n.Removed + m.Removed, Changed: n.Changed + m.Changed, Added: n.Added + m.Added}
+}
+
+// SyncReconcileResult reports the reconcile outcome, the ahead/behind counts it
+// was decided from, and the three commit anchors it merged. Pending is non-empty
+// only for SyncReconcileProsePending.
 type SyncReconcileResult struct {
 	State      SyncReconcileState
 	Ahead      int64
