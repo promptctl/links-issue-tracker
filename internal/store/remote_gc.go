@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
 	"github.com/dolthub/dolt/go/store/chunks"
@@ -317,9 +316,9 @@ func storeBytesOf(ctx context.Context, cs chunks.TableFileStore) (int64, error) 
 
 // openRemoteDB opens remote's database the way Dolt's SQL provider opens it
 // for a push (env.Remote.GetRemoteDB, dolt libraries/doltcore/env/remotes.go):
-// the URL and params dolt_remotes holds, the remote's name as the git
-// remote's, and addGitRemoteParams, so the open reads through the mirror every
-// push and fetch keeps. A git remote's store is one per process: the open is
+// the params the engine's own open of the remote carries (openParams), so
+// the open reads through the mirror every push and fetch keeps. The base is
+// created first, as the engine's open creates it, since Dolt writes into it. A git remote's store is one per process: the open is
 // a hold on it, shared with the engine's own opens of the remote, and the
 // caller's Close releases that hold, never the store under another holder.
 func (s *Store) openRemoteDB(ctx context.Context, remote storage.RemoteName) (*doltdb.DoltDB, error) {
@@ -328,16 +327,13 @@ func (s *Store) openRemoteDB(ctx context.Context, remote storage.RemoteName) (*d
 	if err := s.db.QueryRowContext(ctx, `SELECT url, params FROM dolt_remotes WHERE name = ?`, remote.String()).Scan(&remoteURL, &rawParams); err != nil {
 		return nil, fmt.Errorf("read remote %q: %w", remote, err)
 	}
-	params, err := decodeRemoteParams(remote.String(), rawParams)
+	if _, err := ensureMirrorBase(s.mirrorRoot, s.doltRootDir); err != nil {
+		return nil, err
+	}
+	params, err := s.remoteDialer().openParams(remote.String(), remoteURL, rawParams)
 	if err != nil {
 		return nil, err
 	}
-	params[dbfactory.GitRemoteNameParam] = remote.String()
-	base, err := ensureMirrorBase(s.mirrorRoot, s.doltRootDir)
-	if err != nil {
-		return nil, err
-	}
-	addGitRemoteParams(params, base)
 	remoteDB, err := loadDoltDB(ctx, remoteURL, params)
 	if err != nil {
 		return nil, fmt.Errorf("open remote %q (%s): %w", remote, remoteURL, err)

@@ -3490,18 +3490,8 @@ func newDoltConnector(env environ.Env, doltRootDir, workspaceID, database string
 		CommitName:  author,
 		CommitEmail: fmt.Sprintf("%s@links.local", author),
 		Database:    database,
-		// Every git remote is the user's own repository, so no store the
-		// engine opens pushes an info branch there (addGitRemoteParams says the
-		// same for the opens this package makes itself).
-		DisableGitRemoteInfoBranch: true,
-		// The engine serves the one database at doltRootDir, so every git
-		// remote it opens keeps its mirror in that database's base, whatever
-		// spelling of the root Dolt hands the callback. Dolt calls it when it
-		// opens a remote of any kind, so a store with any remote has a base,
-		// empty when no remote is git; an engine that opens none (a
-		// bootstrap, a snapshot) lays down no base.
-		GitCacheBaseFor: func(string) string { return mirrorBaseOpenedBy(mirrorRoot, doltRootDir) },
 	}
+	remoteDialer{mirrorRoot: mirrorRoot, doltRootDir: doltRootDir}.configure(&cfg)
 	switch hold.access {
 	case engineRead:
 		cfg.JournalReadOnly = true

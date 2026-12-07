@@ -697,8 +697,9 @@ it.
 
 lit keeps every store's mirrors in its base under the mirror root,
 `<user cache dir>/lit/m/<16 hex>/` (`internal/store/mirrorbase.go`), naming it
-through the driver's `Config.GitCacheBaseFor`, and through `GitCacheRootParam`
-where it opens a remote itself (`addGitRemoteParams` in
+through the driver's `Config.GitCacheBaseFor`, and, where it opens a remote
+itself, through the dialer it hands `env.Remote.DBFactoryParams`, which passes
+the base as `GitCacheRootParam` (`remoteDialer` in
 `internal/store/remotecache.go`). lit does not build without the patch;
 `TestASyncFromADeepRepositoryKeepsItsMirrorUnderTheMirrorRoot` in
 `internal/store` checks where the mirror lands.
@@ -732,10 +733,10 @@ repository, where a branch nobody asked for is noise.
   `GitRemoteInfoBranchDisabled()` (`dbfactory.GitRemoteInfoBranchDisabler`) →
   `env.Remote.DBFactoryParams`.
 
-lit turns it on for every engine it opens (`newDoltConnector` in
-`internal/store/store.go`, through the driver's
-`Config.DisableGitRemoteInfoBranch`) and for every remote it opens itself
-(`addGitRemoteParams` in `internal/store/remotecache.go`).
+lit turns it on through one value, `remoteDialer` in
+`internal/store/remotecache.go`: it sets the driver's
+`Config.DisableGitRemoteInfoBranch` for every engine lit opens, and is the
+dialer `env.Remote.DBFactoryParams` reads for every remote lit opens itself.
 
 **Retire it when** upstream lets an embedder open a git remote without its
 info branch, and the `require` line moves past that change. Dropping it without

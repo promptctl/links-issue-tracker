@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
-
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
@@ -624,26 +622,24 @@ func TestSyncRemoteMirrorHoldsItsOwnPushNotAPeersLaterOne(t *testing.T) {
 	}
 }
 
-// TestDecodeRemoteParamsGivesAMapToOpenWith decodes each params column
+// TestDecodeRemoteParamsReadsEveryColumnShape decodes each params column
 // dolt_remotes can hold. A remote with none - SQL NULL, or JSON null where
-// Dolt rendered a nil map - has an empty map the open can add the git
-// remote's name to, and one with params has them.
-func TestDecodeRemoteParamsGivesAMapToOpenWith(t *testing.T) {
+// Dolt rendered a nil map - has no params, and one with params has them.
+func TestDecodeRemoteParamsReadsEveryColumnShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		raw  sql.NullString
-		want map[string]interface{}
+		want map[string]string
 	}{
-		{raw: sql.NullString{}, want: map[string]interface{}{}},
-		{raw: sql.NullString{String: "null", Valid: true}, want: map[string]interface{}{}},
-		{raw: sql.NullString{String: "{}", Valid: true}, want: map[string]interface{}{}},
-		{raw: sql.NullString{String: `{"k":"v"}`, Valid: true}, want: map[string]interface{}{"k": "v"}},
+		{raw: sql.NullString{}, want: nil},
+		{raw: sql.NullString{String: "null", Valid: true}, want: nil},
+		{raw: sql.NullString{String: "{}", Valid: true}, want: map[string]string{}},
+		{raw: sql.NullString{String: `{"k":"v"}`, Valid: true}, want: map[string]string{"k": "v"}},
 	} {
 		params, err := decodeRemoteParams("origin", tc.raw)
 		if err != nil || !maps.Equal(params, tc.want) {
 			t.Fatalf("decodeRemoteParams(%+v) = %v, %v; want %v", tc.raw, params, err, tc.want)
 		}
-		params[dbfactory.GitRemoteNameParam] = "origin"
 	}
 }
 
