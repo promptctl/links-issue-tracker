@@ -430,7 +430,7 @@ func TestNextRefusesToSubstituteOffPathWorkForAStuckFocusPath(t *testing.T) {
 	})
 	h.addDependencyWithinEpic(goal.ID, blocked.ID)
 	h.addDependencyWithinEpic(blocked.ID, gate.ID)
-	h.setLabels(gate.ID, NeedsDesignLabel)
+	h.setLabels(gate.ID, annotation.NeedsDesignLabel)
 	h.setLabels(goal.ID, FocusLabel)
 
 	err := h.runNextErr()
@@ -487,7 +487,7 @@ func TestFocusPathDeadEndDoesNotClaimOffPathWorkIsStartable(t *testing.T) {
 		Title: storage.MustParseTitle("Design gate"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("gate"),
 	})
 	h.addDependencyWithinEpic(goal.ID, gate.ID)
-	h.setLabels(gate.ID, NeedsDesignLabel)
+	h.setLabels(gate.ID, annotation.NeedsDesignLabel)
 	h.setLabels(goal.ID, FocusLabel)
 
 	// Off the path, and not startable either: blocked by its own open
@@ -502,7 +502,7 @@ func TestFocusPathDeadEndDoesNotClaimOffPathWorkIsStartable(t *testing.T) {
 		Title: storage.MustParseTitle("Off-path blocker"), Topic: "noise", IssueType: "task", ParentID: noise.ID, Lane: storage.MustParseLane("off-gate"),
 	})
 	h.addDependencyWithinEpic(off.ID, offGate.ID)
-	h.setLabels(offGate.ID, NeedsDesignLabel)
+	h.setLabels(offGate.ID, annotation.NeedsDesignLabel)
 
 	err := h.runNextErr()
 	if err == nil {

@@ -19,8 +19,9 @@ func TestKindStringReturnsKey(t *testing.T) {
 }
 
 // TestEveryRegisteredKindHasReadinessRole pins the construction-time invariant:
-// register refuses a kind with no readiness role, so every kind the registry
-// produced carries a valid (non-zero) classification. This is the guard against
+// register takes a disposition, a Blocker or one of the three signals, and a
+// kind's role is read off it, so every kind the registry produced carries a
+// valid (non-zero) classification. This is the guard against
 // a kind ever silently defaulting to "ready" — the disposition is mandatory at
 // the birth site, not a side-list a consumer keeps in sync.
 func TestEveryRegisteredKindHasReadinessRole(t *testing.T) {

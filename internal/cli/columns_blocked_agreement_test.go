@@ -177,13 +177,13 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	// needs-design, carried by a label.
 	byNeedsDesign := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Needs design"), Topic: "agree", IssueType: "task",
-		Description: "d", Labels: []string{NeedsDesignLabel}, ParentID: home.ID, Lane: storage.MustParseLane("by-needs-design"),
+		Description: "d", Labels: []string{annotation.NeedsDesignLabel}, ParentID: home.ID, Lane: storage.MustParseLane("by-needs-design"),
 	})
 
 	// external, carried by a label.
 	byExternal := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Waits on an upstream fix"), Topic: "agree", IssueType: "task",
-		Description: "d", Labels: []string{ExternalLabel}, ParentID: home.ID, Lane: storage.MustParseLane("by-external"),
+		Description: "d", Labels: []string{annotation.ExternalLabel}, ParentID: home.ID, Lane: storage.MustParseLane("by-external"),
 	})
 
 	// The inherited dependency: an epic's blocker reaches its child, which has
@@ -229,14 +229,14 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		{kind: "inherited dependency", id: byInherited.ID, want: "blocked", fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic)", refusedFor: []annotation.Kind{annotation.InheritedDependency}, epic: gatedEpic.ID},
 		{kind: "earlier sibling pending", id: bySibling.ID, want: "blocked", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []annotation.Kind{annotation.EarlierSiblingPending}, epic: epic.ID},
 		{kind: "missing required field", id: byMissingField.ID, want: "blocked", fired: "missing description", refusedFor: []annotation.Kind{annotation.MissingField}, epic: home.ID},
-		{kind: "needs design", id: byNeedsDesign.ID, want: "blocked", fired: NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
-		{kind: "external", id: byExternal.ID, want: "blocked", fired: "blocked: " + ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
+		{kind: "needs design", id: byNeedsDesign.ID, want: "blocked", fired: annotation.NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
+		{kind: "external", id: byExternal.ID, want: "blocked", fired: "blocked: " + annotation.ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
 		{kind: "nothing", id: unblocked.ID, want: "-", epic: home.ID},
 	}
 	// Every kind the registry calls blocking has a row here, so a kind it adds
 	// fails this test until the fixture seeds it, rather than passing unseen.
-	for _, kind := range annotation.Kinds() {
-		if kind.ReadinessRole() == annotation.RoleBlocking && !slices.ContainsFunc(cases, func(tc agreementCase) bool { return slices.Equal(tc.refusedFor, []annotation.Kind{kind}) }) {
+	for _, kind := range blockingKinds() {
+		if !slices.ContainsFunc(cases, func(tc agreementCase) bool { return slices.Equal(tc.refusedFor, []annotation.Kind{kind}) }) {
 			t.Errorf("blocking kind %s has no row in this fixture", kind)
 		}
 	}

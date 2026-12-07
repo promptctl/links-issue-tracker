@@ -199,8 +199,8 @@ func TestBacklogTextShowsBlockedReasonsInline(t *testing.T) {
 	// Each in its own lane, so the reason printed is the one the row carries.
 	blocker := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Blocker"), Topic: "blk", IssueType: "task", Priority: 1, ParentID: epic, Lane: storage.MustParseLane("blocker")})
 	blocked := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Blocked"), Topic: "blk", IssueType: "task", Priority: 1, ParentID: epic, Lane: storage.MustParseLane("blocked")})
-	flagged := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Needs design"), Topic: "blk", IssueType: "task", Priority: 0, ParentID: epic, Lane: storage.MustParseLane("flagged"), Labels: []string{NeedsDesignLabel}})
-	outside := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Topic: "blk", IssueType: "task", Priority: 0, ParentID: epic, Lane: storage.MustParseLane("outside"), Labels: []string{ExternalLabel}})
+	flagged := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Needs design"), Topic: "blk", IssueType: "task", Priority: 0, ParentID: epic, Lane: storage.MustParseLane("flagged"), Labels: []string{annotation.NeedsDesignLabel}})
+	outside := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Upstream fix lands"), Topic: "blk", IssueType: "task", Priority: 0, ParentID: epic, Lane: storage.MustParseLane("outside"), Labels: []string{annotation.ExternalLabel}})
 	h.addDependencyWithinEpic(blocked, blocker)
 
 	text := h.runBacklogText()
@@ -410,10 +410,7 @@ func TestBacklogNamesTheSiblingGateAndNextAgreesWithIt(t *testing.T) {
 // [LAW:one-source-of-truth] [LAW:verifiable-goals]
 func TestBacklogPhrasesEveryBlockingKind(t *testing.T) {
 	t.Parallel()
-	for _, kind := range annotation.Kinds() {
-		if kind.ReadinessRole() != annotation.RoleBlocking {
-			continue
-		}
+	for _, kind := range blockingKinds() {
 		readiness := ClassifyReadiness([]annotation.Annotation{{Kind: kind, Message: "test-detail"}})
 		reasons := nonDependencyBlockingReasons(readiness)
 		if labels := readiness.DependencyLabels(); len(labels) != 0 {

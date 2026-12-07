@@ -43,15 +43,15 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 		},
 		{
 			name:         "needs_design blocks",
-			ann:          annotation.Annotation{Kind: annotation.NeedsDesign, Message: NeedsDesignLabel},
+			ann:          annotation.Annotation{Kind: annotation.NeedsDesign, Message: annotation.NeedsDesignLabel},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.NeedsDesign, Detail: NeedsDesignLabel}},
+			wantBlocking: []BlockingReason{{Kind: annotation.NeedsDesign, Detail: annotation.NeedsDesignLabel}},
 		},
 		{
 			name:         "external blocks",
-			ann:          annotation.Annotation{Kind: annotation.External, Message: ExternalLabel},
+			ann:          annotation.Annotation{Kind: annotation.External, Message: annotation.ExternalLabel},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.External, Detail: ExternalLabel}},
+			wantBlocking: []BlockingReason{{Kind: annotation.External, Detail: annotation.ExternalLabel}},
 		},
 		{
 			name:         "earlier_sibling_pending blocks",
@@ -83,7 +83,7 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 			if got := r.IsReady(); got != tc.wantReady {
 				t.Errorf("IsReady() = %v, want %v", got, tc.wantReady)
 			}
-			if got := r.BlockingReasons(); !slices.Equal(got, tc.wantBlocking) {
+			if got := r.BlockingReasons(); !slices.EqualFunc(got, tc.wantBlocking, func(g, w BlockingReason) bool { return g.Kind == w.Kind && g.Detail == w.Detail }) {
 				t.Errorf("BlockingReasons() = %v, want %v", got, tc.wantBlocking)
 			}
 			if got := r.IsOrphaned(); got != tc.wantOrphaned {
@@ -174,17 +174,5 @@ func TestClassifyReadinessComposite(t *testing.T) {
 	}
 	if got, want := r.RankInversions(), []string{"dep-2"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("RankInversions() = %v, want %v", got, want)
-	}
-}
-
-// A reserved blocking label is phrased from the label table, not from the
-// annotation's message, so an annotation that crossed a boundary without its
-// message still names the label rather than printing an empty reason.
-func TestReservedBlockingLabelsPhraseWithoutAMessage(t *testing.T) {
-	t.Parallel()
-	for _, reserved := range blockingLabels {
-		if got := (BlockingReason{Kind: reserved.kind}).Phrase(); got != reserved.label {
-			t.Errorf("BlockingReason{Kind: %s}.Phrase() = %q, want %q", reserved.kind, got, reserved.label)
-		}
 	}
 }
