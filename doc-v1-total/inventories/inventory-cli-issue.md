@@ -484,10 +484,13 @@ prefix (`cli.go`).
 
 **Step 1 — candidate set** (`classifyWorkable(ctx, graph storage.IssueGraph, requiredFields)`, `cli.go`):
 `graph.Live()` — the live issues of the caller's `ReadIssueGraph` read
-(`storage.LiveFilter`: the categories `not_started` and `active`, neither
-archived nor deleted), each with its relations, and nothing a caller narrowed
+(`storage.Live`: neither archived nor deleted, and in the `not_started` or
+`active` category), each with its relations, and nothing a caller narrowed
 (`cli.go`). They come in tree order, the store's default `rank` ordering. Every
-listed row's relations, epics included, are kept as `held`.
+listed row's relations, epics included, are kept as `held` and seed the
+annotation pass, so its `loaded` memo holds every live row for the focus walk.
+The returned `workableGather` carries `graph`, which `keepRows` keeps
+(`queue_facts.go`).
 
 **Step 2 — leaves only**: `isWorkable` keeps issues whose
 `Capabilities().Status != nil` (i.e. leaves, not containers) and that are
@@ -591,9 +594,9 @@ on the output of `classifyWorkable`, and by nothing else — not `annotateIssues
 the epic plan, `lit ls --columns blocked`, or the `lit stores --counts` rollup
 (`cli.go`). It appends `FocusPath{Message: goalID}`, after every readiness
 annotation, to each row on a focused goal's prerequisite closure, and returns
-`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`;
-`gatherWorkableQueue` sets its `graph` field to the `ReadIssueGraph` read the
-queue was classified from, which the claim context reads too.
+`focusedQueue{workableGather, scope}` with `scope = focusScopeOf(path)`; the
+`workableGather`'s `graph`, the `ReadIssueGraph` read `gatherWorkableQueue`
+classified the queue from, is what the claim context reads too.
 `gatherWorkableAnnotated` narrows the rows with `keepRows` and carries the scope
 through unchanged (`cli.go`).
 

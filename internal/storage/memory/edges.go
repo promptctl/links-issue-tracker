@@ -448,32 +448,35 @@ func (e *Engine) DependencyOrder(ctx context.Context) (storage.DependencyOrder, 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	listed, err := e.listIssues(storage.LiveFilter)
+	listed, err := e.listIssues(storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})
 	if err != nil {
 		return storage.DependencyOrder{}, err
 	}
 	live := make(map[model.ID]struct{}, len(listed))
 	for _, issue := range listed {
-		live[issue.ID] = struct{}{}
+		if storage.Live(issue.Retention(), issue.Category()) {
+			live[issue.ID] = struct{}{}
+		}
 	}
 	return storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.DependencyEdgesBetween(live, e.relations)), nil
 }
 
 // ReadIssueGraph is this engine's records and edges as one graph, read under
-// one hold of e.mu, so the graph is one state of the store.
+// one hold of e.mu, so the graph is one state of the store. The engine has no
+// rank observer, so the graph's ancestry report goes unheard.
 func (e *Engine) ReadIssueGraph(ctx context.Context) (storage.IssueGraph, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	set, err := e.statuses()
 	if err != nil {
-		return storage.IssueGraph{}, err
+		return nil, err
 	}
 	snap := e.snapshot()
 	rows := make([]storage.StoredIssue, 0, len(e.issues))
 	for _, rec := range e.issues {
 		rows = append(rows, e.stored(rec, snap))
 	}
-	return storage.NewIssueGraph(rows, e.relations, set)
+	return storage.NewIssueGraph(rows, e.relations, set, func(int, storage.AncestryShape) {})
 }
 
 // incidentRelations returns every edge touching issueID in either direction,
@@ -545,26 +548,26 @@ func (e *Engine) parentsLeftWithout(childID, parentID model.ID) int {
 	return count
 }
 
-// bucketRelations sorts the edges incident to focalID into the four structural
-// slices, hydrating counterparts. It is the single definition of how an edge
-// maps to parent / child / blocked-by / blocks — so the direction convention
-// (a blocked-by edge reads "src blocked-by dst", which makes BlockedBy and
-// Blocks the two readings of one edge set) lives in exactly one place.
-// [LAW:single-enforcer]
+// bucketRelations hydrates the counterparts of the structural edges incident
+// to focalID and buckets them by storage.BucketRelations, the one reading of
+// edge direction, sorting the cross-frame lists in tree order.
 func (e *Engine) bucketRelations(focalID model.ID, relations []model.Relation, snap snapshot, set model.StatusSet, ancestry storage.RankAncestry) (storage.IssueRelations, error) {
+	structural := storage.StructuralRelationTypes()
 	ends := map[model.ID]model.Issue{}
 	for _, rel := range relations {
-		for _, id := range []model.ID{rel.SrcID, rel.DstID} {
-			rec, present := e.issues[id]
-			if _, done := ends[id]; done || !present {
-				continue
-			}
-			issue, err := e.hydrate(rec, snap, set)
-			if err != nil {
-				return storage.IssueRelations{}, err
-			}
-			ends[id] = issue
+		counterpart := rel.SrcID
+		if counterpart == focalID {
+			counterpart = rel.DstID
 		}
+		rec, present := e.issues[counterpart]
+		if _, done := ends[counterpart]; done || !present || !slices.Contains(structural, rel.Type) {
+			continue
+		}
+		issue, err := e.hydrate(rec, snap, set)
+		if err != nil {
+			return storage.IssueRelations{}, err
+		}
+		ends[counterpart] = issue
 	}
 	out := storage.BucketRelations(focalID, relations, ends)
 	ancestry.Sort(out.BlockedBy)

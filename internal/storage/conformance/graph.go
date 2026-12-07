@@ -84,7 +84,7 @@ func theGraphAnswersAsTheEngineDoes(t *testing.T, ctx context.Context, st storag
 	if !reflect.DeepEqual(gotRelations, wantRelations) {
 		t.Errorf("graph GetRelationsByIDs = %+v\nwant the engine's %+v", gotRelations, wantRelations)
 	}
-	live := mustList(t, ctx, st, storage.LiveFilter)
+	live := mustList(t, ctx, st, storage.ListIssuesFilter{Statuses: storage.CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)})
 	wantLive := make([]storage.IssueRelations, len(live))
 	for i, issue := range live {
 		wantLive[i] = wantRelations[issue.ID]

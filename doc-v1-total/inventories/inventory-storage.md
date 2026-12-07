@@ -194,42 +194,46 @@ Parentage gets its own two verbs rather than riding `AddRelation` because it is 
 
 ### 1.7a Issue graph (`internal/storage/issue_graph.go`)
 
-- `StoredIssue{Issue model.Issue; Status model.StatusView}` — one issue as its engine stores it, no lifecycle yet, beside the status its row records.
-- `StructuralRelationTypes = []model.RelationType{model.RelBlockedBy, model.RelParentChild}` — the edges an issue's relations are read from; `related-to` is not among them. Read by the SQL engine's `relationsByEndpoint` and `ReadIssueGraph` and by `NewIssueGraph`.
-- `LiveFilter = ListIssuesFilter{Statuses: CategoryCriteria(model.CategoryNotStarted, model.CategoryActive)}` — the live issues: neither archived nor deleted, and `not_started` or `active`. The memory engine's `DependencyOrder` and the graph select the live set by it.
-- `VisibleUnder(parent, child model.Retention) bool` — `model.Frozen(parent) || !model.Frozen(child)`: whether a child counts toward its container's derived state. A live container shows only live children; a container itself out of the flow keeps its whole child set. The SQL engine's `scanChildStates` WHERE clause is the same rule.
+- `StoredIssue{Issue model.Issue; Status model.StatusView}` — one issue as its engine stores it, no lifecycle and no inherited labels yet, beside the status its row records.
+- `StructuralRelationTypes() []model.RelationType` — a fresh `[]model.RelationType{model.RelBlockedBy, model.RelParentChild}` on each call: the edges an issue's relations are read from; `related-to` is not among them. Read by the SQL engine's `relationsByEndpoint` and `ReadIssueGraph`, the memory engine's `bucketRelations`, and `NewIssueGraph`.
+- `Live(retention model.Retention, category model.Category) bool` — `!model.Frozen(retention)` and `category` is `model.CategoryNotStarted` or `model.CategoryActive`: the live predicate the graph, both engines' dependency orders and the SQL engine's `liveIssueIDs` ask.
+- `VisibleUnder(parent, child model.Retention) bool` — `model.Frozen(parent) || !model.Frozen(child)`: whether a child counts toward its container's derived state. A live container shows only live children; a container itself out of the flow keeps its whole child set. Applied by `ContainerStates`.
 - `Frames(rel model.Relation, parent model.Retention) bool` — `rel.Type == model.RelParentChild` and the parent is not `model.Deleted`: whether the edge places its child in its parent's frame.
 - `ParentsByChild(relations []model.Relation) map[model.ID]model.ID` — each `RelParentChild` child mapped to its parent, keeping the lower parent id when a child has two, whatever either parent's retention.
+- `ParentsOf(parents map[model.ID]model.ID, typeOf func(model.ID) (model.IssueType, bool)) func(model.ID) (Parent, bool)` — the parent `EpicsAbove` (`internal/storage/inherited.go`) climbs to from a child: `parents[child]` as `Parent{ID, Container}`, `Container` when `typeOf` reports a stored container. A child with no parent, or a parent no issue is stored for, ends the climb. The SQL engine's `epicChains`, the memory engine's `climbParents` and `NewIssueGraph` climb through it.
 - `StateRow{ID model.ID; IssueType model.IssueType; Status model.StatusView; Retention model.Retention}` — what a container's state reads of one child.
-- `ChildStates(row StateRow, childrenOf func(model.ID) []StateRow, set model.StatusSet) ([]model.State, error)` — nil for a leaf; for a container, each child `VisibleUnder` it, in the order `childrenOf` gives, as `model.StateOf(child.IssueType, child.Status, grandchildren, set)`, a container child's own children composed first in turn. The descent carries a `chain{id; up}` of the containers it passed through; a child already on it returns `ParentCycleError{Cycle: loop}`, the chain from the container nearest the child up to the child.
-- `BucketRelations(focalID model.ID, relations []model.Relation, issuesByID map[model.ID]model.Issue) IssueRelations` — the one edge → bucket mapping, for both engines and the graph:
+- `ContainerStates(rows []StateRow, childrenOf func(containers []model.ID) (map[model.ID][]StateRow, error), set model.StatusSet) (map[model.ID][]model.State, error)` — for each container among `rows`, the states its state derives from. It descends one level at a time (`statesBelow`), asking `childrenOf` for the children of every container on the level at once (a `childrenOf` error is returned). Per container, each child `VisibleUnder` it counts, in the order `childrenOf` gives; each container is reached with the chain of containers it was reached through (`descended{row, chain}`, `chain{id; up}`), and a child already on that chain returns `ParentCycleError{Cycle: chain.loopTo(child.ID)}` — the loop from the container nearest the child up to the child. A container child joins the next level once however many parents reach it. Each child's state is `model.StateOf(child.IssueType, child.Status, grandchildren, set)`, its error returned.
+- `Hydrate(row StoredIssue, states []model.State, parentOf func(model.ID) (Parent, bool), labelsOf func(model.ID) []model.Text, set model.StatusSet) (model.Issue, error)` — `EpicsAbove(row.Issue.ID, parentOf)` (error returned), `row.Issue.Inherited = model.InheritedLabels(epics, labelsOf)`, then `model.HydrateRow(row.Issue, row.Status, states, set)`. The memory engine and the graph hydrate each issue through it.
+- `BucketRelations(focalID model.ID, relations []model.Relation, issuesByID map[model.ID]model.Issue) IssueRelations` — the one edge → bucket mapping, for both engines and the graph. Each end of an edge is read on its own, so an edge from an issue to itself lands in both of its slices:
 
   | Condition | Bucket | Counterpart |
   |---|---|---|
   | `Type == RelBlockedBy && SrcID == focalID` | `BlockedBy` | `DstID` |
   | `Type == RelBlockedBy && DstID == focalID` | `Blocks` | `SrcID` |
+  | `Type == RelParentChild && SrcID == focalID` | `Parent = ReadParent(Parent, counterpart)` — of two parent edges the lower parent id (`internal/storage/containment.go`) | `DstID` |
   | `Type == RelParentChild && DstID == focalID` | `Children` | `SrcID` |
-  | `Type == RelParentChild && SrcID == focalID` | `Parent` (pointer) | `DstID` |
-  | anything else (e.g. `RelRelatedTo`) | skipped | — |
+  | any other type (e.g. `RelRelatedTo`) | skipped | — |
 
   A counterpart absent from `issuesByID` is not in the result. `Children`, `BlockedBy`, `Blocks` start as non-nil empty slices; `Children` is sorted by `SortSiblings`, and `BlockedBy`/`Blocks` are left for the caller to sort in tree order.
 - `DependencyEdgesBetween(live map[model.ID]struct{}, relations []model.Relation) []DependencyEdge` — every `RelBlockedBy` relation with both ends in `live`, as `DependencyEdge{Dependent: SrcID, Dependency: DstID}`, sorted by dependent then dependency.
-- `IssueGraph` — unexported fields `issues`, `byID`, `incident`, `parents`, `ancestry`, `framingEdges`, `live`, `dependencies`. A whole store read once.
-- `NewIssueGraph(rows []StoredIssue, relations []model.Relation, set model.StatusSet) (IssueGraph, error)`:
-  1. Keeps the relations whose type is in `StructuralRelationTypes`, sorted by `RelationOrdering`.
-  2. Per kept relation: indexed as incident to `SrcID` and (when different) `DstID`; a `RelParentChild` edge whose parent is a stored row contributes a `ParentLink{ChildID, ParentID, ParentRank: parent.Issue.Rank}` when `Frames` holds, and its child (when stored) to the parent's child list. Each child list is sorted by `Rank`, then `ID`.
-  3. Each row is hydrated by `model.HydrateRow(row.Issue, row.Status, states, set)`, `states` from `ChildStates` over those child lists; an error (`ParentCycleError` included) is returned.
-  4. `NewRankAncestry(links)`; the issues sorted stably by `IssueOrdering(nil, ancestry, set)` (tree order).
-  5. The live ids are the issues `ParseIssueCriteria(LiveFilter)` selects, in tree order; `dependencies` is `DependencyEdgesBetween(live, structural)`; `parents` is `ParentsByChild(structural)`; `framingEdges` is the number of links.
-- Methods:
-  - `Issues() []model.Issue` — every issue, archived and deleted included, in tree order; a clone.
+- `IssueGraph` — an interface (`Issues`, `IssueCount`, `Live`, `GetRelationsByIDs`, `DependencyOrder`, `ParentByChild`) implemented only by the unexported `*issueGraph` `NewIssueGraph` returns, so a graph exists only as a read of a store.
+- `AncestryReport func(framingEdges int, shape AncestryShape)` — receives what building a graph's tree order read and met.
+- `NewIssueGraph(rows []StoredIssue, relations []model.Relation, set model.StatusSet, report AncestryReport) (IssueGraph, error)`:
+  1. Sorts `rows` by id, so which of two loops is refused is fixed.
+  2. Keeps the relations whose type is in `StructuralRelationTypes()`, sorted by `RelationOrdering`.
+  3. Per kept relation: indexed as incident to `SrcID` and (when different) `DstID`; a `RelParentChild` edge whose parent is a stored row contributes a `ParentLink{ChildID, ParentID, ParentRank: parent.Issue.Rank}` when `Frames` holds, and its child (when stored) to the parent's child list.
+  4. `NewRankAncestry(links)`, then `report(len(links), ancestry.Shape())` — before any row is hydrated.
+  5. Each child list sorted by `Rank`, then `ID`; one `ContainerStates` call over every row's `StateRow` with those lists as `childrenOf`.
+  6. Each row hydrated by `Hydrate(row, states[id], ParentsOf(ParentsByChild(structural), typeOf), labelsOf, set)`, `labelsOf` the epic's own stored labels. Any error (`ParentCycleError` included) is returned.
+  7. The issues sorted stably by `IssueOrdering(nil, ancestry, set)` (tree order); the live ids are the issues `Live(issue.Retention(), issue.Category())` accepts, in tree order; `dependencies` is `DependencyEdgesBetween(live, structural)`.
+- Methods of the graph:
+  - `Issues() []model.Issue` — every issue, archived and deleted included, in tree order; a clone. `IssueCount() int` — how many.
   - `Live() []IssueRelations` — the live issues in tree order, each with its relations.
   - `GetRelationsByIDs(ctx, ids) (map[model.ID]IssueRelations, error)` — each held id's relations; an id the graph holds no issue for is absent; never errors.
   - Each id's relations are `BucketRelations(id, incident[id], byID)` with `.Issue` set, `BlockedBy` and `Blocks` sorted by `ancestry.Sort`.
   - `DependencyOrder(ctx) (DependencyOrder, error)` — `NewDependencyOrder(ancestry, dependencies)`; never errors.
-  - `ParentByChild() map[model.ID]model.ID` — a clone of `parents`.
-  - `FramingEdges() int` and `AncestryShape() AncestryShape` — the framing-edge count and `ancestry.Shape()`, which `Store.ReadIssueGraph` reports to its rank observer.
-- Pinned by the conformance case `the_graph_answers_as_the_engine_does` (§3.3), and in `internal/storage/issue_graph_test.go` by `TestAContainerCountsOnlyTheChildrenVisibleUnderIt` (the four live/archived epic × child pairs: only a live epic with an archived child reads `not_started`) and `TestTheGraphRefusesAParentLoopByName` (a two-epic loop → `ParentCycleError` naming both).
+  - `ParentByChild() map[model.ID]model.ID` — a clone of the parents map.
+- Pinned by the conformance case `the_graph_answers_as_the_engine_does` (§3.3), and in `internal/storage/issue_graph_test.go` by `TestAContainerCountsOnlyTheChildrenVisibleUnderIt` (the four live/archived epic × child pairs: only a live epic with an archived child reads `not_started`) and `TestTheGraphRefusesAParentLoopByName` (a two-epic loop → `ParentCycleError` naming both, with the report heard first: 2 framing edges, both epics on a loop).
 
 ---
 
@@ -632,7 +636,7 @@ They live beside the specs rather than in an engine because the schema is the co
 
 - `ParentCycle(parentOf map[string][]string) []string` — `parentOf` maps each child to every parent edge it holds. Returns the members of one loop in walk order, each the child of the next and the last the child of the first, or nil for a forest. A depth-first search: start nodes are the map's keys sorted ascending; a parent still on the current path closes the loop, which is returned as the path from that parent to the end; a node whose parents are all followed is settled and never walked again. Callers: `Store.Doctor`, `rejectParentCycle` (`internal/store`), `BreakParentCycles`.
 - `ParentCycleRepair` (const) — `"break it with 'lit parent set --child <one member> --parent <an epic outside the loop>', which replaces every parent that member holds, or with 'lit parent clear <member>' for a member that is an epic belonging at the top level"`. Named by the doctor finding, the write boundary's refusal of an edge onto a hierarchy already holding a loop, and the read refusal.
-- `ParentCycleError{Cycle []string}` — a read's refusal of a hierarchy that loops; `Cycle` in walk order. `Error()` is `fmt.Sprintf("parent cycle: %s (a hierarchy has no root once it loops, so no epic in it has a state to derive — %s)", strings.Join(e.Cycle, " -> "), ParentCycleRepair)`. Returned by hydration when a child is already on its container's descent chain (the SQL engine's `childStatesBelow`; `ChildStates`, `internal/storage/issue_graph.go`, for the memory engine and `NewIssueGraph`), and wrapped by both engines' `ancestorChain` when the walk up revisits a member; `Store.Doctor` appends the same text as its error line. The CLI maps it to exit 7 and reason `parent_cycle`.
+- `ParentCycleError{Cycle []string}` — a read's refusal of a hierarchy that loops; `Cycle` in walk order. `Error()` is `fmt.Sprintf("parent cycle: %s (a hierarchy has no root once it loops, so no epic in it has a state to derive — %s)", strings.Join(e.Cycle, " -> "), ParentCycleRepair)`. Returned by hydration when a child is already on its container's descent chain (`ContainerStates`, `internal/storage/issue_graph.go`, for both engines and `NewIssueGraph`) or a climb to the epics above an issue revisits one (`EpicsAbove`, `internal/storage/inherited.go`), and wrapped by both engines' `ancestorChain` when the walk up revisits a member; `Store.Doctor` appends the same text as its error line. The CLI maps it to exit 7 and reason `parent_cycle`.
 - `Unlooped{IssueID string; Parent string; Cycle []string}` (json `issue_id`, `parent`, `cycle`) — one parent edge a landing cut: the child that held it, the parent it named, and the loop it closed, in walk order.
 - `Unloop(parentOf map[string][]string) []Unlooped` — pure; works on a copy, leaving `parentOf` as given. Repeats `ParentCycle` until it returns nil; for each loop the cut edge is the one held by the member with the greatest id (`slices.Max`), onto the next member of the loop (wrapping to the first), and the cuts are returned in the order made. Nil for a forest. Called by `BreakParentCycles` and by the store's `cutParentLoops` (`inventory-store-sync.md`).
 - `BreakParentCycles(export model.Export) (model.Export, []Unlooped)` — pure. Builds the child → parents map from the export's `parent-child` relations and cuts by `Unloop`. Each matching `parent-child` relation is removed from a clone of `Relations`; every other relation, a `blocked-by` edge between the same pair included, stays. An export with no loop is returned as given with nil. Called first by `landExport` (`internal/store`). Tests: `TestBreakParentCyclesCutsTheGreatestMembersEdgeInEachLoop` (two-member, three-member, tail-entered, self-parent, two-parent child, two separate loops), `TestBreakParentCyclesLeavesAForestAlone`, `TestALoopTwoClonesMergeIntoIsCutOnLanding` (`internal/storage/parent_cycle_test.go`).
@@ -773,9 +777,10 @@ These types live in the contract, not in an engine, because a capability interfa
 - **`mustRecord(id)`** — the one place "you named an issue that isn't here" is decided; returns `storage.NotFoundError{Entity: "issue", ID: id}` (`internal/storage/memory/engine.go`).
 - **`snapshot()`** — derives, on every read, an id→index map from `order` (`position`) and each child's parent (`parent`, `parentByChild`), rather than maintaining a cached index; one read builds it once and hands it to every hydration (`internal/storage/memory/engine.go`).
 - **`rankAt(index int) string`** — renders a position as `fmt.Sprintf("%09d", index)`. Any encoding whose ascending string order matches the engine's order satisfies the contract; the width is fixed so the comparison stays lexicographic (`internal/storage/memory/engine.go`).
-- **`hydrate(rec, snap, set)`** (`internal/storage/memory/engine.go`) — `stored(rec, snap)`; `Inherited: model.InheritedLabels` over `e.epicsAbove(rec.id, snap.parent)` (`storage.EpicsAbove` over `snap.parent`, an error propagating); then `childStates(rec, snap, set)` (error returned); then `model.HydrateRow(row.Issue, row.Status, states, set)` with `set` the status set in force.
+- **`hydrate(rec, snap, set)`** (`internal/storage/memory/engine.go`) — `storage.ContainerStates([]storage.StateRow{stateRowOf(rec)}, childrenOf, set)` with `childrenOf` = `childStates(containers, snap)` (error returned), then `storage.Hydrate(e.stored(rec, snap), states[rec.id], e.climbParents(snap.parent), labelsOf, set)`, `labelsOf` an epic's own `labelNames`, `set` the status set in force (`internal/storage/issue_graph.go`): the lifecycle, a container's from its children visible under it, and the labels inherited from the epics above, a parent loop on either path refused with `storage.ParentCycleError`.
 - **`stored(rec, snap) storage.StoredIssue`** (`internal/storage/memory/engine.go`) — composes `model.Issue` from the record: `ID`, `Title`, `Description`, `Prompt`, `Priority`, `IssueType`, `Topic`, `Assignee`, `Rank: rankAt(snap.position[rec.id])`, `Lane`, `Labels: e.labelNames(rec.id)`, `CreatedAt`, `UpdatedAt`; then `SetRetention(rec.retention)`; returned beside `rec.status`, with no inherited labels. Read by `hydrate` and `ReadIssueGraph`.
-- **`childStates(rec, snap, set) ([]model.State, error)`** (`internal/storage/memory/engine.go`) — `storage.ChildStates(stateRowOf(rec), childrenOf, set)` with `childrenOf` = `childRecords(id, snap)` through `stateRowOf`: nil for a leaf, a container's children visible under it (`storage.VisibleUnder`) in rank order, a parent loop refused with `storage.ParentCycleError` (`internal/storage/issue_graph.go`).
+- **`childStates(containers, snap) map[model.ID][]storage.StateRow`** (`internal/storage/memory/engine.go`) — for each container id, every child from `childRecords(id, snap)` through `stateRowOf`, in rank order: the level `storage.ContainerStates` asks for, which decides which of them count.
+- **`climbParents(parents) func(model.ID) (storage.Parent, bool)`** (`internal/storage/memory/engine.go`) — `storage.ParentsOf(parents, typeOf)`, `typeOf` reading the record's `issueType`; a parent with no record ends the climb.
 - **`stateRowOf(rec) storage.StateRow`** (`internal/storage/memory/engine.go`) — `{ID: rec.id, IssueType: rec.issueType, Status: rec.status, Retention: rec.retention}`.
 - **`childRecords(parentID, snap)`** (`internal/storage/memory/engine.go`) — scans `relations` for `RelParentChild` edges with `DstID == parentID`, collects existing `SrcID` records, then `slices.SortStableFunc` by `snap.position[a.id] - snap.position[b.id]` (rank order).
 - **`labelNames(issueID)`** (`internal/storage/memory/engine.go`) — returns the stored rows' names in stored (sorted-by-name) order.
@@ -1012,10 +1017,10 @@ The engine has no label method; the label verbs are `Apply` plans (§1.6), and `
 - `nil` input yields an empty (non-nil) map.
 
 **`DependencyOrder`**
-- Under the engine lock: `listIssues(storage.LiveFilter)` is the live set; returns `storage.NewDependencyOrder(e.rankAncestry(e.positions()), storage.DependencyEdgesBetween(live, e.relations))` (`internal/storage/memory/edges.go`).
+- Under the engine lock: `listIssues(storage.ListIssuesFilter{IncludeArchived: true, IncludeDeleted: true})`, keeping the issues `storage.Live(issue.Retention(), issue.Category())` accepts as the live set; returns `storage.NewDependencyOrder(e.rankAncestry(e.snapshot()), storage.DependencyEdgesBetween(live, e.relations))` (`internal/storage/memory/edges.go`).
 
 **`ReadIssueGraph`**
-- Under one hold of the engine lock: `e.statuses()` (error returned), then `storage.NewIssueGraph` over `e.stored(rec, pos)` for every record and every relation in `e.relations` (`internal/storage/memory/edges.go`).
+- Under one hold of the engine lock: `e.statuses()` (error returned), then `storage.NewIssueGraph` over `e.stored(rec, snap)` for every record and every relation in `e.relations`, with a report that does nothing: the engine has no rank observer (`internal/storage/memory/edges.go`).
 
 **`SetParent`**
 - Blank child or parent (after trim) → `model.ValidationError{Message: "child and parent ids are required"}`.
@@ -1028,7 +1033,7 @@ The engine has no label method; the label verbs are `Apply` plans (§1.6), and `
 
 **`incidentRelations`** — every edge touching the id in either direction, through `relationsWhere(keep)`: the one read of the edge table that returns edges (incident edges, bulk `Edges`, export) — filter, then sort by `storage.RelationOrdering`.
 
-**`bucketRelations(focalID, relations, pos, set, ancestry)`** — hydrates each endpoint of `relations` that has a record, once per id (a hydration error is returned), then buckets through `storage.BucketRelations(focalID, relations, ends)` (§1.7a): an edge whose counterpart record has vanished is not in the result, and `Children` come back in sibling order. `BlockedBy` and `Blocks` are then sorted by `ancestry.Sort` (tree order).
+**`bucketRelations(focalID, relations, snap, set, ancestry)`** — for each relation of a type in `storage.StructuralRelationTypes()`, hydrates its counterpart (the end that is not `focalID`; for a self edge, the issue itself) when it has a record, once per id (a hydration error is returned), then buckets through `storage.BucketRelations(focalID, relations, ends)` (§1.7a): an edge whose counterpart record has vanished is not in the result, and `Children` come back in sibling order. `BlockedBy` and `Blocks` are then sorted by `ancestry.Sort` (tree order).
 
 **`relatedIssues`** — `RelRelatedTo` counterparts only (the other end of the edge), hydrated, sorted by `ancestry.Sort`. It is `GetIssueAdjacency`'s concern alone; peer links stay out of the shared `IssueRelations` shape.
 
@@ -1542,7 +1547,7 @@ Stated in `internal/storage/memory/doc.go`:
 - Fixture: epics nested two deep, a finished and an archived child under a live epic, an archived epic and a deleted epic each keeping a live child, blocked-by edges crossing frames both ways, one onto a finished issue and one from the deleted epic's child, a `related-to` edge, and labels.
 - `ReadIssueGraph`'s `Issues()` equals `ListIssues` with `IncludeArchived` and `IncludeDeleted`.
 - Its `GetRelationsByIDs` over every id plus a missing one equals the engine's.
-- Its `Live()` equals the `storage.LiveFilter` listing with the engine's relations for each row; that listing is, in order, `outer`, `inner`, `inner live`, `outer live`, `other`, `other first`, `other second`, `shelved` (under the archived epic) and `orphan` (under the deleted one).
+- Its `Live()` equals the listing of the `not_started` and `active` categories (`storage.CategoryCriteria`) with the engine's relations for each row; that listing is, in order, `outer`, `inner`, `inner live`, `outer live`, `other`, `other first`, `other second`, `shelved` (under the archived epic) and `orphan` (under the deleted one).
 - Its `DependencyOrder` has the engine's `Constraints()`, `Interleaved()` and `Inverted` answer for every pair; its `ParentByChild()` equals the engine's.
 - Writing into a returned `Live()` or `Issues()` slice leaves the next call's answer unchanged.
 

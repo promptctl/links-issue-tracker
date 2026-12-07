@@ -65,6 +65,9 @@ func deriveQueueFacts(queue []annotation.AnnotatedIssue) queueFacts {
 type workableGather struct {
 	annotatedRows
 	facts queueFacts
+	// graph is the read of the store the queue was drawn from, which the claim
+	// evidence beside the queue reads too.
+	graph storage.IssueGraph
 }
 
 // keepRows narrows the gather to the rows the criteria select and RELEASES
@@ -86,5 +89,5 @@ func (g workableGather) keepRows(criteria storage.IssueCriteria) workableGather 
 	}
 	// ancestry is kept whole: routing asks which kept rows sit under an epic the
 	// gather never returns as a row.
-	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, ancestry: g.ancestry}, facts: g.facts}
+	return workableGather{annotatedRows: annotatedRows{rows: rows, details: details, ancestry: g.ancestry}, facts: g.facts, graph: g.graph}
 }

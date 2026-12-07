@@ -628,14 +628,22 @@ func (i *Issue) replaceLifecycle(next lifecycle.Lifecycle) {
 // [LAW:single-enforcer] Container-vs-leaf hydration dispatch lives here so
 // read paths don't grow parallel branches that drift apart.
 func HydrateRow(issue Issue, view StatusView, children []State, set StatusSet) (Issue, error) {
-	issue.replaceLifecycle(rowLifecycle(issue.IssueType, view, children, set))
+	lifecycle, err := rowLifecycle(issue.IssueType, view, children, set)
+	if err != nil {
+		return Issue{}, fmt.Errorf("issue %s: %w", issue.ID, err)
+	}
+	issue.replaceLifecycle(lifecycle)
 	return issue, nil
 }
 
 // HydrateAllOf composes its children's states into a non-actionable container.
 // [LAW:one-source-of-truth] Container state is derived from child lifecycles, never copied into another persisted field.
 func HydrateAllOf(issue Issue, children []State) (Issue, error) {
-	issue.replaceLifecycle(allOf(children))
+	composed, err := allOf(children)
+	if err != nil {
+		return Issue{}, fmt.Errorf("issue %s: %w", issue.ID, err)
+	}
+	issue.replaceLifecycle(composed)
 	return issue, nil
 }
 
@@ -648,9 +656,10 @@ type State struct{ lifecycle lifecycle.Lifecycle }
 
 // StateOf is the state of an issue whose row has issueType and view, and whose
 // children, if it is a container, have the given states. It applies the same
-// container-or-leaf dispatch HydrateRow does.
-func StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) State {
-	return State{lifecycle: rowLifecycle(issueType, view, children, set)}
+// container-or-leaf dispatch HydrateRow does, and refuses the same way.
+func StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) (State, error) {
+	lifecycle, err := rowLifecycle(issueType, view, children, set)
+	return State{lifecycle: lifecycle}, err
 }
 
 // Category is the category the state is in, as Issue.Category reads it of a
@@ -676,29 +685,29 @@ func StatesOf(issues ...Issue) ([]State, error) {
 
 // rowLifecycle is the one container-or-leaf dispatch: a container is AllOf its
 // children's states, and a leaf is its own status. [LAW:single-enforcer]
-func rowLifecycle(issueType IssueType, view StatusView, children []State, set StatusSet) lifecycle.Lifecycle {
+func rowLifecycle(issueType IssueType, view StatusView, children []State, set StatusSet) (lifecycle.Lifecycle, error) {
 	if issueType.IsContainer() {
 		return allOf(children)
 	}
-	return leafLifecycle(view, set)
+	return leafLifecycle(view, set), nil
 }
 
 func leafLifecycle(view StatusView, set StatusSet) lifecycle.Lifecycle {
 	return lifecycle.NewStatus(view.Value, set, view.ClosedAt, view.Resolution, view.RedirectTarget)
 }
 
-// allOf composes children's states. A zero State carries no lifecycle,
-// and composing one would count nothing for that child without a word, so it
-// panics as a missing lifecycle does. [LAW:no-silent-failure]
-func allOf(children []State) lifecycle.AllOf {
+// allOf composes children's states. A zero State carries no lifecycle, and
+// composing one would count nothing for that child without a word, so it is
+// refused. [LAW:no-silent-failure]
+func allOf(children []State) (lifecycle.AllOf, error) {
 	members := make([]lifecycle.Lifecycle, 0, len(children))
 	for _, child := range children {
 		if child.lifecycle == nil {
-			panic("a State was composed that StateOf did not build: it carries no lifecycle")
+			return lifecycle.AllOf{}, errors.New("a State was composed that StateOf did not build: it carries no lifecycle")
 		}
 		members = append(members, child.lifecycle)
 	}
-	return lifecycle.AllOf{Members: members}
+	return lifecycle.AllOf{Members: members}, nil
 }
 
 func (i Issue) lifecycleOrError() (lifecycle.Lifecycle, error) {

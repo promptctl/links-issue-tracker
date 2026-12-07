@@ -885,9 +885,6 @@ func relationsByID(ctx context.Context, fetch relationsFetch, cache map[model.ID
 type focusedQueue struct {
 	workableGather
 	scope focusScope
-	// graph is the read of the store the queue was drawn from, which the
-	// claim evidence beside the queue reads too.
-	graph storage.IssueGraph
 }
 
 // focusQueue runs the focus walk over the full dependency DAG (unfiltered by the

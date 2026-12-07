@@ -315,17 +315,13 @@ func rankAt(index int) string { return fmt.Sprintf("%09d", index) }
 // stored nowhere, so a read is the record plus its derivations and never a
 // snapshot that could have gone stale.
 func (e *Engine) hydrate(rec *record, snap snapshot, set model.StatusSet) (model.Issue, error) {
-	row := e.stored(rec, snap)
-	epics, err := e.epicsAbove(rec.id, snap.parent)
+	states, err := storage.ContainerStates([]storage.StateRow{stateRowOf(rec)}, func(containers []model.ID) (map[model.ID][]storage.StateRow, error) {
+		return e.childStates(containers, snap), nil
+	}, set)
 	if err != nil {
 		return model.Issue{}, err
 	}
-	row.Issue.Inherited = model.InheritedLabels(epics, func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) })
-	states, err := e.childStates(rec, snap, set)
-	if err != nil {
-		return model.Issue{}, err
-	}
-	return model.HydrateRow(row.Issue, row.Status, states, set)
+	return storage.Hydrate(e.stored(rec, snap), states[rec.id], e.climbParents(snap.parent), func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) }, set)
 }
 
 // stored is a record as the engine stores it, rank and own labels rendered:
@@ -366,19 +362,17 @@ func (e *Engine) hydrateAll(recs []*record, snap snapshot, set model.StatusSet) 
 	return out, nil
 }
 
-// childStates returns the states rec's state composes from, by the one
-// descent storage.ChildStates defines, over this engine's children in rank
-// order.
-func (e *Engine) childStates(rec *record, snap snapshot, set model.StatusSet) ([]model.State, error) {
-	childrenOf := func(id model.ID) []storage.StateRow {
-		children := e.childRecords(id, snap)
-		rows := make([]storage.StateRow, len(children))
-		for i, child := range children {
-			rows[i] = stateRowOf(child)
+// childStates is the state row of each child of every container in
+// containers, in rank order: the level storage.ContainerStates' descent asks
+// this engine for.
+func (e *Engine) childStates(containers []model.ID, snap snapshot) map[model.ID][]storage.StateRow {
+	out := make(map[model.ID][]storage.StateRow, len(containers))
+	for _, id := range containers {
+		for _, child := range e.childRecords(id, snap) {
+			out[id] = append(out[id], stateRowOf(child))
 		}
-		return rows
 	}
-	return storage.ChildStates(stateRowOf(rec), childrenOf, set)
+	return out
 }
 
 func stateRowOf(rec *record) storage.StateRow {
@@ -400,13 +394,14 @@ func (e *Engine) childRecords(parentID model.ID, snap snapshot) []*record {
 	return out
 }
 
-// epicsAbove is storage.EpicsAbove over this engine's parent edges, each
-// parent the one parentByChild names (parents), whatever its retention.
-func (e *Engine) epicsAbove(issueID model.ID, parents map[model.ID]model.ID) ([]model.ID, error) {
-	return storage.EpicsAbove(issueID, func(child model.ID) (storage.Parent, bool) {
-		parent, ok := parents[child]
-		rec, present := e.issues[parent]
-		return storage.Parent{ID: parent, Container: present && rec.issueType.IsContainer()}, ok && present
+// climbParents is storage.ParentsOf over this engine's records.
+func (e *Engine) climbParents(parents map[model.ID]model.ID) func(model.ID) (storage.Parent, bool) {
+	return storage.ParentsOf(parents, func(id model.ID) (model.IssueType, bool) {
+		rec, ok := e.issues[id]
+		if !ok {
+			return "", false
+		}
+		return rec.issueType, true
 	})
 }
 

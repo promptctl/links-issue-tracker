@@ -787,16 +787,17 @@ children establish.
   Never returns a non-nil error.
 - `HydrateRow(issue Issue, view StatusView, children []State, set StatusSet) (Issue, error)` —
   `model.go`: replaces the lifecycle with
-  `rowLifecycle(issue.IssueType, view, children, set)`. Never returns a non-nil
-  error.
-- `rowLifecycle(issueType, view, children, set) lifecycle.Lifecycle` —
+  `rowLifecycle(issue.IssueType, view, children, set)`; its error →
+  `issue <id>: <error>` and `Issue{}`.
+- `rowLifecycle(issueType, view, children, set) (lifecycle.Lifecycle, error)` —
   `model.go`: the one container-or-leaf dispatch: `issueType.IsContainer()` →
-  `allOf(children)`, else `leafLifecycle(view, set)`.
+  `allOf(children)`, else `leafLifecycle(view, set)` with a nil error.
 - `State struct{ lifecycle lifecycle.Lifecycle }` — `model.go`: an issue's
   lifecycle state and nothing else of it; what a container composes from each
-  child. `StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) State`
-  is `State{lifecycle: rowLifecycle(issueType, view, children, set)}`;
-  `(State).Category() Category` is its lifecycle's `Category()`.
+  child. `StateOf(issueType IssueType, view StatusView, children []State, set StatusSet) (State, error)`
+  is `rowLifecycle(issueType, view, children, set)` as a `State`, with its
+  error unwrapped; `(State).Category() Category` is its lifecycle's
+  `Category()`.
 - `StatesOf(issues ...Issue) ([]State, error)` — `model.go`: each issue's own
   lifecycle via `issue.lifecycleOrError()`, propagating the first error.
 - `IssueRow` — `model.go`: one ticket of an export as a reader read it,
@@ -811,10 +812,11 @@ children establish.
   so its close fields stay only if the status it lands in is finished; no
   close time is stamped.
 - `HydrateAllOf(issue Issue, children []State) (Issue, error)` — `model.go`:
-  replaces the lifecycle with `allOf(children)`. Never returns a non-nil error.
-- `allOf(children []State) lifecycle.AllOf` — `model.go`: each child's
+  replaces the lifecycle with `allOf(children)`; its error →
+  `issue <id>: <error>` and `Issue{}`.
+- `allOf(children []State) (lifecycle.AllOf, error)` — `model.go`: each child's
   lifecycle as `lifecycle.AllOf{Members: members}`; a zero `State` (nil
-  lifecycle) **panics**
+  lifecycle) is refused with the error
   `a State was composed that StateOf did not build: it carries no lifecycle`.
 
 ### JSON encoding

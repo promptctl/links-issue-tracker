@@ -178,16 +178,17 @@ func (s *Store) relationsByEndpoint(ctx context.Context, column string, ids []mo
 		return nil, fmt.Errorf("list relations by endpoint: unknown column %q", column)
 	}
 	// The type list is bounded by a closed domain, so it stays an IN clause:
-	// storage.StructuralRelationTypes is a package-level constant list of two, and no
+	// storage.StructuralRelationTypes is a list of two the caller cannot lengthen, and no
 	// caller can lengthen it. The id list is not, so it is a join; see idSet.
 	ends, arg := newIDSet(ids).rows("ends")
 	args := []any{arg}
-	for _, relType := range storage.StructuralRelationTypes {
+	types := storage.StructuralRelationTypes()
+	for _, relType := range types {
 		args = append(args, string(relType))
 	}
 	// The SELECT list is unprefixed, and unambiguous: the id set has only an
 	// id column, and relations has none.
-	from := fmt.Sprintf(`%s JOIN relations r ON r.%s = ends.id WHERE r.type IN (%s)`, ends, column, placeholders(len(storage.StructuralRelationTypes)))
+	from := fmt.Sprintf(`%s JOIN relations r ON r.%s = ends.id WHERE r.type IN (%s)`, ends, column, placeholders(len(types)))
 	return queryRelations(ctx, s.db, from, args...)
 }
 

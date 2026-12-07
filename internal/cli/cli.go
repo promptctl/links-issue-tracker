@@ -1082,7 +1082,7 @@ func gatherWorkableAnnotated(ctx context.Context, env environ.Env, ap *app.App, 
 	}
 	// The scope is the walk's, not the kept rows': a filter that drops every
 	// path row leaves the focus on (see focusScope).
-	return focusedQueue{workableGather: queue.keepRows(criteria), scope: queue.scope, graph: queue.graph}, nil
+	return focusedQueue{workableGather: queue.keepRows(criteria), scope: queue.scope}, nil
 }
 
 // gatherWorkableQueue is the workable pipeline with nothing narrowed: the whole
@@ -1111,12 +1111,7 @@ func gatherWorkableQueue(ctx context.Context, env environ.Env, ap *app.App) (foc
 	// The focus walk runs here and nowhere below: `lit next` and `lit backlog`
 	// are the views that answer over a focus scope, and the rollup that shares
 	// classifyWorkable reports whole-project counts. [LAW:decomposition]
-	focused, err := focusQueue(ctx, ap.Store, queue)
-	if err != nil {
-		return focusedQueue{}, err
-	}
-	focused.graph = graph
-	return focused, nil
+	return focusQueue(ctx, ap.Store, queue)
 }
 
 // readyRequiredFields reads this repo's ready required-fields policy. Every
@@ -1186,8 +1181,9 @@ func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFie
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the graph
 	// lists in it: tree order, so every epic's leaves arrive together at the
 	// epic's own place in the queue. Each row comes with its relations, epics
-	// included, so the climb to the epics above the leaves finds every listed
-	// epic already loaded.
+	// included, and they seed the annotation pass, so what it loaded
+	// (annotatedRows.loaded) holds every live row: the focus walk, which reads
+	// the store, finds them there rather than reading them again.
 	listed := graph.Live()
 	held := make(map[model.ID]storage.IssueRelations, len(listed))
 	for _, rel := range listed {
@@ -1206,7 +1202,7 @@ func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFie
 	// Derived over the queue, so the facts are true of the queue whatever the
 	// caller narrows it to: keepRows lets the rest go, and the facts outlive the
 	// set they came from as a map of ids and an int.
-	return workableGather{annotatedRows: queue, facts: deriveQueueFacts(queue.rows)}, nil
+	return workableGather{annotatedRows: queue, facts: deriveQueueFacts(queue.rows), graph: graph}, nil
 }
 
 // annotateIssues runs every registered annotator over the given issues and

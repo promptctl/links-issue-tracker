@@ -2756,8 +2756,9 @@ func nextRankForPlacement(ctx context.Context, tx *sql.Tx, p storage.RankPlaceme
 }
 
 // issueColumns is the single authoritative ordered projection of the issues
-// table. Every read site selects exactly these columns in this order, and the
-// positional scanner below (scanIssue) consumes them by position — its Scan()
+// table. Every read site selects these columns in this order, or a subset
+// named from them (columnsNamed), and the positional scanner below (scanIssue)
+// consumes them by position — its Scan()
 // argument order MUST match this slice. A column added, removed, or reordered
 // is one edit here that flows to every read site through the derived
 // projections, leaving only the adjacent scanner to move with it.
@@ -2791,40 +2792,43 @@ var (
 )
 
 // stateColumns is the projection of an issue its state is read from: what
-// makes it a container or a leaf, and the status a leaf's lifecycle is built
-// from. A reader that needs only states (model.State) reads only these.
-// scanState consumes them by position, as scanIssue does issueColumns.
-// [LAW:one-source-of-truth]
-var stateColumns = []string{"id", "issue_type", "status_name", "closed_at", "resolution", "redirect_target"}
+// makes it a container or a leaf, the status a leaf's lifecycle is built from,
+// and the retention that decides whether it counts toward its container's.
+// A reader that needs only states (model.State) reads only these. scanState
+// consumes them by position, as scanIssue does issueColumns.
+// [LAW:one-source-of-truth] Named from issueColumns, so a renamed column
+// cannot be renamed in one projection and not the other.
+var stateColumns = columnsNamed("id", "issue_type", "status_name", "closed_at", "resolution", "redirect_target", "archived_at", "deleted_at")
+
+// columnsNamed is names, each checked to be one of issueColumns. A name that
+// is not is a fault in this file, found when the package loads.
+func columnsNamed(names ...string) []string {
+	for _, name := range names {
+		if !slices.Contains(issueColumns, name) {
+			panic(fmt.Sprintf("store: %q is not a column of issueColumns", name))
+		}
+	}
+	return names
+}
 
 var (
 	stateColumnsBare      = projection(stateColumns, "")
 	stateColumnsQualified = projection(stateColumns, "i")
 )
 
-// stateRow is an issue as its state is read: its stateColumns.
-type stateRow struct {
-	id        model.ID
-	issueType model.IssueType
-	status    model.StatusView
-}
-
-// childStateRow is a child's stateRow beside the container it hangs from.
-type childStateRow struct {
-	parent model.ID
-	stateRow
-}
-
 // scanState consumes lead, the columns a query selects ahead of stateColumns,
 // and then stateColumns, in that order.
-func scanState(row issueScanner, lead ...any) (stateRow, error) {
-	var state stateRow
-	var status, closedAt, resolution, redirectTarget sql.NullString
-	if err := row.Scan(append(lead, &state.id, &state.issueType, &status, &closedAt, &resolution, &redirectTarget)...); err != nil {
-		return stateRow{}, err
+func scanState(row issueScanner, lead ...any) (storage.StateRow, error) {
+	var state storage.StateRow
+	var status, closedAt, resolution, redirectTarget, archivedAt, deletedAt sql.NullString
+	if err := row.Scan(append(lead, &state.ID, &state.IssueType, &status, &closedAt, &resolution, &redirectTarget, &archivedAt, &deletedAt)...); err != nil {
+		return storage.StateRow{}, err
 	}
 	var err error
-	state.status, err = parsedStatusView(state.id, state.issueType, status, closedAt, resolution, redirectTarget)
+	if state.Status, err = parsedStatusView(state.ID, state.IssueType, status, closedAt, resolution, redirectTarget); err != nil {
+		return storage.StateRow{}, err
+	}
+	state.Retention, err = parsedRetention(archivedAt, deletedAt)
 	return state, err
 }
 
@@ -2861,24 +2865,32 @@ func parsedIssueRow(issue partialIssue, status sql.NullString, assignee string, 
 	if err != nil {
 		return issueRow{}, err
 	}
+	if issue.Retention, err = parsedRetention(archivedAt, deletedAt); err != nil {
+		return issueRow{}, err
+	}
+	issue.Labels = []string{}
+	return issueRow{Issue: issue, Status: statusView}, nil
+}
+
+// parsedRetention is a row's archived_at and deleted_at as the retention they
+// record. Every scan of a row's retention parses it here.
+func parsedRetention(archivedAt, deletedAt sql.NullString) (model.Retention, error) {
 	var archivedTime, deletedTime *time.Time
 	if archivedAt.Valid {
 		t, err := scanTime(archivedAt.String)
 		if err != nil {
-			return issueRow{}, err
+			return nil, err
 		}
 		archivedTime = &t
 	}
 	if deletedAt.Valid {
 		t, err := scanTime(deletedAt.String)
 		if err != nil {
-			return issueRow{}, err
+			return nil, err
 		}
 		deletedTime = &t
 	}
-	issue.Retention = model.RetentionFromTimestamps(archivedTime, deletedTime)
-	issue.Labels = []string{}
-	return issueRow{Issue: issue, Status: statusView}, nil
+	return model.RetentionFromTimestamps(archivedTime, deletedTime), nil
 }
 
 // parsedStatusView is a row's status fields as a leaf's lifecycle reads them.
@@ -2962,7 +2974,7 @@ func statusForStorage(issue model.Issue) sql.NullString {
 // that scanned them read once: a read call answers from one moment (doc.go,
 // ONE ROOT PER ENGINE), so the rows and the set are one config's. Each row is
 // hydrated whole; a container among them is handed its children's states
-// (childStatesBelow), because its state derives from their lifecycles and
+// (childStatesUnder), because its state derives from their lifecycles and
 // nothing else of theirs.
 //
 // Each issue it returns carries the labels it inherits from the epics above it
@@ -2979,13 +2991,11 @@ func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.St
 	if err != nil {
 		return nil, err
 	}
-	containerIDs := make([]model.ID, 0, len(rows))
-	for _, row := range rows {
-		if row.Issue.IssueType.IsContainer() {
-			containerIDs = append(containerIDs, row.Issue.ID)
-		}
+	containers := make([]storage.StateRow, len(rows))
+	for i, row := range rows {
+		containers[i] = storage.StateRow{ID: row.Issue.ID, IssueType: row.Issue.IssueType, Status: row.Status, Retention: row.Issue.Retention}
 	}
-	childStates, err := s.childStatesUnder(ctx, containerIDs, set)
+	childStates, err := s.childStatesUnder(ctx, containers, set)
 	if err != nil {
 		return nil, err
 	}
@@ -3015,110 +3025,39 @@ func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.St
 	return hydrated, nil
 }
 
-// descent is the chain of containers a hydration descended through to reach a
-// row, nearest first; a row the caller asked for has none. It is a list that
-// shares its tail, so extending it for a child costs one node.
-type descent struct {
-	id model.ID
-	up *descent
+// childStatesUnder is, for each container among rows, the states its own
+// state derives from, by storage.ContainerStates' descent, which this engine
+// answers one level of the hierarchy at a time with one query (childStatesOf).
+func (s *Store) childStatesUnder(ctx context.Context, rows []storage.StateRow, set model.StatusSet) (map[model.ID][]model.State, error) {
+	return storage.ContainerStates(rows, func(containers []model.ID) (map[model.ID][]storage.StateRow, error) {
+		return s.childStatesOf(ctx, newIDSet(containers))
+	}, set)
 }
 
-// loopTo returns the chain from its nearest container up to id, or nothing
-// when id is not on it. A child already on its own chain is a parent cycle:
-// the chain from its parent up to it is the loop, each the child of the next,
-// and the child of the first.
-func (d *descent) loopTo(id model.ID) []model.ID {
-	var loop []model.ID
-	for at := d; at != nil; at = at.up {
-		loop = append(loop, at.id)
-		if at.id == id {
-			return loop
-		}
-	}
-	return nil
-}
-
-// childStatesUnder reads the states of the children of each container in
-// containers, each container the top of its own chain.
-func (s *Store) childStatesUnder(ctx context.Context, containers []model.ID, set model.StatusSet) (map[model.ID][]model.State, error) {
-	below := make(map[model.ID]*descent, len(containers))
-	for _, id := range containers {
-		below[id] = &descent{id: id}
-	}
-	return s.childStatesBelow(ctx, containers, below, set)
-}
-
-// childStatesBelow reads the states of the children of each container in
-// containers, grouped by container and rank-ordered, with one query per level
-// of the hierarchy whatever the number of containers on it. below holds each
-// container's chain, the container itself nearest. A container's state is
-// derived from its children's, so a container that is its own descendant has
-// none to derive; the descent refuses it there, naming the loop, rather than
-// descending into it again. The chain is what bounds the descent: no row is
-// read below itself, and a level with no containers on it is where it ends.
-// [LAW:no-silent-failure]
-func (s *Store) childStatesBelow(ctx context.Context, containers []model.ID, below map[model.ID]*descent, set model.StatusSet) (map[model.ID][]model.State, error) {
-	states := make(map[model.ID][]model.State, len(containers))
-	if len(containers) == 0 {
-		return states, nil
-	}
-	children, err := s.scanChildStates(ctx, newIDSet(containers))
-	if err != nil {
-		return nil, err
-	}
-	deeperIDs := make([]model.ID, 0, len(children))
-	deeper := make(map[model.ID]*descent, len(children))
-	for _, child := range children {
-		chain := below[child.parent]
-		if loop := chain.loopTo(child.id); len(loop) > 0 {
-			return nil, storage.ParentCycleError{Cycle: loop}
-		}
-		if child.issueType.IsContainer() {
-			deeperIDs = append(deeperIDs, child.id)
-			deeper[child.id] = &descent{id: child.id, up: chain}
-		}
-	}
-	grandchildren, err := s.childStatesBelow(ctx, deeperIDs, deeper, set)
-	if err != nil {
-		return nil, err
-	}
-	for _, child := range children {
-		states[child.parent] = append(states[child.parent], model.StateOf(child.issueType, child.status, grandchildren[child.id], set))
-	}
-	return states, nil
-}
-
-// scanChildStates runs the children query and reads each child's state beside
-// the container it hangs from, grouped by container and in rank order.
-func (s *Store) scanChildStates(ctx context.Context, containers idSet) ([]childStateRow, error) {
+// childStatesOf reads the state row of every child of each container in
+// containers, grouped by container and in rank order. Which of them count
+// toward the container's state is the descent's to decide (storage.VisibleUnder),
+// so every child is read.
+func (s *Store) childStatesOf(ctx context.Context, containers idSet) (map[model.ID][]storage.StateRow, error) {
 	containerRows, arg := containers.rows("epics")
-	// [LAW:one-source-of-truth] Active containers derive progress from active children; archived/deleted containers keep a full child snapshot so their lifecycle state does not collapse to empty/open.
-	// Children-of-epic visibility truth table:
-	//   parent live, child live -> include
-	//   parent live, child dead -> exclude (active container shows only active children)
-	//   parent dead, child live -> include (snapshot semantics: container's state at archive)
-	//   parent dead, child dead -> include (snapshot semantics)
-	// The WHERE clause encodes "include if parent is dead OR child is live."
 	rows, err := s.db.QueryContext(ctx, `SELECT r.dst_id, `+stateColumnsQualified+`
 		FROM `+containerRows+`
 		JOIN relations r ON r.dst_id = epics.id
 		JOIN issues i ON i.id = r.src_id
-		JOIN issues p ON p.id = r.dst_id
 		WHERE r.type = 'parent-child'
-			AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
 		ORDER BY r.dst_id ASC, i.item_rank ASC`, arg)
 	if err != nil {
 		return nil, fmt.Errorf("load child states: %w", err)
 	}
 	defer rows.Close()
-	children := make([]childStateRow, 0, len(containers.ids))
+	children := make(map[model.ID][]storage.StateRow, len(containers.ids))
 	for rows.Next() {
-		var child childStateRow
-		child.stateRow, err = scanState(rows, &child.parent)
+		var parent model.ID
+		child, err := scanState(rows, &parent)
 		if err != nil {
 			return nil, err
 		}
-		children = append(children, child)
+		children[parent] = append(children[parent], child)
 	}
 	return children, rows.Err()
 }
@@ -3127,9 +3066,15 @@ func (s *Store) scanChildStates(ctx context.Context, containers idSet) ([]childS
 // issue's in label order.
 func loadLabelsByIssueIDs(ctx context.Context, q rowQueryer, issueIDs []model.ID) (map[model.ID][]string, error) {
 	named, arg := newIDSet(issueIDs).rows("named")
-	rows, err := q.QueryContext(ctx, `SELECT l.issue_id, l.label FROM `+named+` JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`, arg)
+	return scanLabels(ctx, q, `SELECT l.issue_id, l.label FROM `+named+` JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`, arg)
+}
+
+// scanLabels reads the labels query selects, (issue_id, label) in label
+// order, grouped by issue, each issue's in that order.
+func scanLabels(ctx context.Context, q rowQueryer, query string, args ...any) (map[model.ID][]string, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("load labels by issue ids: %w", err)
+		return nil, fmt.Errorf("load labels: %w", err)
 	}
 	defer rows.Close()
 	out := map[model.ID][]string{}

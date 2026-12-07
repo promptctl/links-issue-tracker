@@ -1386,46 +1386,43 @@ func (s *Store) liveIssueIDs(ctx context.Context) (map[model.ID]struct{}, error)
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}
-	live, err := s.liveStateRows(ctx)
+	rows, err := s.stateRows(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list live issues: %w", err)
 	}
-	containerIDs := make([]model.ID, 0, len(live))
-	for _, row := range live {
-		if row.issueType.IsContainer() {
-			containerIDs = append(containerIDs, row.id)
+	children, err := s.childStatesUnder(ctx, rows, set)
+	if err != nil {
+		return nil, fmt.Errorf("list live issues: %w", err)
+	}
+	out := make(map[model.ID]struct{}, len(rows))
+	for _, row := range rows {
+		state, err := model.StateOf(row.IssueType, row.Status, children[row.ID], set)
+		if err != nil {
+			return nil, fmt.Errorf("list live issues: %w", err)
 		}
-	}
-	children, err := s.childStatesUnder(ctx, containerIDs, set)
-	if err != nil {
-		return nil, fmt.Errorf("list live issues: %w", err)
-	}
-	out := make(map[model.ID]struct{}, len(live))
-	for _, row := range live {
-		category := model.StateOf(row.issueType, row.status, children[row.id], set).Category()
-		if category == model.CategoryNotStarted || category == model.CategoryActive {
-			out[row.id] = struct{}{}
+		if storage.Live(row.Retention, state.Category()) {
+			out[row.ID] = struct{}{}
 		}
 	}
 	return out, nil
 }
 
-// liveStateRows reads the state of every non-archived, non-deleted issue.
-func (s *Store) liveStateRows(ctx context.Context) ([]stateRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+stateColumnsBare+` FROM issues WHERE archived_at IS NULL AND deleted_at IS NULL`)
+// stateRows reads the state row of every issue.
+func (s *Store) stateRows(ctx context.Context) ([]storage.StateRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+stateColumnsBare+` FROM issues`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	live := make([]stateRow, 0)
+	out := make([]storage.StateRow, 0)
 	for rows.Next() {
 		row, err := scanState(rows)
 		if err != nil {
 			return nil, err
 		}
-		live = append(live, row)
+		out = append(out, row)
 	}
-	return live, rows.Err()
+	return out, rows.Err()
 }
 
 // loadBlocksEdges returns every blocked-by relation whose endpoints are both

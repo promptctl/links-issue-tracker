@@ -36,7 +36,7 @@ func TestAContainerCountsOnlyTheChildrenVisibleUnderIt(t *testing.T) {
 				storedIssue("epic", model.TypeEpic, tc.epic, model.StatusView{}),
 				storedIssue("child", model.TypeTask, tc.child, model.StatusView{Value: "impl"}),
 			}
-			graph, err := NewIssueGraph(rows, []model.Relation{{SrcID: "child", DstID: "epic", Type: model.RelParentChild}}, model.DefaultStatuses())
+			graph, err := NewIssueGraph(rows, []model.Relation{{SrcID: "child", DstID: "epic", Type: model.RelParentChild}}, model.DefaultStatuses(), func(int, AncestryShape) {})
 			if err != nil {
 				t.Fatalf("NewIssueGraph error = %v", err)
 			}
@@ -49,7 +49,8 @@ func TestAContainerCountsOnlyTheChildrenVisibleUnderIt(t *testing.T) {
 }
 
 // Two epics each the other's child have no root, so neither has a state to
-// derive: the graph refuses them by name rather than descending forever.
+// derive: the graph refuses them by name rather than descending forever, and
+// what its tree order read and met is reported before the refusal.
 func TestTheGraphRefusesAParentLoopByName(t *testing.T) {
 	rows := []StoredIssue{
 		storedIssue("one", model.TypeEpic, model.Live{}, model.StatusView{}),
@@ -59,7 +60,13 @@ func TestTheGraphRefusesAParentLoopByName(t *testing.T) {
 		{SrcID: "one", DstID: "two", Type: model.RelParentChild},
 		{SrcID: "two", DstID: "one", Type: model.RelParentChild},
 	}
-	_, err := NewIssueGraph(rows, relations, model.DefaultStatuses())
+	var reported []int
+	_, err := NewIssueGraph(rows, relations, model.DefaultStatuses(), func(framingEdges int, shape AncestryShape) {
+		reported = append(reported, framingEdges, len(shape.Loops))
+	})
+	if !slices.Equal(reported, []int{2, 2}) {
+		t.Errorf("ancestry report = %v, want 2 framing edges and both epics on a loop", reported)
+	}
 	var cycle ParentCycleError
 	if !errors.As(err, &cycle) {
 		t.Fatalf("NewIssueGraph error = %v, want ParentCycleError", err)
