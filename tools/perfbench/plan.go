@@ -45,7 +45,7 @@ type probe struct {
 
 // argvRule is the invocation a probe makes against a generated store: its one
 // argv, or false when the store holds nothing the command can be pointed at.
-// It reads the store's ids, in import order, and its fleet root.
+// It reads the store's ids, in import order, and its stores root.
 //
 // "This store has no legal invocation of this probe" is a case with its own
 // meaning: the empty control has no row for `show` to name, and timing
@@ -63,11 +63,13 @@ func fixed(args ...string) argvRule {
 	return func(generatedStore) ([]string, bool) { return args, true }
 }
 
-// overFleet is the rule for a command that takes the stores beneath a root:
-// the store's fleet root, so a single store's column times it over one store
-// and a fleet's over every store in it.
-func overFleet(args ...string) argvRule {
-	return func(store generatedStore) ([]string, bool) { return append(slices.Clone(args), store.fleetRoot), true }
+// overStoresRoot is the rule for a command that takes the stores beneath a root:
+// the store's stores root, the directory holding its workspace and nothing
+// else, so it times discovery and a read of that one store.
+func overStoresRoot(args ...string) argvRule {
+	return func(store generatedStore) ([]string, bool) {
+		return append(slices.Clone(args), store.storesRoot()), true
+	}
 }
 
 // exitRule names the exit codes that prove a probe did its work against a
@@ -145,9 +147,9 @@ var probes = []probe{
 		return []string{"show", store.ids[0]}, true
 	}, okCodes: exits(0)},
 	// The two commands whose input is a set of stores, discovery alone and
-	// discovery plus a read of each, over the scale point's fleet root.
-	{name: "stores", argv: overFleet("stores"), okCodes: exits(0)},
-	{name: "stores --counts", argv: overFleet("stores", "--counts"), okCodes: exits(0)},
+	// discovery plus a read of the store, over its stores root.
+	{name: "stores", argv: overStoresRoot("stores"), okCodes: exits(0)},
+	{name: "stores --counts", argv: overStoresRoot("stores", "--counts"), okCodes: exits(0)},
 	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0)},
 	{name: "workspace", argv: fixed("workspace"), okCodes: exits(0)},
 	{name: "new (write)", argv: fixed(benchWrite("perfbench write probe")...), okCodes: exits(0), mutates: true},
@@ -258,13 +260,11 @@ var gateLimits = limits{budget: latencyBudget}
 // the wait open past the kill, and the kill would bound nothing.
 const killGrace = 5 * time.Second
 
-// size is one scale point to generate and measure: the store every per-store
-// figure describes, and the stores generated beside it. rows is the measured
-// store's TOTAL row count, epics included, and it is not the same as its
-// workable count: one row
-// in rowsPerEpic is an epic, an epic's children wait on each other in rank
-// order, and blockedEveryNth wires a third of the tasks behind another epic's
-// work. `lit stores --counts` on a generated 590-row store reports 40 ready
+// size is one scale point to generate and measure: the store every figure
+// describes. rows is its TOTAL row count, epics included, and it is not the
+// same as its workable count: one row in rowsPerEpic is an epic, an epic's
+// children wait on each other in rank order, and blockedEveryNth wires a third
+// of the tasks behind another epic's work. `lit stores --counts` on a generated 590-row store reports 40 ready
 // and 491 blocked; on a 118-row store, 8 and 98. The live store's 118 open
 // rows are 47 ready, because its epics run children in parallel lanes, and
 // `lit import` sets no lane, so a generated epic is one lane, ready only at its
@@ -275,89 +275,36 @@ const killGrace = 5 * time.Second
 // is a controlled point on the row axis, which is the axis the ceiling and the
 // latency budget are both argued in. `lit backlog` reads every open row either
 // way, ready or not.
-//
-// beside is the row count of every other store generated with it, under one
-// fleet root: nil for a single store, which is a fleet of one. A scale point is
-// a set of stores rather than a store with a fleet mode, so every size runs the
-// same steps (generate the members, measure the first, storm across them all)
-// and only the set's size differs. [LAW:dataflow-not-control-flow]
 type size struct {
-	name   string
-	rows   int
-	beside []int
+	name string
+	rows int
 }
 
-// String names the scale point the way every verdict and column header does:
-// by name and the measured store's rows, and, beside more than one store, how
-// many stores the fleet holds. [LAW:one-source-of-truth]
+// String names the scale point in a column header and a probe's verdict: by
+// name and planned rows.
 func (s size) String() string {
-	if len(s.beside) == 0 {
-		return fmt.Sprintf("%s (%d rows)", s.name, s.rows)
-	}
-	return fmt.Sprintf("%s (%d rows, 1 of %d stores)", s.name, s.rows, 1+len(s.beside))
-}
-
-// members is the row count of every store the scale point generates, the
-// measured store first.
-func (s size) members() []int {
-	return append([]int{s.rows}, s.beside...)
+	return fmt.Sprintf("%s (%d rows)", s.name, s.rows)
 }
 
 // fleetCensus is the row count of each lit store on the development machine,
 // measured 2026-10-23: `lit stores ~/code` found 30, and `lit ls --status
 // open,in_progress,closed --columns id | wc -l` in each counted its rows. It is
-// "today" for both ten-times scale points, counted by one rule, so the store
-// and the fleet cannot be ten times of two different todays.
-// [LAW:one-source-of-truth] Most stores are small (median 35) and one is this
-// repository (1,074); that shape is what a fleet of stores costs, and ten
-// copies of the largest would not be the fleet being modelled.
+// "today" for the ten-times scale point. [LAW:one-source-of-truth] the
+// ten-times store and the design ceiling's check (ceiling_test.go) read one
+// dated census, so they cannot be measured against two different todays.
 var fleetCensus = []int{0, 3, 4, 7, 8, 11, 13, 16, 17, 22, 22, 28, 28, 32, 35, 38, 43, 66, 77, 81, 107, 119, 156, 157, 196, 221, 486, 568, 591, 1074}
 
-// scaleFactor is the ten in "ten times": the scale on both axes the budget is
-// asked to hold at, the store's rows and the machine's stores.
+// scaleFactor is the ten in "ten times": the scale of the store's rows the
+// budget is asked to hold at.
 const scaleFactor = 10
 
 // tenfoldStore is one store of ten times today's largest.
 var tenfoldStore = size{name: "10x-store", rows: scaleFactor * slices.Max(fleetCensus)}
 
-// tenfoldFleet is ten times today's stores, each at today's size: every census
-// entry scaleFactor times. The measured store is the largest, so the per-store
-// figures in its column describe the fleet's heaviest store. The rest follow
-// round-robin, copy k of every entry before copy k+1, because the storm writes
-// to the first stormWriters members: in this order those hundred cover every
-// census size more than three times rather than ten copies each of the ten
-// largest.
-//
-// WHAT IT CANNOT SEE. A generated workspace holds its store and a dependency
-// tree (addDependencyTree), not a real project's source and build output, so
-// `lit stores` over it pays a working tree's worth of directories only if it
-// walks into one. And a generated store is row data: one import's history, no
-// recovery snapshots, no remote cache, and, with no remote, none of the
-// background receive and mirror work a live store does. So its fleet bytes
-// are the rows' cost on disk, not the machine's lit disk, which the same
-// stores' history, snapshots and caches multiply several times over.
-var tenfoldFleet = fleetOf("10x-fleet", fleetCensus, scaleFactor)
-
 // namedSizes are the scale points `--sizes` takes by name. Each is a value
 // defined beside the facts it is derived from; this list only gives them
 // their names. [LAW:one-source-of-truth]
-var namedSizes = []size{designSize, tenfoldStore, tenfoldFleet}
-
-// fleetOf is census, copies times over, as one scale point measured at its
-// largest store.
-func fleetOf(name string, census []int, copies int) size {
-	largest := slices.Index(census, slices.Max(census))
-	var beside []int
-	for k := range copies {
-		for i, rows := range census {
-			if k == 0 && i == largest {
-				continue
-			}
-			beside = append(beside, rows)
-		}
-	}
-	return size{name: name, rows: census[largest], beside: beside}
-}
+var namedSizes = []size{designSize, tenfoldStore}
 
 // defaultSizes is the repository's established performance envelope, and the
 // numbers come from the rule that already owns them rather than a second one

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// The contention gate: a hundred writers against a scale point's stores, at
+// The contention gate: a hundred writers against a scale point's store, at
 // once, and every one of them must complete.
 //
 // It is the scale epic's headline bar ("100 concurrent writers all complete,
@@ -73,21 +73,16 @@ func stormStep(bin litBinary, writer int, latency time.Duration) step {
 	return step{budget: stormBudget(latency), argv: append([]string{bin.path}, benchWrite(fmt.Sprintf("perfbench storm writer %d", writer))...)}
 }
 
-// storm starts stormWriters writers across members at once, writer i against
-// member i mod len(members), and returns every one that did not complete, in
-// writer order. Against one store that is a hundred writers on it; against a
-// fleet it is a hundred writers in different stores, the contention a machine
-// running the fleet sees, on whatever the stores share. Every writer runs
+// storm starts stormWriters writers against store at once and returns every
+// one that did not complete, in writer order. Every writer runs
 // whatever the others do: the verdict is the full list, because "writers 3, 41
 // and 77 failed" is the shape of a contention bug, and the first failure alone
 // hides it. [LAW:dataflow-not-control-flow]
-func storm(bin litBinary, point size, members []generatedStore, latency time.Duration, run stepRunner) []writerFailure {
-	// Each writer's outcome is paired with its store before it starts, so the
-	// store a failure names is the one the writer wrote to.
+func storm(bin litBinary, point size, store generatedStore, latency time.Duration, run stepRunner) []writerFailure {
 	outcomes := make([]writerFailure, stormWriters)
 	var wg sync.WaitGroup
 	for i := range outcomes {
-		outcomes[i] = writerFailure{point: point, store: members[i%len(members)], writer: i + 1}
+		outcomes[i] = writerFailure{point: point, store: store, writer: i + 1}
 		w := &outcomes[i]
 		wg.Go(func() {
 			_, w.err = run(w.store.root, w.store.env, stormStep(bin, w.writer, latency))

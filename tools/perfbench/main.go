@@ -26,7 +26,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,7 +55,7 @@ func main() {
 func run(args []string, out, progress io.Writer) error {
 	fs := flag.NewFlagSet("perfbench", flag.ContinueOnError)
 	fs.SetOutput(progress)
-	sizesFlag := fs.String("sizes", "", "comma-separated store row counts to measure, or a named scale point: design for the store the size ceiling is derived to hold, 10x-store for ten times today's largest store, 10x-fleet for ten times today's stores (default: the repository's envelope, 0,118,590)")
+	sizesFlag := fs.String("sizes", "", "comma-separated store row counts to measure, or a named scale point: design for the store the size ceiling is derived to hold, 10x-store for ten times today's largest store (default: the repository's envelope, 0,118,590)")
 	keep := fs.String("keep", "", "directory to build the stores in and leave behind (default: a temporary directory, removed on exit)")
 	limitsPath := fs.String("limits", "", "file to write each verdict to as a JSON line the moment it is reached, keyed by the limit it breaks (default: none)")
 	if err := fs.Parse(args); err != nil {
@@ -181,19 +180,14 @@ func limitsSink(path string) (io.Writer, func() error, error) {
 // returns is the one it logged, judged once, and it is what run exits on.
 // [LAW:one-source-of-truth]
 func measureSize(bin litBinary, workDir string, sz size, env []string, lim limits, run stepRunner, progress, records io.Writer) (result, gateError, error) {
-	fmt.Fprintf(progress, "generating %s: %d store(s) ...\n", sz, len(sz.members()))
-	members, err := generate(bin, workDir, sz, env, run)
+	fmt.Fprintf(progress, "generating %s ...\n", sz)
+	store, err := generate(bin, workDir, sz, env, run)
 	if err != nil {
 		return result{}, gateError{}, err
 	}
-	store := members[0]
 	// Bytes before probes, because the write probes change it: this is the size of
-	// the store the read timings below describe, and of the fleet beside it.
+	// the store the read timings below describe.
 	bytes, err := storeBytes(store.databasePath)
-	if err != nil {
-		return result{}, gateError{}, err
-	}
-	fleetBytes, err := fleetBytesOf(members)
 	if err != nil {
 		return result{}, gateError{}, err
 	}
@@ -202,7 +196,7 @@ func measureSize(bin litBinary, workDir string, sz size, env []string, lim limit
 	if err != nil {
 		return result{}, gateError{}, err
 	}
-	r := result{size: sz, imported: store.imported, bytes: bytes, fleetBytes: fleetBytes, samples: samples}
+	r := result{size: sz, imported: store.imported, bytes: bytes, samples: samples}
 	var verdict gateError
 	verdict.breaches = breaches(r, lim.budget)
 	if err := logVerdicts(progress, records, verdict.breaches); err != nil {
@@ -223,8 +217,8 @@ func measureSize(bin litBinary, workDir string, sz size, env []string, lim limit
 	if err := logVerdicts(progress, records, verdict.inputs); err != nil {
 		return result{}, gateError{}, err
 	}
-	fmt.Fprintf(progress, "storming %s, %d concurrent writers across %d store(s) ...\n", sz, stormWriters, len(members))
-	verdict.writers = storm(bin, sz, members, lim.budget, run)
+	fmt.Fprintf(progress, "storming %s, %d concurrent writers ...\n", sz, stormWriters)
+	verdict.writers = storm(bin, sz, store, lim.budget, run)
 	if err := logVerdicts(progress, records, verdict.writers); err != nil {
 		return result{}, gateError{}, err
 	}
@@ -241,19 +235,6 @@ func logVerdicts[V limitVerdict](progress, records io.Writer, vs []V) error {
 		}
 	}
 	return nil
-}
-
-// fleetBytesOf totals every member's store, the disk axis of a fleet.
-func fleetBytesOf(members []generatedStore) (int64, error) {
-	var total int64
-	for _, m := range members {
-		n, err := storeBytes(m.databasePath)
-		if err != nil {
-			return 0, err
-		}
-		total += n
-	}
-	return total, nil
 }
 
 // parseSizes turns the flag's text into the sizes to measure, or returns the
@@ -277,13 +258,12 @@ func parseSizes(raw string) ([]size, error) {
 		// exactly what generate() refuses; failing here names the real mistake
 		// instead of surfacing it as a directory error three steps later. And
 		// one set of stores under two names (`design,2800`) measures the same
-		// thing twice. `1074,10x-fleet` is neither: their measured stores share
-		// a row count, but one is a store and the other a fleet.
+		// thing twice.
 		for _, seen := range sizes {
 			if seen.name == sz.name {
 				return nil, fmt.Errorf("--sizes: %s is named twice", sz.name)
 			}
-			if slices.Equal(seen.members(), sz.members()) {
+			if seen.rows == sz.rows {
 				return nil, fmt.Errorf("--sizes: %s and %s are both %d rows", seen.name, sz.name, sz.rows)
 			}
 		}
