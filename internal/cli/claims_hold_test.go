@@ -347,3 +347,71 @@ func TestRepeatStartInThePublicCheckoutRecordsNothing(t *testing.T) {
 		t.Fatalf("repeat start recorded %d events, want none", len(after)-len(before))
 	}
 }
+
+// `lit show` prints the claim line of a held ticket's lane, after the assignee
+// it is so often mistaken for, naming the work that verifies the claim; a
+// ticket in a lane nobody holds prints none.
+func TestShowPrintsTheClaimLineOfAHeldLane(t *testing.T) {
+	t.Parallel()
+	h := holdHarness(t)
+	_, held := h.heldTicket(foreignStream, "other")
+	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Free epic"), Lane: storage.SharedLane, Topic: "hold", IssueType: "epic"})
+	free := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("free ticket"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: elsewhere.ID})
+	show := func(id model.ID) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runShow(t, h.ctx, &out, h.ap, []string{id.Raw()}); err != nil {
+			t.Fatalf("show %s: %v", id, err)
+		}
+		return out.String()
+	}
+
+	out := show(held.ID)
+	_, afterAssignee, found := strings.Cut(out, "\nassignee: ")
+	if !found {
+		t.Fatalf("show %s printed no assignee line:\n%s", held.ID, out)
+	}
+	_, claimLine, _ := strings.Cut(afterAssignee, "\n")
+	claimLine, _, _ = strings.Cut(claimLine, "\n")
+	if want := "verified: start " + held.ID.Raw() + " under a minute ago"; !strings.Contains(claimLine, want) {
+		t.Fatalf("the line after show %s's assignee = %q, want the claim line carrying %q:\n%s", held.ID, claimLine, want, out)
+	}
+	if out := show(free.ID); strings.Contains(out, "verified:") {
+		t.Fatalf("show %s, in a lane nobody holds, printed a claim line:\n%s", free.ID, out)
+	}
+}
+
+// This checkout's own lane narrows `lit next` only while its work verifies the
+// claim. It finishes the first ticket of a lane in epic B, below epic A's
+// ticket in rank: under the default window it holds the lane and `lit next`
+// serves the lane's next ticket, and under a 1ns window that same work
+// verifies nothing by the time `lit next` reads it, so routing goes by rank.
+func TestOwnLaneNarrowsNextOnlyWhileItsWorkVerifiesTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, config string
+		served       func(first, laneMate model.Issue) model.ID
+	}{
+		{"default window", "", func(_, laneMate model.Issue) model.ID { return laneMate.ID }},
+		{"1ns window", "[claims]\nfreshness_window = \"1ns\"\n", func(first, _ model.Issue) model.ID { return first.ID }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newReadyTestHarness(t)
+			if tc.config != "" {
+				h.useProjectConfig(tc.config)
+			}
+			epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic"})
+			first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A first"), Lane: storage.SharedLane, Topic: "own", IssueType: "task", ParentID: epicA.ID})
+			epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic"})
+			finished := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B finished"), Lane: storage.MustParseLane("ours"), Topic: "own", IssueType: "task", ParentID: epicB.ID})
+			laneMate := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B next"), Lane: storage.MustParseLane("ours"), Topic: "own", IssueType: "task", ParentID: epicB.ID})
+			h.transition(finished.ID, model.Start{Assignee: "agent"})
+			h.closeIssue(finished.ID, "")
+
+			if got, want := h.runNextRow().ID, tc.served(first, laneMate); got != want {
+				t.Fatalf("next served %s, want %s", got, want)
+			}
+		})
+	}
+}

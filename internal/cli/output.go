@@ -442,18 +442,6 @@ func printIssueFields(w io.Writer, detail model.IssueDetail, fields []string) er
 	return nil
 }
 
-// eventVerb names what an event did, from its Action, as the history trail and
-// a claim's evidence both print it. Plain field updates carry no Action;
-// "update" is their label. [LAW:dataflow-not-control-flow] absence of intent is
-// data, not a mode. [LAW:one-source-of-truth] one word for one event wherever
-// it shows.
-func eventVerb(action string) string {
-	if action == "" {
-		return "update"
-	}
-	return action
-}
-
 // printHistoryTrail renders the transition trail: one
 // "- [actor @ time] action reason" line per event, followed by that event's
 // indented change lines, with each plan review's line placed among the events
@@ -479,7 +467,13 @@ func printHistoryTrail(w io.Writer, events []model.IssueEvent, reviews []model.P
 	}
 	rows := make([]row, 0, len(events)+len(reviews))
 	for _, event := range events {
-		text := fmt.Sprintf("- [%s @ %s] %s %s\n", event.Actor, formatHistoryTimestamp(event.CreatedAt), model.HoldRow(eventVerb(event.Action)), event.Reason)
+		// Plain field updates carry no Action; "update" is their display label.
+		// [LAW:dataflow-not-control-flow] absence of intent is data, not a mode.
+		action := event.Action
+		if action == "" {
+			action = "update"
+		}
+		text := fmt.Sprintf("- [%s @ %s] %s %s\n", event.Actor, formatHistoryTimestamp(event.CreatedAt), model.HoldRow(action), event.Reason)
 		for _, change := range event.Changes {
 			from, to := emptyDash(change.From), emptyDash(change.To)
 			if texts, long := versions[change.Field]; long {

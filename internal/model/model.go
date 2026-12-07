@@ -1020,9 +1020,9 @@ const ActionSettle = "settle"
 
 // Decided reports whether someone chose the event. A settle is nobody's
 // choice: an apply or a sync carried the ticket onto a config's statuses at
-// whatever instant it happened to run, so it keeps no hold fresh and never
-// outranks a move a person made. [LAW:single-enforcer] every reader that
-// weighs events as activity or decisions asks here.
+// whatever instant it happened to run, so it never outranks a move a person
+// made. [LAW:single-enforcer] every reader that weighs events as decisions
+// asks here.
 func (e IssueEvent) Decided() bool { return e.Action != ActionSettle }
 
 type IssueDetail struct {

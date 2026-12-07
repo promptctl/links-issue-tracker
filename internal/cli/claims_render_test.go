@@ -78,7 +78,7 @@ func TestFormatClaimLineDossierNeedsNoLocalAddress(t *testing.T) {
 	evidence, lane := laneWithProgress(t, 1, 2, "active-ticket")
 	standings := claims.Standings{lane: claims.Held{Tenure: claims.Tenure{
 		By: elsewhereHolder, Since: renderNow.Add(-3 * time.Hour),
-		LastActivity: claims.Activity{IssueID: "active-ticket", Action: string(model.ActionStart), At: renderNow.Add(-2 * time.Hour)},
+		LastActivity: claims.Activity{IssueID: "active-ticket", Action: model.ActionStart, At: renderNow.Add(-2 * time.Hour)},
 	}}}
 	cc := claimContext{standings: standings, evidence: evidence} // no addresses
 
@@ -299,14 +299,14 @@ func TestClaimEvidenceSaysWhatVerifiedTheClaim(t *testing.T) {
 		want string
 	}{
 		{
-			name: "a lifecycle act names its verb",
-			last: claims.Activity{IssueID: "E.2", Action: string(model.ActionDone), At: renderNow.Add(-57 * time.Minute)},
+			name: "a completion names its verb",
+			last: claims.Activity{IssueID: "E.2", Action: model.ActionDone, At: renderNow.Add(-57 * time.Minute)},
 			want: "verified: done E.2 57 minutes ago",
 		},
 		{
-			name: "a plain edit is an update",
-			last: claims.Activity{IssueID: "E.2", At: renderNow.Add(-2 * time.Hour)},
-			want: "verified: update E.2 2 hours ago",
+			name: "a move names its verb",
+			last: claims.Activity{IssueID: "E.2", Action: model.ActionMove, At: renderNow.Add(-2 * time.Hour)},
+			want: "verified: move E.2 2 hours ago",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -43,14 +43,14 @@ func claimLineOf(held claims.Held, lane claims.Lane, addresses map[model.Attribu
 	return strings.Join(parts, " · ")
 }
 
-// claimEvidence is the work that verifies a held claim: the holder's last
-// activity in the lane — what it did, to which ticket, how long ago. A claim
-// that activity does not verify is not held, so there is no unverified wording
-// to render. Every surface that shows a claim prints it through here, so a
+// claimEvidence is the work that verifies a held claim: the holder's last act
+// of work in the lane — what it did, to which ticket, how long ago. A claim
+// that work does not verify is not held, so there is no unverified wording to
+// render. Every surface that shows a claim prints it through here, so a
 // holder's evidence reads one way wherever it appears. [LAW:single-enforcer]
 func claimEvidence(held claims.Held, now time.Time) string {
 	last := held.LastActivity
-	return fmt.Sprintf("verified: %s %s %s ago", eventVerb(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))
+	return fmt.Sprintf("verified: %s %s %s ago", last.Action, last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))
 }
 
 // claimPrefix is the badge half of the claim line: where a listing can walk

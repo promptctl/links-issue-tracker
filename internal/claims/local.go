@@ -33,16 +33,16 @@ import "github.com/promptctl/links-issue-tracker/internal/model"
 // ticket's); this type is the seam that work plugs into, as data.
 type LocalCheckouts struct {
 	workspace string
-	live      map[string]bool
+	live      map[string]struct{}
 }
 
 // NewLocalCheckouts records the live checkouts of one workspace by the stream
 // token each holds. Callers that cannot enumerate pass the zero LocalCheckouts
 // instead of calling this with a guess.
 func NewLocalCheckouts(workspaceID string, liveStreams []string) LocalCheckouts {
-	live := make(map[string]bool, len(liveStreams))
+	live := make(map[string]struct{}, len(liveStreams))
 	for _, stream := range liveStreams {
-		live[stream] = true
+		live[stream] = struct{}{}
 	}
 	return LocalCheckouts{workspace: workspaceID, live: live}
 }
@@ -68,5 +68,6 @@ func NewLocalCheckouts(workspaceID string, liveStreams []string) LocalCheckouts 
 // void every unattributed holder on the strength of having enumerated nothing.
 // [LAW:single-enforcer] Every reader of "is this holder gone" asks here.
 func (l LocalCheckouts) Void(at model.Attribution) bool {
-	return at.Present() && at.Workspace() == l.workspace && !l.live[at.Stream().Raw()]
+	_, listed := l.live[at.Stream().Raw()]
+	return at.Present() && at.Workspace() == l.workspace && !listed
 }

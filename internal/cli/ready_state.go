@@ -1101,9 +1101,9 @@ func printInlineDeps(w io.Writer, entry annotation.AnnotatedIssue, cc claimConte
 // The orphan annotation is a clock and only a clock: active, no update in
 // the threshold. It is enough to say a ticket has gone quiet and was never
 // enough to say its holder left. A lane somebody holds is not orphaned
-// whatever the row's own clock reads — the holder is active elsewhere in the
-// lane, or has locked their worktree, and the claim line printed directly
-// beneath names them; "(ORPHANED)" above that line would contradict it. Where
+// whatever the row's own clock reads — the holder's recent work elsewhere in
+// the lane verifies its claim, and the claim line printed directly beneath
+// names it; "(ORPHANED)" above that line would contradict it. Where
 // nobody holds the lane, the word stands: nothing was learned about the
 // holder.
 func inProgressSuffix(entry annotation.AnnotatedIssue, laneHeld bool) string {

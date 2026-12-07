@@ -21,13 +21,21 @@ type Freshness struct {
 	Window time.Duration
 }
 
-// Covers reports whether evidence recorded at t is still inside the window.
-// Evidence exactly on the boundary is covered: the window is how long a claim
-// survives, so the instant it turns is the last one it holds.
-// [LAW:single-enforcer] The one place the window is compared against a
-// timestamp, so "stale" cannot come to mean two things.
+// Covers reports whether evidence recorded at t is still inside the window as
+// of Now.
 func (f Freshness) Covers(t time.Time) bool {
-	return !t.Before(f.Now.Add(-f.Window))
+	return f.Spans(t, f.Now)
+}
+
+// Spans reports whether the window reaches from earlier to later: whether
+// evidence recorded at earlier still counts at the instant later. Evidence
+// exactly on the boundary counts: the window is how long a claim survives, so
+// the instant it turns is the last one it holds.
+// [LAW:single-enforcer] The one place the window is compared against a
+// timestamp, so "inside the window" means one thing whether the far end is now
+// or the next act of a run.
+func (f Freshness) Spans(earlier, later time.Time) bool {
+	return !earlier.Before(later.Add(-f.Window))
 }
 
 // Derive reads every lane's standing out of the evidence. It is the whole public
@@ -86,25 +94,25 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 	// (model.Attribution.Present) and holds the lane like any other. Derivation
 	// stops at it rather than scanning back to an older attributed event,
 	// because that older event is one we have positive evidence was superseded.
-	establisher, found := LatestEstablisher(admissible)
+	at, found := latestEstablisherAt(admissible)
 	if !found {
 		return Unclaimed{}
 	}
-	holder := establisher.Attribution
-	tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: activityOf(lastActivityOf(establisher, admissible, fresh.Window))}
+	establisher := admissible[at]
+	tenure := Tenure{By: establisher.Attribution, Since: establisher.CreatedAt, LastActivity: lastActivityOf(admissible[at:], fresh)}
 
-	// Leg 3 — the claim is verified: its holder's last activity in the lane is
-	// inside the window. That activity is the evidence that work is happening on
-	// the claim, and it is the only evidence lit reads: a session that has gone
+	// Leg 3 — the claim is verified: its holder's last work in the lane is
+	// inside the window. That work is the evidence that the claim is being
+	// worked, and it is the only evidence lit reads: a session that has gone
 	// quiet longer than the window may be working or may be dead, lit cannot
 	// tell which, and a wrong refusal stops the next session outright while a
 	// wrong release costs at most two sessions on one ticket, which the second
-	// notices. It is measured from the last activity, not the establishing
-	// event, so ordinary working commentary carries a claim through a long
-	// stretch on a single ticket. A claim it does not verify is over, and the
-	// lane is Unclaimed — the same value a lane nobody ever started derives,
-	// because an expired claim is not a claim and nothing downstream is owed the
-	// fact that one existed (links-claims-y6yz).
+	// notices. It is measured from the last work, not the establishing event,
+	// so the moves of a session working one ticket for a long stretch carry the
+	// claim through it. A claim it does not verify is over, and the lane is
+	// Unclaimed — the same value a lane nobody ever started derives, because an
+	// expired claim is not a claim and nothing downstream is owed the fact that
+	// one existed.
 	// [LAW:single-enforcer] This is the one place a claim's liveness is
 	// decided; consumers read Held or Unclaimed and never a clock of their own.
 	if !fresh.Covers(tenure.LastActivity.At) {
@@ -113,33 +121,26 @@ func standingOf(members []model.Issue, events []model.IssueEvent, fresh Freshnes
 	return Held{Tenure: tenure}
 }
 
-// lastActivityOf is the newest event of the establisher's checkout's unbroken
-// run of activity in the lane: the establishing event, then each event of the
-// same checkout that follows the one before it within the window. The first gap
-// the window does not cover ends the run, because the claim lapsed in that gap,
-// and a lapsed claim is over: a later edit by the same checkout — a grooming
-// pass labelling the lane's tickets weeks on — is no activity of a claim that
-// no longer exists, and only a new establishing event takes the lane again.
-// Read without the cut, one such edit revives a claim dead for weeks, and the
-// checkout that made it finds its `lit next` narrowed to a lane nobody works.
-//
-// The events are ordered oldest first, so the run is read forward from the
-// establisher. Any session's activity in the checkout continues the run; an
-// event nobody decided (IssueEvent.Decided) is no activity, so it continues
-// none. A gap is judged by Freshness.Covers at the later event's instant, so
-// "inside the window" means one thing whether the far end is now or an event.
-// [LAW:single-enforcer]
-func lastActivityOf(establisher model.IssueEvent, events []model.IssueEvent, window time.Duration) model.IssueEvent {
+// lastActivityOf is the newest act of the establisher's checkout's unbroken
+// run of work in the lane. run is the lane's events from the establishing
+// event on, oldest first, so the run is read forward from run[0]: each later
+// event of the same checkout whose verb is work on the claim (roles) continues
+// it, provided the window spans the gap from the act before. The first gap it
+// does not span ends the run, because the claim lapsed in that gap and a
+// lapsed claim is over: only a new establishing event takes the lane again.
+// Any session's work in the checkout continues the run; another checkout's
+// work, and every act that is not work, neither continues it nor breaks it.
+func lastActivityOf(run []model.IssueEvent, fresh Freshness) Activity {
+	establisher := run[0]
 	last := establisher
-	after := slices.IndexFunc(events, func(event model.IssueEvent) bool { return event.ID == establisher.ID }) + 1
-	for _, event := range events[after:] {
-		if event.Attribution != establisher.Attribution || !event.Decided() {
+	for _, event := range run[1:] {
+		if event.Attribution != establisher.Attribution || roleOf(event) == none {
 			continue
 		}
-		if !(Freshness{Now: event.CreatedAt, Window: window}).Covers(last.CreatedAt) {
+		if !fresh.Spans(last.CreatedAt, event.CreatedAt) {
 			break
 		}
 		last = event
 	}
-	return last
+	return activityOf(last)
 }
