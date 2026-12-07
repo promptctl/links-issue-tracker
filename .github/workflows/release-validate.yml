@@ -461,11 +461,15 @@ jobs:
 
           echo "release-manifest.json shape OK: $GOT"
 
-      # links-supply-chain-w6m9.1's acceptance criterion, checked against a
-      # REAL archive rather than the repo-root files the generator step wrote
-      # directly: this proves goreleaser's archives.files (.goreleaser.yml)
-      # actually picked them up, not just that tools/licenses ran.
-      # [LAW:verifiable-goals]
+      # The release archive carries the license bundle, the report, and the
+      # FORKS.md they cite, exactly as this commit generated or tracks them:
+      # checked against a REAL archive, byte for byte against the repo-root
+      # files, which proves goreleaser's archives.files (.goreleaser.yml)
+      # packed them. What the files SAY is the tools/licenses tests' job; they
+      # run on every pull request over the same inventory the generator step
+      # renders. Asserting content again here is a second enforcer that runs
+      # only after merge, and goes stale unseen until then.
+      # [LAW:single-enforcer] [LAW:verifiable-goals]
       - name: Assert release archive carries the license bundle + report
         run: |
           set -euo pipefail
@@ -484,63 +488,10 @@ jobs:
             exit 1
           fi
           tar -xzf "${archives[0]}" -C "$workdir" THIRD_PARTY_LICENSES LICENSE-REPORT.md FORKS.md
-          grep -q 'github.com/dolthub/dolt/go' "$workdir/THIRD_PARTY_LICENSES"
-          # Anchored to dolt's own section on purpose. compiler-rt ships the
-          # full Apache 2.0 text too, so a bare `Apache License` match over the
-          # whole bundle is no evidence about dolt: dolt's notice could vanish
-          # entirely and the unanchored grep would still pass on compiler-rt's
-          # copy. The point of this line is that the license TEXT rides along,
-          # not just the row.
-          #
-          # The window counts the bundle section's HEADER lines, and that header
-          # grows: replaced modules, of which dolt is one, carry a `Source:`
-          # line. This job does not run on pull requests, so a window that goes
-          # one line short fails at tag-cut and nowhere earlier.
-          # 12 keeps slack for another header line without reaching anywhere near
-          # the next section — the Apache text between them is ~200 lines, so the
-          # anchoring this check exists for is untouched.
-          grep -A 12 '^github.com/dolthub/dolt/go ' "$workdir/THIRD_PARTY_LICENSES" | grep -q 'Apache License'
-          grep -q '| github.com/dolthub/dolt/go | .* | Apache-2.0 |' "$workdir/LICENSE-REPORT.md"
-          # links-supply-chain-w6m9.4: the statically-linked native C libraries
-          # must ride the SAME shipped bundle, with their notice text — not just
-          # the Go modules. Check all four by both their report row and a notice
-          # substring unique to each embedded license text.
-          grep -q '| icu | 75.1 | Unicode-3.0 |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'UNICODE LICENSE V3' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '| zstd | 1.5.6 | BSD-3-Clause |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'Zstandard' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '| musl | 1.2.5 | MIT |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'musl as a whole is licensed under the following standard MIT license' "$workdir/THIRD_PARTY_LICENSES"
-          # compiler-rt's row is a compound SPDX expression, not a bare id: the
-          # component is MIT as part of Zig AND carries routines ported from
-          # Apache-licensed LLVM sources. Both notices ship, so both are checked.
-          grep -q '| compiler-rt | 0.14.0 | MIT AND Apache-2.0 WITH LLVM-exception |' "$workdir/LICENSE-REPORT.md"
-          grep -q 'The MIT License (Expat)' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q 'The LLVM Project is under the Apache License v2.0 with LLVM Exceptions' "$workdir/THIRD_PARTY_LICENSES"
-          # links-licensing-c0ce.15: the archive must also DISCLOSE that three
-          # of its components were built from somewhere other than the
-          # coordinate naming them. Without these lines the gate is satisfied by
-          # an archive that names dolt correctly and says nothing about the
-          # fork — and the greps above cannot see it, because
-          # `| github.com/dolthub/dolt/go | .* | Apache-2.0 |` matches whether
-          # or not a Source column exists.
-          # [LAW:verifiable-goals]
-          grep -q '| Module | Version | License | Source |' "$workdir/LICENSE-REPORT.md"
-          # All THREE substitutions go.mod declares, not just the first: the two
-          # forks and the vendored directory. Asserting one of three leaves a
-          # regression that drops the other two entirely invisible here.
-          grep -q '| github.com/dolthub/dolt/go | .* | Apache-2.0 | github.com/promptctl/dolt/go@' "$workdir/LICENSE-REPORT.md"
-          grep -q '| github.com/dolthub/go-mysql-server | .* | Apache-2.0 | github.com/promptctl/go-mysql-server@' "$workdir/LICENSE-REPORT.md"
-          grep -q '| github.com/dolthub/driver | .* | Apache-2.0 | ./internal/vendor/dolthub-driver |' "$workdir/LICENSE-REPORT.md"
-          grep -q '^Source: github.com/promptctl/dolt/go@' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '^Source: github.com/promptctl/go-mysql-server@' "$workdir/THIRD_PARTY_LICENSES"
-          grep -q '^Source: ./internal/vendor/dolthub-driver ' "$workdir/THIRD_PARTY_LICENSES"
-          # Both artifacts above tell a recipient to "see FORKS.md". The tar
-          # above would have failed already if it were missing, but assert it
-          # explicitly so the reason a future removal breaks this job is legible
-          # rather than a bare tar error. [FRAMING:representation]
-          test -s "$workdir/FORKS.md"
-          echo "OK: archive carries THIRD_PARTY_LICENSES + LICENSE-REPORT.md, covering dolt (Go) and all four native libs (icu, zstd, musl, compiler-rt), disclosing all three replace substitutions, and shipping the FORKS.md they cite"
+          for f in THIRD_PARTY_LICENSES LICENSE-REPORT.md FORKS.md; do
+            cmp "$f" "$workdir/$f" || { echo "the archive's $f is not the $f this commit generated or tracks" >&2; exit 1; }
+          done
+          echo "OK: the archive carries THIRD_PARTY_LICENSES, LICENSE-REPORT.md and FORKS.md byte for byte"
 
       # Stage the CycloneDX SBOM as a standalone, versioned release asset —
       # modeled on release-manifest.json, NOT on the in-archive license bundle:
@@ -589,20 +540,18 @@ jobs:
           fi
           echo "staged $DEST (content version $ACTUAL matches filename)"
 
-      # links-supply-chain-w6m9.2's acceptance criterion, checked against the
-      # STAGED dist/ asset (the exact bytes publish uploads), not the repo-root
-      # copy: the SBOM must validate as CycloneDX via the official cyclonedx-cli
-      # — the tool the ticket names — AND list github.com/dolthub/dolt at its
-      # pinned version. A validated-but-wrong SBOM (dolt dropped) still fails
-      # here because the content check is separate from the schema check.
-      # [LAW:verifiable-goals] [LAW:no-silent-failure]
+      # The staged SBOM (the exact bytes publish uploads) must validate as
+      # CycloneDX under the official cyclonedx-cli. What it SAYS (dolt listed at
+      # its version, every substitution's pedigree) is the tools/licenses SBOM
+      # tests' job, run on every pull request over the same inventory; this
+      # step holds only the external schema validator, which stays off the
+      # pull-request path on purpose. [LAW:single-enforcer] [LAW:verifiable-goals]
       #
       # Release-only, matching the staging step above: it validates the staged
-      # asset, which exists only for a release, and it keeps the external
-      # cyclonedx-cli download off the snapshot-gate critical path. publish
-      # (needs: validate) runs only after this passes, so a schema-invalid SBOM
-      # blocks the release loudly instead of shipping.
-      - name: Validate the CycloneDX SBOM and assert it covers dolt
+      # asset, which exists only for a release. publish (needs: validate) runs
+      # only after this passes, so a schema-invalid SBOM blocks the release
+      # loudly instead of shipping. [LAW:no-silent-failure]
+      - name: Validate the CycloneDX SBOM
         if: steps.kind.outputs.release == 'true'
         env:
           # Pinned so the validator version is a single, reviewable value — the
@@ -629,31 +578,7 @@ jobs:
           chmod +x "$bin"
 
           "$bin" validate --input-file "$SBOM" --input-format json --fail-on-errors
-
-          # dolt present exactly once, with a non-empty version. Explicit
-          # ($x | fn) forms throughout — a bare `.version | type == "string" and
-          # length > 0` would compute `length` against the wrong value (the same
-          # jq precedence trap the manifest assertion documents above).
-          jq -e '
-            ([.components[] | select(.name == "github.com/dolthub/dolt/go")]) as $d
-            | ($d | length) == 1
-              and ($d[0].version | type) == "string"
-              and ($d[0].version | length) > 0
-          ' "$SBOM" >/dev/null
-          # links-licensing-c0ce.15: dolt being LISTED is not the claim this
-          # SBOM makes about dolt. It is built from the promptctl fork, and the
-          # pedigree is the only place the document says so — a regression that
-          # dropped it leaves every assertion above green while the SBOM
-          # describes a component the binary does not contain.
-          # [LAW:verifiable-goals]
-          jq -e '
-            ([.components[] | select(.name == "github.com/dolthub/dolt/go")][0].pedigree) as $p
-            | ($p.notes | type) == "string"
-              and ($p.notes | length) > 0
-              and ($p.descendants | length) == 1
-              and ($p.descendants[0].purl | startswith("pkg:golang/github.com/promptctl/dolt/go@"))
-          ' "$SBOM" >/dev/null
-          echo "OK: $SBOM validates as CycloneDX, lists github.com/dolthub/dolt at $(jq -r '.components[] | select(.name=="github.com/dolthub/dolt/go") | .version' "$SBOM"), and discloses the promptctl fork it was built from"
+          echo "OK: $SBOM validates as CycloneDX"
 
       # The linux artifacts must be fully static musl binaries: no PT_INTERP,
       # no NEEDED, and they must EXECUTE on both a glibc host (this runner) and

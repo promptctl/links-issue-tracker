@@ -408,12 +408,18 @@ var replacementEntries = []Entry{
 	},
 }
 
-// componentsByName indexes a decoded SBOM's components. Every test that looks a
-// component up needs it, and each open-coded copy is another place to forget
-// that a duplicate name would silently overwrite an earlier entry.
-func componentsByName(bom wireBOM) map[string]wireComponent {
+// componentsByName indexes a decoded SBOM's components, and fails the test on a
+// name listed twice: an index would silently keep one of them, and an SBOM
+// that lists a component twice describes a binary that does not exist. Every
+// test that looks a component up goes through here, so each one also holds the
+// SBOM it decoded to one component per name. [LAW:single-enforcer]
+func componentsByName(t *testing.T, bom wireBOM) map[string]wireComponent {
+	t.Helper()
 	byName := make(map[string]wireComponent, len(bom.Components))
 	for _, c := range bom.Components {
+		if _, dup := byName[c.Name]; dup {
+			t.Errorf("the SBOM lists component %s more than once", c.Name)
+		}
 		byName[c.Name] = c
 	}
 	return byName
@@ -436,7 +442,7 @@ func componentsByName(bom wireBOM) map[string]wireComponent {
 // ancestors would assert that dolthub/dolt derives from promptctl's fork and
 // reverse the real genealogy in a field machines read without the notes.
 func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
-	byName := componentsByName(decodeSBOM(t, replacementEntries, "1.2.3"))
+	byName := componentsByName(t, decodeSBOM(t, replacementEntries, "1.2.3"))
 
 	t.Run("module replacement carries a resolvable descendant", func(t *testing.T) {
 		c := byName["github.com/dolthub/dolt/go"]
@@ -556,9 +562,9 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 func TestSBOMDisclosesEveryReplacementInTheRealBuild(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
-	byName := componentsByName(decodeSBOM(t, entries, "9.9.9"))
+	byName := componentsByName(t, decodeSBOM(t, entries, "9.9.9"))
+	replaces := parseRootGoMod(t).Replace
 
-	goModForks := forkPURLsFromGoMod(t)
 	replaced := 0
 	for _, e := range entries {
 		c, ok := byName[e.Module.Path]
@@ -592,11 +598,12 @@ func TestSBOMDisclosesEveryReplacementInTheRealBuild(t *testing.T) {
 			// used makes the assertion an identity: it holds even if
 			// moduleFields and parseReplacement between them mis-split every
 			// coordinate, because both sides would be wrong together.
-			want, ok := goModForks[e.Module.Path]
+			fork, ok := goModReplacement(replaces, e.Module.Path, e.Module.Version)
 			if !ok {
 				t.Errorf("%s is replaced in the linked set but go.mod declares no fork for it", e.Module.Path)
 				continue
 			}
+			want := goModulePURL(fork.Path, fork.Version)
 			if got := c.Pedigree.Descendants[0].PURL; got != want {
 				t.Errorf("%s descendant purl = %q, want %q (from go.mod)", e.Module.Path, got, want)
 			}
@@ -652,27 +659,4 @@ func TestSBOMPropertyNamesAreUnique(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no properties found in the SBOM; the uniqueness invariant went unchecked")
 	}
-}
-
-// forkPURLsFromGoMod reads the repository's own go.mod and returns, for every
-// replaced module path, the purl of the coordinate go.mod substitutes it with.
-//
-// It exists so the real-build pedigree guard can compare the SBOM against an
-// INDEPENDENT reading of the same fact. `go list` and modfile are two different
-// paths to the replace directives, so a defect anywhere between the go list
-// template and parseReplacement shows up as a disagreement rather than
-// cancelling out. The go.mod read itself goes through forks_test.go's
-// parseRootGoMod: "independent of go list" is the point, and a second private
-// copy of "how to read this repo's go.mod" would not add independence, only
-// drift. [LAW:one-source-of-truth]
-func forkPURLsFromGoMod(t *testing.T) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	for _, r := range parseRootGoMod(t).Replace {
-		if r.New.Version == "" || r.New.Path == r.Old.Path {
-			continue // a directory target or a version pin: no fork purl to expect
-		}
-		out[r.Old.Path] = goModulePURL(r.New.Path, r.New.Version)
-	}
-	return out
 }

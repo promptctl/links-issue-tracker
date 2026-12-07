@@ -1072,23 +1072,15 @@ setup-go@v5 (`cache: true`) → `go mod download` → `go run ./tools/licenses -
     on purpose. Platforms and keys are compared as one literal.
 14. **`Assert release archive carries the license bundle + report`**: asserts
     exactly one `dist/lit_*_linux_amd64.tar.gz`, extracts `THIRD_PARTY_LICENSES`,
-    `LICENSE-REPORT.md`, `FORKS.md`, and greps for the dolt module row, an `Apache License`
-    within 12 lines of dolt's bundle header, the four native-library rows
-    (`| icu | 75.1 | Unicode-3.0 |`, `| zstd | 1.5.6 | BSD-3-Clause |`,
-    `| musl | 1.2.5 | MIT |`, `| compiler-rt | 0.14.0 | MIT AND Apache-2.0 WITH LLVM-exception |`)
-    with a notice substring for each, the `| Module | Version | License | Source |` header, all
-    three `replace` disclosures (promptctl/dolt, promptctl/go-mysql-server,
-    `./internal/vendor/dolthub-driver`) in both artifacts, and a non-empty `FORKS.md`.
+    `LICENSE-REPORT.md`, `FORKS.md`, and `cmp`s each against the repo-root file of the same
+    name.
 15. **`Stage the SBOM as a versioned release asset`** — `if: steps.kind.outputs.release == 'true'`
 : copies `SBOM.cdx.json` to `dist/lit_<version>_sbom.cdx.json` and fails if
     `.metadata.component.version` differs from the filename version.
-16. **`Validate the CycloneDX SBOM…`** — release-only: downloads
+16. **`Validate the CycloneDX SBOM`** — release-only: downloads
     `cyclonedx-linux-x64` at pinned `CYCLONEDX_CLI_VERSION: v0.27.2` and verifies it against
     `CYCLONEDX_CLI_SHA256: 5e1595542a6367378a3944bbd3008caab3de65d572345361d3b9597b1dbbaaa0`
-    with `sha256sum -c`, runs `validate --input-file … --input-format json --fail-on-errors`,
-    then jq-asserts that `github.com/dolthub/dolt/go` appears exactly once with a non-empty
-    version and carries a pedigree whose single descendant purl starts
-    `pkg:golang/github.com/promptctl/dolt/go@`.
+    with `sha256sum -c`, then runs `validate --input-file … --input-format json --fail-on-errors`.
 17. **`Assert linux binaries are static and run on glibc + musl (amd64 + arm64)`**:
     for both arches, no `INTERP`, no `NEEDED`, and `docker run --platform linux/<arch> … alpine:3.20 lit version`;
     plus `lit version` natively for amd64.

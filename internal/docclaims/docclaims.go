@@ -169,16 +169,16 @@ func ShippedText(fsys fs.FS) (Corpus, error) {
 //
 // [LAW:one-source-of-truth] the import graph is where "what ships" is already
 // written down; a list of directories is a second copy of that fact, and the
-// copy is the half that rots. [LAW:parse-dont-validate] the set is constructed
-// by following imports rather than filtered by naming trees to skip, so a
-// vendored module dropped inside internal/ is out because nothing links it —
-// not because somebody remembered to name it. This package's own generated
-// manifest is excluded by the same rule, for the same reason.
+// copy is the half that rots. The set is constructed by following imports
+// rather than filtered by naming trees to skip, so a vendored module dropped
+// inside internal/ is out because nothing links it — not because somebody
+// remembered to name it. This package's own generated manifest is excluded by
+// the same rule, for the same reason.
 //
 // The test is linked AND sourced here, not "belongs to this module". A module
 // replaced onto a local path is source this repository carries and ships:
-// github.com/dolthub/driver lives in internal/vendor/dolthub-driver, and
-// internal/store imports it, so its eighteen documented error messages reach a
+// github.com/dolthub/driver/v2 lives in internal/vendor/dolthub-driver, and
+// internal/store imports it, so its documented error messages reach a
 // user of lit and are gated like any other. Its example/ program is in the same
 // tree and is linked by nothing, so it is out. Being vendored was never the
 // disqualifier — being unreachable is.

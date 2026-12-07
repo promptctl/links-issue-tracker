@@ -360,7 +360,7 @@ chapter's claim and survives deleting the real message. Three entries were being
 held up that way, including two chapters' `CREATE TABLE` anchored to an example
 table in the vendored driver.
 
-Vendored is not the disqualifier; unreachable is. `github.com/dolthub/driver` is
+Vendored is not the disqualifier; unreachable is. `github.com/dolthub/driver/v2` is
 `replace`d onto `internal/vendor/dolthub-driver` and imported by `internal/store`,
 so its documented error messages ship and are gated like any other.
 

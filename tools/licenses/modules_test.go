@@ -27,6 +27,17 @@ func TestParseModuleListAcceptReject(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses two records for one module that disagree", func(t *testing.T) {
+		// The build selects one version of each module path, so every package
+		// reports the same record; two that differ would drop one of them, and
+		// the substitution it may carry, from every artifact.
+		in := "github.com/example/mod\tv1.0.0\t/mod/dir\t\t\n" +
+			"github.com/example/mod\tv1.0.0\t/fork/dir\t./fork\t\n"
+		if _, err := parseModuleList(in); err == nil || !strings.Contains(err.Error(), "github.com/example/mod") {
+			t.Errorf("parseModuleList: err = %v, want a refusal naming the module", err)
+		}
+	})
+
 	t.Run("sorts by module path regardless of input order", func(t *testing.T) {
 		in := "zzz.example.com/z\tv1\t/mod/z\t\t\n" +
 			"aaa.example.com/a\tv1\t/mod/a\t\t\n"
