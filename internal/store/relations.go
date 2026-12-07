@@ -525,8 +525,9 @@ func rejectParentCycle(ctx context.Context, tx *sql.Tx, childID, parentID model.
 // child -> every parent it can climb to. Two details of that are load-bearing.
 //
 // No lifecycle predicate narrows it. Consumers each climb their own subset —
-// lifecycleChildrenByEpicIDs, for one, keeps a dead container's membership and
-// so traverses edges whose parent is archived or deleted — and a detector
+// the container-state descent (childStatesOf), for one, keeps a dead
+// container's membership and so traverses edges whose parent is archived or
+// deleted — and a detector
 // scoped to any single consumer's subset reports a clean hierarchy while some
 // other walk still meets a loop. Reading every stored edge makes this a
 // superset of all of them, which is the only version that cannot drift as

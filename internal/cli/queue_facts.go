@@ -21,8 +21,8 @@ import (
 //
 // It is a PROJECTION, not a copy. The queue has to be materialized to derive
 // these, but what survives the derivation is a map of ids and an int; the rows
-// and their relations are released with the gather that built them, so what a
-// command retains is its own view plus a few kilobytes.
+// and their relations are released with the gather that built them, so the
+// facts add a few kilobytes to what a command retains.
 // [LAW:polishing-by-subtraction] carry the answer, never the set it came from.
 type queueFacts struct {
 	unblocks       map[model.ID][]model.ID

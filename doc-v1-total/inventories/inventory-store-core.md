@@ -507,18 +507,20 @@ SELECT l.issue_id, l.label FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PA
 
 `childStatesUnder(ctx, rows []storage.StateRow, set) (map[model.ID][]model.State, error)` (`store.go`) is `storage.ContainerStates(rows, childrenOf, set)` (`internal/storage/issue_graph.go`), whose `childrenOf` is `childStatesOf(ctx, newIDSet(containers))`: the descent asks for one level of the hierarchy at a time, so this engine reads a level with one query whatever the number of containers on it. The descent applies `storage.VisibleUnder` and refuses a container that is its own descendant with `storage.ParentCycleError`, naming the loop from the container nearest the child up to the child. Tests: `TestAReadRefusesAStoredLoopOfEpicsByName` (`ListIssues` and `GetIssue` over a two-epic loop return `ParentCycleError` naming exactly those two; `hierarchy_cycle_test.go`), `TestListRefusesAStoredLoopByName` (`lit ls`: exit 7, reason `parent_cycle`; `internal/cli/parent_cycle_test.go`).
 
-`childStatesOf(ctx, containers idSet) (map[model.ID][]storage.StateRow, error)` (`store.go`) — the container ids joined as an `idSet` (an empty set is a join against no rows); every child is read, whatever its retention or its parent's:
+`childStatesOf(ctx, containers idSet) (map[model.ID][]storage.StateRow, error)` (`store.go`) — the container ids joined as an `idSet` (an empty set is a join against no rows); only the children their container counts are read, the WHERE clause being `storage.VisibleUnder` rendered for the planner (parent archived or deleted, or child neither), so a damaged child its container does not count fails no read of the container:
 ```sql
 SELECT r.dst_id, <stateColumnsQualified>
 FROM JSON_TABLE(?, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) AS epics
 JOIN relations r ON r.dst_id = epics.id
 JOIN issues i ON i.id = r.src_id
+JOIN issues p ON p.id = r.dst_id
 WHERE r.type = 'parent-child'
+	AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
 ORDER BY r.dst_id ASC, i.item_rank ASC
 ```
 failure → `fmt.Errorf("load child states: %w", err)`. Rows are scanned with `scanState(rows, &parent)` and grouped by parent in rank order.
 
-Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`).
+Evidence: listing query count for 1 epic equals that for 40 epics, measured by a counting `driver.Conn` that forces every query through `Prepare` (`lifecycle_hydration_query_count_test.go`, wrapper). An active epic's `Progress()` excludes archived children (`Total == 0`); the same epic once archived includes them (`Total == 1, Open == 1`) (`store_test.go`). A live epic, its listing, the live set and Doctor answer over an archived child whose `archived_at` does not parse, and over a damaged top-level archived row (`TestADamagedArchivedRowFailsNoReadOfLiveWork`, `damaged_frozen_rows_test.go`).
 
 #### 5.4 `GetIssue(ctx, id) (model.Issue, error)`
 

@@ -3007,9 +3007,8 @@ func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.St
 	for _, row := range rows {
 		base := rowFields(row.Issue, labelsByID[row.Issue.ID])
 		base.Inherited = inherited[row.Issue.ID]
-		// [LAW:single-enforcer] This store hydrator is the only read boundary
-		// that turns row status plus child relations into model lifecycle state.
-		// HydrateRow owns the container-vs-leaf dispatch.
+		// [LAW:single-enforcer] HydrateRow owns the container-vs-leaf
+		// dispatch that turns row status plus child states into lifecycle state.
 		issue, err := model.HydrateRow(base, row.Status, childStates[row.Issue.ID], set)
 		if err != nil {
 			return nil, err
@@ -3034,17 +3033,24 @@ func (s *Store) childStatesUnder(ctx context.Context, rows []storage.StateRow, s
 	}, set)
 }
 
-// childStatesOf reads the state row of every child of each container in
-// containers, grouped by container and in rank order. Which of them count
-// toward the container's state is the descent's to decide (storage.VisibleUnder),
-// so every child is read.
+// childStatesOf reads the state row of each child that counts toward its
+// container's state, for each container in containers, grouped by container
+// and in rank order. The WHERE clause is storage.VisibleUnder rendered for the
+// planner (a container out of the flow counts every child, a live one only its
+// live children), so a child the container does not count is never read, and
+// damage on it cannot fail the read of a container that has no use for it.
+// storage.ContainerStates applies VisibleUnder again to what this returns,
+// which keeps every row. [LAW:one-source-of-truth] The conformance case
+// container_state_follows_live_children holds this rendering to the rule.
 func (s *Store) childStatesOf(ctx context.Context, containers idSet) (map[model.ID][]storage.StateRow, error) {
 	containerRows, arg := containers.rows("epics")
 	rows, err := s.db.QueryContext(ctx, `SELECT r.dst_id, `+stateColumnsQualified+`
 		FROM `+containerRows+`
 		JOIN relations r ON r.dst_id = epics.id
 		JOIN issues i ON i.id = r.src_id
+		JOIN issues p ON p.id = r.dst_id
 		WHERE r.type = 'parent-child'
+			AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL OR (i.archived_at IS NULL AND i.deleted_at IS NULL))
 		ORDER BY r.dst_id ASC, i.item_rank ASC`, arg)
 	if err != nil {
 		return nil, fmt.Errorf("load child states: %w", err)
