@@ -25,6 +25,9 @@ import (
 // unrepresentable and no callsite defends against it.
 type childStatus interface {
 	marker() string
+	// clearing is what makes each reason holding the child back stop holding
+	// it, one line per reason: none for a child nothing holds back.
+	clearing(child model.ID) []string
 }
 
 // statusStanding is a child whose lifecycle already answers the reader: it has
@@ -43,9 +46,13 @@ type statusStanding struct{ standing string }
 
 func (s statusStanding) marker() string { return "[" + s.standing + "]" }
 
+func (statusStanding) clearing(model.ID) []string { return nil }
+
 type statusReady struct{}
 
 func (statusReady) marker() string { return "[ready]" }
+
+func (statusReady) clearing(model.ID) []string { return nil }
 
 // statusBlocked is a child the readiness gate holds back, carrying every reason
 // it holds it back FOR (blockedBy, which cannot be empty).
@@ -67,6 +74,14 @@ func (s statusBlocked) marker() string {
 	// finding the child still unservable. The backlog names them all too, so
 	// the two surfaces read alike.
 	return "[blocked: " + strings.Join(phrases, "; ") + "]"
+}
+
+func (s statusBlocked) clearing(child model.ID) []string {
+	var lines []string
+	for _, reason := range s.reasons.all() {
+		lines = append(lines, reason.Phrase()+": "+reason.clears(child))
+	}
+	return lines
 }
 
 // epicChild pairs a child issue with its already-classified display status, so
@@ -428,13 +443,20 @@ func renderCrossSubsection(header string, edges []crossEpicEdge) string {
 
 // renderChildLine renders one child row. The focused row gets a "▶" gutter and
 // a trailing "(you are here)"; both gutters occupy the same width so titles stay
-// aligned.
+// aligned. Under the focused row, each reason holding it back says what clears
+// it, as the refusal of its start would.
 func renderChildLine(child epicChild, focused bool) string {
 	prefix, suffix := "    ", ""
+	var clearing []string
 	if focused {
 		prefix, suffix = "  ▶ ", "   (you are here)"
+		clearing = child.Status.clearing(child.Issue.ID)
 	}
-	return fmt.Sprintf("%s%-*s %s  %s%s%s", prefix, statusMarkerWidth, child.Status.marker(), child.Issue.ID, child.Issue.Title, laneTag(child.Issue.Lane), suffix) + "\n"
+	line := fmt.Sprintf("%s%-*s %s  %s%s%s", prefix, statusMarkerWidth, child.Status.marker(), child.Issue.ID, child.Issue.Title, laneTag(child.Issue.Lane), suffix) + "\n"
+	for _, clears := range clearing {
+		line += "        " + clears + "\n"
+	}
+	return line
 }
 
 // laneTag renders a child's lane as an inline tag so the epic plan shows which

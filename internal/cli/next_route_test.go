@@ -1489,7 +1489,7 @@ func TestExhaustionNamesTheScopesOwnTicketHeldByALabel(t *testing.T) {
 		note  string
 	}{
 		{label: annotation.ExternalLabel, note: "on your path but waiting on an event outside this repository"},
-		{label: annotation.NeedsDesignLabel, note: "on your path but held by something about the ticket itself"},
+		{label: annotation.NeedsDesignLabel, note: "on your path but held by what the brackets name"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			h := newReadyTestHarness(t)
@@ -1504,7 +1504,7 @@ func TestExhaustionNamesTheScopesOwnTicketHeldByALabel(t *testing.T) {
 			if !ok {
 				t.Fatalf("routeNext = %#v (%T), want Exhausted — A.1 is held by %q and A.2 waits behind it", outcome, outcome, tc.label)
 			}
-			want := "no ready work in epic(s) " + epicA.ID.Raw() + " (0/2 done) — held here: " + lead.ID.Raw() + " (" + tc.note
+			want := "no ready work in epic(s) " + epicA.ID.Raw() + " (0/2 done) — held here: " + lead.ID.Raw() + " [" + tc.label + "] (" + tc.note
 			if msg := exhausted.Error(); !strings.HasPrefix(msg, want) {
 				t.Fatalf("exhausted.Error() = %q, want it to start %q", msg, want)
 			}

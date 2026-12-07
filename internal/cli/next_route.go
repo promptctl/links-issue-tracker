@@ -301,7 +301,24 @@ type rowReach struct {
 // `lit show` acts on the ticket, since an epic cannot be started, and the epic
 // is what blocks. Every other entry is its own id. [LAW:dataflow-not-control-flow]
 // the last inch of rendering, where the two arms are different phrases.
-func (r rowReach) name() string { return workName(r.ID, r.Row.ID) }
+func (r rowReach) name() string { return workName(r.ID, r.Row.ID) + heldFor(r.Row) }
+
+// heldFor names, in brackets, the reasons holding row back that no other
+// ticket's finishing clears — a reserved label, a missing field, on the
+// ticket or passed down from an epic above it, which the phrase names — and
+// nothing when none does, so a row held by itself says what holds it.
+func heldFor(row annotation.AnnotatedIssue) string {
+	var phrases []string
+	for _, reason := range ClassifyReadiness(row.Annotations).BlockingReasons() {
+		if !reason.waitsOnOtherWork() {
+			phrases = append(phrases, reason.Phrase())
+		}
+	}
+	if len(phrases) == 0 {
+		return ""
+	}
+	return " [" + strings.Join(phrases, "; ") + "]"
+}
 
 // workName names a dependency by the work read through it: "<work> under
 // <dependency>" when the work is a ticket under it, and the dependency's own id
@@ -1138,13 +1155,13 @@ const showsTheHolder = " — `lit show` it names the holder and the work that ve
 var (
 	exhaustedNotes = reachNotes{
 		reachHeldFresh:       "on your path but claimed by another checkout right now" + showsTheHolder,
-		reachHeldByItself:    "on your path but held by something about the ticket itself — `lit show` it names what",
+		reachHeldByItself:    "on your path but held by what the brackets name, on the ticket or an epic above it — `lit show` it says what clears it",
 		reachNotReady:        "on your path but not startable right now — `lit show` it",
 		reachAwaitingOutside: "on your path but waiting on an event outside this repository — `lit show` it names the event",
 	}
 	poolNotes = reachNotes{
 		reachHeldFresh:       "in progress or claimed in a lane another checkout holds right now" + showsTheHolder,
-		reachHeldByItself:    "held by something about the ticket itself — `lit show` it names what",
+		reachHeldByItself:    "held by what the brackets name, on the ticket or an epic above it — `lit show` it says what clears it",
 		reachNotReady:        "not startable right now — `lit show` it names what blocks it",
 		reachAwaitingOutside: "waiting on an event outside this repository — `lit show` it names the event",
 	}
