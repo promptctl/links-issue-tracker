@@ -89,7 +89,7 @@ func printIDListLine[T fmt.Formatter](w io.Writer, indent, label string, ids []T
 }
 
 func printIssueSummary(w io.Writer, issue model.Issue) error {
-	_, err := fmt.Fprintf(w, "%s [%s/%s/%s/%s] %s%s\n", issue.ID, formatIssueState(issue), issue.IssueType, issue.Topic, issue.Priority, issue.Title, formatLabels(issue.Labels))
+	_, err := fmt.Fprintf(w, "%s [%s/%s/%s/%s] %s%s\n", issue.ID, formatIssueState(issue), issue.IssueType, issue.Topic, issue.Priority, issue.Title, formatLabels(issue))
 	return err
 }
 
@@ -178,9 +178,13 @@ func updateDocuments(columnsExpr string) (issueListRenderer, error) {
 			if _, err := io.WriteString(w, "---\n"); err != nil {
 				return err
 			}
+			doc, err := updateDocument(relations[issue.ID])
+			if err != nil {
+				return fmt.Errorf("encode the update document of %s: %w", issue.ID, err)
+			}
 			enc := yaml.NewEncoder(w)
 			enc.SetIndent(2)
-			if err := enc.Encode(storage.BulkUpdateDocument(relations[issue.ID])); err != nil {
+			if err := enc.Encode(doc); err != nil {
 				return fmt.Errorf("encode the update document of %s: %w", issue.ID, err)
 			}
 			if err := enc.Close(); err != nil {
@@ -189,6 +193,34 @@ func updateDocuments(columnsExpr string) (issueListRenderer, error) {
 		}
 		return nil
 	}, nil
+}
+
+// inheritedComment is the line above an update document's `labels:` key that
+// names what the issue inherits, or none when it inherits nothing.
+func inheritedComment(issue model.Issue) string {
+	summary := inheritedSummary(issue, ", ")
+	if summary == "" {
+		return ""
+	}
+	return "inherited, not edited here: " + summary
+}
+
+// updateDocument is the bulk update document of one issue, with the labels it
+// inherits as a comment above its `labels:` key. The key states the labels the
+// issue carries, which an edit can change; what it has from the epics above it
+// is shown beside them and read back as nothing, so writing the file back
+// stores no inherited label on the issue.
+func updateDocument(rel storage.IssueRelations) (*yaml.Node, error) {
+	var doc yaml.Node
+	if err := doc.Encode(storage.BulkUpdateDocument(rel)); err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value == "labels" {
+			doc.Content[i].HeadComment = inheritedComment(rel.Issue)
+		}
+	}
+	return &doc, nil
 }
 
 func printIssueTable(w io.Writer, issues []model.Issue, columns []columnSpec, cells map[model.ID]derivedColumns) error {
@@ -222,7 +254,7 @@ func printIssueLines(w io.Writer, issues []model.Issue, columns []columnSpec, ce
 func printIssueDetail(w io.Writer, detail model.IssueDetail, claim []string) error {
 	issue := detail.Issue
 	archivedAt, deletedAt := model.RetentionTimestamps(issue.Retention())
-	if _, err := fmt.Fprintf(w, "%s\n%s\n\ntype: %s\ntopic: %s\npriority: %s\nlabels: %s\narchived: %s\ndeleted: %s\n", issue.ID, issue.Title, issue.IssueType, issue.Topic, issue.Priority, emptyDash(joinTexts(issue.Labels, ", ")), formatOptionalTime(archivedAt), formatOptionalTime(deletedAt)); err != nil {
+	if _, err := fmt.Fprintf(w, "%s\n%s\n\ntype: %s\ntopic: %s\npriority: %s\nlabels: %s\narchived: %s\ndeleted: %s\n", issue.ID, issue.Title, issue.IssueType, issue.Topic, issue.Priority, emptyDash(labelSummary(issue, ", ")), formatOptionalTime(archivedAt), formatOptionalTime(deletedAt)); err != nil {
 		return err
 	}
 	// [LAW:dataflow-not-control-flow] Capability presence is the type-encoded
@@ -364,11 +396,14 @@ var issueFieldNames = map[string]func(model.IssueDetail) string{
 	"status":      func(d model.IssueDetail) string { return statusWord(d.Issue) },
 	"assignee":    func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.AssigneeValue()) },
 	"labels":      func(d model.IssueDetail) string { return joinTexts(d.Issue.Labels, ",") },
-	"rank":        func(d model.IssueDetail) string { return model.HoldRow(d.Issue.Rank) },
-	"lane":        func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.Lane) },
-	"follows_up":  func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.FollowsUp) },
-	"created_at":  func(d model.IssueDetail) string { return d.Issue.CreatedAt.Format(time.RFC3339) },
-	"updated_at":  func(d model.IssueDetail) string { return d.Issue.UpdatedAt.Format(time.RFC3339) },
+	// inherited_labels is what the issue has from the epics above it, apart
+	// from labels, which stays the issue's own: what an edit can change.
+	"inherited_labels": func(d model.IssueDetail) string { return inheritedSummary(d.Issue, ",") },
+	"rank":             func(d model.IssueDetail) string { return model.HoldRow(d.Issue.Rank) },
+	"lane":             func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.Lane) },
+	"follows_up":       func(d model.IssueDetail) string { return fmt.Sprint(d.Issue.FollowsUp) },
+	"created_at":       func(d model.IssueDetail) string { return d.Issue.CreatedAt.Format(time.RFC3339) },
+	"updated_at":       func(d model.IssueDetail) string { return d.Issue.UpdatedAt.Format(time.RFC3339) },
 }
 
 // statusWord is the one word every surface shows for where an issue stands: a
@@ -761,16 +796,47 @@ func emptyDash(s string) string {
 	return s
 }
 
-func printLabels(w io.Writer, labels []model.Text) error {
-	_, err := fmt.Fprintln(w, joinTexts(labels, ","))
+func printLabels(w io.Writer, issue model.Issue) error {
+	_, err := fmt.Fprintln(w, labelSummary(issue, ","))
 	return err
 }
 
-func formatLabels(labels []model.Text) string {
-	if len(labels) == 0 {
+func formatLabels(issue model.Issue) string {
+	summary := labelSummary(issue, ",")
+	if summary == "" {
 		return ""
 	}
-	return " [" + joinTexts(labels, ",") + "]"
+	return " [" + summary + "]"
+}
+
+// labelSummary is every label an issue has as a reader sees it: its own,
+// joined by sep, then the labels it inherits, each epic's apart and named
+// ("perf; from E1: needs-design"), so what the ticket carries and what it has
+// only while it sits under an epic never read as one list.
+func labelSummary(issue model.Issue, sep string) string {
+	var parts []string
+	if len(issue.Labels) > 0 {
+		parts = append(parts, joinTexts(issue.Labels, sep))
+	}
+	if inherited := inheritedSummary(issue, sep); inherited != "" {
+		parts = append(parts, inherited)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// inheritedSummary is the labels an issue inherits, one "from <epic>: ..."
+// group per epic, nearest epic first.
+func inheritedSummary(issue model.Issue, sep string) string {
+	var groups []string
+	for i := 0; i < len(issue.Inherited); {
+		epic := issue.Inherited[i].From
+		var labels []model.Text
+		for ; i < len(issue.Inherited) && issue.Inherited[i].From == epic; i++ {
+			labels = append(labels, issue.Inherited[i].Label)
+		}
+		groups = append(groups, fmt.Sprintf("from %s: %s", epic, joinTexts(labels, sep)))
+	}
+	return strings.Join(groups, "; ")
 }
 
 // joinTexts joins each text held to its row, so the joined row holds them all.

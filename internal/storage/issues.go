@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -216,10 +217,23 @@ func (r RemoveLabel) PlanChange(current model.Issue) (Change, error) {
 		return Change{}, err
 	}
 	kept := slices.DeleteFunc(model.RawTexts(current.Labels), func(label string) bool { return label == name })
-	if len(kept) == len(current.Labels) {
+	if len(kept) < len(current.Labels) {
+		return labelsEdit(kept, r.Actor), nil
+	}
+	var carriers []string
+	for _, inherited := range current.Inherited {
+		if inherited.Label.Raw() == name {
+			carriers = append(carriers, inherited.From.Raw())
+		}
+	}
+	if len(carriers) == 0 {
 		return Change{}, NotFoundError{Entity: "label", ID: current.ID + "/" + model.ID(name)}
 	}
-	return labelsEdit(kept, r.Actor), nil
+	// The issue has the label only while it sits under the epics carrying
+	// it, so the edit that removes it is on them, or a move out from under
+	// them: name both rather than a bare not-found.
+	return Change{}, model.ValidationError{Message: fmt.Sprintf("%s does not carry %s; it has it from epic %s above it: remove it there (`lit label rm %s %s`), or move %s out from under it (`lit parent set --child %s --parent <epic>`)",
+		current.ID, name, strings.Join(carriers, " and "), carriers[0], name, current.ID, current.ID)}
 }
 
 func labelsEdit(labels []string, actor string) Change {

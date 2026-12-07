@@ -95,7 +95,7 @@ var columnRegistry = []columnSpec{
 	{name: "rank", render: func(i model.Issue, _ derivedColumns) string { return emptyDash(i.Rank) }},
 	{name: "assignee", render: func(i model.Issue, _ derivedColumns) string { return emptyDash(fmt.Sprint(i.AssigneeValue())) }},
 	{name: "labels", render: func(i model.Issue, _ derivedColumns) string {
-		return emptyDash(joinTexts(i.Labels, ","))
+		return emptyDash(labelSummary(i, ","))
 	}},
 	{name: "updated_at", render: func(i model.Issue, _ derivedColumns) string {
 		return i.UpdatedAt.Format(time.RFC3339)
