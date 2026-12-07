@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 )
 
@@ -58,30 +59,22 @@ func Build(ctx context.Context, dir string, output io.Writer, race bool) (Binary
 	if err != nil {
 		return Binary{}, err
 	}
-	// A Binary is one this host runs, so this host decides both what the build
-	// targets and what the file is called: a GOOS or GOARCH set in the
-	// environment or by `go env -w` would otherwise build for a platform the
-	// file's name does not match, and Windows runs only a file whose extension
-	// PATHEXT lists. [LAW:one-source-of-truth]
+	// The build runs in root and the probe in the caller's directory, so a
+	// relative dir would name a different file to each. It is resolved once,
+	// here, and every use reads the one absolute path.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Binary{}, fmt.Errorf("resolve the build directory %q: %w", dir, err)
+	}
 	name := "lit"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	path := filepath.Join(dir, name)
-	args := []string{"build", "-buildvcs=false"}
-	if race {
-		args = append(args, "-race")
-	}
-	args = append(args, "-o", path, "./cmd/lit")
-	// The program is named here, so what the build starts is go, and nothing a
-	// caller could hand it. [LAW:types-are-the-program]
-	build := exec.CommandContext(ctx, "go", args...)
-	build.Dir = root
-	build.Env = append(os.Environ(), "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH)
+	path := filepath.Join(abs, name)
+	build := buildCommand(ctx, root, path, race, os.Environ())
 	build.Stdout, build.Stderr = output, output
-	build.WaitDelay = buildWaitDelay
 	if err := build.Run(); err != nil {
-		return Binary{}, fmt.Errorf("go %v in %s: %w (if this is a cgo/ICU failure, run `just setup` once)", args, root, err)
+		return Binary{}, fmt.Errorf("%v in %s: %w (if this is a cgo/ICU failure, run `just setup` once)", build.Args, root, err)
 	}
 	// A path that compiled is not yet a binary that runs: a cgo link against
 	// a library that has since moved produces exactly that, an executable that
@@ -92,6 +85,30 @@ func Build(ctx context.Context, dir string, output io.Writer, race bool) (Binary
 		return Binary{}, fmt.Errorf("the built lit failed `lit version`: %w\n%s", err, out)
 	}
 	return Binary{path: path}, nil
+}
+
+// buildCommand is the `go build` of ./cmd/lit in root, writing path, under the
+// environment it is handed.
+//
+// A Binary is one this host runs, so this host decides both what the build
+// targets and, in Build, what the file is called: a GOOS or GOARCH in the
+// environment or set by `go env -w` would otherwise build for a platform the
+// file's name does not match, and Windows runs only a file whose extension
+// PATHEXT lists. The host's values are appended after everything inherited,
+// and os/exec takes a repeated key's last value. [LAW:one-source-of-truth]
+func buildCommand(ctx context.Context, root, path string, race bool, environ []string) *exec.Cmd {
+	args := []string{"build", "-buildvcs=false"}
+	if race {
+		args = append(args, "-race")
+	}
+	args = append(args, "-o", path, "./cmd/lit")
+	// The program is named here, so what the build starts is go, and nothing a
+	// caller could hand it. [LAW:types-are-the-program]
+	build := exec.CommandContext(ctx, "go", args...)
+	build.Dir = root
+	build.Env = append(slices.Clip(environ), "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH)
+	build.WaitDelay = buildWaitDelay
+	return build
 }
 
 // ModuleRoot is the directory of the go.mod above this file, as it was
