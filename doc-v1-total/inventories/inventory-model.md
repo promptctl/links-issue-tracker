@@ -1567,7 +1567,6 @@ Complete registered kind set (`annotation.go`):
 |---|---|---|---|
 | `MissingField` | `missing_field` | `RoleBlocking` | a required field is empty or unset |
 | `OpenDependency` | `open_dependency` | `RoleBlocking` | issue depends on an open ticket |
-| `InheritedDependency` | `inherited_dependency` | `RoleBlocking` | an open ticket blocks an epic this issue sits under |
 | `RankInversion` | `rank_inversion` | `RoleRankInversion` | dependency is ranked below the dependent |
 | `Orphaned` | `orphaned` | `RoleOrphaned` | active with no update past the orphaned threshold |
 | `NeedsDesign` | `needs_design` | `RoleBlocking` | carries the needs-design label |
@@ -1575,9 +1574,20 @@ Complete registered kind set (`annotation.go`):
 | `EarlierSiblingPending` | `earlier_sibling_pending` | `RoleBlocking` | an earlier same-lane sibling under the parent epic is still open |
 | `FocusPath` | `focus_path` | `RoleNone` | a focused goal or a derived prerequisite of one; an ordering signal |
 
-Alias (`annotation.go`): `init()` maps the registry key `"blocked_by"` to
+Beside every kind whose disposition is a `Blocker`, `register` mints its
+passed-down twin: key `inherited_<key>` (`inherited_missing_field`,
+`inherited_open_dependency`, `inherited_needs_design`, `inherited_external`,
+`inherited_earlier_sibling_pending`), disposition `ViaEpic{Of: <the kind's
+Blocker>}`, role `RoleBlocking`: the reason an epic above the issue holds for
+itself, passed down to the issue. `Kind.PassedDown()` returns the twin, and the
+zero `Kind` for a kind that does not block or for a twin. An annotation of a
+twin names its epic in `Annotation.Via`, and an annotation of any other kind
+leaves it empty; `ClassifyReadiness` panics on a mismatch.
+
+Aliases (`annotation.go`): `init()` maps the registry key `"blocked_by"` to
 the **same** `OpenDependency` kind — a deserialization alias for data written
-before the rename. It is never minted as its own kind.
+before the rename — and `"inherited_dependency"` to `OpenDependency`'s twin.
+Neither is minted as its own kind.
 
 - `Kinds() []Kind` — `annotation.go`: a fresh copy of the canonical kinds
   in declaration order; aliases excluded. Pinned by `TestKindsExcludesAliases`

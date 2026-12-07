@@ -598,11 +598,13 @@ each annotation is dispatched on its declared `ReadinessRole`:
   (`readiness.go`).
 
 `IsReady() := len(blocking) == 0` (`readiness.go`). So an issue is **ready**
-iff it has no `MissingField`, no `OpenDependency`, no `InheritedDependency`, no
-`EarlierSiblingPending`, no `NeedsDesign`, and no `External` annotation. `DependencyIDs()`
-returns the details of the `OpenDependency` and `InheritedDependency` reasons,
-and `DependencyLabels()` the same list with ` (via epic)` appended to each
-inherited one, which the backlog and `lit next` print on their `blocked by:`
+iff it has no annotation of a blocking kind: `MissingField`, `OpenDependency`,
+`EarlierSiblingPending`, `NeedsDesign`, `External`, or the passed-down twin of
+any of them, which an epic above the issue raises on it (`newEpicBlockAnnotator`
+judges each epic above by the issue's own annotator set). `DependencyIDs()`
+returns the ids of the `OpenDependency` reasons and their twins, each once, and
+`DependencyLabels()` the same reasons with ` (via epic <epic>)` appended to each
+one passed down, which the backlog and `lit next` print on their `blocked by:`
 lines (`readiness.go`).
 
 **Step 5 — canonical ordering** (`cli.go`): the rows arrive in the listing's
@@ -972,9 +974,9 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
   not-started child gets the readiness verdict — ready →
   `[ready]`, otherwise `[blocked: <reason>[; <reason>…]]` over every blocking
   reason the annotation registry minted, phrased by `BlockingReason.Phrase`
-  (`readiness.go`): `blocker <id> still open` (`blocker <id> (via epic) still
-  open` for one an epic above passes down), `earlier sibling <id> still open`,
-  `missing <field>`, `needs-design`, `external`.
+  (`readiness.go`): `blocker <id> still open`, `earlier sibling <id> still
+  open`, `missing <field>`, `needs-design`, `external`, and for a reason an
+  epic above passes down, the epic's phrase followed by ` (via epic <epic>)`.
 - Cross-epic edges: for the epic node and every child that is not closed, each
   open `BlockedBy` outside the epic membership set becomes a `BlockedFromOutside`
   edge, and each open `Blocks` outside becomes a `BlocksOutside` edge
