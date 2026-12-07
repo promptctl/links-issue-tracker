@@ -490,26 +490,24 @@ func TestEverySubstitutionTheBinaryLinksIsDisclosed(t *testing.T) {
 		} else if strings.HasPrefix(section, header+"Source: ") {
 			t.Errorf("bundle: %s carries a Source line, but go.mod substitutes nothing for it", e.Module.Path)
 		}
-		row := reportRow(report.String(), e.Module.Path)
-		if !strings.HasSuffix(row, " | "+cell+" |") {
+		row, ok := reportRow(report.String(), e.Module.Path)
+		if !ok {
+			t.Errorf("report: no row for %s", e.Module.Path)
+		} else if !strings.HasSuffix(row, " | "+cell+" |") {
 			t.Errorf("report: the row for %s is %q, want its Source cell to read %q", e.Module.Path, row, cell)
 		}
 	}
 }
 
-// reportRow returns the report's table row for module path, or "" when it has
-// none.
-func reportRow(report, path string) string {
-	prefix := "\n| " + path + " | "
-	i := strings.Index(report, prefix)
-	if i < 0 {
-		return ""
+// reportRow returns the report's table row for module path; ok is false when
+// the report has none.
+func reportRow(report, path string) (row string, ok bool) {
+	_, after, ok := strings.Cut(report, "\n| "+path+" | ")
+	if !ok {
+		return "", false
 	}
-	row := report[i+1:]
-	if j := strings.IndexByte(row, '\n'); j >= 0 {
-		row = row[:j]
-	}
-	return row
+	rest, _, _ := strings.Cut(after, "\n")
+	return "| " + path + " | " + rest, true
 }
 
 // TestGoModReplacementPrefersTheExactVersion: the go command applies a
