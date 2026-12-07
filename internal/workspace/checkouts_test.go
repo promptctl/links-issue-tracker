@@ -332,7 +332,8 @@ func TestWorktreeTwoPrivateGitDirsNameFailsLoudly(t *testing.T) {
 // and a directory git lists nothing from yields no path.
 func TestListedPathComputesThePathGitLists(t *testing.T) {
 	base := physicalPath(t, t.TempDir())
-	absolute := filepath.ToSlash(filepath.Join(base, "a", "..", "wt"))
+	// Built by hand, not by filepath.Join, which would clean the ".." away.
+	absolute := filepath.ToSlash(base) + "/a/../wt"
 	cases := []struct {
 		name   string
 		gitdir *string
@@ -401,13 +402,22 @@ func TestUnreadableGitdirFailsLoudly(t *testing.T) {
 	}
 }
 
-// A listed worktree no private git dir names fails rather than dropping out.
+// A listed worktree no private git dir names fails rather than dropping out,
+// even beside a private git dir that names another.
 func TestPrivateGitDirOfAListedPathNothingNamesFails(t *testing.T) {
-	index, err := indexPrivateGitDirs(t.TempDir())
+	commonDir := t.TempDir()
+	other := filepath.Join(commonDir, "worktrees", "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "gitdir"), []byte(filepath.ToSlash(filepath.Join(t.TempDir(), "other"))+"/.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index, err := indexPrivateGitDirs(commonDir)
 	if err != nil {
 		t.Fatalf("indexPrivateGitDirs() error = %v", err)
 	}
-	if got, err := index.privateGitDirOf(filepath.Join(t.TempDir(), "listed")); err == nil {
+	if got, err := index.privateGitDirOf(filepath.ToSlash(filepath.Join(t.TempDir(), "listed"))); err == nil {
 		t.Fatalf("privateGitDirOf() = %q, want an error", got)
 	}
 }
