@@ -165,3 +165,14 @@ func TestRetentionActionsFireNothing(t *testing.T) {
 		}
 	}
 }
+
+// A ticket's occasion carries every label it has, so a workflow bound to a
+// label its epic carries fires for the ticket while it sits under that epic.
+func TestAnOccasionCarriesTheLabelsATicketInherits(t *testing.T) {
+	t.Parallel()
+	issue := hydratedIssue(t, "lit-1", []string{"alpha"}, "open")
+	issue.Inherited = []model.InheritedLabel{{Label: "needs-design", From: "epic-1"}, {Label: "alpha", From: "epic-1"}}
+	if got, want := showTicketOccasion(issue).Labels, []string{"alpha", "needs-design"}; !slices.Equal(got, want) {
+		t.Fatalf("showTicketOccasion().Labels = %v, want the ticket's own then what it inherits, once each: %v", got, want)
+	}
+}

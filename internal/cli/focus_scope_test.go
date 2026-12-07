@@ -812,3 +812,19 @@ func TestFilterHidingAFocusedPoolTicketNamesTheFocus(t *testing.T) {
 		t.Fatalf("`lit next --all --type bug` = %q, want the off-path bug %q the focus withheld", row.ID, bug.ID)
 	}
 }
+
+// An epic labeled focus is the goal; the tickets under it inherit the label
+// but are on its path, attributed to it, rather than goals of their own.
+func TestAFocusedEpicIsTheOneGoalUnderIt(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Focused"), Lane: storage.SharedLane, Topic: "focus", IssueType: "epic", Labels: []string{FocusLabel}})
+	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "focus", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+	path, err := fetchFocusPathGoals(h.ctx, h.ap.Store)
+	if err != nil {
+		t.Fatalf("fetchFocusPathGoals: %v", err)
+	}
+	if path[epic.ID] != epic.ID || path[child.ID] != epic.ID {
+		t.Fatalf("focus path = %v, want %s and %s both attributed to the goal %s", path, epic.ID, child.ID, epic.ID)
+	}
+}

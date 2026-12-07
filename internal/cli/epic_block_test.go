@@ -466,3 +466,46 @@ func TestRouteNextDescendsAnEpicBlockerToItsWorkableChild(t *testing.T) {
 		})
 	}
 }
+
+// A ticket under an epic carrying a blocking label is held back, and comes
+// free with no step of its own: when the label leaves the epic, and when the
+// ticket leaves the epic.
+func TestAnEpicsBlockLiftsWithNoStepOnItsChild(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	held := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Held"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	free := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Free"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: held.ID, Lane: storage.MustParseLane("a")})
+	pullable := func(want bool, when string) {
+		t.Helper()
+		if got := containsID(h.runPullableAnnotated(workableFilter{}), child.ID); got != want {
+			t.Fatalf("%s: %s pullable = %v, want %v", when, child.ID, got, want)
+		}
+	}
+	pullable(false, "under a needs-design epic")
+	if _, err := h.ap.Store.Apply(h.ctx, held.ID, storage.RemoveLabel{Name: annotation.NeedsDesignLabel, Actor: "agent"}); err != nil {
+		t.Fatalf("remove the epic's label: %v", err)
+	}
+	pullable(true, "the epic's label removed")
+	if _, err := h.ap.Store.Apply(h.ctx, held.ID, storage.AddLabel{Name: annotation.NeedsDesignLabel, Actor: "agent"}); err != nil {
+		t.Fatalf("label the epic again: %v", err)
+	}
+	pullable(false, "the epic labeled again")
+	if _, err := h.ap.Store.SetParent(h.ctx, storage.SetParentInput{ChildID: child.ID, ParentID: free.ID, CreatedBy: "agent"}); err != nil {
+		t.Fatalf("move the child out: %v", err)
+	}
+	pullable(true, "moved out from under the epic")
+}
+
+// A required field holds an epic back only where an epic can hold it: an epic
+// has no status, so a policy requiring one holds back none of its children.
+func TestARequiredFieldAnEpicCannotHoldPassesNothingDown(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	h.writeReadyConfig("status")
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+	if !containsID(h.runPullableAnnotated(workableFilter{}), child.ID) {
+		t.Fatalf("%s is held back by a status its epic cannot have: %v", child.ID, findRow(h.runWorkableAnnotated(workableFilter{}, 0), child.ID).Annotations)
+	}
+}
