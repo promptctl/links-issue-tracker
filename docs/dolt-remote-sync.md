@@ -424,7 +424,7 @@ refusal pages under its own kind whichever side detected it. The reconcile
 replays onto a remote head at a newer schema this lit may write, leaving the
 columns and tables that schema added as they stand; a head it may not write
 (its minimum writer schema above this lit's support or unreadable, or its
-shape lacking what this lit writes) is refused and pages as
+shape lacking what this lit reads) is refused and pages as
 `remote_schema_ahead`. A push of a head at the remote's own schema lands.
 
 ```toml

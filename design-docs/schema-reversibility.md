@@ -195,7 +195,7 @@ the columns and tables a newer schema added keep what they hold. The
 reconcile therefore judges R's head by the open's rule, read AS OF that head:
 it replays onto a head the binary may write, and refuses one it may not (its
 minimum writer schema above the binary's support or unreadable, or its shape
-lacking what the binary writes) before any write, on its captured read of R
+lacking what the binary reads) before any write, on its captured read of R
 (`RemoteSchemaAheadError`), with `lit upgrade` as the remedy. The owner
 channel's `remote_schema_ahead` episode ends on a settle's read of a remote
 head the binary may write, never on a landed push. `lit import` and a
