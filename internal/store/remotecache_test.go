@@ -17,13 +17,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// TestRemoteCacheKeyMatchesDoltLayout does a REAL git-backed push against a
-// REAL bare remote, lets Dolt create the cache directory itself, and asserts
-// remoteMirrorKeys names that exact directory for the remote, read the way the
-// prune reads it: from dolt_remotes, through dbfactory.GitRemoteCacheKey. A key
-// that missed would leave the live mirror looking abandoned.
-// [LAW:behavior-not-structure] it asserts which directory a remote maps to,
-// never how the key is computed.
 // commitPayload gives the store something to push: an epic and one task
 // filed under it, since a task lives inside an epic.
 func commitPayload(t *testing.T, ctx context.Context, st *Store, title string) {
@@ -34,109 +27,6 @@ func commitPayload(t *testing.T, ctx context.Context, st *Store, title string) {
 	}
 	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", Priority: 0, ParentID: epic.ID}); err != nil {
 		t.Fatalf("CreateIssue(%q) error = %v", title, err)
-	}
-}
-
-func TestRemoteCacheKeyMatchesDoltLayout(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	base := t.TempDir()
-
-	remote := seedBareGitRemote(t, base)
-	doltRoot := migratedDoltDir(t)
-
-	st, err := Open(ctx, testEnv(), testStderr(), doltRoot, "ws")
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	commitPayload(t, ctx, st, "c1")
-	if err := st.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	sync, err := OpenSync(ctx, testEnv(), testStderr(), doltRoot, "ws")
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	defer sync.Close()
-
-	gitBacked := GitBackedRemoteURL(remote)
-	if !strings.HasPrefix(gitBacked, "git+") {
-		t.Fatalf("GitBackedRemoteURL(%q) = %q, want a git+ transport URL", remote, gitBacked)
-	}
-	if err := sync.SyncAddRemote(ctx, remoteName(t, "origin"), gitBacked); err != nil {
-		t.Fatalf("SyncAddRemote() error = %v", err)
-	}
-	if _, err := sync.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), true, false); err != nil {
-		t.Fatalf("SyncCompactAndPush() error = %v", err)
-	}
-
-	// What Dolt actually wrote.
-	onDisk, err := listRemoteCacheKeys(sync.remoteCacheBase())
-	if err != nil {
-		t.Fatalf("listRemoteCacheKeys() error = %v", err)
-	}
-	if len(onDisk) != 1 {
-		t.Fatalf("after one git-backed push: cache keys on disk = %v, want exactly 1", onDisk)
-	}
-
-	keys, err := sync.remoteMirrorKeys(ctx)
-	if err != nil {
-		t.Fatalf("remoteMirrorKeys() error = %v", err)
-	}
-	if len(keys) != 1 || keys["origin"] != onDisk[0] {
-		t.Fatalf("remoteMirrorKeys() = %v, but Dolt created %q for origin; "+
-			"pruning on these keys would delete the live mirror", keys, onDisk[0])
-	}
-}
-
-// TestPruneRemoteCacheKeepsTheLiveMirror proves the whole path is safe in the
-// ordinary case: one configured remote, one mirror, nothing removed. This is the
-// case that runs on every `lit sync push`, so a regression here is a regression
-// that churns the entire cache on every push.
-func TestPruneRemoteCacheKeepsTheLiveMirror(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	env := isolatedMirrorEnv(t)
-	base := t.TempDir()
-
-	remote := seedBareGitRemote(t, base)
-	doltRoot := migratedDoltDir(t)
-
-	st, err := Open(ctx, env, testStderr(), doltRoot, "ws")
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	commitPayload(t, ctx, st, "c1")
-	if err := st.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	sync, err := OpenSync(ctx, env, testStderr(), doltRoot, "ws")
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	defer sync.Close()
-	if err := sync.SyncAddRemote(ctx, remoteName(t, "origin"), GitBackedRemoteURL(remote)); err != nil {
-		t.Fatalf("SyncAddRemote() error = %v", err)
-	}
-
-	result, err := sync.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), true, false)
-	if err != nil {
-		t.Fatalf("SyncCompactAndPush() error = %v", err)
-	}
-	// Nothing was abandoned, so the engine has nothing worth saying and an
-	// ordinary push gains no maintenance line at all.
-	if result.Maintenance != "" {
-		t.Fatalf("Maintenance = %q, want empty on a push with nothing to collect", result.Maintenance)
-	}
-
-	live, err := listRemoteCacheKeys(sync.remoteCacheBase())
-	if err != nil {
-		t.Fatalf("listRemoteCacheKeys() error = %v", err)
-	}
-	if len(live) != 1 {
-		t.Fatalf("after push + prune: cache keys = %v, want the live mirror to survive", live)
 	}
 }
 

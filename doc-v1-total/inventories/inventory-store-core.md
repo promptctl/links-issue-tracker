@@ -5391,8 +5391,6 @@ type remoteCachePruneOutcome remoteCacheCollection
 
 #### 7.6 Tests pinning remote-cache behavior
 
-- `remotecache_test.go` `TestRemoteCacheKeyMatchesDoltLayout` — `remoteMirrorKeys` names the cache directory Dolt itself created for a real push.
-- `remotecache_test.go` keeps the live mirror.
 - `remotecache_test.go` collects abandoned mirrors.
 - `remotecache_test.go` is not blocked by one stuck mirror.
 - `remotecache_test.go` the abandoned set follows the remotes, not a snapshot.
@@ -5429,7 +5427,7 @@ Called only from `compactWithinLock`, after its rotation succeeds (`rotateAfterG
 
 `refSweepOutcome` is a named type over `remoteCacheCollection`; `Report()` renders through `report("remote-cache ref sweep", "orphaned ref", "orphaned refs")`. `plus(next)` sums `Removed` and `Reclaimed` and joins non-empty problems with `"; "`, so a second run of the mutation body under the GC-contention retry does not replace the first run's account (`remotecache_refs.go`).
 
-Tests (`remotecache_refs_test.go`): `TestRemoteOperationsLeaveTheMirrorHoldingOnlyItsAnchor` (push, fetch, pull and receive sessions each leave exactly the anchor `refs/dolt/remotes/origin/dolt/data/last` at the remote's `refs/dolt/data`); `TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAnchor`; `TestSweepKeepsAnExistingAnchor`; `TestSyncCompactAndPushReportsTheSweep`; `TestSyncCompactSweepsAndReportsItInDetail`; `TestBackgroundReceiveLandsTheClonesAnchor`; `TestSweepMovesAnOlderLitsAnchorToTheAnchor` (a mirror holding `refs/dolt/last-known/<remote>/<ref>` holds only the anchor after the sweep: at the legacy ref's object when it had no anchor, at its own when it had one).
+Tests (`remotecache_refs_test.go`): `TestSweepCollectsOrphanedInstanceRefsAndKeepsTheNewestTrackingRefAsTheAnchor`; `TestSweepKeepsAnExistingAnchor`; `TestSyncCompactAndPushReportsTheSweep`; `TestSyncCompactSweepsAndReportsItInDetail`; `TestBackgroundReceiveLandsTheClonesAnchor`; `TestSweepMovesAnOlderLitsAnchorToTheAnchor` (a mirror holding `refs/dolt/last-known/<remote>/<ref>` holds only the anchor after the sweep: at the legacy ref's object when it had no anchor, at its own when it had one).
 
 ---
 

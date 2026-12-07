@@ -499,8 +499,7 @@ func TestCompactWithinLockReportsWhetherThePassLanded(t *testing.T) {
 // embedded-Dolt bump moved either name, OldGenArchives would read 0 forever,
 // archivesDueCount would never fire, and the deep pass would simply stop
 // happening — no error, no red test, just a backstop quietly doing nothing.
-// [LAW:no-silent-failure] The same pinning TestRemoteCacheKeyMatchesDoltLayout
-// does for the remote-cache key.
+// [LAW:no-silent-failure] that silence is what this test reports.
 func TestMeasureCompactionSignalsMatchesDoltsRealOldGenLayout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

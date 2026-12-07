@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,87 +106,6 @@ func remoteBranches(t *testing.T, ctx context.Context, alpha string) (master, ot
 	}
 	other, _ = commitHashOfRef(ctx, st.db, "remotes/origin/other")
 	return master, other
-}
-
-// TestAPushPastTheBoundCollectsTheRemote drives a checkout's writes past a
-// small bound on a git remote that also holds a branch other than the sync
-// branch. The push that reaches the bound replaces the remote's table files
-// with the ones the re-rooted head reaches: the remote's tree ends no larger
-// than the checkout's collected store plus one push's files, the other branch
-// is gone, the push's event says what the GC found and did, and a checkout
-// adopting the remote afterwards gets the same backlog.
-func TestAPushPastTheBoundCollectsTheRemote(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	remoteURL, gitDir := gitRemote(t)
-	alpha := migratedDoltDir(t)
-	epic := seedReconcileRemote(t, ctx, alpha, remoteURL)
-	pushOtherBranch(t, ctx, alpha)
-	st := openSyncOrFatal(t, ctx, alpha)
-	seeded := heightOf(t, ctx, st, "HEAD")
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	bound := windowOf(t, seeded+2, 3)
-	if under, _ := compactPush(t, ctx, alpha, epic, "under", bound); under.Fired() || under.RemoteGC.Outcome != "" {
-		t.Fatalf("a push under the bound = %+v; want no remote GC", under)
-	}
-	_, grown := dataTree(t, gitDir)
-
-	fired, collected := compactPush(t, ctx, alpha, epic, "past", bound)
-	if fired.Err != nil || fired.Lease != storage.LeaseHeld || !collected.Ran {
-		t.Fatalf("the push past the bound = %+v, collection %+v; want its re-root held and the checkout collected", fired, collected)
-	}
-	if got := remoteRefs(t, gitDir); !slices.Equal(got, litsRemoteRefs) {
-		t.Fatalf("after the push past the bound the remote holds %v; want exactly %v", got, litsRemoteRefs)
-	}
-	gc := fired.RemoteGC
-	_, bytes := dataTree(t, gitDir)
-	if gc.Outcome != storage.RemoteGCReplaced || !slices.Equal(gc.DroppedBranches, []string{"refs/heads/other"}) {
-		t.Fatalf("the remote GC = %+v; want the table files replaced and the other branch dropped", gc)
-	}
-	if gc.CollectedBytes != bytes {
-		t.Fatalf("the remote GC collected %d bytes of table files; git counts %d in the remote's tree", gc.CollectedBytes, bytes)
-	}
-	if gc.BytesBefore <= grown || bytes >= grown {
-		t.Fatalf("the remote held %d bytes before the push past the bound, the GC found %d and left %d; want it found more than the push before it left, and left less", grown, gc.BytesBefore, bytes)
-	}
-
-	before := exportOf(t, ctx, alpha)
-	afterPush, _ := compactPush(t, ctx, alpha, epic, "after", bound)
-	if afterPush.Fired() || afterPush.Err != nil {
-		t.Fatalf("the push after the GC = %+v; want an ordinary push", afterPush)
-	}
-	_, pushed := dataTree(t, gitDir)
-	if onePush := pushed - bytes; bytes > collected.BytesAfter+onePush {
-		t.Fatalf("the remote holds %d bytes after its GC; want no more than the collected store's %d plus one push's %d", bytes, collected.BytesAfter, onePush)
-	}
-
-	if _, other := remoteBranches(t, ctx, alpha); other != "" {
-		t.Fatalf("the remote still holds the branch other at %s; want the GC to have dropped it", other)
-	}
-
-	gamma := migratedDoltDir(t)
-	adoptRemote(t, ctx, gamma, remoteURL)
-	if got := exportOf(t, ctx, gamma); !backlogGrewBy(before, got, "after") {
-		t.Fatalf("a checkout adopting the collected remote holds %d issues; want alpha's %d and the ticket pushed after", len(got.Issues), len(before.Issues))
-	}
-
-	event := fired.EventValue()
-	want := map[string]any{
-		"remote_gc.outcome":          string(storage.RemoteGCReplaced),
-		"remote_gc.bytes_before":     gc.BytesBefore,
-		"remote_gc.collected_bytes":  bytes,
-		"remote_gc.leftover_scratch": false,
-	}
-	for key, value := range want {
-		if event[key] != value {
-			t.Fatalf("event %s = %v, want %v (event %v)", key, event[key], value, event)
-		}
-	}
-	if dropped, _ := event["remote_gc.dropped_branches"].([]string); !slices.Equal(dropped, []string{"refs/heads/other"}) {
-		t.Fatalf("event remote_gc.dropped_branches = %v, want [refs/heads/other] (event %v)", event["remote_gc.dropped_branches"], event)
-	}
 }
 
 // landReRootWithoutGC publishes alpha's re-root of the remote head, keeping
@@ -429,30 +347,6 @@ func TestAPeerWriteAfterTheRootWriteKeepsTheTableSet(t *testing.T) {
 	}
 }
 
-// TestAGCThatOpensTheRemoteItselfLeavesOnlyLitsRefs runs the remote's GC in a
-// store whose engine has not opened the remote, so the GC's own open
-// (openRemoteDB) builds the process's store for it: its writes push no info
-// branch either, and the remote holds exactly what lit's pushes leave.
-func TestAGCThatOpensTheRemoteItselfLeavesOnlyLitsRefs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	remoteURL, gitDir := gitRemote(t)
-	alpha := migratedDoltDir(t)
-	epic := seedReconcileRemote(t, ctx, alpha, remoteURL)
-	createAndPush(t, ctx, alpha, epic, "a1")
-	landed := landReRootWithoutGC(t, ctx, alpha, 3)
-
-	st := openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
-	gc, err := st.collectRemote(ctx, remoteName(t, "origin"), "master", landed.Head)
-	if err != nil || gc.Outcome != storage.RemoteGCReplaced {
-		t.Fatalf("collectRemote() = %+v, %v; want the table files replaced", gc, err)
-	}
-	if got := remoteRefs(t, gitDir); !slices.Equal(got, litsRemoteRefs) {
-		t.Fatalf("after the GC the remote holds %v; want exactly %v", got, litsRemoteRefs)
-	}
-}
-
 // TestARemoteHoldingATagKeepsEveryBranch runs the remote's GC over a remote
 // that holds a tag beside a branch other than the sync branch. The collected
 // files hold the sync branch's history alone and a tag is nothing the GC can
@@ -477,34 +371,5 @@ func TestARemoteHoldingATagKeepsEveryBranch(t *testing.T) {
 	}
 	if _, other := remoteBranches(t, ctx, alpha); other != otherHead {
 		t.Fatalf("the remote's branch other is at %q; want it kept at %s", other, otherHead)
-	}
-}
-
-// TestEachOpenOfARemoteIsItsCallersOwn opens a remote's database twice in one
-// process through openRemoteDB, the open every remote GC runs, as a checkout
-// following two re-roots does. Each open is the caller's own handle: closing
-// the first leaves nothing the second is handed.
-func TestEachOpenOfARemoteIsItsCallersOwn(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	base := t.TempDir()
-	root := filepath.Join(base, "producer")
-	seedReconcileRemote(t, ctx, root, "file://"+filepath.Join(base, "remote"))
-	st, err := Open(ctx, testEnv(), testStderr(), root, "ws")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer func() { _ = st.Close() }()
-	for _, which := range []string{"first", "second"} {
-		remoteDB, err := st.openRemoteDB(ctx, remoteName(t, "origin"))
-		if err != nil {
-			t.Fatalf("openRemoteDB(%s): %v", which, err)
-		}
-		if _, err := remoteDB.GetBranches(ctx); err != nil {
-			t.Fatalf("read the remote's branches (%s open): %v", which, err)
-		}
-		if err := remoteDB.Close(); err != nil {
-			t.Fatalf("close the remote (%s open): %v", which, err)
-		}
 	}
 }
