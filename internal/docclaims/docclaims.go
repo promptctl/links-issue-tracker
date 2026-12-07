@@ -177,7 +177,7 @@ func ShippedText(fsys fs.FS) (Corpus, error) {
 //
 // The test is linked AND sourced here, not "belongs to this module". A module
 // replaced onto a local path is source this repository carries and ships:
-// github.com/dolthub/driver lives in internal/vendor/dolthub-driver, and
+// github.com/dolthub/driver/v2 lives in internal/vendor/dolthub-driver, and
 // internal/store imports it, so its eighteen documented error messages reach a
 // user of lit and are gated like any other. Its example/ program is in the same
 // tree and is linked by nothing, so it is out. Being vendored was never the
