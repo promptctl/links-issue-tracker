@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"reflect"
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -29,9 +28,10 @@ import (
 // changed row is written in place, naming only this binary's columns, so a
 // column a newer schema added keeps its value and no ON DELETE CASCADE fires
 // on the row's children, in tables this binary may not know. Only a row the
-// wanted state lacks is deleted. [LAW:one-type-per-behavior] every table, one
-// cutter; only the key function and the three SQL statements differ, and those
-// cross the boundary as values.
+// wanted state lacks is deleted. [LAW:locality-or-seam] what a newer schema
+// adds needs no edit here, because nothing here names it.
+// [LAW:one-type-per-behavior] every table, one cutter; only the key function
+// and the three SQL statements differ, and those cross the boundary as values.
 type tableDelta[K comparable, R any] struct {
 	remove []K
 	change []rowChange[R]
@@ -60,15 +60,15 @@ func (d tableDelta[K, R]) empty() bool {
 // delta is a reviewable one, and identical inputs must produce an identical
 // statement sequence. [LAW:no-ambient-temporal-coupling]
 //
-// `same` is the comparison, and each table's states what the table stores. A
-// record's is sameStored: the cells its tables hold, nested rows included. The
-// hand-written tables compare a projection (sameProjection). For relations and
-// labels the model type is the row and the projection is the identity
-// (wholeRow); for issues it is issueRowValues, because model.Issue is a
-// hydrated view that also carries labels from another table and, for a
-// container, a lifecycle derived from its children. Comparing those would make
-// every label edit and every child status change look like a row change and
-// write that issue's row for nothing.
+// `same` is the comparison, and each table's compares what the table stores. A
+// record's is sameStored: the cells its tables hold, nested rows included. A
+// hand-written table's is its rowWrites' same: the value tuple its statements
+// write. For issues that matters twice over: model.Issue is a hydrated view
+// that also carries labels from another table and, for a container, a
+// lifecycle derived from its children, and comparing those would write an
+// issue's row for every label edit and child status change; and an in-place
+// write must change the row it was called for (rowWrites.updateRow), which
+// holds only if "changed" is judged on exactly what gets written.
 //
 // Indexing by key collapses same-key rows, which would hide a duplicate the
 // database should have rejected — but only for rows reached through `live`,
@@ -104,23 +104,6 @@ func diffTable[K comparable, R any](live, wanted []R, key func(R) K, same func(a
 	}
 	return delta
 }
-
-// sameProjection compares two rows by what persisted projects them to, made
-// TOTAL by reflect.DeepEqual, so a column added to the projection is compared
-// without anyone remembering to extend a hand-written field list. Its failure
-// direction is the safe one — two values that are semantically equal but
-// structurally distinct (say, equal instants in different time.Location) are
-// reported as changed, which costs a redundant rewrite of that one row and
-// never a missed one. [LAW:types-are-the-program]
-func sameProjection[R any](persisted func(R) any) func(a, b R) bool {
-	return func(a, b R) bool { return reflect.DeepEqual(persisted(a), persisted(b)) }
-}
-
-// wholeRow is the projection for the tables whose model type IS their row —
-// relations and labels carry exactly their persisted columns. Only issues
-// needs a narrower projection, because only model.Issue is a hydrated view
-// carrying fields no issues column holds.
-func wholeRow[R any](row R) any { return row }
 
 // sameStored compares two records by the cells their tables hold, nested rows
 // included. [LAW:one-source-of-truth] "the same record" is model.Stored.Equal.
@@ -178,7 +161,7 @@ func diffExports(records model.Registry, prev, next model.Export) (exportDelta, 
 	// its answer, not from a second opinion about the same question.
 	issues := diffTable(prev.Issues, next.Issues,
 		func(i model.Issue) model.ID { return i.ID },
-		sameProjection(func(i model.Issue) any { return issueRowValues(i) }))
+		issueWrites.same)
 	survivors := cascadeSurvivors(prev.Issues, issues.remove)
 	delta := exportDelta{
 		issues: issues,
@@ -188,11 +171,11 @@ func diffExports(records model.Registry, prev, next model.Export) (exportDelta, 
 			next.Relations,
 			func(r model.Relation) relationKey {
 				return relationKey{srcID: r.SrcID, dstID: r.DstID, kind: r.Type}
-			}, sameProjection(wholeRow[model.Relation])),
+			}, relationWrites.same),
 		labels: diffTable(
 			filterRows(prev.Labels, func(l model.Label) bool { return survivors[l.IssueID] }),
 			next.Labels,
-			func(l model.Label) labelKey { return labelKey{issueID: l.IssueID, name: l.Name} }, sameProjection(wholeRow[model.Label])),
+			func(l model.Label) labelKey { return labelKey{issueID: l.IssueID, name: l.Name} }, labelWrites.same),
 	}
 	// An owned record cascades away with its issue; a store-wide one
 	// references no issue row, so the cut leaves it and it diffs against prev
@@ -258,13 +241,13 @@ func filterRows[R any](rows []R, keep func(R) bool) []R {
 // first so that every child row inserted after it has its foreign key
 // satisfied.
 func applyExportDelta(ctx context.Context, tx *sql.Tx, delta exportDelta) error {
-	if err := applyTableDelta(ctx, tx, delta.issues, deleteIssueTx, updateIssueTx, insertIssueTx); err != nil {
+	if err := applyRowDelta(ctx, tx, issueWrites, delta.issues, func(id model.ID) []any { return []any{id} }); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.relations, deleteRelationRowTx, updateRelationTx, insertRelationTx); err != nil {
+	if err := applyRowDelta(ctx, tx, relationWrites, delta.relations, relationKey.values); err != nil {
 		return err
 	}
-	if err := applyTableDelta(ctx, tx, delta.labels, deleteLabelTx, updateLabelTx, insertLabelTx); err != nil {
+	if err := applyRowDelta(ctx, tx, labelWrites, delta.labels, labelKey.values); err != nil {
 		return err
 	}
 	for _, records := range delta.records {

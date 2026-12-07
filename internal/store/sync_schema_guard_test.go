@@ -150,33 +150,21 @@ func TestGuardRemoteSchemaAheadDetects(t *testing.T) {
 	}
 }
 
-// TestGuardRemoteSchemaNotAheadAtOrBelowMax proves the guard is a no-op when the
-// remote head is at or below this binary's registry max — so the existing
-// same-schema and old-schema sync paths are not falsely blocked. A never-synced
-// branch (no tracking ref) is likewise a no-op.
-func TestGuardRemoteSchemaNotAheadAtOrBelowMax(t *testing.T) {
+// A branch this store never fetched or pushed has no tracking ref, so the
+// push and the guards read its remote head as unknown: no head, no schema,
+// never ahead. Whether a known head is refused is the verdict on its
+// operability, which the in-memory refusal tests and
+// TestOperabilityIsReadAtTheCommitItJudges cover.
+func TestABranchNeverSyncedHasNoRemoteHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	base := t.TempDir()
-	rootA := migratedDoltDir(t)
-	rootB := unrelatedDoltDir(t)
-	remoteURL := "file://" + filepath.Join(base, "remote")
-
-	seedReconcileRemote(t, ctx, rootA, remoteURL) // remote at registry max
-	adoptRemote(t, ctx, rootB, remoteURL)
-
-	syncB := openSyncOrFatal(t, ctx, rootB)
-	defer syncB.Close()
-	if err := syncB.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
-		t.Fatalf("SyncFetch: %v", err)
+	st := openIssueStore(t, ctx)
+	head, err := st.trackingHeadSchema(ctx, remoteName(t, "origin"), "no-such-branch")
+	if err != nil {
+		t.Fatalf("trackingHeadSchema(never synced) error = %v", err)
 	}
-	if err := syncB.refuseTrackingHeadAhead(ctx, remoteName(t, "origin"), "master"); err != nil {
-		t.Fatalf("guard at-or-below max = %v, want nil", err)
-	}
-	// A branch the remote has never seen has no tracking ref, so the guard cannot
-	// and must not block it.
-	if err := syncB.refuseTrackingHeadAhead(ctx, remoteName(t, "origin"), "no-such-branch"); err != nil {
-		t.Fatalf("guard never-synced branch = %v, want nil", err)
+	if head != unknownRemoteSchema() {
+		t.Fatalf("trackingHeadSchema(never synced) = %+v, want the unknown remote head", head)
 	}
 }
 

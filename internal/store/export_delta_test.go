@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -433,6 +434,33 @@ func rowsOf(t *testing.T, delta exportDelta, c model.Collection) tableDelta[mode
 	}
 	t.Fatalf("delta has no entry for %s", c.Name())
 	return tableDelta[model.RowKey, model.Row]{}
+}
+
+// The delta writes a changed row in place, and prev is a claim about what the
+// tables hold. When prev holds an issue the tables lack, writing its change
+// changes no row, and the delta fails naming the table and the key rather
+// than landing a commit that silently lacks the change.
+func TestADeltaFailsWhenTheRowItWritesInPlaceIsAbsent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
+	if err != nil {
+		t.Fatalf("CreateIssue: %v", err)
+	}
+	prev := exportOrFatal(t, ctx, st)
+	ghost := epic
+	ghost.ID = "test-ghost"
+	prev.Issues = append(slices.Clone(prev.Issues), ghost)
+	next := prev
+	retitled := ghost
+	retitled.Title = "Retitled"
+	next.Issues = append(slices.Clone(prev.Issues[:len(prev.Issues)-1]), retitled)
+
+	err = applyDeltaForTest(ctx, st, prev, next)
+	if err == nil || !strings.Contains(err.Error(), "write issues [test-ghost]: changed 0 rows, want 1") {
+		t.Fatalf("applying a change to an issue the tables lack: error = %v, want one naming the issues row test-ghost and the 0 rows it changed", err)
+	}
 }
 
 // applyDeltaForTest lands the prev->next transition on a store through the same
