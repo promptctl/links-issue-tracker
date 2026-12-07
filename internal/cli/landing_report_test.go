@@ -265,9 +265,9 @@ func TestWriteLandingNamesEachSettleAndRecordsIt(t *testing.T) {
 func TestReplayMetadataRecordsTheRowsAReplayWrote(t *testing.T) {
 	t.Parallel()
 	replayed := map[string]string{}
-	replayMetadata(replayed, storage.SyncReconcileResult{Replayed: 2, ReplayedRows: map[string]storage.RowWrites{
+	replayMetadata(replayed, 2, map[string]storage.RowWrites{
 		"issues": {Removed: 1, Changed: 4, Added: 2}, "labels": {},
-	}})
+	})
 	want := map[string]string{
 		"replayed":            "2",
 		"rows_issues_removed": "1",
@@ -281,7 +281,7 @@ func TestReplayMetadataRecordsTheRowsAReplayWrote(t *testing.T) {
 		t.Errorf("replay metadata = %v, want %v", replayed, want)
 	}
 	none := map[string]string{}
-	replayMetadata(none, storage.SyncReconcileResult{})
+	replayMetadata(none, 0, nil)
 	if fmt.Sprint(none) != fmt.Sprint(map[string]string{"replayed": "0"}) {
 		t.Errorf("replay metadata of an outcome that replayed nothing = %v, want only replayed=0", none)
 	}

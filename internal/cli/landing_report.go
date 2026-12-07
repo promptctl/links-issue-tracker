@@ -133,9 +133,9 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 // replayed. [LAW:single-enforcer] every reconcile surface records it here.
 // [LAW:nothing-unseen] a head whose rows were kept in place reads apart from
 // one whose rows were re-created.
-func replayMetadata(metadata map[string]string, result storage.SyncReconcileResult) {
-	metadata["replayed"] = strconv.Itoa(result.Replayed)
-	for table, n := range result.ReplayedRows {
+func replayMetadata(metadata map[string]string, replayed int, rows map[string]storage.RowWrites) {
+	metadata["replayed"] = strconv.Itoa(replayed)
+	for table, n := range rows {
 		metadata["rows_"+table+"_removed"] = strconv.Itoa(n.Removed)
 		metadata["rows_"+table+"_changed"] = strconv.Itoa(n.Changed)
 		metadata["rows_"+table+"_added"] = strconv.Itoa(n.Added)

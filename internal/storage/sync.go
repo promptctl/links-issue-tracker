@@ -405,6 +405,11 @@ type SyncPullResult struct {
 	// writer record entry, straight off it as Landing is; not reached when
 	// the pull ran no reconcile.
 	WriterRecord WriterRecordOutcome `json:"writer_record"`
+	// Replayed and ReplayedRows are what that reconcile's replay landed,
+	// straight off it as Landing is; zero and nil when the pull ran no
+	// reconcile.
+	Replayed     int                  `json:"replayed"`
+	ReplayedRows map[string]RowWrites `json:"replayed_rows,omitempty"`
 }
 
 // GCMode is how deep a compaction pass collects. The depths nest rather than

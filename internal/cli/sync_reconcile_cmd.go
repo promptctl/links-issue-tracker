@@ -346,7 +346,7 @@ func describeCarried(carried map[string]int) string {
 func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult) error {
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch,
 		"purged": strconv.Itoa(len(purgedIDs(result.Unrelated)))}
-	replayMetadata(metadata, result)
+	replayMetadata(metadata, result.Replayed, result.ReplayedRows)
 	remoteHeadTrace(metadata, result.RemoteOperability)
 	// Every store-wide collection's carried count, zero where the take carried
 	// none of it. [LAW:dataflow-not-control-flow]
@@ -461,7 +461,7 @@ func purgedIDs(inv *storage.UnrelatedInventory) []model.ID {
 // [LAW:single-enforcer]
 func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, owner ownerConfig, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult, resolved bool) error {
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch}
-	replayMetadata(metadata, result)
+	replayMetadata(metadata, result.Replayed, result.ReplayedRows)
 	remoteHeadTrace(metadata, result.RemoteOperability)
 	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	metadata["prose_recorded"] = strconv.Itoa(result.ProseRecorded)

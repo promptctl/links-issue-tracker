@@ -473,6 +473,7 @@ func syncPullLeaf() syncLeaf {
 			notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), failure.Failure)
 			return failure
 		}
+		replayMetadata(pullTraceMetadata, result.Replayed, result.ReplayedRows)
 		settleMetadata(pullTraceMetadata, result.Landing, result.WriterRecord)
 		recordSyncCommandTrace(inv.Stderr, inv.Env, ws, "lit sync pull", string(result.State), nil, pullTraceMetadata)
 		// A pull that completed without a held state converged (or found nothing to

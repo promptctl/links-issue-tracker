@@ -883,7 +883,7 @@ func performInlineReconcile(ctx context.Context, stderr io.Writer, env environ.E
 		"sync_branch": branch,
 		"state":       string(result.State),
 	}
-	replayMetadata(traceMetadata, result)
+	replayMetadata(traceMetadata, result.Replayed, result.ReplayedRows)
 	remoteHeadTrace(traceMetadata, result.RemoteOperability)
 	settleMetadata(traceMetadata, result.Landing, result.WriterRecord)
 	// The receive settles silently on success, so its moves go to the worker's
