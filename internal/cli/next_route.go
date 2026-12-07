@@ -301,13 +301,13 @@ type rowReach struct {
 // `lit show` acts on the ticket, since an epic cannot be started, and the epic
 // is what blocks. Every other entry is its own id. [LAW:dataflow-not-control-flow]
 // the last inch of rendering, where the two arms are different phrases.
-func (r rowReach) name() string { return workName(r.ID, r.Row.ID) + heldFor(r.Row) }
+func (r rowReach) name() string { return workName(r.ID, r.Row.ID) + ownHolds(r.Row) }
 
-// heldFor names, in brackets, the reasons holding row back that no other
+// ownHolds names, in brackets, the reasons holding row back that no other
 // ticket's finishing clears — a reserved label, a missing field, on the
 // ticket or passed down from an epic above it, which the phrase names — and
 // nothing when none does, so a row held by itself says what holds it.
-func heldFor(row annotation.AnnotatedIssue) string {
+func ownHolds(row annotation.AnnotatedIssue) string {
 	var phrases []string
 	for _, reason := range ClassifyReadiness(row.Annotations).BlockingReasons() {
 		if !reason.waitsOnOtherWork() {
