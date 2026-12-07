@@ -800,7 +800,7 @@ The event insert (`insertCells`, `records_sql.go`), its columns the declaration'
 ```sql
 INSERT INTO issue_events(id, issue_id, action, reason, actor, created_at, stream_id, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ```
-bound `event.ID, event.IssueID`, the action (NULL when empty), `event.Reason, event.Actor, event.CreatedAt.Format(time.RFC3339Nano)`, and the attribution's stream and workspace, each NULL when empty. Failure → `"insert %s %v: %w"` with the table and the key values (`insertRow`, `row_writes.go`).
+bound `event.ID, event.IssueID`, the action (NULL when empty), `event.Reason, event.Actor, event.CreatedAt.Format(time.RFC3339Nano)`, and the attribution's stream and workspace, each NULL when empty. Failure → `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`).
 
 Per change row (the declaration's `Children`, `internal/model/record_collections.go`), before any table is touched:
 - a blank trimmed field name → `errors.New("field name cannot be empty")`, wrapped with the event's noun and key (`issue event <id>: …`, `internal/model/records.go`);
@@ -838,7 +838,7 @@ Evidence: a create/close/reopen/archive sequence yields exactly 4 events with ac
 ```sql
 INSERT INTO comments(id, issue_id, body, created_at, created_by) VALUES (?, ?, ?, ?, ?)
 ```
-with `created_at` as RFC3339Nano; failure → `"insert %s %v: %w"` with the table and the key values (`insertRow`, `row_writes.go`) (`records_sql.go`).
+with `created_at` as RFC3339Nano; failure → `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`).
 5. Returns `(comment, issue, nil)` — the issue is the pre-comment read; a comment never changes the issue row.
 
 #### 8.2 `DeleteComment(ctx, commentID string) (model.Comment, error)`
@@ -873,7 +873,7 @@ Any error returns a zero `storage.PurgeResult`. No `issue_events` row is recorde
 ```sql
 INSERT INTO purges(issue_id, issue_created_at, purged_at, purged_by) VALUES (?, ?, ?, ?)
 ```
-with `p.IssueID`, `p.IssueCreatedAt` (the birth) and `p.PurgedAt`, each spelled in UTC RFC3339Nano by the declaration's instant columns, and `p.PurgedBy`; error → `"insert %s %v: %w"` with the table and the key values (`insertRow`, `row_writes.go`). `insertStored` is the only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`records_sql.go`).
+with `p.IssueID`, `p.IssueCreatedAt` (the birth) and `p.PurgedAt`, each spelled in UTC RFC3339Nano by the declaration's instant columns, and `p.PurgedBy`; error → `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`). `insertStored` is the only INSERT into `purges`, shared by `Purge`, a restore or rebuild (`writeWholeExportTx`), and the replay's delta (`records_sql.go`).
 
 #### 8a.3 Purge reads
 
@@ -2649,7 +2649,7 @@ The label set is an issue field, written only through `Apply`. `lit label add|rm
 
 Callers: `applyFieldsTx` on every field write, from the patch's baseline set (`fieldWrite.priorLabels`) to the planned one, so a write that leaves the set as it was moves no row; and `CreateIssue`, from the empty set to `canonicalizeLabels(in.Labels)` — `internal/store/store.go`.
 
-Errors: `deleteRow` wraps a delete failure as `"delete %s %v: %w"` and a `RowsAffected()` failure as `"delete %s %v: rows affected: %w"`, with the table and the key values (`delete labels [<issue> <name>]: …`) — `internal/store/row_writes.go`. `writeLabelsTx` ignores the affected count: the plan decided from the set it read under the commit lock that the row is present, and `RemoveLabel`'s NotFound comes from that set, never from the count.
+Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`deleteRow`) — `internal/store/row_writes.go`. `writeLabelsTx` ignores the affected count: the plan decided from the set it read under the commit lock that the row is present, and `RemoveLabel`'s NotFound comes from that set, never from the count.
 
 ### 3.5 Label read paths
 
@@ -3496,7 +3496,7 @@ Statements bound per table:
 | purges | by `issue_id` and `issue_created_at` (`deleteStored`, `records_sql.go`) | the declared non-key columns by key (`updateStored`, `records_sql.go`) | the declared columns (`insertStored`, `records_sql.go`) |
 | plan_reviews | by `id` (`deleteStored`, `records_sql.go`) | the declared non-key columns by key (`updateStored`, `records_sql.go`) | the declared columns (`insertStored`, `records_sql.go`) |
 
-Every statement is a `rowWrites` one (§ ROW_WRITES, `row_writes.go`): the issues, relations and labels writers are package values, and a record table's are `cellWrites(shape)`. A column the writer does not name keeps its value. An in-place write fails unless it changed exactly one row (`"write %s %v: changed %d rows, want 1"`); its other errors are `"write %s %v: %w"` and `"write %s %v: rows affected: %w"`, and a delete's `"delete %s %v: %w"` and `"delete %s %v: rows affected: %w"`, each naming the table and the key values.
+Every statement is a `rowWrites` one (§ ROW_WRITES, `row_writes.go`): the issues, relations and labels writers are package values, and a record table's are `cellWrites(shape)`. A column the writer does not name keeps its value. An in-place write and a delete each fail unless they changed exactly one row (`removeRow`, `updateRow`), and every error names the verb, the table and the key values (§ ROW_WRITES).
 
 ### 2.6 Where a delta is committed
 
@@ -3623,7 +3623,7 @@ Value-by-value (`import_export.go`):
 
 Error text: `"insert issues [<id>]: <err>"` and `"write issues [<id>]: <err>"` (`row_writes.go`).
 
-Comments (`insertStored` over the comments declaration's columns, `records_sql.go`): `id, issue_id, body, created_at (RFC3339Nano), created_by` verbatim; error `"insert %s %v: %w"` (the table and the key's cells).
+Comments (`insertStored` over the comments declaration's columns, `records_sql.go`): `id, issue_id, body, created_at (RFC3339Nano), created_by` verbatim; error `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`).
 
 Labels (`labelWrites.insertRow`, `import_export.go`): `labelRowValues`, `issue_id, label(=Name), created_at (RFC3339Nano), created_by`; error `"insert labels [<issue> <name>]: <err>"` (`row_writes.go`).
 
@@ -3631,10 +3631,10 @@ Events (`insertStored` over the events declaration's columns, `records_sql.go`; 
 - `action` binds NULL when `event.Action == ""`, else the string (a `NullableTextCol`).
 - `created_at` RFC3339Nano.
 - `stream_id` and `workspace_id` are the attribution's stream and workspace, each NULL when empty — **attribution is replayed verbatim from the dump; the restoring checkout never substitutes its own** (`internal/model/record_collections.go`). No re-validation of the pair here: `Attribution.UnmarshalJSON` already collapsed half pairs.
-- error `"insert %s %v: %w"`.
-- Per `event.Changes` entry, a blank trimmed field name fails `field name cannot be empty`, wrapped with the event's noun and key, when `diffExports` encodes the event, before any table is touched; otherwise one `issue_event_changes` row of the event id, the field, and `from`/`to`, each NULL when `""`; error the same `"insert %s %v: %w"` (the table, then the event id and field).
+- error `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`).
+- Per `event.Changes` entry, a blank trimmed field name fails `field name cannot be empty`, wrapped with the event's noun and key, when `diffExports` encodes the event, before any table is touched; otherwise one `issue_event_changes` row of the event id, the field, and `from`/`to`, each NULL when `""`; error the same `insert <table> [<key>]: <err>` (the table, then the event id and field).
 
-Plan reviews (`insertStored` over the plan review declaration's columns, `records_sql.go`): the id, issue id, plan digest and verdict verbatim, `laws` joined by `","` (`joinLaws`, `internal/model/record_collections.go`), `created_at` RFC3339Nano, `created_by` verbatim; error `"insert %s %v: %w"`.
+Plan reviews (`insertStored` over the plan review declaration's columns, `records_sql.go`): the id, issue id, plan digest and verdict verbatim, `laws` joined by `","` (`joinLaws`, `internal/model/record_collections.go`), `created_at` RFC3339Nano, `created_by` verbatim; error `insert <table> [<key>]: <err>` (`insertRow`, `row_writes.go`).
 
 ### 3.4 ID remapping / conflict policy
 
@@ -4006,7 +4006,7 @@ When the file states a parent on an update, `reparented %d issues` and `%d issue
 
 ## 7. Cross-cutting error-message index for this slice
 
-`import_export.go`: `verify constraints: %w`, `count foreign key issues: %w`, `count invalid related rows: %w`, `count orphan event rows: %w`, `rank ancestry: %w`, `rank checks: %w`, `parent cycle check: %w`, `constraint violations: the store holds rows that break a declared constraint`, `foreign key violations: %d`, `invalid related-to ordering rows: %d`, `orphan issue event rows: %d`, `rank inversions: %d (dependencies ranked below dependents)`, `interleaved: %s — work in each waits on work in another, so no rank order lists every dependency among them first; 'lit doctor --fix=rank' does not reorder them for those edges`, `blocked-by dependency cycle: %s (no rank order exists; remove one edge with 'lit dep rm' to break it)`, `repair orphan events: %w`, `repair self related rows: %w`, `repair related ordering: %w`, `clear %s: %w`. `records_sql.go`: `read %s: %w`. `row_writes.go`: `insert %s %v: %w`, `write %s %v: %w`, `write %s %v: rows affected: %w`, `write %s %v: changed %d rows, want 1`, `delete %s %v: %w`, `delete %s %v: rows affected: %w`. `internal/model/record_collections.go`: `field name cannot be empty`.
+`import_export.go`: `verify constraints: %w`, `count foreign key issues: %w`, `count invalid related rows: %w`, `count orphan event rows: %w`, `rank ancestry: %w`, `rank checks: %w`, `parent cycle check: %w`, `constraint violations: the store holds rows that break a declared constraint`, `foreign key violations: %d`, `invalid related-to ordering rows: %d`, `orphan issue event rows: %d`, `rank inversions: %d (dependencies ranked below dependents)`, `interleaved: %s — work in each waits on work in another, so no rank order lists every dependency among them first; 'lit doctor --fix=rank' does not reorder them for those edges`, `blocked-by dependency cycle: %s (no rank order exists; remove one edge with 'lit dep rm' to break it)`, `repair orphan events: %w`, `repair self related rows: %w`, `repair related ordering: %w`, `clear %s: %w`. `records_sql.go`: `read %s: %w`. `row_writes.go`: `%s %s %v: %w`, `%s %s %v: rows affected: %w`, `%s %s %v: changed %d rows, want 1`, `write %s %v: the table has no column outside its key to write in place`. `internal/model/record_collections.go`: `field name cannot be empty`.
 
 `import_validate.go` (tree gate): `import: no issues in input`, `import: spec %d missing local_id`, `import: spec %d local_id %q has surrounding whitespace`, `import: duplicate local_id %q`, `import: spec %q parent %q has surrounding whitespace`, `import: spec %q references missing parent %q`, `import: spec %q blocked_by entry %q has surrounding whitespace`, `import: spec %q references missing blocked_by %q`, `import: spec %q cannot depend on itself`, `import: spec %q: %w`, and from `writeOrder` `%s: cycle detected involving %q` (`import` or `bulk`).
 
@@ -4316,34 +4316,37 @@ The dump is **read-only** on the database — the only SQL issued is the three S
 
 ### 4.1 The builder
 
-`rowWrites[R]` is one table's whole-row statements, built by `rowWritesOf(table, columns, key []string, values func(R) []any)` from its column names and the names of its primary-key columns; `values` is a row's value tuple in column order (`row_writes.go`):
+`rowWrites[K, R]` is one table's whole-row statements, built by `rowWritesOf(table, key []column[K], columns ...column[R])` (`row_writes.go`). A `column[T]` is a column name bound to the value a `T` gives it (`bind(name, value)`): the row's columns pair each name with the value a row binds, and the key's columns pair each key column with the value a key `K` binds, so a name and its value are declared together.
 
 - `insert`: `INSERT INTO <table>(<every column>) VALUES (?, …)`.
-- `update`: `UPDATE <table> SET <each non-key column> = ? WHERE <each key column> = ? AND …`, bound with the tuple's non-key values, then its key values.
-- `delete`: `DELETE FROM <table> WHERE <each key column> = ? AND …`.
+- `update`: `UPDATE <table> SET <each non-key column> = ? WHERE <each key column> = ? AND …`, bound with the row's non-key values, then its key values. A table whose every column is in its key has none: one key is one whole row there.
+- `delete`: `DELETE FROM <table> WHERE <each key column> = ? AND …`, bound with the key's values.
 
-It panics on a declaration it cannot serve: a key column the list does not name (`"table %s keys on column %q it does not declare"`), or a table whose every column is in its key (`"table %s has no column outside its key, so no in-place write"`). `TestEveryDeclaredTableHasItsWholeRowStatements` builds every declared record table; `TestRowWritesRefuseADeclarationTheyCannotServe` pins both panics (`row_writes_test.go`).
+A key column the row's columns do not declare panics when the statements are built (`"table %s keys on column %q it does not declare"`). `TestEveryDeclaredTableHasItsWholeRowStatements` builds every declared record table; `TestRowWritesRefuseAKeyColumnTheRowDoesNotDeclare` pins the panic; `TestATableWhollyKeyedHasNoInPlaceWrite` pins the refused in-place write (`row_writes_test.go`).
 
-| Writer | Columns, key | Values | Site |
+| Writer | Key `K` | Columns | Site |
 |---|---|---|---|
-| `issueWrites` | the 20 issues columns (§ import below), key `id` | `issueRowValues` | `import_export.go` |
-| `relationWrites` | `src_id, dst_id, type, created_at, created_by`, key `src_id, dst_id, type` | `relationRowValues` | `relations.go` |
-| `labelWrites` | `issue_id, label, created_at, created_by`, key `issue_id, label` | `labelRowValues` | `import_export.go` |
-| `cellWrites(shape)` | a record table's declared columns and key, built per call | `cellArgs` | `records_sql.go` |
+| `issueWrites` | `model.ID`, column `id` | the 20 issues columns (§ import below) | `import_export.go` |
+| `relationWrites` | `relationKey`, columns `src_id, dst_id, type` | `src_id, dst_id, type, created_at, created_by` | `relations.go` |
+| `labelWrites` | `labelKey`, columns `issue_id, label` | `issue_id, label, created_at, created_by` | `import_export.go` |
+| `cellWrites(shape)` | `model.RowKey`, each key column its part | a record table's declared columns, each its cell as text or NULL; built per call | `records_sql.go` |
 
 ### 4.2 Methods and error text
 
-- `insertRow(ctx, tx, row)`: runs `insert`; error `"insert %s %v: %w"` (table, the key values).
-- `updateRow(ctx, tx, row)`: runs `update`; error `"write %s %v: %w"`, a `RowsAffected()` failure `"write %s %v: rows affected: %w"`, and any count but 1 `"write %s %v: changed %d rows, want 1"`. lit's sessions report changed rows, not matched ones, so the count is 1 only when the caller writes a row whose stored value differs, which holds because the delta judges "changed" by the same tuple (`same`, below). `TestADeltaFailsWhenTheRowItWritesInPlaceIsAbsent` (`export_delta_test.go`) pins the failure for an issue the tables lack.
-- `deleteRow(ctx, tx, key ...any) (int64, error)`: runs `delete`, returns the removed count; errors `"delete %s %v: %w"` and `"delete %s %v: rows affected: %w"`.
-- `same(a, b R) bool`: `reflect.DeepEqual` of the two rows' value tuples — the comparison the reconcile delta uses for issues, relations and labels.
-- `applyRowDelta(ctx, tx, w, delta, key)`: `applyTableDelta` through `w`'s `deleteRow` (with `key` giving a removed key's values), `updateRow` and `insertRow`.
+Every statement runs on an `execer` (a `*sql.Tx`, or the `*sql.DB` a caller holds outside one), and every error names the verb, the table and the key values: `"%s %s %v: %w"`, and a `RowsAffected()` failure `"%s %s %v: rows affected: %w"`, the verb `insert`, `write` or `delete`.
+
+- `insertRow(ctx, x, row)`: runs `insert`.
+- `updateRow(ctx, x, row)`: runs `update`, and fails unless it changed exactly one row: `"%s %s %v: changed %d rows, want 1"`. lit's sessions report changed rows, not matched ones, so the count is 1 only when the caller writes a row whose stored value differs, which holds because the delta judges "changed" by the same values (`same`, below). A table with no update refuses with `"write %s %v: the table has no column outside its key to write in place"`.
+- `deleteRow(ctx, x, key K) (int64, error)`: runs `delete`, returns the removed count — the commands that delete a row tell "removed" from "there was nothing there" by it.
+- `removeRow(ctx, x, key K)`: `deleteRow`, failing unless it removed exactly one row, for a caller that read the row as present: the reconcile delta and `cutParentLoops` (`sync_reconcile.go`).
+- `same(a, b R) bool`: `reflect.DeepEqual` of the two rows' values — the comparison the reconcile delta uses for every table.
+- `applyRowDelta(ctx, tx, w, delta)`: `applyTableDelta` through `w`'s `removeRow`, `updateRow` and `insertRow`. `TestADeltaFailsWhenARowItNamesIsAbsent` (`export_delta_test.go`) pins the failure of an in-place write and of a delete whose row the tables lack.
 
 ### 4.3 Key types
 
-- `relationKey{srcID, dstID model.ID; kind model.RelationType}` — exactly the schema PK `(src_id, dst_id, type)`; `values()` is `srcID, dstID, string(kind)` (`row_writes.go`).
-- `labelKey{issueID model.ID; name string}` — the labels PK `(issue_id, label)`; `values()` is `issueID, name` (`row_writes.go`).
-- An issue's key is its `model.ID`. A record collection's row is addressed by its stored key, `model.RowKey` (`internal/model/stored.go`), bound as its parts (`keyArgs`, `records_sql.go`) — for purges the PK `(issue_id, issue_created_at)`, the birth spelled UTC RFC3339Nano as the row stores it.
+- `relationKey{srcID, dstID model.ID; kind model.RelationType}` — exactly the schema PK `(src_id, dst_id, type)`; it binds `srcID, dstID, string(kind)` (`relations.go`).
+- `labelKey{issueID model.ID; name string}` — the labels PK `(issue_id, label)`; it binds `issueID, name` (`import_export.go`).
+- An issue's key is its `model.ID`. A record collection's row is addressed by its stored key, `model.RowKey` (`internal/model/stored.go`), each key column bound to its part (`cellWrites`, `records_sql.go`) — for purges the PK `(issue_id, issue_created_at)`, the birth spelled UTC RFC3339Nano as the row stores it.
 
 ### 4.4 Tombstone vs hard delete
 
