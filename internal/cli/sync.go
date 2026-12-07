@@ -453,9 +453,11 @@ func syncPullLeaf() syncLeaf {
 		// along shared history. [LAW:nothing-unseen]
 		telemetry.Set(ctx, "pull.state", string(result.State))
 		telemetry.Set(ctx, "pull.base", string(result.Base))
-		// The remote head's schema when it is ahead of this binary, 0 otherwise:
-		// what the settle learned about the remote, beside how it settled.
+		// The remote head's schema when it is ahead of this binary, 0 otherwise,
+		// and whether this binary may not write it: what the settle learned
+		// about the remote, beside how it settled.
 		telemetry.Set(ctx, "pull.remote_schema_ahead", result.RemoteSchemaAhead.RemoteSchema)
+		telemetry.Set(ctx, "pull.remote_schema_read_only", result.RemoteSchemaAhead.ReadOnly)
 		pullTraceMetadata["remote_schema_ahead"] = fmt.Sprintf("%d", result.RemoteSchemaAhead.RemoteSchema)
 		// A held free-text conflict is a non-transient divergence the agent must
 		// resolve: it routes through the one sync-failure contract and is RETURNED, so

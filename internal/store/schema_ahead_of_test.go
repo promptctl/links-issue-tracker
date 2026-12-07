@@ -1,7 +1,10 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -42,5 +45,55 @@ func TestARemoteHeadIsReadOnlyOnlyWhenThisBinaryMayNotWriteIt(t *testing.T) {
 				t.Fatalf("schemaAheadOf = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The operability a reconcile judges a remote head by is read AS OF that
+// head, apart from the store as it stands: a commit whose minimum writer
+// schema is above this binary's support is unwritable, and one that dropped a
+// column this binary writes is unreadable, whatever the live store holds, and
+// a commit before either stays writable after both land.
+func TestOperabilityIsReadAtTheCommitItJudges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	max := st.schemaSupport().Max
+	step := func(message string, stmts ...string) string {
+		t.Helper()
+		for _, stmt := range stmts {
+			if _, err := st.db.ExecContext(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		if err := st.commitWorkingSet(ctx, message); err != nil {
+			t.Fatalf("commit %q: %v", message, err)
+		}
+		return headCommit(t, ctx, st)
+	}
+	before := headCommit(t, ctx, st)
+	lockedOut := step("a write rule this binary predates",
+		fmt.Sprintf(`INSERT INTO meta (meta_key, meta_value) VALUES ('%s', '%d')`, minWriterSchemaKey, max+1))
+	dropped := step("a column this binary writes dropped", `ALTER TABLE issues DROP COLUMN work_plan`)
+
+	at := func(commit string) operability {
+		t.Helper()
+		r, err := atCommit(commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, err := st.operability(ctx, r, max+1, max)
+		if err != nil {
+			t.Fatalf("operability at %s: %v", commit, err)
+		}
+		return op
+	}
+	if op := at(before); !op.writable() || op.minWriterSchema != 0 || len(op.missingShape) != 0 {
+		t.Errorf("operability before = %+v, want writable with no minimum writer and the whole shape", op)
+	}
+	if op := at(lockedOut); op.writable() || op.minWriterSchema != max+1 || len(op.missingShape) != 0 {
+		t.Errorf("operability at the minimum writer row = %+v, want readable but unwritable at minimum writer %d", op, max+1)
+	}
+	if op := at(dropped); op.readable() || !slices.Contains(op.missingShape, "issues.work_plan") {
+		t.Errorf("operability at the dropped column = %+v, want it to name issues.work_plan", op)
 	}
 }

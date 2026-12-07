@@ -461,19 +461,27 @@ func issueTypeTx(ctx context.Context, tx *sql.Tx, issueID model.ID) (model.Issue
 // a caller-supplied tx so the write can join a larger atomic unit rather than
 // opening its own transaction. Endpoint canonicalization and validation are the
 // caller's responsibility; this is the raw write.
-// [LAW:one-source-of-truth] The relations INSERT statement lives only here.
+// [LAW:one-source-of-truth] The relations INSERT statement lives only here,
+// in relationWrites.
 func insertRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)`, rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy); err != nil {
+	if _, err := tx.ExecContext(ctx, relationWrites.insert, relationRowValues(rel)...); err != nil {
 		return fmt.Errorf("insert relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)
 	}
 	return nil
 }
 
+// relationWrites are the relations table's whole-row writers, keyed by both
+// endpoints and the type, filled by relationRowValues.
+var relationWrites = rowWritesOf("relations", 3, plainColumns("src_id", "dst_id", "type", "created_at", "created_by"))
+
+func relationRowValues(rel model.Relation) []any {
+	return []any{rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy}
+}
+
 // updateRelationTx writes a relation's non-key columns in place.
 func updateRelationTx(ctx context.Context, tx *sql.Tx, change rowChange[model.Relation]) error {
 	rel := change.now
-	if _, err := tx.ExecContext(ctx, `UPDATE relations SET created_at = ?, created_by = ? WHERE src_id = ? AND dst_id = ? AND type = ?`,
-		rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy, rel.SrcID, rel.DstID, rel.Type); err != nil {
+	if _, err := tx.ExecContext(ctx, relationWrites.update, relationWrites.updateArgs(relationRowValues(rel))...); err != nil {
 		return fmt.Errorf("write relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)
 	}
 	return nil

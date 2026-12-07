@@ -30,12 +30,14 @@ const (
 	// backend error (Cause populated) or the divergence has simply sat unresolved
 	// (doctor's view, Cause empty). Remedy: a foreground pull.
 	syncFailureDivergedUnresolved syncFailureClass = "diverged_unresolved"
-	// syncFailureRemoteSchemaAhead: the remote head is at a schema version
-	// above this binary's support, so the reconcile will not replay onto it:
-	// the replay re-creates every row it changes from this binary's columns
-	// and would reset the newer schema's fields. A push of a head at the
-	// remote's schema lands; only the reconcile refuses. Unlike a divergence,
-	// this never clears by retrying — it clears only by upgrading the binary.
+	// syncFailureRemoteSchemaAhead: the remote head is at a schema this
+	// binary may not write (its minimum writer schema above this binary's
+	// support or unreadable, or its shape lacking what this binary writes),
+	// so the reconcile will not replay onto it. A newer head this binary may
+	// write is replayed onto, and a push of a head at the remote's schema
+	// lands; only the reconcile onto a read-only head refuses. Unlike a
+	// divergence, this never clears by retrying — it clears only by upgrading
+	// the binary.
 	// Remedy: `lit upgrade`, which installs the latest release, run when the
 	// user directs it: the refusal is model.SchemaAhead, like the local one.
 	syncFailureRemoteSchemaAhead syncFailureClass = "remote_schema_ahead"
@@ -182,7 +184,8 @@ type SyncFailure struct {
 	Cause error
 	// RemoteAhead is the store's refusal, populated only for
 	// syncFailureRemoteSchemaAhead: it carries the remote head's applied schema
-	// version and this binary's support max, and SyncFailureError unwraps to it
+	// version, this binary's support max and why this binary may not write the
+	// head, and SyncFailureError unwraps to it
 	// so the refusal keeps its own classification. [LAW:types-are-the-program]
 	// the field present names which class rendered, so a consumer cannot read a
 	// remote-schema-ahead block without the versions that make it actionable.
@@ -729,8 +732,8 @@ func (f SyncFailure) whatLine() string {
 			ref, f.Ahead, f.Behind)
 	case syncFailureRemoteSchemaAhead:
 		return fmt.Sprintf(
-			"%s has advanced to schema version %d, but this lit binary supports only through version %d. Reconciling from here would replay onto the remote's head by re-creating every row it changes from this binary's columns — resetting every field the newer schema added on those rows — so this binary will not reconcile with %s until it is upgraded. (A push of a head at the remote's own schema lands; only the reconcile is refused.)",
-			ref, f.RemoteAhead.RemoteVersion, f.RemoteAhead.BinarySupportedMax, ref)
+			"%s has advanced to schema version %d, which this lit binary (support through version %d) may not write: %s. So this binary will not reconcile with %s until it is upgraded. (A newer schema this binary may write is reconciled onto, and a push of a head at the remote's own schema lands; only the reconcile onto this one is refused.)",
+			ref, f.RemoteAhead.RemoteVersion, f.RemoteAhead.BinarySupportedMax, f.RemoteAhead.Why(), ref)
 	case syncFailureUnrelatedHistories:
 		return fmt.Sprintf(
 			"the local backlog and %s share no common history — they were created independently, or one was re-initialized — so there is no shared ancestor to merge against. The field-aware reconcile combines a divergence relative to a common base; with no base it cannot merge these automatically, and it committed nothing rather than pick a side. Keeping both backlogs requires taking one side wholesale or unioning them.",
@@ -873,7 +876,7 @@ func (f SyncFailure) escalationLine() string {
 		// wait-and-retry the epic kills. The upgrade is gated on the user the
 		// way the local schema-ahead refusal gates it, because the passive
 		// surfaces print this block with no remediation line after it.
-		return "ESCALATION — BLOCKED: this will not clear by waiting or retrying; only a lit whose schema support reaches the remote's can reconcile with it. " + installReplacesLit + ": run the upgrade above only when the user directs it, and until then surface this to the user as blocking."
+		return "ESCALATION — BLOCKED: this will not clear by waiting or retrying; only a lit that may write the remote's schema can reconcile with it. " + installReplacesLit + ": run the upgrade above only when the user directs it, and until then surface this to the user as blocking."
 	case syncFailureUnrelatedHistories:
 		// There is no base and never will be one for this pair.
 		return "ESCALATION — BLOCKED: unrelated histories never merge automatically and will not clear by retrying. Resolving requires a deliberate choice — take one side's backlog wholesale, or union the two — which lit cannot make for you. Surface it to the user as blocking before continuing ticket work."

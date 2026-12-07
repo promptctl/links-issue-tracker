@@ -161,7 +161,7 @@ func TestForegroundReconcileNotDivergedEndsTheEpisodes(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
 	notDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged}
-	aheadNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteSchemaAhead: storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8}}
+	aheadNotDiverged := storage.SyncReconcileResult{State: storage.SyncReconcileNotDiverged, RemoteSchemaAhead: storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8, MinWriterSchema: 9, ReadOnly: true}}
 
 	plantSettleEndedEpisodes(t, ws)
 	var out strings.Builder
@@ -254,8 +254,11 @@ func TestKindsEndedByIsTheOneTable(t *testing.T) {
 	if !slices.Contains(kindsEndedBy(endedBySchemaRead), schema) {
 		t.Fatalf("a read of the remote head within support does not end %s", schema)
 	}
-	if got := kindsEndedBy(settleProofs(storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8})...); slices.Contains(got, schema) {
-		t.Fatalf("a settle that read the remote head ahead ends %s: %v", schema, got)
+	if got := kindsEndedBy(settleProofs(storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8, MinWriterSchema: 9, ReadOnly: true})...); slices.Contains(got, schema) {
+		t.Fatalf("a settle that read a remote head this binary may not write ends %s: %v", schema, got)
+	}
+	if got := kindsEndedBy(settleProofs(storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8})...); !slices.Contains(got, schema) {
+		t.Fatalf("a settle that read a newer remote head this binary may write does not end %s: %v", schema, got)
 	}
 	if got := kindsEndedBy(settleProofs(storage.RemoteSchemaAhead{})...); !slices.Contains(got, schema) {
 		t.Fatalf("a settle that read the remote head within support does not end %s: %v", schema, got)
@@ -587,14 +590,14 @@ func TestEndSettleEndedEpisodesClearsEveryKind(t *testing.T) {
 }
 
 // TestASettleAgainstAnAheadRemoteLeavesTheSchemaEpisode pins the hole the
-// read closes: a settle that landed or sat on a head whose schema is ahead of
-// this binary converged, so the divergence kinds end and the block retires,
+// read closes: a settle that landed or sat on a head this binary may not
+// write converged, so the divergence kinds end and the block retires,
 // and the remote-schema episode stands, so the next refused push is a repeat
 // inside the cooldown rather than a new page.
 func TestASettleAgainstAnAheadRemoteLeavesTheSchemaEpisode(t *testing.T) {
 	t.Parallel()
 	ws := notifyTestWorkspace(t)
-	ahead := storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8}
+	ahead := storage.RemoteSchemaAhead{RemoteSchema: 9, BinarySupportedMax: 8, MinWriterSchema: 9, ReadOnly: true}
 	plantSettleEndedEpisodes(t, ws)
 	endSettleEndedEpisodes(testStderr(t), ws, ahead)
 	requireSettleEndedEpisodesEnded(t, ws, "a settle against an ahead remote", ahead)

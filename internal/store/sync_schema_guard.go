@@ -50,23 +50,30 @@ type RemoteSchemaAheadError struct {
 
 func (e *RemoteSchemaAheadError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "remote %s/%s is at schema version %d, which this binary (support up to %d) may not write",
-		e.Remote, e.Branch, e.RemoteVersion, e.BinarySupportedMax)
-	if len(e.MissingShape) > 0 {
-		fmt.Fprintf(&b, ": its schema lacks tables or columns this binary writes: %s", strings.Join(e.MissingShape, ", "))
-	}
-	if e.MinWriterSchema > e.BinarySupportedMax {
-		fmt.Fprintf(&b, ": its minimum writer schema is %d, a write rule this binary predates", e.MinWriterSchema)
-	}
-	if e.MinWriterSchemaErr != nil {
-		fmt.Fprintf(&b, ": its minimum writer schema cannot be read (%v)", e.MinWriterSchemaErr)
-	}
+	fmt.Fprintf(&b, "remote %s/%s is at schema version %d, which this binary (support up to %d) may not write: %s",
+		e.Remote, e.Branch, e.RemoteVersion, e.BinarySupportedMax, e.Why())
 	fmt.Fprintf(&b, "; refusing to reconcile onto its head — run `lit upgrade` to install a lit that supports schema version %d", e.RemoteVersion)
 	if e.MinWriterSchema > e.BinarySupportedMax && e.LockingContract > 0 {
 		fmt.Fprintf(&b, ", or have whoever owns the remote step it back below contract schema %d with `lit downgrade --schema %d`",
 			e.LockingContract, e.LockingContract-1)
 	}
 	return b.String()
+}
+
+// Why is why this binary may not write the head, every reason that holds,
+// for the refusal and the sync-failure block that renders it.
+func (e *RemoteSchemaAheadError) Why() string {
+	var reasons []string
+	if len(e.MissingShape) > 0 {
+		reasons = append(reasons, "its schema lacks tables or columns this binary writes: "+strings.Join(e.MissingShape, ", "))
+	}
+	if e.MinWriterSchema > e.BinarySupportedMax {
+		reasons = append(reasons, fmt.Sprintf("its minimum writer schema is %d, a write rule this binary predates", e.MinWriterSchema))
+	}
+	if e.MinWriterSchemaErr != nil {
+		reasons = append(reasons, fmt.Sprintf("its minimum writer schema cannot be read (%v)", e.MinWriterSchemaErr))
+	}
+	return strings.Join(reasons, "; ")
 }
 
 // SchemaAheadOfBinary: no rerun of this binary reconciles onto the remote

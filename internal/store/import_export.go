@@ -560,47 +560,23 @@ func writeWholeExportTx(ctx context.Context, tx *sql.Tx, records model.Registry,
 	return applyExportDelta(ctx, tx, delta)
 }
 
-// issueWriteColumns are the columns the whole-row writers name, each with the
-// expression its value binds through, in issueRowValues' order, id first. The
-// insert and the in-place write are both built from it, beside
-// issueRowValues, so the column list and the value tuple that fills it are
-// read and edited together: they must agree positionally, and separating them
-// is how they stop agreeing. [LAW:one-source-of-truth]
-//
-// These are the whole-row writers, used by a restore and by the reconcile
-// replay. They are NOT the only writes of issues: CreateIssue (store.go)
-// writes a creation-time row with a narrower column list of its own. A schema
-// change that adds a column has to be carried to both.
-var issueWriteColumns = []struct{ name, bind string }{
+// issueWrites are the issues table's whole-row writers (rowWrites), used by a
+// restore and by the reconcile replay, keyed by id, built beside
+// issueRowValues so the column list and the value tuple that fills it are read
+// and edited together: they must agree positionally, and separating them is
+// how they stop agreeing. They are NOT the only writes of issues: CreateIssue
+// (store.go) writes a creation-time row with a narrower column list of its
+// own. A schema change that adds a column has to be carried to both.
+var issueWrites = rowWritesOf("issues", 1, []writeColumn{
 	{"id", "?"}, {"title", "?"}, {"description", "?"}, {"agent_prompt", "?"}, {"work_plan", "?"},
 	{"status_name", "?"}, {"priority", "?"}, {"issue_type", "?"}, {"topic", "COALESCE(NULLIF(?, ''), 'misc')"},
 	{"assignee", "?"}, {"item_rank", "?"}, {"lane", "?"}, {"follows_up", "?"}, {"created_at", "?"},
 	{"updated_at", "?"}, {"closed_at", "?"}, {"resolution", "?"}, {"redirect_target", "?"},
 	{"archived_at", "?"}, {"deleted_at", "?"},
-}
-
-// insertIssueStmt writes a whole issues row; updateIssueStmt writes every
-// column but id of the row id names, leaving any column it does not name (one
-// a newer schema added) as it stands.
-var insertIssueStmt, updateIssueStmt = issueWriteStmts()
-
-func issueWriteStmts() (insert, update string) {
-	names := make([]string, len(issueWriteColumns))
-	binds := make([]string, len(issueWriteColumns))
-	sets := make([]string, 0, len(issueWriteColumns)-1)
-	for i, c := range issueWriteColumns {
-		names[i], binds[i] = c.name, c.bind
-		if i > 0 {
-			sets = append(sets, c.name+" = "+c.bind)
-		}
-	}
-	insert = "INSERT INTO issues(" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(binds, ", ") + ")"
-	update = "UPDATE issues SET " + strings.Join(sets, ", ") + " WHERE id = ?"
-	return insert, update
-}
+})
 
 // issueRowValues is the issues row an export issue becomes: every persisted
-// column, in issueWriteColumns' order, with the three normalizations the storage
+// column, in issueWrites' column order, with the three normalizations the storage
 // layer owns rather than the caller — the container-vs-leaf status, the
 // priority domain, and the topic slug.
 //
@@ -646,35 +622,39 @@ func issueRowValues(issue model.Issue) []any {
 }
 
 func insertIssueTx(ctx context.Context, tx *sql.Tx, issue model.Issue) error {
-	if _, err := tx.ExecContext(ctx, insertIssueStmt, issueRowValues(issue)...); err != nil {
+	if _, err := tx.ExecContext(ctx, issueWrites.insert, issueRowValues(issue)...); err != nil {
 		return fmt.Errorf("restore issue %s: %w", issue.ID, err)
 	}
 	return nil
 }
 
-// updateIssueTx writes a changed issue's row in place: its values but the id
-// in the SET, the id last for the WHERE.
+// updateIssueTx writes a changed issue's row in place.
 func updateIssueTx(ctx context.Context, tx *sql.Tx, change rowChange[model.Issue]) error {
-	values := issueRowValues(change.now)
-	if _, err := tx.ExecContext(ctx, updateIssueStmt, append(values[1:], values[0])...); err != nil {
+	if _, err := tx.ExecContext(ctx, issueWrites.update, issueWrites.updateArgs(issueRowValues(change.now))...); err != nil {
 		return fmt.Errorf("write issue %s: %w", change.now.ID, err)
 	}
 	return nil
 }
 
+// labelWrites are the labels table's whole-row writers, keyed by issue and
+// label, filled by labelRowValues.
+var labelWrites = rowWritesOf("labels", 2, plainColumns("issue_id", "label", "created_at", "created_by"))
+
+func labelRowValues(label model.Label) []any {
+	return []any{label.IssueID, label.Name, label.CreatedAt.Format(time.RFC3339Nano), label.CreatedBy}
+}
+
 // updateLabelTx writes a label's non-key columns in place.
 func updateLabelTx(ctx context.Context, tx *sql.Tx, change rowChange[model.Label]) error {
 	label := change.now
-	if _, err := tx.ExecContext(ctx, `UPDATE labels SET created_at = ?, created_by = ? WHERE issue_id = ? AND label = ?`,
-		label.CreatedAt.Format(time.RFC3339Nano), label.CreatedBy, label.IssueID, label.Name); err != nil {
+	if _, err := tx.ExecContext(ctx, labelWrites.update, labelWrites.updateArgs(labelRowValues(label))...); err != nil {
 		return fmt.Errorf("write label %s:%s: %w", label.IssueID, label.Name, err)
 	}
 	return nil
 }
 
 func insertLabelTx(ctx context.Context, tx *sql.Tx, label model.Label) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO labels(issue_id, label, created_at, created_by) VALUES (?, ?, ?, ?)`,
-		label.IssueID, label.Name, label.CreatedAt.Format(time.RFC3339Nano), label.CreatedBy); err != nil {
+	if _, err := tx.ExecContext(ctx, labelWrites.insert, labelRowValues(label)...); err != nil {
 		return fmt.Errorf("insert label %s:%s: %w", label.IssueID, label.Name, err)
 	}
 	return nil
