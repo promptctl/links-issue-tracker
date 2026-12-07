@@ -124,7 +124,7 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 			}`,
 		},
 		{
-			name: "a blocker out of view keeps its place in walk order, and a withheld row is off the focus path",
+			name: "a blocker out of view keeps its place in walk order, and a withheld row is off the focus path with what holds it",
 			outcome: Exhausted{
 				Epics:    []model.ID{"test-epic"},
 				Progress: claims.Progress{Done: 1, Total: 4},
@@ -133,7 +133,10 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 					{depReach: depReach{ID: "test-gone"}, Clearable: true},
 					{depReach: readThrough("test-held", "test-held.1", reachHeldFresh), Clearable: true},
 				},
-				OffPath: []model.ID{"test-off"},
+				OffPath: withheldRows{{
+					Issue:       model.Issue{ID: "test-off"},
+					Annotations: []annotation.Annotation{{Kind: annotation.NeedsDesign, Message: annotation.NeedsDesignLabel, Via: "test-outer"}},
+				}},
 			},
 			gathered: 4,
 			want: `{
@@ -150,7 +153,7 @@ func TestNextRecordsWhatAnExhaustedScopeNamed(t *testing.T) {
 					{"id": "test-held", "ticket": "test-held.1", "reach": "held_fresh", "held_via": [], "clearable": true}
 				],
 				"next.held": [],
-				"next.off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": null}],
+				"next.off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": ["test-outer"]}],
 				"next.hidden_by_filter": null,
 				"next.hidden_focus_goals": [],
 				"next.unreachable": [],
@@ -272,12 +275,12 @@ func TestNextRecordsWhatAFocusedEmptyPoolNamed(t *testing.T) {
 	recorder := telemetry.Begin(telemetry.Event{})
 	outcome := NoWork{
 		Unreachable: []rowReach{{ID: "test-gate", reading: reading{Row: rowFor("test-gate"), Kind: reachNotReady}}},
-		OffPath:     []model.ID{"test-off"},
+		OffPath:     withheldRows{rowFor("test-off")},
 	}
 	recordNextEvent(telemetry.With(context.Background(), recorder), outcome, 2, false)
 	want := decodeJSON(t, `{
 		"unreachable": [{"id": "test-gate", "ticket": "test-gate", "reach": "not_ready", "held_via": []}],
-		"off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": null}]
+		"off_path": [{"id": "test-off", "ticket": "test-off", "reach": "off_focus_path", "held_via": []}]
 	}`)
 	facts := writtenFacts(t, recorder.Finish(telemetry.End{}))
 	if facts["next.outcome"] != "no_work" || !reflect.DeepEqual(facts["next.unreachable"], want["unreachable"]) || !reflect.DeepEqual(facts["next.off_path"], want["off_path"]) {

@@ -799,11 +799,11 @@ func TestRenderNextOutcomeTerminalOutcomesKeepTheirType(t *testing.T) {
 			name: "no work withheld by focus scope",
 			outcome: NoWork{
 				Unreachable: []rowReach{{ID: "links-gate-onpath", reading: reading{Kind: reachNotReady}}},
-				OffPath:     []model.ID{"links-other-offpath"},
+				OffPath:     withheldRows{rowFor("links-other-offpath")},
 			},
 			wantReason: reasonNoReadyWork,
 			wantAct:    "lit next --all",
-			// withheldByScope names the off-path row without ever running
+			// withheldRows carries the off-path row without ever running
 			// capacityFor on it, so the remediation holds no reading of its
 			// capacity and may pass no verdict on it — in any wording, which
 			// is why the pin is the bare word and not one sentence's phrasing.

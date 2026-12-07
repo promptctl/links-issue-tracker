@@ -230,7 +230,7 @@ type Exhausted struct {
 	OwnProgress claims.Progress
 	Blocked     []blockerReach
 	Held        []rowReach
-	OffPath     []model.ID
+	OffPath     withheldRows
 	Narrowing   *Narrowed
 }
 
@@ -367,7 +367,7 @@ func reachOf(row annotation.AnnotatedIssue, standing claims.Standing, self model
 // [LAW:types-are-the-program]
 type NoWork struct {
 	Unreachable []rowReach
-	OffPath     []model.ID
+	OffPath     withheldRows
 }
 
 func (ServedFromClaim) isNextOutcome()      {}
@@ -669,7 +669,7 @@ func routeNext(rows []annotation.AnnotatedIssue, details map[model.ID]storage.Is
 		// The pool offered nothing, so what the focus kept from it is the rest
 		// of the answer: the withheld rows. None of them is ours — the scope
 		// owns our work, which steps 1-2b walked, focus or not.
-		exhausted.OffPath = withheldByScope(selectedOf(offPath))
+		exhausted.OffPath = selectedOf(offPath)
 		return exhausted
 	}
 
@@ -691,17 +691,19 @@ func routeNext(rows []annotation.AnnotatedIssue, details map[model.ID]storage.Is
 	if hidden, ok := fromPool(anyRow); ok {
 		return Narrowed{Hidden: hidden.Row, Scope: hidden.Scope}
 	}
-	return NoWork{Unreachable: passedOver(selectedOf(pool), reachFor), OffPath: withheldByScope(selectedOf(offPath))}
+	return NoWork{Unreachable: passedOver(selectedOf(pool), reachFor), OffPath: selectedOf(offPath)}
 }
 
-// withheldByScope names the rows the focus scope kept out of the pool. What
-// sets them apart is the question rather than the row — the walk never asked
-// capacityFor about them — so they travel as ids on a list of their own
-// rather than as a kind reachOf could be asked for, and no diagnostic can word
-// them as a verdict about the row. [LAW:types-are-the-program]
-func withheldByScope(rows []annotation.AnnotatedIssue) []model.ID {
-	return rowIDs(rows)
-}
+// withheldRows is the rows the focus scope kept out of the pool. What sets
+// them apart is the question rather than the row — the walk never asked
+// capacityFor about them — so they travel on a list of their own rather than
+// as a kind reachOf could be asked for: a diagnostic names them by id
+// (withheldRows.ids) and can word no verdict about them, while the event
+// records what the run read of them. [LAW:types-are-the-program]
+type withheldRows []annotation.AnnotatedIssue
+
+// ids names the withheld rows, in the order the scope kept them out.
+func (w withheldRows) ids() []model.ID { return rowIDs(w) }
 
 // rowIDs names rows by id, in the order given.
 func rowIDs(rows []annotation.AnnotatedIssue) []model.ID {
@@ -719,7 +721,7 @@ func rowIDs(rows []annotation.AnnotatedIssue) []model.ID {
 // asking the data a second question.
 //
 // The pool is every gathered row only when no focus scope narrowed it. Under a
-// scope the walk never sees the off-path rows at all: withheldByScope names
+// scope the walk never sees the off-path rows at all: withheldRows carries
 // those, on NoWork.OffPath, so it is the two lists together — not this
 // function — that account for every gathered row. [LAW:one-source-of-truth]
 func passedOver(rows []annotation.AnnotatedIssue, reachFor func(annotation.AnnotatedIssue) reachKind) []rowReach {
@@ -1061,7 +1063,7 @@ func (o Exhausted) outside() string {
 	if len(o.OffPath) == 0 {
 		return "`lit next` has nothing ready outside it either"
 	}
-	return "nothing on the focus path outside it is ready either: " + clause("", o.OffPath, offFocusPathNote)
+	return "nothing on the focus path outside it is ready either: " + clause("", o.OffPath.ids(), offFocusPathNote)
 }
 
 // stay is the route that keeps the checkout in its scope, as a list of at most
@@ -1241,7 +1243,7 @@ func joinClauses(clauses ...string) string {
 // clause leads by refuting the empty reading outright, since that reading tells
 // an agent asking, after a crash, what it was already on that its work is gone.
 func (o NoWork) Error() string {
-	rows := joinClauses(describeReach(o.Unreachable, "", poolNotes), clause("", o.OffPath, offFocusPathNote))
+	rows := joinClauses(describeReach(o.Unreachable, "", poolNotes), clause("", o.OffPath.ids(), offFocusPathNote))
 	if rows == "" {
 		return "no ready work"
 	}

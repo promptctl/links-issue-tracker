@@ -55,10 +55,10 @@ Use 'lit next' to pick the top workable item to start.`
 // from path rows would take the epic they are in for part of the goal's chain.
 type focusNotice struct {
 	scope      focusScope
-	applied    bool       // false when --all asked for the whole queue anyway
-	offPath    []model.ID // ids the scope excluded from this view
-	ownOffPath []model.ID // ids the scope kept off the path, for this checkout's lanes and their epics
-	trimmed    int        // rows --limit cut AFTER the scope partition
+	applied    bool         // false when --all asked for the whole queue anyway
+	offPath    withheldRows // rows the scope excluded from this view
+	ownOffPath []model.ID   // ids the scope kept off the path, for this checkout's lanes and their epics
+	trimmed    int          // rows --limit cut AFTER the scope partition
 	escape     string
 }
 

@@ -564,7 +564,7 @@ func TestRouteNextExhaustionNamesReadyRowsTheFocusWithheld(t *testing.T) {
 	if !ok {
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the focus path holds nothing ready", outcome, outcome)
 	}
-	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0] != offPath.ID {
+	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0].ID != offPath.ID {
 		t.Fatalf("exhausted.OffPath = %+v, want exactly [%s] — %s is epic A's own, walked by steps 1-2b", exhausted.OffPath, offPath.ID, a2.ID)
 	}
 	msg := exhausted.Error()
@@ -1003,8 +1003,8 @@ func TestRouteNextExhaustionUnderAFilterNamesOnlyWithheldRowsItSelects(t *testin
 	if !ok {
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the focus path holds nothing ready", outcome, outcome)
 	}
-	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0] != offBug.ID {
-		t.Fatalf("exhausted.OffPath = %+v, want exactly [%s] — the task off the path is not what this run asked for", exhausted.OffPath, offBug.ID)
+	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0].ID != offBug.ID {
+		t.Fatalf("exhausted.OffPath = %v, want exactly [%s] — the task off the path is not what this run asked for", exhausted.OffPath.ids(), offBug.ID)
 	}
 }
 
@@ -2140,7 +2140,7 @@ func TestEveryReachKindHasWordsInBothDiagnostics(t *testing.T) {
 // is: the message names the withheld rows as off the path.
 func TestNoWorkWithEveryRowOffThePathIsNotAnEmptyBacklog(t *testing.T) {
 	t.Parallel()
-	msg := NoWork{OffPath: []model.ID{"test-off"}}.Error()
+	msg := NoWork{OffPath: withheldRows{rowFor("test-off")}}.Error()
 	if !strings.HasPrefix(msg, "no ready work on the focus path — ") || !strings.Contains(msg, "test-off ("+offFocusPathNote+")") {
 		t.Fatalf("NoWork.Error() = %q, want the focus-path lead naming test-off as off the focus path", msg)
 	}

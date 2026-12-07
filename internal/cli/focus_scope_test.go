@@ -465,7 +465,7 @@ func TestNextRefusesToSubstituteOffPathWorkForAStuckFocusPath(t *testing.T) {
 }
 
 // The focus-scoped lead may say rows sit off the path. It may not say they are
-// startable: withheldByScope names every excluded row
+// startable: withheldRows carries every excluded row
 // without consulting capacityFor, because the kind records which question the
 // run asked rather than a verdict about the row. A lead promising startable
 // work off the path is therefore an assertion nothing checked.
@@ -627,7 +627,7 @@ func TestFocusedBacklogListsThisCheckoutsOwnWork(t *testing.T) {
 	if got, want := ev.Facts["backlog.focus_goals"], []any{goal}; !reflect.DeepEqual(got, want) {
 		t.Errorf("backlog.focus_goals = %#v, want %#v", got, want)
 	}
-	if got, want := ev.Facts["backlog.off_path"], []any{map[string]any{"id": unrelated, "ticket": unrelated, "reach": "off_focus_path", "held_via": nil}}; !reflect.DeepEqual(got, want) {
+	if got, want := ev.Facts["backlog.off_path"], []any{map[string]any{"id": unrelated, "ticket": unrelated, "reach": "off_focus_path", "held_via": []any{}}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("backlog.off_path = %#v, want %#v", got, want)
 	}
 	if got := ev.Facts["backlog.own_off_path"]; !sameIDs(got, mine, sibling) {

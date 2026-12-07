@@ -239,7 +239,7 @@ func workableLeaf(view workableView) appLeaf {
 		notice := focusNotice{
 			scope:      gathered.scope,
 			applied:    !knobs.all,
-			offPath:    withheldByScope(excluded),
+			offPath:    excluded,
 			ownOffPath: rowIDs(slices.DeleteFunc(slices.Clone(kept), scope.onPath)),
 			trimmed:    len(kept) - len(rows),
 			escape:     "`lit " + view.name + " --all`",

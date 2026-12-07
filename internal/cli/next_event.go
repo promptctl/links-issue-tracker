@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -51,17 +52,27 @@ type progressFact struct {
 	Total int `json:"total"`
 }
 
-// fact is the row as the event records it — the one mapping every list of rows
-// goes through. [LAW:one-source-of-truth]
-func (r rowReach) fact() reachFact {
+// readFact is a row the run read, as the event records it under id and reach
+// — the one mapping every read row goes through, so its HeldVia is known:
+// empty when every reason is the row's own. [LAW:one-source-of-truth]
+func readFact(id model.ID, row annotation.AnnotatedIssue, reach string) reachFact {
 	heldVia := []model.ID{}
-	for _, reason := range ClassifyReadiness(r.Row.Annotations).BlockingReasons() {
+	for _, reason := range ClassifyReadiness(row.Annotations).BlockingReasons() {
 		if reason.Via != "" && !slices.Contains(heldVia, reason.Via) {
 			heldVia = append(heldVia, reason.Via)
 		}
 	}
-	return reachFact{ID: r.ID, Ticket: r.Row.ID, Reach: reachKindNames[r.Kind], HeldVia: heldVia}
+	return reachFact{ID: id, Ticket: row.ID, Reach: reach, HeldVia: heldVia}
 }
+
+// unreadFact is a row the run could not read, as the event records it: no
+// ticket, and a null HeldVia, since nothing is known of its reasons.
+func unreadFact(id model.ID, reach string) reachFact {
+	return reachFact{ID: id, Reach: reach}
+}
+
+// fact is the row as the event records it.
+func (r rowReach) fact() reachFact { return readFact(r.ID, r.Row, reachKindNames[r.Kind]) }
 
 func reachFacts(rows []rowReach) []reachFact {
 	facts := make([]reachFact, len(rows))
@@ -72,11 +83,11 @@ func reachFacts(rows []rowReach) []reachFact {
 }
 
 // offPathFacts records the rows a focus label withheld. Each is its own
-// gathered ticket.
-func offPathFacts(ids []model.ID) []reachFact {
-	facts := make([]reachFact, len(ids))
-	for i, id := range ids {
-		facts[i] = reachFact{ID: id, Ticket: id, Reach: offFocusPathReach}
+// gathered ticket, and was read.
+func offPathFacts(rows withheldRows) []reachFact {
+	facts := make([]reachFact, len(rows))
+	for i, row := range rows {
+		facts[i] = readFact(row.ID, row, offFocusPathReach)
 	}
 	return facts
 }
@@ -93,7 +104,7 @@ type blockerFact struct {
 func blockerFacts(blockers []blockerReach) []blockerFact {
 	facts := make([]blockerFact, len(blockers))
 	for i, blocker := range blockers {
-		fact := reachFact{ID: blocker.ID, Reach: outOfViewReach}
+		fact := unreadFact(blocker.ID, outOfViewReach)
 		if row, ok := blocker.read(); ok {
 			fact = row.fact()
 		}
