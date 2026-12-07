@@ -9,8 +9,9 @@ Inside an epic, rank orders the work (`lit rank`), so these edges are
 refused:
 - between an epic and any ticket beneath it, at any depth, either way;
 - between two tickets, not epics, directly under the same epic.
-An edge between two epics, sub-epics of one epic included, between a ticket
-and a sub-epic beside it, or across epics is allowed. So are edges between
+An edge between two epics neither of which is beneath the other (two
+sub-epics of one epic, say), between a ticket and a sub-epic beside it, or
+across epics is allowed. So are edges between
 tickets under no epic. A ticket cannot block itself, and no edge may close a
 cycle.
 

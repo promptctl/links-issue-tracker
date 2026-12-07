@@ -87,18 +87,20 @@ const (
 	claimHolderCount
 )
 
-// holderOf judges who holds the lane, as seen from self.
+// holderOf judges who holds the lane, as seen from self. The public checkout
+// is judged first and by its definition, the absent attribution, so the
+// checks after it only ever see an identified holder.
 func holderOf(held claims.Held, self model.Attribution, addresses map[model.Attribution]workspace.Checkout) claimHolder {
+	if !held.By.Present() {
+		return heldByPublicCheckout
+	}
 	if relationOf(held, self) == laneOurs {
 		return heldByThisCheckout
 	}
 	if _, ok := addresses[held.By]; ok {
 		return heldOnThisMachine
 	}
-	if held.By.Present() {
-		return heldElsewhere
-	}
-	return heldByPublicCheckout
+	return heldElsewhere
 }
 
 // holderBadges is each holder's badge, from the holder's name and where this
@@ -111,8 +113,8 @@ var holderBadges = [claimHolderCount]func(name, address string) string{
 		return "claimed by another checkout on this machine: " + address
 	},
 	heldElsewhere: func(name, _ string) string { return "claimed elsewhere: " + name },
-	// holderOf judges the public checkout only for the zero attribution, so it
-	// is named as that, not by the name it is handed.
+	// holderOf judges the public checkout exactly when the attribution is
+	// absent, so it is named as that, not by the name it is handed.
 	heldByPublicCheckout: func(string, string) string {
 		return "claimed: " + nameCheckout(model.Attribution{}) + " (unaddressed)"
 	},

@@ -897,8 +897,9 @@ same edge from both ends: under `blocked_by` on the issue that waits, and under
 `blocks` on the issue it waits for. `blocked-by` edges are refused between an epic and
 any issue beneath it at any depth, either way, and between two non-epic issues
 directly under the same epic — within an epic, rank is the ordering signal.
-Edges between epics, sub-epics of one epic included, between an issue and the
-sub-epic beside it, and across epics are allowed. `lit import` refuses both in
+Edges between two epics neither of which is beneath the other (two sub-epics
+of one epic, say), between an issue and the sub-epic beside it, and across
+epics are allowed. `lit import` refuses both in
 `blocked_by` too. Whatever blocks an epic (a
 `blocked-by` edge, an earlier lane-mate still open, a reserved label, a missing
 required field the epic can hold) holds back every issue in that epic and in

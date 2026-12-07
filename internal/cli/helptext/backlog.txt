@@ -2,7 +2,8 @@ List the workable queue: every ticket not started or in progress, blocked
 or not, highest priority first and in rank order within a priority. A
 blocked row keeps its place, so the order shows why. Rows are indented under
 their epics, and a line printed under an epic's header holds for every row
-beneath it. `lit next` picks the one ticket to work on.
+beneath it. An epic whose rows the priority order splits apart opens again
+for each run of its rows. `lit next` picks the one ticket to work on.
 
 Each row starts with its verdict:
 - ready: nothing blocks it.

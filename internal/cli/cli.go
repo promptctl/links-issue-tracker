@@ -1180,8 +1180,10 @@ func classifyWorkable(ctx context.Context, graph storage.IssueGraph, requiredFie
 	//
 	// [LAW:one-source-of-truth] rank is the canonical ordering, and the graph
 	// lists in it: tree order, so every epic's leaves arrive together at the
-	// epic's own place in the queue. Each row comes with its relations, and the
-	// climb to the epics above the leaves reads the graph too.
+	// epic's own place in the queue. The priority sort below then splits an
+	// epic whose tickets differ in priority, and the backlog opens its header
+	// again for each run. Each row comes with its relations, and the climb to
+	// the epics above the leaves reads the graph too.
 	listed := graph.Live()
 	leaves := slices.DeleteFunc(listed, func(rel storage.IssueRelations) bool { return !isWorkable(rel.Issue) })
 	queue, err := annotateRelations(ctx, graph, requiredFields, leaves)

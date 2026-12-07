@@ -419,7 +419,8 @@ const (
 //
 // Readiness gates what is served, started or not: serving a row means advising
 // `lit start` on it, and the start's readiness gate (refuseBlockedStart)
-// refuses a blocked row in every status, so serving one would advise a refusal.
+// refuses any start that takes a blocked row, in every status, so serving one
+// would advise a refusal. Only a start that takes nothing lands blocked.
 // A blocked row in flight in our own lane is still resumed — resuming is no
 // start, and the holder finishes it with `lit done` — except under the external
 // label, which says no work in this repository moves the row, as true in flight

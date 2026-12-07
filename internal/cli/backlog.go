@@ -20,7 +20,7 @@ import (
 // first sight. It has to state how the layout says a group's fact, because the
 // layout says it once — an agent that reads an epic's "blocked:" line and then
 // finds no reason under a child must know the line above holds for it.
-// [FRAMING:representation] The preamble is a map of the view; its verdict
+// [LAW:one-source-of-truth] The preamble is a map of the view; its verdict
 // line is drawn from verdicts, the table the rows are judged by, so the two
 // cannot name different verdicts.
 var backlogPreamble = `Backlog by priority, then rank, highest first; blocked rows keep their place, so the order shows why.

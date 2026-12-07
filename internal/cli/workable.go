@@ -141,7 +141,7 @@ func workableLeafFn(view workableView) appLeafFn {
 
 // workableLeaf is the single leaf behind every workable command. It declares
 // the shared flags exactly once, marshals the workableFilter exactly once, and
-// executes the fixed pipeline parse → gather → order → keep → limit → render.
+// executes the fixed pipeline parse → gather → scope → limit → render.
 // [LAW:single-enforcer] the flag surface and its marshaling live only here.
 func workableLeaf(view workableView) appLeaf {
 	fs := newCobraFlagSet(view.name).Detail(view.detail)
@@ -202,9 +202,9 @@ func workableLeaf(view workableView) appLeaf {
 		if err != nil {
 			return err
 		}
-		// The scope narrows MEMBERSHIP and nothing else, which is why it runs before
-		// ordering rather than as one more sort: what is left is then in stored rank
-		// order and the preamble that says so is true again. --all resolves to the
+		// The scope narrows MEMBERSHIP and nothing else, which is why it is a
+		// partition rather than one more sort: what is left keeps the gather's
+		// order, by priority, then rank, as the preamble says. --all resolves to the
 		// unfocused scope — the same value an unlabeled workspace produces — so one
 		// partition serves every case and nothing downstream learns the flag exists.
 		// [LAW:dataflow-not-control-flow]

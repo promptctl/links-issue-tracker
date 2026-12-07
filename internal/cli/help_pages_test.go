@@ -155,13 +155,13 @@ func TestBacklogHelpDefinesEveryVerdictAndClaimHolder(t *testing.T) {
 	}
 }
 
-// A bulk transition runs its single verb's checks, so its help points to that
-// verb's help, the one statement of what the verb refuses.
-func TestBulkTransitionHelpPointsToItsVerbsHelp(t *testing.T) {
+// A bulk transition runs its single verb's checks, so its help names that verb
+// as the one that decides what is refused.
+func TestBulkTransitionHelpNamesItsVerb(t *testing.T) {
 	t.Parallel()
 	page, flowed := helpPageOf(t, "bulk", "start")
-	if want := "with the same checks and refusals (`lit start --help`)"; !strings.Contains(flowed, want) {
-		t.Errorf("lit bulk start --help does not point to lit start --help (%q):\n%s", want, page)
+	if want := "A ticket `lit start` would refuse is refused here in the same words"; !strings.Contains(flowed, want) {
+		t.Errorf("lit bulk start --help does not name lit start as what decides a refusal (%q):\n%s", want, page)
 	}
 }
 
