@@ -69,7 +69,7 @@ func claimEvidence(held claims.Held, now time.Time) string {
 //
 // A holder nobody can address is named, not located: an identified one by its
 // stream, and the public checkout as itself, since being unaddressable is a
-// fact worth printing rather than a gap. [LAW:parse-dont-validate]
+// fact worth printing rather than a gap.
 func claimPrefix(held claims.Held, self model.Attribution, addresses map[model.Attribution]workspace.Checkout) string {
 	if relationOf(held, self) == laneOurs {
 		return "claimed by this checkout"

@@ -631,3 +631,31 @@ func TestAQueuedRowStillSaysItsOtherReasons(t *testing.T) {
 		t.Errorf("%s states %q; the sibling it waits for is the row above, which queued already says:\n%s", second.ID, got, text)
 	}
 }
+
+// A queued row under a blocked epic waits for the row above it and for its
+// epic's reason, and the reason is said once, on the epic's header: the legend
+// tells the reader a queued row's other reasons are there or beneath it.
+func TestAQueuedRowsEpicReasonIsOnItsHeader(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "queue", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+
+	text := h.runWorkableText()
+	if got := rowVerdictOf(t, text, first.ID); got != "blocked" {
+		t.Errorf("%s reads %q, want blocked by its epic's label:\n%s", first.ID, got, text)
+	}
+	if got := rowVerdictOf(t, text, second.ID); got != "queued" {
+		t.Errorf("%s reads %q, want queued — %s is directly above it:\n%s", second.ID, got, first.ID, text)
+	}
+	if got := headerAbove(t, text, second.ID); got != epic.ID {
+		t.Errorf("%s sits under %q, want %s:\n%s", second.ID, got, epic.ID, text)
+	}
+	if got := strings.Count(text, "blocked: "+annotation.NeedsDesignLabel); got != 1 {
+		t.Errorf("%q appears %d times, want once, on %s's header:\n%s", "blocked: "+annotation.NeedsDesignLabel, got, epic.ID, text)
+	}
+	if !strings.Contains(text, "queued: waits for the row directly above it") || !strings.Contains(text, "Any other reason a row waits for is under it or on its epics' lines.") {
+		t.Errorf("the legend must send a queued row's reader to its epics' lines too:\n%s", text)
+	}
+}

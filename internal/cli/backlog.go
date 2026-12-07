@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ import (
 // redrawn whenever the view moves.
 const backlogPreamble = `Backlog in rank order, highest first; blocked rows keep their rank, so the order shows why.
 Rows are indented under their epics; a line under an epic holds for every row beneath it.
-ready: nothing blocks it · queued: waits for the row directly above it, plus any reasons under it · blocked: by the reasons under it or on its epics' lines.
+ready: nothing blocks it · queued: waits for the row directly above it · blocked: waits for something else. Any other reason a row waits for is under it or on its epics' lines.
 A lane another checkout holds refuses ` + "`lit start`" + ` without --take. Use ` + "`lit next`" + ` to pick work.`
 
 // focusNotice is the one sentence a view owes its reader about WHICH rows it is
@@ -147,23 +148,38 @@ type viewInput struct {
 	facts   queueFacts
 	details map[model.ID]storage.IssueRelations
 	cells   map[model.ID]derivedColumns
-	paths   map[model.ID]epicPath
+	paths   epicPaths
 	cc      claimContext
 	notice  focusNotice
 	now     time.Time
 }
 
 // epicPath is the epics a row sits under, outermost first: the headers the
-// backlog draws above it, in the order it draws them.
+// backlog draws above it, in the order it draws them. It is epicChains read for
+// drawing — the other way round, and holding the epics' titles.
 type epicPath []model.Issue
+
+// epicPaths is the path of every row the view prints.
+type epicPaths map[model.ID]epicPath
+
+// of is id's path. Every printed row's path is read before the layout, so a row
+// without one is a bug, and it panics, as epicChains.of does, rather than
+// drawing the row at the margin under no epic. [LAW:no-silent-failure]
+func (p epicPaths) of(id model.ID) epicPath {
+	path, read := p[id]
+	if !read {
+		panic(fmt.Sprintf("epicPaths: %s was not among the rows the paths were read for", id))
+	}
+	return path
+}
 
 // epicPathsOf reads each row's path off the ancestry the gather loaded:
 // epicChains holds the epics above a row nearest first, and a path is read from
 // the outside in. Every row's chain was loaded, and every epic on one, so a
 // missing one panics in the accessors rather than drawing a row under no epic.
 // [LAW:no-silent-failure]
-func epicPathsOf(rows []annotation.AnnotatedIssue, ancestry epicAncestry) map[model.ID]epicPath {
-	paths := make(map[model.ID]epicPath, len(rows))
+func epicPathsOf(rows []annotation.AnnotatedIssue, ancestry epicAncestry) epicPaths {
+	paths := make(epicPaths, len(rows))
 	for _, row := range rows {
 		chain := ancestry.above.of(row.ID)
 		path := make(epicPath, len(chain))
@@ -212,15 +228,17 @@ const (
 	verdictBlocked
 )
 
-// verdictWidth is the widest verdict, so the ids after it line up.
-const verdictWidth = len("blocked")
+// verdictNames is each verdict as the row prints it, and the one list the
+// verdicts' count and widest name are read from.
+var verdictNames = [...]string{verdictReady: "ready", verdictQueued: "queued", verdictBlocked: "blocked"}
 
-func (v rowVerdict) String() string {
-	return [...]string{verdictReady: "ready", verdictQueued: "queued", verdictBlocked: "blocked"}[v]
-}
+func (v rowVerdict) String() string { return verdictNames[v] }
+
+// verdictWidth is the widest verdict, so the ids after it line up.
+var verdictWidth = len(slices.MaxFunc(verdictNames[:], func(a, b string) int { return cmp.Compare(len(a), len(b)) }))
 
 // verdictCounts is how many printed rows were judged each verdict.
-type verdictCounts [verdictBlocked + 1]int
+type verdictCounts [len(verdictNames)]int
 
 // record puts every verdict's count on the command's event, zero included, so
 // a view that judged no row ready says so rather than saying nothing.
@@ -230,32 +248,67 @@ func (c verdictCounts) record(ctx context.Context, view string) {
 	}
 }
 
-// judgeRow reads a row's verdict off its reasons and the id of the row printed
-// directly above it, and returns the reasons the row still has to say.
+// printedRow is one row as the layout reads it: the issue, the epics
+// it sits under, its lane, and what holds it back, each read once, so the
+// header above a row and the row's own verdict read one value.
+// [LAW:one-source-of-truth]
+type printedRow struct {
+	annotation.AnnotatedIssue
+	path    epicPath
+	lane    model.LaneID
+	reasons []BlockingReason
+}
+
+// printedRowsOf reads every row the view prints. The gather loads the
+// relations of every row it keeps, so a row without them is a bug, and it
+// panics rather than taking the zero parent's lane. [LAW:no-silent-failure]
+func printedRowsOf(in viewInput) []printedRow {
+	rows := make([]printedRow, len(in.rows))
+	for i, entry := range in.rows {
+		relations, read := in.details[entry.ID]
+		if !read {
+			panic(fmt.Sprintf("backlog: %s was printed without its relations", entry.ID))
+		}
+		rows[i] = printedRow{
+			AnnotatedIssue: entry,
+			path:           in.paths.of(entry.ID),
+			lane:           model.LaneOf(entry.Issue, relations.Parent),
+			reasons:        ClassifyReadiness(entry.Annotations).BlockingReasons(),
+		}
+	}
+	return rows
+}
+
+// judgeRow reads a row's verdict off its reasons, the row printed directly
+// above it, and the epic headers it sits under, and returns the reasons the
+// row still has to say: every one the screen does not already say.
 //
-// An earlier same-lane sibling that IS the row above is the one reason the
-// layout already states: rank order put it there, and "queued" names it. Every
-// other reason still has to be said, so a queued row can carry more beneath
-// it. A sibling that is not the row above — a --limit or focus cut it, or
+// Two things on screen say a reason. An earlier same-lane sibling that IS the
+// row above is said by the layout: rank order put it there, and "queued" names
+// it. A reason an open header states is said on that header. Every other
+// reason still has to be said, so a queued row can carry more beneath it. The
+// verdict reads the whole list, because a reason a header says still holds the
+// row. A sibling that is not the row above — a --limit or focus cut it, or
 // another lane interleaved — is not on screen, so it keeps its full phrase and
 // the row reads blocked. [FRAMING:representation]
-func judgeRow(reasons []BlockingReason, above model.ID) (rowVerdict, []BlockingReason) {
-	behind := slices.IndexFunc(reasons, func(reason BlockingReason) bool {
-		return reason.inWaitersLane() && reason.ticket() == above
-	})
+func judgeRow(reasons []BlockingReason, above model.ID, open []epicHeader) (rowVerdict, []BlockingReason) {
+	behind := func(reason BlockingReason) bool { return reason.inWaitersLane() && reason.ticket() == above }
+	said := func(reason BlockingReason) bool {
+		return behind(reason) || slices.ContainsFunc(open, func(header epicHeader) bool { return header.stating(reason) })
+	}
+	rest := slices.DeleteFunc(slices.Clone(reasons), said)
 	switch {
 	case len(reasons) == 0:
-		return verdictReady, nil
-	case behind >= 0:
-		return verdictQueued, slices.Delete(slices.Clone(reasons), behind, behind+1)
+		return verdictReady, rest
+	case slices.ContainsFunc(reasons, behind):
+		return verdictQueued, rest
 	default:
-		return verdictBlocked, reasons
+		return verdictBlocked, rest
 	}
 }
 
 // epicHeader is an epic's line on screen and the reasons it states for every
-// row beneath it, worded as the epic's own (Via cleared), because on the
-// epic's own line "via epic E" would only repeat the line it sits on.
+// row beneath it, as the rows carry them: passed down from this epic.
 type epicHeader struct {
 	epic   model.Issue
 	states []BlockingReason
@@ -264,15 +317,24 @@ type epicHeader struct {
 // stating reports whether this header already said reason, a reason a row
 // below it carries.
 func (h epicHeader) stating(reason BlockingReason) bool {
-	return reason.Via == h.epic.ID && slices.ContainsFunc(h.states, func(stated BlockingReason) bool {
-		return sameReason(stated, reason)
-	})
+	return slices.ContainsFunc(h.states, func(stated BlockingReason) bool { return sameReason(stated, reason) })
 }
 
-// sameReason compares two reasons by what they say, not by where they were
-// passed from: the kind and its detail.
+// reasonLines is the header's reasons worded as the epic's own, because on the
+// epic's own line "via epic E" would only repeat the line it sits on. The
+// wording drops the via; the reasons the header holds keep it.
+func (h epicHeader) reasonLines() []string {
+	own := slices.Clone(h.states)
+	for i := range own {
+		own[i].Via = ""
+	}
+	return reasonLines(own)
+}
+
+// sameReason compares two reasons by what they say and where they were passed
+// from: the kind, its detail and the epic it came through.
 func sameReason(a, b BlockingReason) bool {
-	return a.Kind == b.Kind && a.Detail == b.Detail
+	return a.Kind == b.Kind && a.Detail == b.Detail && a.Via == b.Via
 }
 
 // sharedPassedReasons is what an epic's header states: the reasons the epic
@@ -283,13 +345,13 @@ func sameReason(a, b BlockingReason) bool {
 // here on whose path still has the epic at this depth.
 // [LAW:one-source-of-truth] the header is derived from the rows' own reasons,
 // so it cannot claim a block readiness did not find.
-func sharedPassedReasons(epic model.ID, depth int, rest []annotation.AnnotatedIssue, paths map[model.ID]epicPath) []BlockingReason {
+func sharedPassedReasons(epic model.ID, depth int, rest []printedRow) []BlockingReason {
 	var shared []BlockingReason
 	for i, row := range rest {
-		if path := paths[row.ID]; len(path) <= depth || path[depth].ID != epic {
+		if len(row.path) <= depth || row.path[depth].ID != epic {
 			break
 		}
-		passed := slices.DeleteFunc(ClassifyReadiness(row.Annotations).BlockingReasons(), func(reason BlockingReason) bool {
+		passed := slices.DeleteFunc(slices.Clone(row.reasons), func(reason BlockingReason) bool {
 			return reason.Via != epic
 		})
 		if i == 0 {
@@ -299,9 +361,6 @@ func sharedPassedReasons(epic model.ID, depth int, rest []annotation.AnnotatedIs
 		shared = slices.DeleteFunc(shared, func(reason BlockingReason) bool {
 			return !slices.ContainsFunc(passed, func(other BlockingReason) bool { return sameReason(reason, other) })
 		})
-	}
-	for i := range shared {
-		shared[i].Via = ""
 	}
 	return shared
 }
@@ -318,41 +377,35 @@ func sharedPassedReasons(epic model.ID, depth int, rest []annotation.AnnotatedIs
 // again, because a reader who scrolled past the first one no longer has it).
 // [LAW:dataflow-not-control-flow]
 func layoutBacklog(in viewInput) ([]string, verdictCounts) {
+	rows := printedRowsOf(in)
 	var lines []string
 	var counts verdictCounts
 	var open []epicHeader
 	var above backlogRun
-	var previous model.ID
-	for i, entry := range in.rows {
-		path := in.paths[entry.ID]
-		open = open[:sharedDepth(open, path)]
-		for depth := len(open); depth < len(path); depth++ {
-			header := epicHeader{epic: path[depth], states: sharedPassedReasons(path[depth].ID, depth, in.rows[i:], in.paths)}
+	for i, row := range rows {
+		open = open[:sharedDepth(open, row.path)]
+		for depth := len(open); depth < len(row.path); depth++ {
+			header := epicHeader{epic: row.path[depth], states: sharedPassedReasons(row.path[depth].ID, depth, rows[i:])}
 			open = append(open, header)
 			lines = append(lines, indentAt(depth)+fmt.Sprintf("%s  %s", header.epic.ID, header.epic.Title))
-			lines = append(lines, indented(indentAt(depth)+contextIndent, reasonLines(header.states))...)
+			lines = append(lines, indented(indentAt(depth)+contextIndent, header.reasonLines())...)
 		}
 
-		verdict, rest := judgeRow(ClassifyReadiness(entry.Annotations).BlockingReasons(), previous)
+		verdict, rest := judgeRow(row.reasons, above.row, open)
 		counts[verdict]++
-		rest = slices.DeleteFunc(rest, func(reason BlockingReason) bool {
-			return slices.ContainsFunc(open, func(header epicHeader) bool { return header.stating(reason) })
-		})
-		rowIndent := indentAt(len(path))
-		lines = append(lines, fmt.Sprintf("%s%2d. %-*s  %s", rowIndent, i+1, verdictWidth, verdict, formatIssueColumns(entry.Issue, in.columns, "  ", in.cells)))
+		rowIndent := indentAt(len(row.path))
+		lines = append(lines, fmt.Sprintf("%s%2d. %-*s  %s", rowIndent, i+1, verdictWidth, verdict, formatIssueColumns(row.Issue, in.columns, "  ", in.cells)))
 
-		lane := model.LaneOf(entry.Issue, in.details[entry.ID].Parent)
-		group := above.advance(in.cc, lane, in.now)
+		group := above.advance(in.cc, row.ID, row.lane, in.now)
 		context := reasonLines(rest)
-		if entry.Category() == model.CategoryActive {
-			context = append(context, fmt.Sprintf("%s: %s", entry.StatusName(), inProgressSuffix(entry, group.laneHeld)))
+		if row.Category() == model.CategoryActive {
+			context = append(context, fmt.Sprintf("%s: %s", row.StatusName(), inProgressSuffix(row.AnnotatedIssue, group.laneHeld)))
 		}
 		context = append(context, nonEmpty(group.claim)...)
-		context = append(context, idListLine("unblocks", in.facts.Unblocks(entry.ID))...)
+		context = append(context, nonEmpty(idListLine("unblocks", in.facts.Unblocks(row.ID)))...)
 		lines = append(lines, indented(rowIndent+contextIndent, context)...)
 
 		above = group.run
-		previous = entry.ID
 	}
 	return lines, counts
 }
@@ -387,25 +440,6 @@ func nonEmpty(line string) []string {
 	return []string{line}
 }
 
-// idListLine is the "<label>: id, id" line, and no line for an empty list.
-func idListLine[T fmt.Formatter](label string, ids []T) []string {
-	named := make([]string, len(ids))
-	for i, id := range ids {
-		named[i] = fmt.Sprint(id)
-	}
-	return listLine(label, ", ", named)
-}
-
-// listLine is the "<label>: item<sep>item" line every labelled context line
-// shares, and no line for an empty list, so callers hand over the list rather
-// than branching on its length. [LAW:one-type-per-behavior]
-func listLine(label, sep string, items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	return []string{label + ": " + strings.Join(items, sep)}
-}
-
 // reasonLines says reasons the way every backlog line says them, on a row or
 // on an epic's header: open dependencies as concrete ids on a "blocked by:"
 // line, since closing one is the remedy, and every other kind through
@@ -414,7 +448,7 @@ func listLine(label, sep string, items []string) []string {
 // blocks, Phrase on how it reads; rendering may not carry a shorter list of
 // either.
 func reasonLines(reasons []BlockingReason) []string {
-	return append(listLine("blocked", "; ", nonDependencyPhrases(reasons)), idListLine("blocked by", dependencyLabels(reasons))...)
+	return append(nonEmpty(listLine("blocked", "; ", nonDependencyPhrases(reasons))), nonEmpty(idListLine("blocked by", dependencyLabels(reasons)))...)
 }
 
 // nonDependencyPhrases is reasons' phrases, less the dependencies that
@@ -428,7 +462,8 @@ func nonDependencyPhrases(reasons []BlockingReason) []string {
 	}))
 }
 
-// backlogRun is the lane whose claim the rows above already described. A claim
+// backlogRun is the row printed above, and the lane whose claim the rows above
+// already described. A claim
 // is a fact about a lane, not a row — every member of a lane shares one claim —
 // so a list that derived it per row would print the same sentence verbatim
 // under each sibling and bury the lines that ARE per-row.
@@ -444,6 +479,7 @@ func nonDependencyPhrases(reasons []BlockingReason) []string {
 // that owns it, so a row can tell whether staying silent would leave a claim
 // standing that is not true of it.
 type backlogRun struct {
+	row   model.ID
 	lane  model.LaneID
 	claim string
 }
@@ -467,14 +503,14 @@ type backlogRowContext struct {
 	laneHeld bool
 }
 
-// advance resolves what a row in lane states for itself given the run above
+// advance resolves what row, in lane, states for itself given the run above
 // it. The claim is looked up on every row; only the values differ.
-func (above backlogRun) advance(cc claimContext, lane model.LaneID, now time.Time) backlogRowContext {
+func (above backlogRun) advance(cc claimContext, row model.ID, lane model.LaneID, now time.Time) backlogRowContext {
 	// formatClaimLine answers "" for an unclaimed lane, which is already the
 	// printer's "no line" value — the discarded bool restates the empty string
 	// rather than carrying a signal this drops.
 	claim, _ := formatClaimLine(cc, lane, now)
-	here := backlogRun{lane: lane, claim: claim}
+	here := backlogRun{row: row, lane: lane, claim: claim}
 	return backlogRowContext{
 		claim:    openingRun(claimStatement(here.claim, above.claim), here.lane, above.lane),
 		run:      here,

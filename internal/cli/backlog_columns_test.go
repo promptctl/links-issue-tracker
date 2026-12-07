@@ -168,7 +168,7 @@ func TestBacklogRendersRelationColumns(t *testing.T) {
 	}
 
 	// The cell names the reason and no "blocked:" line repeats it: this row is
-	// held up by a dependency, and nonDependencyBlockingReasons routes
+	// held up by a dependency, and reasonLines routes
 	// OpenDependency to the "blocked by:" id list instead. Pinning the absence
 	// is what keeps the prose true — cli-reference and the CHANGELOG both
 	// describe which line carries which reason, and folding OpenDependency back
