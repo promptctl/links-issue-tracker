@@ -66,14 +66,10 @@ type statusBlocked struct {
 }
 
 func (s statusBlocked) marker() string {
-	var phrases []string
-	for _, reason := range s.reasons.all() {
-		phrases = append(phrases, reason.Phrase())
-	}
 	// Every reason, not the first: naming one of three invites closing it and
 	// finding the child still unservable. The backlog names them all too, so
 	// the two surfaces read alike.
-	return "[blocked: " + strings.Join(phrases, "; ") + "]"
+	return "[blocked: " + strings.Join(phrases(s.reasons.all()), "; ") + "]"
 }
 
 func (s statusBlocked) clearing(child model.ID) []string {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -369,12 +370,8 @@ func printBacklogContext(w io.Writer, entry annotation.AnnotatedIssue, unblocks 
 // blocks, Phrase on how it reads; rendering may not carry a shorter list of
 // either.
 func nonDependencyBlockingReasons(readiness IssueReadiness) []string {
-	var reasons []string
-	for _, reason := range readiness.BlockingReasons() {
-		if _, ok := reason.dependency(); ok {
-			continue
-		}
-		reasons = append(reasons, reason.Phrase())
-	}
-	return reasons
+	return phrases(slices.DeleteFunc(readiness.BlockingReasons(), func(reason BlockingReason) bool {
+		_, ok := reason.dependency()
+		return ok
+	}))
 }

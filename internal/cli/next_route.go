@@ -308,16 +308,11 @@ func (r rowReach) name() string { return workName(r.ID, r.Row.ID) + ownHolds(r.R
 // ticket or passed down from an epic above it, which the phrase names — and
 // nothing when none does, so a row held by itself says what holds it.
 func ownHolds(row annotation.AnnotatedIssue) string {
-	var phrases []string
-	for _, reason := range ClassifyReadiness(row.Annotations).BlockingReasons() {
-		if !reason.waitsOnOtherWork() {
-			phrases = append(phrases, reason.Phrase())
-		}
-	}
-	if len(phrases) == 0 {
+	own := slices.DeleteFunc(ClassifyReadiness(row.Annotations).BlockingReasons(), BlockingReason.waitsOnOtherWork)
+	if len(own) == 0 {
 		return ""
 	}
-	return " [" + strings.Join(phrases, "; ") + "]"
+	return " [" + strings.Join(phrases(own), "; ") + "]"
 }
 
 // workName names a dependency by the work read through it: "<work> under

@@ -100,20 +100,21 @@ func readinessColumnsFor(rows []annotation.AnnotatedIssue, details map[model.ID]
 	for _, row := range rows {
 		out[row.ID] = derivedColumns{
 			parentID: parentIDOf(details[row.ID]),
-			blocked:  blockingPhrases(ClassifyReadiness(row.Annotations)),
+			blocked:  phrases(ClassifyReadiness(row.Annotations).BlockingReasons()),
 		}
 	}
 	return out
 }
 
-// blockingPhrases is every reason readiness holds a row back for, as a reader
-// sees it, in annotation order; none for a ready row.
-func blockingPhrases(readiness IssueReadiness) []string {
-	var phrases []string
-	for _, reason := range readiness.BlockingReasons() {
-		phrases = append(phrases, reason.Phrase())
+// phrases is each of reasons as a reader sees it, in order: what every surface
+// that lists a row's reasons prints, each choosing which reasons it lists.
+// [LAW:one-source-of-truth]
+func phrases(reasons []BlockingReason) []string {
+	out := make([]string, len(reasons))
+	for i, reason := range reasons {
+		out[i] = reason.Phrase()
 	}
-	return phrases
+	return out
 }
 
 func orderCanonical([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, workableKnobs) {
