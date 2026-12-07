@@ -10,10 +10,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
-	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 	"github.com/dolthub/dolt/go/store/chunks"
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/dolthub/dolt/go/store/hash"
@@ -74,6 +72,16 @@ func emptyDir(dir string) (existed bool, err error) {
 	return statErr == nil, os.Mkdir(dir, 0o700)
 }
 
+// remoteTableStore is what the remote's GC needs of the remote's store: its
+// chunks and root, its table files, and a swap of the whole table set. A git
+// remote's store is one per process, shared by every open of the remote; the
+// GC reaches it through the hold its own open took, which its Close releases.
+type remoteTableStore interface {
+	chunks.ChunkStore
+	chunks.TableFileStore
+	ReplaceTableFiles(ctx context.Context, tableFiles map[hash.Hash]uint32) error
+}
+
 // collectRemoteView is the remote's GC over the view remoteDB read when it
 // opened. Every check reads that view, and every write lands only while the
 // remote still holds it, so a peer's write anywhere in between ends the GC
@@ -92,8 +100,8 @@ func emptyDir(dir string) (existed bool, err error) {
 func collectRemoteView(ctx context.Context, remoteDB *doltdb.DoltDB, scratch, branch, head string) (gc storage.RemoteGC, err error) {
 	db := doltdb.ExposeDatabaseFromDoltDB(remoteDB)
 	// [LAW:parse-dont-validate] the one shape the GC can replace: a git
-	// remote's store is a single NomsBlockStore over its blobstore.
-	remote, ok := datas.ChunkStoreFromDatabase(db).(*nbs.NomsBlockStore)
+	// remote's store, reached through the hold this open took on it.
+	remote, ok := datas.ChunkStoreFromDatabase(db).(remoteTableStore)
 	if !ok {
 		return gc, fmt.Errorf("the remote's store is a %T; the remote's GC replaces the table files of a git remote's store", datas.ChunkStoreFromDatabase(db))
 	}
@@ -132,7 +140,11 @@ func collectRemoteView(ctx context.Context, remoteDB *doltdb.DoltDB, scratch, br
 	if err != nil {
 		return gc, fmt.Errorf("list the collected table files: %w", err)
 	}
-	files, err := uploadTableFiles(ctx, sources, remote)
+	files, pending, err := uploadTableFiles(ctx, sources, remote)
+	// Each uploaded file stays protected from collection until the manifest
+	// names it, so its handle closes only once the GC has ended, on every
+	// path out of it.
+	defer func() { err = errors.Join(err, closeAll(pending)) }()
 	if err != nil {
 		return gc, err
 	}
@@ -197,7 +209,7 @@ func buildCollectedSet(ctx context.Context, dir string, source *doltdb.DoltDB, b
 			return nil, fmt.Errorf("create the remote GC's scratch store: %w", err)
 		}
 	}
-	collected, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_Default, "file://"+filepath.ToSlash(nomsDir), filesys.LocalFS, map[string]any{dbfactory.DisableSingletonCacheParam: struct{}{}})
+	collected, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), nil)
 	if err != nil {
 		return nil, fmt.Errorf("open the remote GC's scratch store: %w", err)
 	}
@@ -214,41 +226,55 @@ func buildCollectedSet(ctx context.Context, dir string, source *doltdb.DoltDB, b
 
 // uploadTableFiles writes every table file of sources to the remote, as
 // Dolt's clone writes a table file to its sink, and returns them as the
-// table set the remote's manifest takes. Writing a table file does not touch
-// the remote's manifest. A chunk journal or an appendix is not a shape the
-// collected store writes, so either one is an error rather than a file left
-// behind.
-func uploadTableFiles(ctx context.Context, sources chunks.TableFileSources, remote *nbs.NomsBlockStore) (map[hash.Hash]uint32, error) {
+// table set the remote's manifest takes, with the handle of each write: a
+// written file is protected from collection until its handle closes, which
+// the caller does once the manifest names it or the GC has ended. Writing a
+// table file does not touch the remote's manifest. A chunk journal or an
+// appendix is not a shape the collected store writes, so either one is an
+// error rather than a file left behind. An error comes back with the handles
+// of the files already written, which are the caller's to close as well.
+func uploadTableFiles(ctx context.Context, sources chunks.TableFileSources, remote chunks.TableFileStore) (files map[hash.Hash]uint32, pending []io.Closer, err error) {
 	if len(sources.AppendixTableFiles) > 0 {
-		return nil, fmt.Errorf("the collected store lists %d appendix table files, which the remote's GC does not write", len(sources.AppendixTableFiles))
+		return nil, nil, fmt.Errorf("the collected store lists %d appendix table files, which the remote's GC does not write", len(sources.AppendixTableFiles))
 	}
-	files := make(map[hash.Hash]uint32, len(sources.TableFiles))
+	files = make(map[hash.Hash]uint32, len(sources.TableFiles))
 	for _, file := range sources.TableFiles {
 		name, ok := hash.MaybeParse(file.FileID())
 		if !ok || file.FileID() == chunks.JournalFileID {
-			return nil, fmt.Errorf("the collected store lists %q, which is not a table file the remote can take", file.FileID())
+			return nil, pending, fmt.Errorf("the collected store lists %q, which is not a table file the remote can take", file.FileID())
 		}
 		open := func() (io.ReadCloser, uint64, error) { return file.Open(ctx) }
-		if err := remote.WriteTableFile(ctx, file.FileID()+file.LocationSuffix(), file.SplitOffset(), file.NumChunks(), nil, open); err != nil {
-			return nil, fmt.Errorf("write table file %s to the remote: %w", file.FileID(), err)
+		handle, err := remote.WriteTableFile(ctx, file.FileID()+file.LocationSuffix(), file.SplitOffset(), file.NumChunks(), nil, open)
+		if err != nil {
+			return nil, pending, fmt.Errorf("write table file %s to the remote: %w", file.FileID(), err)
 		}
+		pending = append(pending, handle)
 		files[name] = uint32(file.NumChunks())
 	}
-	return files, nil
+	return files, pending, nil
+}
+
+// closeAll closes every handle, joining what each close returns.
+func closeAll(handles []io.Closer) error {
+	var err error
+	for _, h := range handles {
+		err = errors.Join(err, h.Close())
+	}
+	return err
 }
 
 // pointRootAt makes root, read from collected, the remote's root while the
 // remote's root is still last, and reports whether it did. It is one
 // compare-and-swap (nbs Commit, which never retries over another root), and
 // the remote checks root's references are chunks it holds before it lands.
-func pointRootAt(ctx context.Context, collected chunks.ChunkStore, root hash.Hash, remote *nbs.NomsBlockStore, last hash.Hash) (bool, error) {
+func pointRootAt(ctx context.Context, collected chunks.ChunkStore, root hash.Hash, remote chunks.ChunkStore, last hash.Hash) (bool, error) {
 	chunk, err := collected.Get(ctx, root)
 	if err != nil {
 		return false, fmt.Errorf("read the collected root %s: %w", root, err)
 	}
-	getAddrs := func(c chunks.Chunk) chunks.GetAddrsCb {
+	getAddrs := func(c chunks.Chunk) chunks.InsertAddrsCb {
 		return func(_ context.Context, addrs hash.HashSet, _ chunks.PendingRefExists) error {
-			return types.AddrsFromNomsValue(c, types.Format_Default, addrs)
+			return types.InsertAddrsFromNomsValue(c, types.Format_DOLT, addrs)
 		}
 	}
 	if err := remote.Put(ctx, chunk, getAddrs); err != nil {
@@ -262,14 +288,14 @@ func pointRootAt(ctx context.Context, collected chunks.ChunkStore, root hash.Has
 }
 
 // replaceTableFiles points the remote's manifest at exactly files, under a
-// new GC generation (nbs.ReplaceStoreTableFiles, dolt patch 10), while the
+// new GC generation (NomsBlockStore.ReplaceTableFiles, dolt patch 10), while the
 // manifest's lock is the one the remote last wrote. A write that landed in
 // between leaves the table set whole, with the other branches already
 // dropped. The new generation is what keeps a writer whose view predates the
 // GC from landing table files that reference a chunk it dropped: that writer
 // re-checks them against the new files first.
-func replaceTableFiles(ctx context.Context, remote *nbs.NomsBlockStore, files map[hash.Hash]uint32) (storage.RemoteGCOutcome, error) {
-	err := nbs.ReplaceStoreTableFiles(ctx, remote, files)
+func replaceTableFiles(ctx context.Context, remote remoteTableStore, files map[hash.Hash]uint32) (storage.RemoteGCOutcome, error) {
+	err := remote.ReplaceTableFiles(ctx, files)
 	switch {
 	case errors.Is(err, nbs.ErrConcurrentManifestWriteDuringOverwrite):
 		return storage.RemoteGCDropped, nil
@@ -290,30 +316,25 @@ func storeBytesOf(ctx context.Context, cs chunks.TableFileStore) (int64, error) 
 
 // openRemoteDB opens remote's database the way Dolt's SQL provider opens it
 // for a push (env.Remote.GetRemoteDB, dolt libraries/doltcore/env/remotes.go):
-// the URL and params dolt_remotes holds, the remote's name as the git
-// remote's, and the git cache rooted where the provider roots it, so the open
-// reads through the mirror every push and fetch keeps. Like the provider, it
-// opens past dolt's in-process singleton cache: the caller owns the handle and
-// closes it, so no cached entry is left serving a closed store.
+// the params the engine's own open of the remote carries (openParams), so
+// the open reads through the mirror every push and fetch keeps. The base is
+// created first, as the engine's open creates it, since Dolt writes into it. A git remote's store is one per process: the open is
+// a hold on it, shared with the engine's own opens of the remote, and the
+// caller's Close releases that hold, never the store under another holder.
 func (s *Store) openRemoteDB(ctx context.Context, remote storage.RemoteName) (*doltdb.DoltDB, error) {
 	var remoteURL string
 	var rawParams sql.NullString
 	if err := s.db.QueryRowContext(ctx, `SELECT url, params FROM dolt_remotes WHERE name = ?`, remote.String()).Scan(&remoteURL, &rawParams); err != nil {
 		return nil, fmt.Errorf("read remote %q: %w", remote, err)
 	}
-	params, err := decodeRemoteParams(remote.String(), rawParams)
+	if _, err := ensureMirrorBase(s.mirrorRoot, s.doltRootDir); err != nil {
+		return nil, err
+	}
+	params, err := s.remoteDialer().openParams(remote.String(), remoteURL, rawParams)
 	if err != nil {
 		return nil, err
 	}
-	params[dbfactory.GitRemoteNameParam] = remote
-	params[dbfactory.GitCacheRootParam] = s.gitCacheRoot()
-	base, err := ensureMirrorBase(s.mirrorRoot, s.doltRootDir)
-	if err != nil {
-		return nil, err
-	}
-	params[dbfactory.GitCacheBaseParam] = base
-	params[dbfactory.DisableSingletonCacheParam] = struct{}{}
-	remoteDB, err := doltdb.LoadDoltDBWithParams(ctx, types.Format_Default, remoteURL, filesys.LocalFS, params)
+	remoteDB, err := loadDoltDB(ctx, remoteURL, params)
 	if err != nil {
 		return nil, fmt.Errorf("open remote %q (%s): %w", remote, remoteURL, err)
 	}

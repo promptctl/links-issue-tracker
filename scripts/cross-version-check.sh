@@ -16,8 +16,10 @@
 #      unproven; the newest release below steps across every migration the tree
 #      adds, and always across the newest Down.
 #   3. Fill a workspace with a row in every table a Down reads, push it to a
-#      local remote, export it, and `lit downgrade --schema --remote` it to the
-#      target.
+#      local remote, then push past a small history bound, re-rooting the
+#      branch and collecting the remote; export it, and `lit downgrade --schema
+#      --remote` it to the target. After each of this tree's pushes the remote
+#      holds only the refs lit writes.
 #   4. Run the release against it, in the stepped store and in a fresh clone of
 #      the remote: read, write, sync.
 #   5. Lift the hold and raise the store with this tree, export it and a fresh
@@ -93,23 +95,30 @@ export XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state"
 export LIT_DISABLE_AUTO_SYNC=1
 # Nor the caller's git config: no signing prompt, hooks path or template.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-# CI never writes to the lit tracker. Every command that writes a remote runs
-# through fenced, which first proves the checkout's origin is the throwaway
-# remote; TestNoCIJobWritesToTheTracker holds every such line to it.
-fenced() {
-    [ "$(git remote get-url origin)" = "$work/remote.git" ] ||
-        fail "refusing to write $(pwd)'s origin: it is not the fixture's throwaway remote"
-    "$@"
-}
+# CI never writes to the lit tracker. From here on git reaches only local
+# paths, and so does every lit and Dolt git remote, which run git: no remote
+# but the fixture's is reachable, whatever a command names.
+# TestNoCIJobWritesToTheTracker holds this line before any write.
+export GIT_ALLOW_PROTOCOL=file
 git init -q --bare "$work/remote.git"
-git clone -q "$work/remote.git" "$work/producer" 2>/dev/null
+git clone -q "$work/remote.git" "$work/producer"
 cd "$work/producer"
 git config user.email ci@example.invalid
 git config user.name cross-version-check
 echo seed > readme.md
 git add readme.md
 git commit -qm seed
-fenced git push -q origin HEAD
+git push -q origin HEAD
+seed_branch="$(git symbolic-ref --short HEAD)"
+# remote_holds_only_lits_refs checks the remote holds what lit writes there and
+# nothing else: the seed branch and the data ref. A git remote's store can push
+# a visible info branch of its own; lit opens every one with it off.
+remote_holds_only_lits_refs() {
+    local want got
+    want="$(printf 'refs/dolt/data\nrefs/heads/%s\n' "$seed_branch" | sort)"
+    got="$(git --git-dir "$work/remote.git" for-each-ref --format='%(refname)' | sort)"
+    [ "$got" = "$want" ] || fail "after $1 the remote holds refs [${got//$'\n'/ }]; want exactly [${want//$'\n'/ }]"
+}
 "$candidate" init --skip-hooks
 
 first_word() { awk '{print $1; exit}'; }
@@ -138,35 +147,51 @@ digest="$("$candidate" show "$planned" | sed -n 's/.*digest \([0-9a-f]*\)).*/\1/
     git commit -qm "project config"
     "$candidate" config apply --by ci
 } >/dev/null
-fenced "$candidate" sync push --set-upstream
+"$candidate" sync push --set-upstream
+remote_holds_only_lits_refs "this tree's first push"
+# A push past a small bound re-roots the branch and collects the remote; the
+# release reads, writes and syncs the store and remote that left behind.
+printf '[sync.history_bound]\nre_root_at = 2\nkeep = 1\n' >> .lit/config.toml
+git commit -qam "a small history bound"
+"$candidate" config apply --by ci >/dev/null
+bounded="$("$candidate" new --title past-the-bound --topic demo --parent "$epic" --by ci | first_word)"
+"$candidate" sync push
+remote_holds_only_lits_refs "this tree's push past the bound"
+jq -se '[.[] | select(.event == "lit sync push")] | last | .occurrences["history_bound.records"] // []
+    | any(."history_bound.fired" == true and ."history_bound.error" == null and ."remote_gc.outcome" == "replaced")' \
+    "$XDG_STATE_HOME/links-issue-tracker/events.jsonl" >/dev/null ||
+    fail "this tree's push past the bound did not re-root the branch and collect the remote"
 "$candidate" export > "$work/before.json"
 # A table the fixture leaves empty would pass the comparison below vacuously.
 empty="$(jq -r 'to_entries[] | select((.value | type) == "array" and (.value | length) == 0) | .key' "$work/before.json")"
 [ -z "$empty" ] || fail "the fixture leaves exported tables empty, so a Down could drop them unseen: $empty"
-fenced "$candidate" downgrade --schema "$target" --remote origin
+"$candidate" downgrade --schema "$target" --remote origin
 
 # --- 4. the release reads, writes and syncs ---------------------------------
 # The release's `new` predates --by; with no session id it records its default
 # actor.
 "$previous" ls
 "$previous" show "$open"
+"$previous" show "$bounded" >/dev/null || fail "$tag cannot read the ticket this tree pushed past the bound ($bounded)"
 written="$("$previous" new --title written-by-the-release --topic demo --parent "$epic" | first_word)"
 [ -n "$written" ] || fail "$tag created no ticket"
-fenced "$previous" sync push
+"$previous" sync push
 git clone -q "$work/remote.git" "$work/consumer"
-(cd "$work/consumer" && "$previous" init --skip-hooks && "$previous" show "$written")
+(cd "$work/consumer" && "$previous" init --skip-hooks && "$previous" show "$written" && "$previous" show "$bounded" >/dev/null) ||
+    fail "$tag cannot read the re-rooted remote in a fresh clone"
 
 # --- 5. back up, and compare ------------------------------------------------
 # upgrade only lifts the hold; the export is the migrating open that raises the
 # store, and the push after it is the one that raises the remote.
-fenced "$candidate" upgrade --remote origin
+"$candidate" upgrade --remote origin
 "$candidate" export > "$work/after.json"
-fenced "$candidate" sync push
+"$candidate" sync push
+remote_holds_only_lits_refs "this tree raised it"
 # The raise reached the remote. The release reads a fresh clone's goose log
 # with lifeboat dump, which never migrates, and the release could not raise it
 # past v$target anyway, so what it reads is what the remote holds.
 git clone -q "$work/remote.git" "$work/stale"
-remote_schema="$(cd "$work/stale" && "$previous" init --skip-hooks >/dev/null 2>&1 &&
+remote_schema="$(cd "$work/stale" && "$previous" init --skip-hooks >/dev/null &&
     "$previous" lifeboat dump | jq '[.tables[] | select(.name == "goose_db_version") | .rows[][1]] | max')"
 [ "$remote_schema" = "$tree_max" ] ||
     fail "the remote is at schema v$remote_schema after the raise, not v$tree_max"
@@ -195,4 +220,4 @@ for raised in after raised; do
         fail "stepping down to $tag and back up changed the $raised export (diff above)"
     fi
 done
-echo "cross-version-check: $tag reads, writes and syncs a store stepped down from v$tree_max to v$target, and the raise back loses nothing"
+echo "cross-version-check: $tag reads, writes and syncs a store this tree re-rooted and stepped down from v$tree_max to v$target, and the raise back loses nothing"

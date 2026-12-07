@@ -94,10 +94,10 @@ func TestOpenConnectorDoesNotRetryWhenDisabled(t *testing.T) {
 	require.Equal(t, int32(1), atomic.LoadInt32(&calls))
 }
 
-// TestOpenConnectorRetriesOnlyLockContention pins Patch 7: with a BackOff
-// that would retry, an open failing for any reason but a held lock is tried
-// once and its error returned. Upstream also retried os.ErrDeadlineExceeded,
-// which is the error a refresh would bring back, so it is the one used here.
+// TestOpenConnectorRetriesOnlyLockContention pins README.lit-patch.md,
+// Patch 5: with a BackOff that would retry, an open failing for any reason
+// but a held lock is tried once and its error returned. Upstream retries
+// os.ErrDeadlineExceeded too, so it is the error used here.
 func TestOpenConnectorRetriesOnlyLockContention(t *testing.T) {
 	dir := t.TempDir()
 

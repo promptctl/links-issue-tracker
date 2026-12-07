@@ -27,7 +27,7 @@ import (
 // github.com/go-sql-driver/mysql's MySQLError, because that would make an
 // MPL-2.0 coordinate a permanent row in lit's SBOM to carry two fields across a
 // package boundary between two modules lit already owns. The error contract
-// belongs to this driver — see mysql_error.go and README.lit-patch.md, Patch 4.
+// belongs to this driver — see mysql_error.go and README.lit-patch.md, Patch 3.
 func translateError(err error) error {
 	if err == nil {
 		return nil

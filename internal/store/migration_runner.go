@@ -334,16 +334,16 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 // many it read.
 func (e *UnsupportedSchemaVersionError) EventRecord() (map[string]any, map[string]int) {
 	return map[string]any{
-			"schema_ahead.workspace_schema":        e.WorkspaceVersion,
-			"schema_ahead.running_schema_max":      e.MaxSupported,
-			"schema_ahead.min_writer_schema":       e.MinWriterSchema,
-			"schema_ahead.min_writer_schema_error": telemetry.ErrorText(e.MinWriterSchemaErr),
-			"schema_ahead.rollback_snapshot":       e.SnapshotName,
-			"schema_ahead.rollback_lookup_error":   telemetry.ErrorText(e.SnapshotLookupErr),
-		}, map[string]int{
-			"schema_ahead.snapshots_examined":   e.SnapshotsExamined,
-			"schema_ahead.snapshots_unreadable": e.SnapshotsUnreadable,
-		}
+		"schema_ahead.workspace_schema":        e.WorkspaceVersion,
+		"schema_ahead.running_schema_max":      e.MaxSupported,
+		"schema_ahead.min_writer_schema":       e.MinWriterSchema,
+		"schema_ahead.min_writer_schema_error": telemetry.ErrorText(e.MinWriterSchemaErr),
+		"schema_ahead.rollback_snapshot":       e.SnapshotName,
+		"schema_ahead.rollback_lookup_error":   telemetry.ErrorText(e.SnapshotLookupErr),
+	}, map[string]int{
+		"schema_ahead.snapshots_examined":   e.SnapshotsExamined,
+		"schema_ahead.snapshots_unreadable": e.SnapshotsUnreadable,
+	}
 }
 
 // SchemaAheadOfBinary: only a lit whose schema support reaches the

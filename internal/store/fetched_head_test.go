@@ -752,17 +752,17 @@ func TestLandFetchedHeadKeepsAFollowTheLiveStoreRanDuringTheClonesFetch(t *testi
 	assertCollected(t, ctx, bravo, cloneForkPoint)
 }
 
-// TestRemoteCacheLandingCopiesTheFetchedRemotesLastKnownRefs drives the git
-// half with plain git, for a clone that fetched origin: its mirror gained a
-// last-known ref of origin, moved origin's other one onto an unrelated commit —
+// TestRemoteCacheLandingCopiesTheFetchedRemotesAnchors drives the git
+// half with plain git, for a clone that fetched origin: its mirror gained an
+// anchor of origin, moved origin's other one onto an unrelated commit —
 // a non-fast-forward, as a remote that was reset produces — holds another
-// remote's last-known ref at the value it copied from the live mirror, which a
+// remote's anchor at the value it copied from the live mirror, which a
 // live push has moved since, shares a fourth unchanged, and holds an instance
 // ref the live mirror has since swept. The live mirror gains origin's new and
 // moved refs with their objects, keeps the other remote's newer value and the
 // unchanged ref, and the swept orphan stays swept; a mirror only the clone has
 // is moved over whole.
-func TestRemoteCacheLandingCopiesTheFetchedRemotesLastKnownRefs(t *testing.T) {
+func TestRemoteCacheLandingCopiesTheFetchedRemotesAnchors(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -803,13 +803,13 @@ func TestRemoteCacheLandingCopiesTheFetchedRemotesLastKnownRefs(t *testing.T) {
 			t.Fatalf("git init %s: %v\n%s", dir, err, out)
 		}
 	}
-	const lastKnown = lastKnownRefNamespace + "origin/dolt/data"
-	const added = lastKnownRefNamespace + "origin/dolt/other"
-	const unchanged = lastKnownRefNamespace + "other/dolt/data"
-	const unfetched = lastKnownRefNamespace + "upstream/dolt/data"
+	lastKnown := anchorRef("origin/dolt/data")
+	added := anchorRef("origin/dolt/other")
+	unchanged := anchorRef("other/dolt/data")
+	unfetched := anchorRef("upstream/dolt/data")
 	orphan := trackingRefNamespace + "origin/dolt/data/" + uuid.NewString()
 	commitOn(liveRepo, lastKnown, "where live last saw the remote")
-	cloneLastKnown := commitOn(cloneRepo, lastKnown, "where the clone's fetch saw it")
+	cloneAnchor := commitOn(cloneRepo, lastKnown, "where the clone's fetch saw it")
 	liveUnchanged := commitOn(liveRepo, unchanged, "both hold this")
 	if out, err := mirrorFetch(context.Background(), testEnv(), cloneRepo, liveRepo, unchanged+":"+unchanged).CombinedOutput(); err != nil {
 		t.Fatalf("fetch %s from the live mirror: %v\n%s", unchanged, err, out)
@@ -829,8 +829,8 @@ func TestRemoteCacheLandingCopiesTheFetchedRemotesLastKnownRefs(t *testing.T) {
 	if got := git(liveRepo, "cat-file", "-t", addedOID); got != "commit" {
 		t.Fatalf("live mirror holds %s as %q, want its commit", addedOID, got)
 	}
-	if got := git(liveRepo, "rev-parse", lastKnown); got != cloneLastKnown {
-		t.Fatalf("live mirror's %s = %s, want the clone's %s", lastKnown, got, cloneLastKnown)
+	if got := git(liveRepo, "rev-parse", lastKnown); got != cloneAnchor {
+		t.Fatalf("live mirror's %s = %s, want the clone's %s", lastKnown, got, cloneAnchor)
 	}
 	if got := git(liveRepo, "rev-parse", unfetched); got != livePushed {
 		t.Fatalf("live mirror's %s = %s, want the live push's %s kept: the clone never fetched that remote", unfetched, got, livePushed)
@@ -842,7 +842,7 @@ func TestRemoteCacheLandingCopiesTheFetchedRemotesLastKnownRefs(t *testing.T) {
 		t.Fatalf("landing put the swept orphan %s back in the live mirror at %s", orphan, strings.TrimSpace(string(out)))
 	}
 	if len(plan.copies) != 1 || len(plan.copies[0].refspecs) != 2 {
-		t.Fatalf("plan copies = %+v, want one mirror carrying exactly origin's two last-known refs that differ", plan.copies)
+		t.Fatalf("plan copies = %+v, want one mirror carrying exactly origin's two anchors that differ", plan.copies)
 	}
 	if _, err := os.Stat(filepath.Join(liveBase, onlyCloneKey, "repo.git")); err != nil {
 		t.Fatalf("the mirror only the clone had was not moved into the live store: %v", err)

@@ -39,6 +39,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -46,6 +47,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
+	"github.com/dolthub/dolt/go/store/nbs"
 	"github.com/promptctl/primitives/filelock"
 )
 
@@ -107,9 +110,10 @@ func producerBeaconPath(snapshotsDir string) string {
 // message text as context guidance rather than the contract.
 var ErrSnapshotsBusy = errors.New("snapshot producer beacon busy")
 
-// Take clones databaseDir, less what restoring it never needs (snapshotOmits),
-// into <DirFor(databaseDir)>/<name>/ and returns the snapshot and what it
-// left out. label is optional ("" = no suffix); non-safe characters are normalized.
+// Take clones databaseDir, less what restoring it never needs (snapshotOmits,
+// and every journal's tail past its last record: cutJournalTails), into
+// <DirFor(databaseDir)>/<name>/ and returns the snapshot and what it left
+// out. label is optional ("" = no suffix); non-safe characters are normalized.
 // Atomicity: the clone lands in <name>.tmp first, then renames to <name> on
 // success — an interrupt leaves no half-snapshot in the listing, and whatever
 // .tmp/.reserve residue an uncleanable death (SIGKILL, the interrupt guard's
@@ -184,6 +188,10 @@ func Take(ctx context.Context, stderr io.Writer, databaseDir, label string) (Tak
 		_ = os.RemoveAll(reserved.tmpPath)
 		return Taken{}, fmt.Errorf("clone tree: %w", err)
 	}
+	if err := cutJournalTails(ctx, databaseDir, reserved.tmpPath); err != nil {
+		_ = os.RemoveAll(reserved.tmpPath)
+		return Taken{}, err
+	}
 	if err := os.Rename(reserved.tmpPath, reserved.finalPath); err != nil {
 		_ = os.RemoveAll(reserved.tmpPath)
 		return Taken{}, fmt.Errorf("rename tmp to final: %w", err)
@@ -191,16 +199,17 @@ func Take(ctx context.Context, stderr io.Writer, databaseDir, label string) (Tak
 	return Taken{Snapshot: Snapshot{Path: reserved.finalPath, Name: reserved.name, Created: reserved.created}, LeftOut: leftOut}, nil
 }
 
-// CloneTree copies databaseDir to dst with Take's copy engine — the
-// platform's copy-on-write clone when the filesystem offers one, a recursive
-// copy otherwise — but as a bare copy rather than a snapshot: dst is the
-// caller's path, nothing is reserved, listed, or collected, and the caller
-// owns the tree's whole lifetime. It keeps the remote cache a snapshot leaves
-// out (cloneOmits, not snapshotOmits), because the copy is fetched and pushed
-// from at once. It exists for a copy that is consumed and discarded
-// within one operation (the on-change mirror clones the store, pushes from the
-// clone, and removes it), which the snapshot family's retention, naming and
-// residue machinery would only misdescribe. [LAW:decomposition]
+// CloneTree copies databaseDir to dst with Take's copy engine — the platform's
+// copy-on-write clone when the filesystem offers one, a recursive copy
+// otherwise — but as a bare copy rather than a snapshot: dst is the caller's
+// path, nothing is reserved, listed, or collected, and the caller owns the
+// tree's whole lifetime. It leaves out only what every copy does (cloneOmits,
+// not snapshotOmits); a clone's git remote mirrors live outside the tree, in a
+// mirror base store.SeedCloneMirrors fills. It exists for a copy that is
+// consumed and discarded within one operation (the on-change mirror clones the
+// store, pushes from the clone, and removes it), which the snapshot family's
+// retention, naming and residue machinery would only misdescribe.
+// [LAW:decomposition]
 //
 // dst must not exist. The lock preconditions on a live workspace path are
 // Take's, and they are the caller's to hold: the workspace shared lock, Dolt's
@@ -720,16 +729,68 @@ type omission []string
 // mirrors live in the store's mirror base now, nothing a clone runs reads the
 // old cache, and copying it would spend the live store's hold on dead bytes
 // until a prune removes it.
-var cloneOmits = omission{".dolt/noms/LOCK", ".dolt/" + RemoteCacheDirName}
+var cloneOmits = omission{path.Join(nomsTail, "LOCK"), path.Join(dbfactory.DoltDir, RemoteCacheDirName)}
+
+// nomsTail is a chunk store's directory relative to the database directory
+// that holds it, slash-separated as an omission's tails are: Dolt's own
+// names for it. [LAW:one-source-of-truth]
+var nomsTail = path.Join(dbfactory.DoltDir, dbfactory.DataDir)
 
 // snapshotOmits is what a recovery snapshot also leaves out: the bytes
-// restoring it never needs. The remote cache is a mirror of the remote that
-// the first fetch after a restore clones again, and the temp table files are
-// what a Dolt process leaves when it dies before removing them. Together
-// they were 77% of a snapshot of this repository's store (links-scale-dy46.5u8).
+// restoring it never needs, the temp table files a Dolt process leaves when it
+// dies before removing them.
 var snapshotOmits = append(slices.Clone(cloneOmits),
-	".dolt/"+TempTableFilesDirName,
+	path.Join(dbfactory.DoltDir, TempTableFilesDirName),
 )
+
+// cutJournalTails cuts each chunk store's journal under root, the copy of
+// databaseDir (a .dolt/noms directory at any depth: the database's and the
+// stats sidecar's), after its last record, as Dolt's own writable open does.
+// A snapshot is copied under the live store's journal lock, and on Linux the
+// writer holding the journal keeps up to 4 MiB of zero padding past its last
+// record until it closes; restoring never needs the padding, and a snapshot
+// that kept it would count it against the store's size ceiling for as long
+// as the snapshot is kept. [LAW:one-source-of-truth] Dolt owns the journal's
+// file name and record format, so nbs.CutJournalTail applies Dolt's rule and
+// this walk only finds the chunk stores.
+//
+// A refused or failed cut never fails the take. A journal it refuses (records past a gap, a
+// record that does not parse) stays byte for byte the live store's, since
+// the refusal comes before any truncate, and whatever else fails the cut
+// leaves the copy holding every record the live journal holds: exactly what
+// a snapshot exists to hold, above all of a store whose journal is damaged.
+// Every problem the journal's records raise, Dolt's recovered warnings, the
+// failed cut and the journal path in its ErrJournalDataLoss, goes where Dolt
+// sends every journal problem, the observer ctx carries, under the live
+// store's chunk store, whose next writable open meets the same journal, and
+// never under the copy's path, which the rename retires; an I/O error names
+// the copy's file it failed on. [LAW:no-silent-failure]
+// [LAW:one-source-of-truth]
+func cutJournalTails(ctx context.Context, databaseDir, root string) error {
+	return filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if !d.IsDir() || !strings.HasSuffix(filepath.ToSlash(dir), "/"+nomsTail) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		live := filepath.Join(databaseDir, rel)
+		if cutErr := nbs.CutJournalTail(ctx, dir, live); cutErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			nbs.JournalWarningsCb(ctx, live)(fmt.Errorf("a snapshot could not cut the journal in its copy of this store: %w", cutErr))
+		}
+		return filepath.SkipDir
+	})
+}
 
 // omits reports whether the copy leaves out rel, a path relative to the
 // copied root. It is the one matcher both copy engines ask, so a walk and a

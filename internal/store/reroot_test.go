@@ -195,7 +195,7 @@ func TestReRootKeepsEveryMergeAboveTheCutAndRefusesALineAroundIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			meta := &datas.CommitMeta{Name: "t", Email: "t@links.local", Description: spec.name, Timestamp: uint64(1_800_000_000_000 + i), UserTimestamp: int64(1_800_000_000_000 + i)}
+			meta := testCommitMeta(spec.name, int64(1_800_000_000_000+i))
 			nc, err := ddb.CommitDanglingWithParentCommits(ctx, value, parents, meta)
 			if err != nil {
 				t.Fatalf("commit %s: %v", spec.name, err)
@@ -435,4 +435,11 @@ func TestWhereTheMoveLeftAsksTheBranch(t *testing.T) {
 			t.Fatalf("master off the rewritten head: result, error = %+v, %v; want none, wrapping %v", got, err, moveErr)
 		}
 	})
+}
+
+// testCommitMeta is the metadata of a commit a test writes straight into the
+// store: one author, who is also the committer, at atMillis.
+func testCommitMeta(description string, atMillis int64) *datas.CommitMeta {
+	ident := datas.CommitIdent{Name: "t", Email: "t@links.local", Date: datas.CommitDateAt(time.UnixMilli(atMillis))}
+	return &datas.CommitMeta{Author: ident, Committer: ident, Description: description}
 }

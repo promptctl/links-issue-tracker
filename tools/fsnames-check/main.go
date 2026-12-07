@@ -31,7 +31,7 @@ func run(stderr io.Writer) int {
 		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Tests: true,
 	}
-	pkgs, err := packages.Load(cfg, "./...", "github.com/dolthub/driver/...")
+	pkgs, err := packages.Load(cfg, "./...", "github.com/dolthub/driver/v2/...")
 	if err != nil {
 		fmt.Fprintln(stderr, "fsnames-check:", err)
 		return 1

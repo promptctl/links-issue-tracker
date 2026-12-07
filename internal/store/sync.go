@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +17,7 @@ import (
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"golang.org/x/mod/semver"
 )
-
-const minEmbeddedDoltVersion = "v0.40.5-0.20260314011441-62975ef6bf36"
-const minEmbeddedDriverVersion = "v0.2.1-0.20260314000741-0fe74e7ee31a"
 
 // OpenSync opens the store for a sync session: a long hold (engineWrite) that
 // applies no migration.
@@ -47,9 +42,6 @@ func openSync(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDi
 	// the rest of the store's exported entry points on what an acceptable path or
 	// workspace id is.
 	if err := validateOpenArgs(doltRootDir, workspaceID); err != nil {
-		return nil, err
-	}
-	if err := requireEmbeddedSyncSupport(); err != nil {
 		return nil, err
 	}
 	// [LAW:single-enforcer] Workspace shared lock is acquired BEFORE
@@ -789,7 +781,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 }
 
 // compactWithinLock runs DOLT_GC at the requested depth, rotates the
-// connection, and then sweeps the remote cache's orphaned instance refs. The
+// connection, and then sweeps the remote cache's orphaned refs. The
 // caller must already hold the commit lock; SyncCompact and
 // SyncCompactAndPush both compose over this helper so the compact step has one
 // implementation regardless of whether it runs as a standalone mutation or as
@@ -804,7 +796,7 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 // was followed by a failure. [LAW:types-are-the-program]
 //
 // The sweep is here, after the rotation, because this is the one moment
-// orphaned instance refs can be told from live ones: this process holds no
+// orphaned refs can be told from live ones: this process holds no
 // remote database open (rotateAfterGC), nothing has opened one since, and
 // Dolt's LOCK and the commit lock keep every other writer of the mirrors —
 // another write engine, a receive's landing — off the store. So every path that
@@ -834,7 +826,7 @@ func (s *Store) compactWithinLock(ctx context.Context, mode GCMode) (storage.Com
 	if attempt.Rotation, err = s.rotateAfterGC(ctx); err != nil {
 		return attempt, refSweepOutcome{}, err
 	}
-	return attempt, s.sweepOrphanedInstanceRefs(ctx), nil
+	return attempt, s.sweepOrphanedRefs(ctx), nil
 }
 
 // rotateAfterGC gets a pass a usable connection back, which also owes the sweep
@@ -1769,46 +1761,4 @@ func requireSyncArg(field string, value string) (string, error) {
 		return "", fmt.Errorf("%s is required", field)
 	}
 	return trimmed, nil
-}
-
-func requireEmbeddedSyncSupport() error {
-	versions := readEmbeddedModuleVersions()
-	if len(versions) == 0 {
-		return nil
-	}
-	return validateEmbeddedSyncSupport(versions)
-}
-
-func readEmbeddedModuleVersions() map[string]string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return nil
-	}
-	versions := map[string]string{}
-	for _, dep := range info.Deps {
-		versions[dep.Path] = dep.Version
-	}
-	return versions
-}
-
-func validateEmbeddedSyncSupport(versions map[string]string) error {
-	requirements := map[string]string{
-		"github.com/dolthub/dolt/go": minEmbeddedDoltVersion,
-		"github.com/dolthub/driver":  minEmbeddedDriverVersion,
-	}
-	for modulePath, minimumVersion := range requirements {
-		actualVersion := strings.TrimSpace(versions[modulePath])
-		if actualVersion == "" {
-			continue
-		}
-		if semver.Compare(actualVersion, minimumVersion) < 0 {
-			return fmt.Errorf(
-				"embedded sync requires %s %s or newer (found %s)",
-				modulePath,
-				minimumVersion,
-				actualVersion,
-			)
-		}
-	}
-	return nil
 }

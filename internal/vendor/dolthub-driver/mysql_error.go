@@ -5,7 +5,7 @@
 // This file is original work by the links-issue-tracker project, added to this
 // vendored copy of github.com/dolthub/driver. It is not derived from upstream
 // dolthub/driver and it is not derived from github.com/go-sql-driver/mysql,
-// whose MySQLError this replaces — see README.lit-patch.md, Patch 4.
+// whose MySQLError this replaces — see README.lit-patch.md, Patch 3.
 
 package embedded
 

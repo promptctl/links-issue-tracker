@@ -300,9 +300,14 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A script a workflow runs is CI too. The cross-version check is the one
-	// that writes a remote, and every line of it that does runs through
-	// fenced, which refuses any origin but the script's throwaway remote.
+	// that writes a remote, and it first exports GIT_ALLOW_PROTOCOL=file: git
+	// then refuses every remote that is not a local path, and every lit and
+	// Dolt git remote runs git, so no line after it can reach the tracker
+	// whatever it names. [LAW:single-enforcer] git's transport check is the
+	// one enforcer; this test holds it in place: a top-level statement, before
+	// the first line that writes a remote, and the only line that names it.
 	const crossVersion = "scripts/cross-version-check.sh"
+	const wall = "export GIT_ALLOW_PROTOCOL=file"
 	writesRemote := regexp.MustCompile(`sync\s+push|refs/dolt|report-to-lit|git\s+push|--remote`)
 	for rel := range scripts {
 		body := repoFile(t, rel)
@@ -312,16 +317,16 @@ func TestNoCIJobWritesToTheTracker(t *testing.T) {
 			}
 			continue
 		}
-		if !strings.Contains(body, `[ "$(git remote get-url origin)" = "$work/remote.git" ] ||`) {
-			t.Errorf("%s no longer defines fenced over its throwaway remote", rel)
+		if n := strings.Count(body, "GIT_ALLOW_PROTOCOL"); n != 1 {
+			t.Errorf("%s names GIT_ALLOW_PROTOCOL %d times; want once, in the line %q", rel, n, wall)
 		}
 		for i, line := range strings.Split(body, "\n") {
-			code := strings.TrimSpace(line)
-			if strings.HasPrefix(code, "#") || !writesRemote.MatchString(code) {
-				continue
+			if line == wall {
+				break
 			}
-			if !strings.HasPrefix(code, "fenced ") {
-				t.Errorf("%s:%d writes a remote outside fenced: %s", rel, i+1, code)
+			if code := strings.TrimSpace(line); !strings.HasPrefix(code, "#") && writesRemote.MatchString(code) {
+				t.Errorf("%s:%d writes a remote before the line %q: %s", rel, i+1, wall, code)
+				break
 			}
 		}
 	}

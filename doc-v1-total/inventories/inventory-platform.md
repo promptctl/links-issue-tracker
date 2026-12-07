@@ -9,32 +9,34 @@ to `/Users/bmf/code/links-issue-tracker`.
 ## 1. Module identity and dependencies
 
 - Module path: `github.com/promptctl/links-issue-tracker` (`go.mod`).
-- Go language/toolchain version: `go 1.26.10` (`go.mod`). CI derives its Go version from this
+- Go language/toolchain version: `go 1.27.3` (`go.mod`). CI derives its Go version from this
   file (`go-version-file: go.mod`, e.g. `.github/workflows/ci.yml`).
 - Direct requirements (`go.mod`):
-  - `github.com/CycloneDX/cyclonedx-go v0.11.0` (`go.mod`)
-  - `github.com/cenkalti/backoff/v4 v4.2.1` (`go.mod`)
-  - `github.com/dolthub/dolt/go v0.40.5-0.20260314011441-62975ef6bf36` (`go.mod`)
-  - `github.com/dolthub/driver v0.2.1-0.20260314000741-0fe74e7ee31a` (`go.mod`)
-  - `github.com/google/licenseclassifier` (`go.mod`)
+  - `github.com/CycloneDX/cyclonedx-go v0.12.0` (`go.mod`)
+  - `github.com/cenkalti/backoff/v4 v4.3.0` (`go.mod`)
+  - `github.com/dolthub/dolt/go v0.40.5-0.20261206014549-92f19680c734` (`go.mod`)
+  - `github.com/dolthub/driver/v2 v2.4.2-0.20261202085344-278c39ebc005` (`go.mod`)
+  - `github.com/google/licenseclassifier v0.0.0-20210722185704-3043a050f148` (`go.mod`)
   - `github.com/google/uuid v1.6.0` (`go.mod`)
-  - `github.com/package-url/packageurl-go v0.1.6` (`go.mod`)
-  - `github.com/pmezard/go-difflib` (`go.mod`)
-  - `github.com/pressly/goose/v3 v3.27.1` (`go.mod`)
+  - `github.com/package-url/packageurl-go v0.1.7` (`go.mod`)
+  - `github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2` (`go.mod`)
+  - `github.com/pressly/goose/v3 v3.29.0` (`go.mod`)
   - `github.com/promptctl/primitives v0.2.0` (`go.mod`)
-  - `github.com/spf13/cobra v1.10.2`, `github.com/spf13/pflag v1.0.10`,
+  - `github.com/sirupsen/logrus v1.10.2` (`go.mod`)
+  - `github.com/spf13/cobra v1.10.2`, `github.com/spf13/pflag v1.1.0`,
     `github.com/spf13/viper v1.21.0` (`go.mod`)
-  - `golang.org/x/mod v0.35.0`, `golang.org/x/sync v0.22.0`, `golang.org/x/sys v0.45.0`
-    (`go.mod`)
+  - `github.com/yuin/goldmark v1.8.7` (`go.mod`)
+  - `golang.org/x/mod v0.42.0`, `golang.org/x/sync v0.24.0`, `golang.org/x/sys v0.49.0`,
+    `golang.org/x/term v0.47.0`, `golang.org/x/tools v0.52.0` (`go.mod`)
   - `gopkg.in/yaml.v3 v3.0.1` (`go.mod`)
 - Three `replace` directives redirect the Dolt stack (`go.mod`):
-  - `github.com/dolthub/dolt/go` → `github.com/promptctl/dolt/go v0.40.5-0.20260821231005-4b80eac34485`
+  - `github.com/dolthub/dolt/go` → `github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14`
     (`go.mod`)
-  - `github.com/dolthub/go-mysql-server` → `github.com/promptctl/go-mysql-server v0.20.1-0.20260821032251-ab5cb9ec3b69`
+  - `github.com/dolthub/go-mysql-server` → `github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430`
     (`go.mod`)
-  - `github.com/dolthub/driver` → local directory `./internal/vendor/dolthub-driver`
-    (`go.mod`); the in-repo comment states the local copy removes an unconditional
-    `eventsapi.dolthub.com` telemetry goroutine (`go.mod`).
+  - `github.com/dolthub/driver/v2` → local directory `./internal/vendor/dolthub-driver`
+    (`go.mod`); the local copy removes an unconditional `eventsapi.dolthub.com`
+    telemetry goroutine (the vendored driver's `connector.go`).
 
 ---
 
@@ -1183,7 +1185,7 @@ Pinned ARGs (`build/Dockerfile.release`):
 
 | ARG | Value |
 |---|---|
-| `GO_VERSION` | `1.26.10` |
+| `GO_VERSION` | `1.27.3` |
 | `GORELEASER_VERSION` | `v2.16.0` |
 | `GORELEASER_SHA256` | `eaae05b5eba07533bd0f06846b68c808399504784df00c62eb219541fc04e5e2` |
 | `ZIG_VERSION` | `0.14.0` |

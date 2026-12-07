@@ -16,7 +16,7 @@ import (
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
 	"github.com/dolthub/dolt/go/store/nbs"
-	embedded "github.com/dolthub/driver"
+	embedded "github.com/dolthub/driver/v2"
 
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
@@ -3471,9 +3471,10 @@ func wrapEngineOpenContention(err error, doltRootDir string) error {
 // read-only without trying the lock, because reading beside a live writer is a
 // read open's whole contract and a read has no business taking the lock that
 // keeps writers out, or the repairs and flushes that come with holding it.
-// Both bypass dolt's in-process singleton cache, so a Store's
-// lifetime and its engine's (and journal lock's) lifetime are the same fact
-// rather than a cached shadow that outlives Close. [LAW:one-source-of-truth]
+// Both bypass dolt's in-process singleton cache (the driver opens every
+// database past it), so a Store's lifetime and its engine's (and journal
+// lock's) lifetime are the same fact rather than a cached shadow that outlives
+// Close. [LAW:one-source-of-truth]
 func newDoltConnector(env environ.Env, doltRootDir, workspaceID, database string, hold *lockHold) (*embedded.Connector, error) {
 	author := strings.TrimSpace(workspaceID)
 	if author == "" {
@@ -3485,19 +3486,12 @@ func newDoltConnector(env environ.Env, doltRootDir, workspaceID, database string
 		return nil, fmt.Errorf("open dolt: %w", err)
 	}
 	cfg := embedded.Config{
-		Directory:             filepath.Clean(doltRootDir),
-		CommitName:            author,
-		CommitEmail:           fmt.Sprintf("%s@links.local", author),
-		Database:              database,
-		DisableSingletonCache: true,
-		// The engine serves the one database at doltRootDir, so every git
-		// remote it opens keeps its mirror in that database's base, whatever
-		// spelling of the root Dolt hands the callback. Dolt calls it when it
-		// opens a remote of any kind, so a store with any remote has a base,
-		// empty when no remote is git; an engine that opens none (a
-		// bootstrap, a snapshot) lays down no base.
-		GitCacheBaseFor: func(string) string { return mirrorBaseOpenedBy(mirrorRoot, doltRootDir) },
+		Directory:   filepath.Clean(doltRootDir),
+		CommitName:  author,
+		CommitEmail: fmt.Sprintf("%s@links.local", author),
+		Database:    database,
 	}
+	remoteDialer{mirrorRoot: mirrorRoot, doltRootDir: doltRootDir}.configure(&cfg)
 	switch hold.access {
 	case engineRead:
 		cfg.JournalReadOnly = true

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
 	"github.com/promptctl/links-issue-tracker/internal/merge"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -1349,9 +1348,9 @@ func commitHashOfRef(ctx context.Context, db *sql.DB, ref string) (string, error
 
 // mergeBaseResult is the outcome of a merge-base query: either the two refs share
 // history — commit is their most-recent common ancestor — or they do not, and
-// there is no base for a three-way merge. DOLT_MERGE_BASE raises
-// doltdb.ErrNoCommonAncestor for the no-ancestor case; this type lifts that
-// absence into an explicit discriminator so "no common ancestor" can never be
+// there is no base for a three-way merge. DOLT_MERGE_BASE answers NULL for the
+// no-ancestor case; this type lifts that absence into an explicit
+// discriminator so "no common ancestor" can never be
 // mistaken for a commit hash and driven into the base-assuming export path, which
 // resets to it and fails obscurely. [LAW:types-are-the-program] the absent base is
 // unrepresentable as a commit; a caller reaches the hash only through shared(),
@@ -1369,18 +1368,14 @@ func (r mergeBaseResult) shared() (commit string, ok bool) {
 
 // mergeBase returns the merge-base of two refs — the most recent commit reachable
 // from both, i.e. the three-way merge's base — or the unrelated-histories state
-// when they share none. The refs are bound, not interpolated. DOLT_MERGE_BASE
-// raises doltdb.ErrNoCommonAncestor for unrelated histories, and the driver's
-// error unwraps to it; that is a domain state, carried as hasBase=false. Every
-// other failure of the call is an error [LAW:no-silent-failure].
+// when they share none. The refs are bound, not interpolated, and never NULL,
+// so DOLT_MERGE_BASE's NULL answer means exactly unrelated histories: a domain
+// state, carried as hasBase=false. Every failure of the call is an error
+// [LAW:no-silent-failure].
 func mergeBase(ctx context.Context, db *sql.DB, ref1, ref2 string) (mergeBaseResult, error) {
-	var base string
-	err := db.QueryRowContext(ctx, `SELECT DOLT_MERGE_BASE(?, ?)`, ref1, ref2).Scan(&base)
-	if errors.Is(err, doltdb.ErrNoCommonAncestor) {
-		return mergeBaseResult{}, nil
-	}
-	if err != nil {
+	var base sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT DOLT_MERGE_BASE(?, ?)`, ref1, ref2).Scan(&base); err != nil {
 		return mergeBaseResult{}, fmt.Errorf("merge-base of %q and %q: %w", ref1, ref2, err)
 	}
-	return mergeBaseResult{commit: base, hasBase: true}, nil
+	return mergeBaseResult{commit: base.String, hasBase: base.Valid}, nil
 }

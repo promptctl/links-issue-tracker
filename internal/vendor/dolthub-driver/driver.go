@@ -19,13 +19,11 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"fmt"
-	"maps"
-	"sync"
 
 	"github.com/dolthub/dolt/go/cmd/dolt/commands/engine"
 	"github.com/dolthub/dolt/go/cmd/dolt/errhand"
 	"github.com/dolthub/dolt/go/libraries/doltcore/env"
+	"github.com/dolthub/dolt/go/libraries/doltcore/sqle"
 	"github.com/dolthub/dolt/go/libraries/utils/config"
 	"github.com/dolthub/dolt/go/libraries/utils/filesys"
 )
@@ -60,64 +58,36 @@ type doltDriver struct {
 // needing to take actual filesystem locks. Production code should leave this nil.
 var openSqlEngineForConnector func(ctx context.Context, cfg config.ReadWriteConfig, fs filesys.Filesys, dir, version string, seCfg *engine.SqlEngineConfig) (*engine.SqlEngine, error)
 
-// engineConstructMu serializes SQL-engine construction process-wide (lit
-// patch 5). Constructing an engine writes package-level state in the dolt
-// stack: go-mysql-server's InitStatusVariables rewrites the global
-// status-variable table, and NewSqlEngine re-points the global
-// binlog-consumer singleton. Two engines constructed concurrently in one
-// process therefore race on those globals — even when their databases live
-// at unrelated paths. Queries against already-constructed engines touch
-// none of this state, so only construction needs the fence.
-// [LAW:no-shared-mutable-globals]
-var engineConstructMu sync.Mutex
+// openSem serializes embedded engine opens across connectors.
+var openSem = make(chan struct{}, 1)
 
 func openSqlEngine(ctx context.Context, cfg config.ReadWriteConfig, fs filesys.Filesys, dir, version string, seCfg *engine.SqlEngineConfig) (*engine.SqlEngine, error) {
+	// Acquire the process-level open semaphore, respecting context cancellation.
+	select {
+	case openSem <- struct{}{}:
+		defer func() { <-openSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	if openSqlEngineForConnector != nil {
 		return openSqlEngineForConnector(ctx, cfg, fs, dir, version, seCfg)
 	}
-	// fs already switched to dir, so passing "." as a path.
-	//
-	// The engine's DBLoadParams must reach the env loads THEMSELVES, via the
-	// carrier dEnv that MultiEnvForDirectory clones params from into every env
-	// it creates — NewSqlEngine's own threading of seCfg.DBLoadParams into envs
-	// happens only after MultiEnvForDirectory has already loaded the databases,
-	// which is too late for params that shape the storage open itself
-	// (singleton-cache bypass, journal-lock fail-fast). Passing nil here would
-	// leave those opens on default semantics no matter what the connector
-	// requests.
-	var carrier *env.DoltEnv
-	if len(seCfg.DBLoadParams) > 0 {
-		carrier = &env.DoltEnv{Version: version, DBLoadParams: maps.Clone(seCfg.DBLoadParams)}
-	}
-	mrEnv, err := loadMultiEnvFromDirWithParams(ctx, cfg, fs, ".", version, carrier)
+
+	// fs already switched to dir, so passing "." as a path
+	mrEnv, err := LoadMultiEnvFromDir(ctx, cfg, fs, ".", version, seCfg.DBLoadParams)
 	if err != nil {
 		return nil, err
 	}
+	// A retry starts with a fresh bundle, which NewSqlEngine adopts. The
+	// driver does not load persisted global variables from Dolt config.
+	seCfg.EngineVariables = sqle.NewEngineVariables()
 
-	// Force each env's lazy database load now, and surface its failure as THE
-	// open error. CollectDBs (inside NewSqlEngine) dereferences each env's
-	// DoltDB without consulting DBLoadError, so a load that fails under
-	// FailOnJournalLockTimeoutParam — the retryable nbs.ErrDatabaseLocked this
-	// connector's whole retry path exists to catch — would otherwise panic on a
-	// nil DB instead of reaching the caller's backoff.
-	var loadErr error
-	_ = mrEnv.Iter(func(name string, dEnv *env.DoltEnv) (stop bool, iterErr error) {
-		if dEnv.DoltDB(ctx) == nil {
-			loadErr = dEnv.DBLoadError
-			if loadErr == nil {
-				loadErr = fmt.Errorf("database %q failed to load", name)
-			}
-			return true, nil
-		}
-		return false, nil
-	})
-	if loadErr != nil {
-		return nil, loadErr
+	se, err := engine.NewSqlEngine(ctx, mrEnv, seCfg)
+	if err != nil {
+		mrEnv.Close(ctx)
+		return nil, err
 	}
-
-	engineConstructMu.Lock()
-	defer engineConstructMu.Unlock()
-	return engine.NewSqlEngine(ctx, mrEnv, seCfg)
+	return se, nil
 }
 
 // Open opens and returns a connection to the datasource referenced by the string provided using the options provided.
@@ -147,19 +117,7 @@ func LoadMultiEnvFromDir(
 	cfg config.ReadWriteConfig,
 	fs filesys.Filesys,
 	path, version string,
-) (*env.MultiRepoEnv, error) {
-	return loadMultiEnvFromDirWithParams(ctx, cfg, fs, path, version, nil)
-}
-
-// loadMultiEnvFromDirWithParams is LoadMultiEnvFromDir with an optional
-// carrier dEnv whose DBLoadParams MultiEnvForDirectory applies to every env it
-// creates before loading that env's database.
-func loadMultiEnvFromDirWithParams(
-	ctx context.Context,
-	cfg config.ReadWriteConfig,
-	fs filesys.Filesys,
-	path, version string,
-	carrier *env.DoltEnv,
+	dbLoadParams map[string]any,
 ) (*env.MultiRepoEnv, error) {
 
 	multiDbDirFs, err := fs.WithWorkingDir(path)
@@ -167,5 +125,5 @@ func loadMultiEnvFromDirWithParams(
 		return nil, errhand.VerboseErrorFromError(err)
 	}
 
-	return env.MultiEnvForDirectory(ctx, cfg, multiDbDirFs, version, carrier)
+	return env.MultiEnvForConfigAndDirectory(ctx, cfg, multiDbDirFs, dbLoadParams)
 }

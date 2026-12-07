@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +17,11 @@ import (
 	"strings"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dbfactory"
+	doltenv "github.com/dolthub/dolt/go/libraries/doltcore/env"
+	"github.com/dolthub/dolt/go/libraries/doltcore/grpcendpoint"
+	"github.com/dolthub/dolt/go/libraries/utils/earl"
 	"github.com/dolthub/dolt/go/libraries/utils/gitcmd"
+	embedded "github.com/dolthub/driver/v2"
 
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
@@ -164,25 +167,15 @@ func (o remoteCachePruneOutcome) Report() string {
 	return remoteCacheCollection(o).report("remote-cache prune", "abandoned mirror", "abandoned mirrors")
 }
 
-// gitCacheRoot is the directory dbfactory roots this store's git caches at:
-// its GitCacheRootParam, under which it keeps each mirror in
-// remoteCacheBase.
-//
-// The path segments are not guesswork, and each has exactly one owner. Dolt's
-// sqle provider roots a git cache at the *database's* own directory
-// (`dbLocations[db].Abs(".")`), which the embedded connector lays down as
-// `<doltRootDir>/<database>` — so the last segment is doltDatabaseName, never
-// the workspace id, which names a different thing and only coincides with the
-// database name in a repository called "links".
+// gitCacheRootFor is the root Dolt's sqle provider hands the engine's
+// GitCacheBaseFor for the store rooted at doltRootDir: the *database's* own
+// directory (`dbLocations[db].Abs(".")`), which the embedded connector lays
+// down as `<doltRootDir>/<database>`. So the last segment is
+// doltDatabaseName, never the workspace id, which names a different thing and
+// only coincides with the database name in a repository called "links". A
+// mirror base's identity is this directory (mirrorBaseIdentity).
 // [LAW:one-source-of-truth] every segment comes from the constant that defines
-// it: the root from the Store, the database name from doltDatabaseName, and
-// `.dolt` from dbfactory rather than a second literal here.
-func (s *Store) gitCacheRoot() string {
-	return gitCacheRootFor(s.doltRootDir)
-}
-
-// gitCacheRootFor is gitCacheRoot for the store rooted at doltRootDir, for a
-// reader that holds a path rather than an open store.
+// it: the root from the Store and the database name from doltDatabaseName.
 func gitCacheRootFor(doltRootDir string) string {
 	return filepath.Join(doltRootDir, doltDatabaseName)
 }
@@ -199,7 +192,9 @@ func legacyRemoteCacheBase(doltRootDir string) string {
 	return filepath.Join(gitCacheRootFor(doltRootDir), dbfactory.DoltDir, dbsnapshot.RemoteCacheDirName)
 }
 
-// listRemoteCacheKeys returns the cache keys present under base. A base that
+// listRemoteCacheKeys returns the cache keys present under base: the
+// directories dbfactory names with a cache key. Everything else in a base —
+// its root file, Dolt's spools of table files — is not a mirror. A base that
 // does not exist is a store that has never opened a git remote — zero keys is
 // the true answer to "which mirrors are on disk", not a failure swallowed.
 func listRemoteCacheKeys(base string) ([]string, error) {
@@ -250,15 +245,112 @@ func bytesUnder(root string) (int64, error) {
 	return total, err
 }
 
+// remoteDialer is how a store opens every remote, as the dialer Dolt's one
+// params builder reads (env.Remote.DBFactoryParams, which the engine's
+// provider calls with a dialer of its own). The engine takes these settings as
+// config (configure), and every open this package makes builds its params
+// through that builder with this dialer (openParams). Dolt keeps one store
+// per git mirror in a process, which either route may open first, so both
+// carry one set of options: the mirror base, no info branch, and the history
+// settings Dolt reads from its own config. [LAW:one-source-of-truth]
+type remoteDialer struct {
+	mirrorRoot, doltRootDir string
+}
+
+// Dolt's builder finds each setting by a type assertion on the dialer, so a
+// method it renames would drop the setting without a word.
+// [LAW:types-are-the-program] the compiler holds the dialer to every interface
+// the builder reads.
+var (
+	_ dbfactory.GRPCDialProvider            = remoteDialer{}
+	_ dbfactory.GitCacheRootProvider        = remoteDialer{}
+	_ dbfactory.GitCacheBaseProvider        = remoteDialer{}
+	_ dbfactory.GitRemoteInfoBranchDisabler = remoteDialer{}
+)
+
+// GitCacheRoot is the database's own directory, the root the engine's
+// provider hands Dolt (gitCacheRootFor), whose config Dolt reads a git
+// remote's history settings from.
+func (d remoteDialer) GitCacheRoot() (string, bool) {
+	return gitCacheRootFor(d.doltRootDir), true
+}
+
+// GitCacheBase is the store's mirror base, so an open here and the engine's
+// reach the one store the process keeps for a mirror (Dolt keys it by the
+// cache repository's path).
+func (d remoteDialer) GitCacheBase() (string, bool) {
+	return MirrorBase(d.mirrorRoot, d.doltRootDir), true
+}
+
+// GitRemoteInfoBranchDisabled is true: every git remote is the user's own
+// repository, so no store lit opens pushes an info branch there.
+func (remoteDialer) GitRemoteInfoBranchDisabled() bool { return true }
+
+// GetGRPCDialParams refuses: lit dials a gRPC remote only through its engine.
+func (remoteDialer) GetGRPCDialParams(grpcendpoint.Config) (dbfactory.GRPCRemoteConfig, error) {
+	return dbfactory.GRPCRemoteConfig{}, errors.New("lit opens a gRPC remote only through its engine")
+}
+
+// configure gives the engine these settings in its own form. The engine
+// serves the one database at doltRootDir, so every git remote it opens keeps
+// its mirror in that database's base, whatever spelling of the root Dolt hands
+// the callback. Dolt calls it when it opens a remote of any kind, so a store
+// with any remote has a base, empty when no remote is git; an engine that
+// opens none (a bootstrap, a snapshot) lays down no base.
+func (d remoteDialer) configure(cfg *embedded.Config) {
+	cfg.GitCacheBaseFor = func(string) string { return mirrorBaseOpenedBy(d.mirrorRoot, d.doltRootDir) }
+	cfg.DisableGitRemoteInfoBranch = d.GitRemoteInfoBranchDisabled()
+}
+
+// openParams are the params an open of the remote named name carries, given
+// the url and params dolt_remotes holds for it: the ones the engine's own open
+// of that remote carries.
+func (d remoteDialer) openParams(name, url string, raw sql.NullString) (map[string]any, error) {
+	params, err := decodeRemoteParams(name, raw)
+	if err != nil {
+		return nil, err
+	}
+	remote := doltenv.Remote{Name: name, Url: url, Params: params}
+	opened, err := remote.DBFactoryParams(d)
+	if err != nil {
+		return nil, fmt.Errorf("params of remote %q (%s): %w", name, url, err)
+	}
+	return opened, nil
+}
+
+// remoteDialer is this store's (remoteDialer).
+func (s *Store) remoteDialer() remoteDialer {
+	return remoteDialer{mirrorRoot: s.mirrorRoot, doltRootDir: s.doltRootDir}
+}
+
+// mirrorRepo is the cache repository Dolt opens for the mirror named key in
+// base: `<base>/<key>/repo.git`. [LAW:one-source-of-truth] every path to a
+// mirror's repository is this one, and mirrorKeyOf holds it to the path Dolt
+// returns for each configured remote.
+func mirrorRepo(base, key string) string {
+	return filepath.Join(base, key, "repo.git")
+}
+
+// mirrorKeyOf is the mirror key naming repo, the cache repository Dolt opens
+// for a remote under base. A repository anywhere but mirrorRepo of its key is
+// not a mirror of this base.
+func mirrorKeyOf(base, repo string) (string, error) {
+	key := filepath.Base(filepath.Dir(repo))
+	if mirrorRepo(base, key) != filepath.Clean(repo) {
+		return "", fmt.Errorf("dolt keeps a remote's cache repository at %s, which is not a mirror under %s", repo, base)
+	}
+	return key, nil
+}
+
 // remoteMirrorKeys names, by remote, the cache directory of every git-backed
 // remote configured on this store. A remote that is not git-backed has no
 // mirror and no entry.
 //
-// [LAW:one-source-of-truth] each name is dbfactory.GitRemoteCacheKey's, fed the
-// url and params dolt_remotes holds for the remote: the parse, the factory
-// choice and the hash CreateDB writes the directory with (FORKS.md, dolt patch
-// 8). So the key is the directory Dolt writes for every URL shape, not a copy of
-// its derivation that a shape it never met could make drift.
+// [LAW:one-source-of-truth] each name is read off dbfactory.GitRemoteCacheKey,
+// fed the url and the params an open of the remote carries (openParams): the
+// parse and the hash CreateDB opens the cache repository with. So the key is the directory Dolt writes for every URL
+// shape, not a copy of its derivation that a shape it never met could make
+// drift.
 func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT name, url, params FROM dolt_remotes`)
 	if err != nil {
@@ -272,16 +364,23 @@ func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error)
 		if err := rows.Scan(&name, &remoteURL, &rawParams); err != nil {
 			return nil, fmt.Errorf("scan dolt remote: %w", err)
 		}
-		params, err := decodeRemoteParams(name, rawParams)
+		params, err := s.remoteDialer().openParams(name, remoteURL, rawParams)
 		if err != nil {
 			return nil, err
 		}
-		key, gitBacked, err := dbfactory.GitRemoteCacheKey(remoteURL, params)
+		u, err := earl.Parse(remoteURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse the url of remote %q (%s): %w", name, remoteURL, err)
+		}
+		repo, err := dbfactory.GitRemoteCacheKey(u, params)
+		if errors.Is(err, dbfactory.ErrNotGitRemote) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("derive cache key of remote %q (%s): %w", name, remoteURL, err)
 		}
-		if gitBacked {
-			keys[name] = key
+		if keys[name], err = mirrorKeyOf(s.mirrorBase, repo); err != nil {
+			return nil, fmt.Errorf("remote %q: %w", name, err)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -291,18 +390,16 @@ func (s *Store) remoteMirrorKeys(ctx context.Context) (map[string]string, error)
 }
 
 // decodeRemoteParams is the params column dolt_remotes holds for the remote
-// name, as the map Dolt opens the remote with. A remote with none has an
-// empty map: the column is SQL NULL, or JSON null where Dolt rendered a nil
-// map (dtables remotes_table.go), which decoding sets the map to.
-func decodeRemoteParams(name string, raw sql.NullString) (map[string]interface{}, error) {
-	var decoded map[string]interface{}
+// name, as the env.Remote params Dolt renders it from (dtables
+// remotes_table.go). A remote with none has none: the column is SQL NULL, or
+// JSON null where Dolt rendered a nil map.
+func decodeRemoteParams(name string, raw sql.NullString) (map[string]string, error) {
+	var params map[string]string
 	if raw.Valid {
-		if err := json.Unmarshal([]byte(raw.String), &decoded); err != nil {
+		if err := json.Unmarshal([]byte(raw.String), &params); err != nil {
 			return nil, fmt.Errorf("decode params of remote %q: %w", name, err)
 		}
 	}
-	params := map[string]interface{}{}
-	maps.Copy(params, decoded)
 	return params, nil
 }
 
@@ -500,7 +597,7 @@ func removeTreeCounting(path string) (freed int64, removed bool, err error) {
 }
 
 // SyncRemoteMirrorHolds reports whether this store's git mirror of remote —
-// the bare repo dbfactory keeps at `<remoteCacheBase>/<key>/repo.git` — holds
+// the bare repo dbfactory keeps at mirrorRepo of its key — holds
 // every one of commits as a git commit object. See the storage.Syncer
 // contract for what the answer proves. It contacts no network: the mirror is
 // a local directory, asked with one `git cat-file --batch-check`.
@@ -532,7 +629,7 @@ func (s *Store) SyncRemoteMirrorHolds(ctx context.Context, remote storage.Remote
 	if !gitBacked {
 		return false, nil
 	}
-	gitDir := filepath.Join(s.remoteCacheBase(), key, "repo.git")
+	gitDir := mirrorRepo(s.remoteCacheBase(), key)
 	if _, err := os.Stat(gitDir); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {

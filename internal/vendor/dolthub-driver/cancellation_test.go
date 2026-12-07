@@ -1,4 +1,4 @@
-// Added by lit (README.lit-patch.md, Patch 6); not part of upstream.
+// Added by lit (README.lit-patch.md, Patch 4); not part of upstream.
 
 package embedded
 
@@ -10,16 +10,18 @@ import (
 	"sync"
 	"testing"
 
+	gms "github.com/dolthub/go-mysql-server/sql"
 	"github.com/stretchr/testify/require"
 )
 
-// cancelOnNthDone is a context that cancels itself on the nth call to Done,
-// so a test can cut a statement short at a chosen point in its run without
-// racing a timer. n == 0 never cancels, and counts the calls a whole run makes.
-// Done hands out the channel of the context.WithCancel it wraps, so the
-// contexts go-mysql-server derives from it attach to that cancelCtx directly
-// rather than through a propagation goroutine whose own Done call would land
-// at an unscheduled point in the count.
+// cancelOnNthDone is a caller's context that cancels itself on the nth Done
+// call made on it or on the query context derived from it (see
+// countingProcessList), so a test can cut a statement short at a chosen point
+// in its run without racing a timer. n == 0 never cancels, and counts the
+// calls a whole run makes. Done hands out the channel of the
+// context.WithCancel it wraps, so the contexts go-mysql-server derives from it
+// attach to that cancelCtx directly, and cancelling it reaches them before the
+// Done call that cancelled it returns.
 type cancelOnNthDone struct {
 	context.Context
 	cancel context.CancelFunc
@@ -35,13 +37,18 @@ func newCancelOnNthDone(n int) *cancelOnNthDone {
 }
 
 func (c *cancelOnNthDone) Done() <-chan struct{} {
+	c.tick()
+	return c.Context.Done()
+}
+
+// tick counts one Done call and cancels the context on the nth.
+func (c *cancelOnNthDone) tick() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++
 	if c.n > 0 && c.calls >= c.n {
 		c.cancel()
 	}
-	return c.Context.Done()
 }
 
 func (c *cancelOnNthDone) doneCalls() int {
@@ -50,7 +57,39 @@ func (c *cancelOnNthDone) doneCalls() int {
 	return c.calls
 }
 
-// TestCancelledStatementLandsNothing pins what Patch 6's per-statement contexts
+// tickingContext counts each Done call on its caller's cancelOnNthDone before
+// answering it.
+type tickingContext struct {
+	context.Context
+	caller *cancelOnNthDone
+}
+
+func (t tickingContext) Done() <-chan struct{} {
+	t.caller.tick()
+	return t.Context.Done()
+}
+
+// countingProcessList is the engine's process list with one change: the query
+// context BeginQuery derives from the caller's ctx counts its Done calls on
+// that caller's cancelOnNthDone. BeginQuery wraps the caller's ctx in a
+// context.WithCancel of its own, whose Done calls would otherwise never reach
+// the caller's ctx, so without it the count would end at BeginQuery. The cut
+// is still the caller's ctx being cancelled: a query context not derived from
+// that ctx would not see it.
+type countingProcessList struct {
+	gms.ProcessList
+	caller *cancelOnNthDone
+}
+
+func (pl countingProcessList) BeginQuery(ctx *gms.Context, query string) (*gms.Context, error) {
+	qctx, err := pl.ProcessList.BeginQuery(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return qctx.WithContext(tickingContext{Context: qctx.Context, caller: pl.caller}), nil
+}
+
+// TestCancelledStatementLandsNothing pins what Patch 4's per-statement contexts
 // rest on: a statement cut short by its own ctx fails with "context canceled",
 // lands none of its writes, and leaves no transaction on the session for the
 // next statement or BEGIN to adopt. It cancels a 200-row autocommit UPDATE at
@@ -59,8 +98,7 @@ func (c *cancelOnNthDone) doneCalls() int {
 // cancelled with nothing written. A driver that ran statements on any context
 // but their caller's would cancel none of them.
 func TestCancelledStatementLandsNothing(t *testing.T) {
-	conn, cleanup := initializeTestDatabaseConnection(t, false)
-	defer cleanup()
+	_, conn := initializeTestDatabaseConnection(t, false)
 	ctx := context.Background()
 
 	const rowCount = 200
@@ -85,6 +123,9 @@ func TestCancelledStatementLandsNothing(t *testing.T) {
 			}
 			defer stmt.Close()
 			cc := newCancelOnNthDone(n)
+			engineList := c.gmsCtx.ProcessList
+			c.gmsCtx.ProcessList = countingProcessList{ProcessList: engineList, caller: cc}
+			defer func() { c.gmsCtx.ProcessList = engineList }()
 			_, execErr = stmt.(driver.StmtExecContext).ExecContext(cc, nil)
 			calls = cc.doneCalls()
 			txLeft = c.gmsCtx.GetTransaction() != nil
