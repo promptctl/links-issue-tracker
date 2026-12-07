@@ -540,6 +540,35 @@ func TestAReadRefusesAStoredLoopOfEpicsByName(t *testing.T) {
 	}
 }
 
+// A create reads what the new issue inherits before it commits, so a read
+// that fails refuses the create and files nothing: a caller told the create
+// failed can retry without filing it twice.
+func TestACreateUnderAStoredLoopFilesNothing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st := openIssueStore(t, ctx)
+	chain := parentChain(t, ctx, st, "E", "F")
+	seedParentEdge(t, ctx, st, chain[0].ID, chain[1].ID)
+	filed := func() int {
+		t.Helper()
+		var n int
+		if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM issues`).Scan(&n); err != nil {
+			t.Fatalf("count issues: %v", err)
+		}
+		return n
+	}
+	before := filed()
+
+	_, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Under the loop"), Lane: storage.SharedLane, Topic: "hier", IssueType: "task", ParentID: chain[1].ID})
+	var refusal storage.ParentCycleError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("CreateIssue() under a stored loop error = %v, want a ParentCycleError", err)
+	}
+	if after := filed(); after != before {
+		t.Errorf("CreateIssue() refused but filed %d issue(s); a retry would file the ticket twice", after-before)
+	}
+}
+
 // A blocked-by check climbs the hierarchy as it reads it, so a loop restored data
 // holds has to end the climb and not hang it, and what sits in the loop still
 // reads as inside it.

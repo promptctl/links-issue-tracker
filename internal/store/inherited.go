@@ -17,7 +17,7 @@ import (
 // reached is climbed again. The cost is the depth of the deepest chain, not the
 // size of the store, and the loading ends at a parent cycle because nothing is
 // climbed twice; storage.EpicsAbove then refuses the cycle.
-func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]model.ID, error) {
+func epicChains(ctx context.Context, q rowQueryer, ids []model.ID) (map[model.ID][]model.ID, error) {
 	parents := map[model.ID]model.ID{}
 	types := map[model.ID]model.IssueType{}
 	reached := make(map[model.ID]bool, len(ids))
@@ -26,11 +26,11 @@ func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]
 	}
 	for frontier := ids; len(frontier) > 0; {
 		named, arg := newIDSet(frontier).rows("climb")
-		level, err := s.queryParentByChild(ctx, named+` JOIN relations r ON r.src_id = climb.id`, arg)
+		level, err := queryParentByChild(ctx, q, named+` JOIN relations r ON r.src_id = climb.id`, arg)
 		if err != nil {
 			return nil, fmt.Errorf("climb to the epics above: %w", err)
 		}
-		levelTypes, err := s.issueTypesByIDs(ctx, slices.Collect(maps.Values(level)))
+		levelTypes, err := issueTypesByIDs(ctx, q, slices.Collect(maps.Values(level)))
 		if err != nil {
 			return nil, err
 		}
@@ -60,8 +60,8 @@ func (s *Store) epicChains(ctx context.Context, ids []model.ID) (map[model.ID][]
 
 // inheritedLabels derives what each id inherits: every label of every epic
 // above it, nearest epic first (model.InheritedLabels along epicChains).
-func (s *Store) inheritedLabels(ctx context.Context, ids []model.ID) (map[model.ID][]model.Inheritance, error) {
-	chains, err := s.epicChains(ctx, ids)
+func inheritedLabels(ctx context.Context, q rowQueryer, ids []model.ID) (map[model.ID][]model.Inheritance, error) {
+	chains, err := epicChains(ctx, q, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (s *Store) inheritedLabels(ctx context.Context, ids []model.ID) (map[model.
 		epics = append(epics, chain...)
 	}
 	slices.Sort(epics)
-	labels, err := s.loadLabelsByIssueIDs(ctx, slices.Compact(epics))
+	labels, err := loadLabelsByIssueIDs(ctx, q, slices.Compact(epics))
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func (s *Store) labelHolders(ctx context.Context, label string) ([]model.ID, err
 			}
 		}
 	}
-	chains, err := s.epicChains(ctx, candidates)
+	chains, err := epicChains(ctx, s.db, candidates)
 	if err != nil {
 		return nil, err
 	}

@@ -48,7 +48,7 @@ func (s *Store) bulkApply(ctx context.Context, prefix, actor string, specs []sto
 		if err != nil {
 			return err
 		}
-		existingTypes, err := s.issueTypesByIDs(ctx, model.IDsOf(storage.BulkExistingRefs(merged)))
+		existingTypes, err := issueTypesByIDs(ctx, s.db, model.IDsOf(storage.BulkExistingRefs(merged)))
 		if err != nil {
 			return fmt.Errorf("bulk: read the issues the file places: %w", err)
 		}

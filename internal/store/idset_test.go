@@ -89,7 +89,7 @@ func TestIDSetReadsAnswerEachRowOnceAndTheEmptySetWithNothing(t *testing.T) {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
 
-	got, err := st.loadLabelsByIssueIDs(ctx, []model.ID{issue.ID, issue.ID, issue.ID})
+	got, err := loadLabelsByIssueIDs(ctx, st.db, []model.ID{issue.ID, issue.ID, issue.ID})
 	if err != nil {
 		t.Fatalf("loadLabelsByIssueIDs(one id three times) error = %v", err)
 	}
@@ -97,7 +97,7 @@ func TestIDSetReadsAnswerEachRowOnceAndTheEmptySetWithNothing(t *testing.T) {
 		t.Fatalf("labels of an id named three times = %v, want %v", got[issue.ID], want)
 	}
 
-	empty, err := st.loadLabelsByIssueIDs(ctx, nil)
+	empty, err := loadLabelsByIssueIDs(ctx, st.db, nil)
 	if err != nil {
 		t.Fatalf("loadLabelsByIssueIDs(no ids) error = %v, want no rows", err)
 	}

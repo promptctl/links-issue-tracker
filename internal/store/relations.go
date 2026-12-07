@@ -154,15 +154,15 @@ func (s *Store) GetRelationsByIDs(ctx context.Context, ids []model.ID) (map[mode
 // ParentByChild is one query over the relations table: no id list to batch and no
 // issue to hydrate, which is the whole of its advantage over GetRelationsByIDs.
 func (s *Store) ParentByChild(ctx context.Context) (map[model.ID]model.ID, error) {
-	return s.queryParentByChild(ctx, `relations r`)
+	return queryParentByChild(ctx, s.db, `relations r`)
 }
 
 // queryParentByChild reads the parent of every child from names, a FROM clause
 // that binds relations as r and takes args. MIN is the two-parent rule the
 // contract states, stated once whatever the read covers.
 // [LAW:one-source-of-truth]
-func (s *Store) queryParentByChild(ctx context.Context, from string, args ...any) (map[model.ID]model.ID, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.src_id, MIN(r.dst_id) FROM `+from+` WHERE r.type = ? GROUP BY r.src_id`, append(args, string(model.RelParentChild))...)
+func queryParentByChild(ctx context.Context, q rowQueryer, from string, args ...any) (map[model.ID]model.ID, error) {
+	rows, err := q.QueryContext(ctx, `SELECT r.src_id, MIN(r.dst_id) FROM `+from+` WHERE r.type = ? GROUP BY r.src_id`, append(args, string(model.RelParentChild))...)
 	if err != nil {
 		return nil, fmt.Errorf("list parent ids: %w", err)
 	}
