@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// The contention gate: a hundred writers against a scale point's stores, at
+// The contention gate: a hundred writers against a scale point's store, at
 // once, and every one of them must complete.
 //
 // It is the scale epic's headline bar ("100 concurrent writers all complete,

@@ -45,22 +45,22 @@ func TestLitCarriesOutThePlan(t *testing.T) {
 			if len(store.ids) != sz.rows {
 				t.Fatalf("generation read %d ids back from the import, want one per row (%d)", len(store.ids), sz.rows)
 			}
-			// The fleet root holds the workspace and nothing else, so the
+			// The stores root holds the workspace and nothing else, so the
 			// stores probes time lit's walk over that workspace alone.
-			entries, err := os.ReadDir(store.fleetRoot)
+			entries, err := os.ReadDir(store.storesRoot())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(entries) != 1 {
-				t.Errorf("the fleet root holds %d entries, want the one workspace: %v", len(entries), entries)
+				t.Errorf("the stores root holds %d entries, want the one workspace: %v", len(entries), entries)
 			}
-			code, stdout, stderr := runLitIn(t, store.root, env, gateLimits.kill(), []string{"stores", "--counts", store.fleetRoot})
+			code, stdout, stderr := runLitIn(t, store.root, env, gateLimits.kill(), []string{"stores", "--counts", store.storesRoot()})
 			if code != 0 {
-				t.Fatalf("stores --counts over the fleet root exited %d:\n%s%s", code, stdout, stderr)
+				t.Fatalf("stores --counts over the stores root exited %d:\n%s%s", code, stdout, stderr)
 			}
 			// A header, one row per store, and the TOTAL row.
 			if rows := len(strings.Split(strings.TrimSpace(stdout), "\n")) - 2; rows != 1 {
-				t.Errorf("stores --counts over the fleet root lists %d stores, want 1:\n%s", rows, stdout)
+				t.Errorf("stores --counts over the stores root lists %d stores, want 1:\n%s", rows, stdout)
 			}
 			for _, phase := range phasesOf(invocationsFor(probes, store), invocation.probeOf) {
 				for _, inv := range phase {

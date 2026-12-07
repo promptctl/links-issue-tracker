@@ -90,8 +90,8 @@ jobs:
   # turn this green is the alarm disconnected. [LAW:no-silent-failure]
   #
   # The scale points this workflow runs are listed once, here, and the legs
-  # and the verdict both read them, so a leg that never reported is a leg the verdict knows is
-  # missing. [LAW:one-source-of-truth]
+  # and the verdict both read them, so a leg that never reported is a leg the
+  # verdict knows is missing. [LAW:one-source-of-truth]
   scale-points:
     runs-on: ubuntu-latest
     timeout-minutes: 5

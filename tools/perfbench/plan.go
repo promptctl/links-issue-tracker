@@ -45,7 +45,7 @@ type probe struct {
 
 // argvRule is the invocation a probe makes against a generated store: its one
 // argv, or false when the store holds nothing the command can be pointed at.
-// It reads the store's ids, in import order, and its fleet root.
+// It reads the store's ids, in import order, and its stores root.
 //
 // "This store has no legal invocation of this probe" is a case with its own
 // meaning: the empty control has no row for `show` to name, and timing
@@ -63,11 +63,13 @@ func fixed(args ...string) argvRule {
 	return func(generatedStore) ([]string, bool) { return args, true }
 }
 
-// overFleet is the rule for a command that takes the stores beneath a root:
-// the store's fleet root, the directory holding its workspace and nothing
+// overStoresRoot is the rule for a command that takes the stores beneath a root:
+// the store's stores root, the directory holding its workspace and nothing
 // else, so it times discovery and a read of that one store.
-func overFleet(args ...string) argvRule {
-	return func(store generatedStore) ([]string, bool) { return append(slices.Clone(args), store.fleetRoot), true }
+func overStoresRoot(args ...string) argvRule {
+	return func(store generatedStore) ([]string, bool) {
+		return append(slices.Clone(args), store.storesRoot()), true
+	}
 }
 
 // exitRule names the exit codes that prove a probe did its work against a
@@ -145,9 +147,9 @@ var probes = []probe{
 		return []string{"show", store.ids[0]}, true
 	}, okCodes: exits(0)},
 	// The two commands whose input is a set of stores, discovery alone and
-	// discovery plus a read of the store, over its fleet root.
-	{name: "stores", argv: overFleet("stores"), okCodes: exits(0)},
-	{name: "stores --counts", argv: overFleet("stores", "--counts"), okCodes: exits(0)},
+	// discovery plus a read of the store, over its stores root.
+	{name: "stores", argv: overStoresRoot("stores"), okCodes: exits(0)},
+	{name: "stores --counts", argv: overStoresRoot("stores", "--counts"), okCodes: exits(0)},
 	{name: "doctor", argv: fixed("doctor"), okCodes: exits(0)},
 	{name: "workspace", argv: fixed("workspace"), okCodes: exits(0)},
 	{name: "new (write)", argv: fixed(benchWrite("perfbench write probe")...), okCodes: exits(0), mutates: true},
@@ -260,9 +262,9 @@ const killGrace = 5 * time.Second
 
 // size is one scale point to generate and measure: the store every figure
 // describes. rows is its TOTAL row count, epics included, and it is not the
-// same as its workable count: one row in rowsPerEpic is an epic, an epic's children wait on each other in rank
-// order, and blockedEveryNth wires a third of the tasks behind another epic's
-// work. `lit stores --counts` on a generated 590-row store reports 40 ready
+// same as its workable count: one row in rowsPerEpic is an epic, an epic's
+// children wait on each other in rank order, and blockedEveryNth wires a third
+// of the tasks behind another epic's work. `lit stores --counts` on a generated 590-row store reports 40 ready
 // and 491 blocked; on a 118-row store, 8 and 98. The live store's 118 open
 // rows are 47 ready, because its epics run children in parallel lanes, and
 // `lit import` sets no lane, so a generated epic is one lane, ready only at its
@@ -278,8 +280,8 @@ type size struct {
 	rows int
 }
 
-// String names the scale point the way every verdict and column header does:
-// by name and rows. [LAW:one-source-of-truth]
+// String names the scale point in a column header and a probe's verdict: by
+// name and planned rows.
 func (s size) String() string {
 	return fmt.Sprintf("%s (%d rows)", s.name, s.rows)
 }

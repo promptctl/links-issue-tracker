@@ -9,10 +9,11 @@ import (
 	"testing"
 )
 
-// The ten-times store is ten times the largest store counted.
+// The ten-times store is ten times the largest store the 2026-10-23 census
+// counted, this repository's 1,074 rows.
 func TestTheTenfoldStoreIsTenTimesTheLargestCensusStore(t *testing.T) {
-	if want := 10 * slices.Max(fleetCensus); tenfoldStore.rows != want {
-		t.Errorf("10x-store = %d rows, want %d", tenfoldStore.rows, want)
+	if tenfoldStore.rows != 10740 {
+		t.Errorf("10x-store = %d rows, want 10740", tenfoldStore.rows)
 	}
 }
 
@@ -58,7 +59,7 @@ func TestEveryLimitKeyIsDistinct(t *testing.T) {
 // point's one storm limit.
 func TestAFailedWriterNamesTheStoreItWroteTo(t *testing.T) {
 	point := size{name: "f", rows: 3}
-	store := generatedStore{root: "/f/store-000", fleetRoot: "/f", ids: []string{"a", "b", "c"}}
+	store := generatedStore{root: "/f/workspace", ids: []string{"a", "b", "c"}}
 	run := func(dir string, env []string, st step) ([]byte, error) {
 		if slices.Contains(st.argv, "perfbench storm writer 2") {
 			return nil, errors.New("workspace_busy")
@@ -69,7 +70,7 @@ func TestAFailedWriterNamesTheStoreItWroteTo(t *testing.T) {
 	if len(failed) != 1 {
 		t.Fatalf("failed writers = %v, want writer 2 alone", failed)
 	}
-	if got, want := failed[0].String(), "store f/store-000 (3 rows): writer 2 of 100 did not complete: workspace_busy"; got != want {
+	if got, want := failed[0].String(), "store f (3 rows): writer 2 of 100 did not complete: workspace_busy"; got != want {
 		t.Errorf("verdict = %q, want %q", got, want)
 	}
 	if got, want := failed[0].limit().Limit, limitKey(point, "storm"); got != want {
@@ -77,14 +78,14 @@ func TestAFailedWriterNamesTheStoreItWroteTo(t *testing.T) {
 	}
 }
 
-// The stores probes name the fleet root; every other probe names nothing
+// The stores probes name the stores root; every other probe names nothing
 // outside its store.
-func TestTheStoresProbesNameTheFleetRoot(t *testing.T) {
-	store := generatedStore{root: "/f/store-000", fleetRoot: "/f", ids: []string{"bench-a"}}
+func TestTheStoresProbesNameTheStoresRoot(t *testing.T) {
+	store := generatedStore{root: "/f/workspace", ids: []string{"bench-a"}}
 	for _, inv := range invocationsFor(probes, store) {
 		over := strings.HasPrefix(inv.probe.name, "stores")
-		if names := slices.Contains(inv.args, store.fleetRoot); names != over {
-			t.Errorf("probe %q runs %v; naming the fleet root is %v, want %v", inv.probe.name, inv.args, names, over)
+		if names := slices.Contains(inv.args, store.storesRoot()); names != over {
+			t.Errorf("probe %q runs %v; naming the stores root is %v, want %v", inv.probe.name, inv.args, names, over)
 		}
 	}
 }

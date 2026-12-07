@@ -99,9 +99,8 @@ func renderReport(ps []probe, results []result, budget time.Duration, found []br
 	w.Flush()
 	b.WriteString("\nimport is how long `lit import` took to load the measured store's rows, one run.\n")
 	b.WriteString("store bytes is the store as imported, row data only: no snapshots, no remote cache,\n")
-	b.WriteString("and no history but the import's. compacted\n")
-	b.WriteString("bytes is the store after the probes and a full compaction, which collects the\n")
-	fmt.Fprintf(&b, "import's garbage. bytes/commit is the store's growth across %d single-row edits,\n", historyEdits)
+	b.WriteString("and no history but the import's. compacted bytes is the store after the probes and\n")
+	fmt.Fprintf(&b, "a full compaction, which collects the import's garbage. bytes/commit is the store's\ngrowth across %d single-row edits,\n", historyEdits)
 	b.WriteString("one commit each, measured after a full compaction on both sides, so it is history\n")
 	b.WriteString("the store keeps.\n")
 

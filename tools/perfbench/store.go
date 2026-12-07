@@ -27,9 +27,6 @@ type generatedStore struct {
 	// this tool cannot drift from lit's own idea of where the store lives by
 	// hardcoding ".git/links/dolt". [LAW:one-source-of-truth]
 	databasePath string
-	// fleetRoot is the directory the store's workspace lives in, alone: what
-	// the stores probes name, so they time discovery over that one workspace.
-	fleetRoot string
 	// env is the environment every lit invocation against this store runs
 	// under — generation and probes alike, so the store is measured by the
 	// same lit that produced it. See hermeticEnv for what it excludes.
@@ -48,13 +45,31 @@ type generatedStore struct {
 // count cannot disagree with the rows it counts. [LAW:one-source-of-truth]
 func (s generatedStore) rows() int { return len(s.ids) }
 
-// String names the store the way every verdict about it does: its directory
-// beneath the fleet root, which is named for its scale point, and its rows.
+// storesRoot is the directory `lit stores` discovers the store under: the one
+// its workspace sits in, alone, named for the scale point.
+func (s generatedStore) storesRoot() string { return filepath.Dir(s.root) }
+
+// String names the store the way every verdict about it does: its scale
+// point's directory and the rows it holds.
 func (s generatedStore) String() string {
-	return fmt.Sprintf("%s/%s (%d rows)", filepath.Base(s.fleetRoot), filepath.Base(s.root), s.rows())
+	return fmt.Sprintf("%s (%d rows)", filepath.Base(s.storesRoot()), s.rows())
 }
 
-// generate builds the scale point's store at parent/<name>/store-000.
+// generate builds the scale point's store: a workspace at
+// parent/<name>/workspace, parent/<name> holding it alone.
+//
+// WHY IT SHELLS OUT INSTEAD OF CALLING internal/store. Seeding through the
+// store API would be faster, and it would also be a second definition of what a
+// populated lit store looks like — one that drifts from the real write path the
+// moment a migration, a default, or a rank rule changes, and drifts silently,
+// because nothing would compare the two. `lit init` plus `lit import` is the
+// bulk-ingest path lit already offers its users, so the store measured here is
+// a store lit itself produced. [LAW:one-source-of-truth]
+// Each step runs through run, which is runQuiet everywhere but the test that
+// proves lit accepts the plan, where it is lit's own entry point in-process.
+//
+// Each import spec is written beside the stores root rather than in it, so the
+// stores probes walk the generated workspace and nothing of this tool's.
 //
 // os.Mkdir, never MkdirAll: an existing directory must fail here rather
 // than be reused. lit init is idempotent and lit import appends, so
@@ -67,36 +82,19 @@ func (s generatedStore) String() string {
 // requirement where it documents the flag, so the two agree rather than
 // each describing a different tool. [LAW:no-silent-failure]
 func generate(bin litBinary, parent string, sz size, env []string, run stepRunner) (generatedStore, error) {
-	root := filepath.Join(parent, sz.name)
-	if err := os.Mkdir(root, 0o755); err != nil {
+	storesRoot := filepath.Join(parent, sz.name)
+	if err := os.Mkdir(storesRoot, 0o755); err != nil {
 		return generatedStore{}, fmt.Errorf("creating workspace dir: %w "+
 			"(a store is generated into a fresh directory; remove it or pass a different --keep)", err)
 	}
-	return generateStore(bin, filepath.Join(root, "store-000"), sz.rows, env, run)
-}
-
-// generateStore builds one workspace of rows rows at root.
-//
-// WHY IT SHELLS OUT INSTEAD OF CALLING internal/store. Seeding through the
-// store API would be faster, and it would also be a second definition of what a
-// populated lit store looks like — one that drifts from the real write path the
-// moment a migration, a default, or a rank rule changes, and drifts silently,
-// because nothing would compare the two. `lit init` plus `lit import` is the
-// bulk-ingest path lit already offers its users, so the store measured here is
-// a store lit itself produced. [LAW:one-source-of-truth]
-// Each step runs through run, which is runQuiet everywhere but the test that
-// proves lit accepts the plan, where it is lit's own entry point in-process.
-//
-// Each import spec is written beside the fleet root rather than in it, so the
-// stores probes walk the generated store and nothing of this tool's.
-func generateStore(bin litBinary, root string, rows int, env []string, run stepRunner) (generatedStore, error) {
+	root := filepath.Join(storesRoot, "workspace")
 	if err := os.Mkdir(root, 0o755); err != nil {
 		return generatedStore{}, fmt.Errorf("creating workspace dir: %w", err)
 	}
-	fleetRoot := filepath.Dir(root)
+	rows := sz.rows
 	specs := make([]importSpec, 0, 1)
 	for i, batch := range importBatches(rows) {
-		specPath := fmt.Sprintf("%s-%s-spec-%d.json", fleetRoot, filepath.Base(root), i)
+		specPath := fmt.Sprintf("%s-spec-%d.json", storesRoot, i)
 		blob, err := json.Marshal(batch)
 		if err != nil {
 			return generatedStore{}, fmt.Errorf("encoding import spec: %w", err)
@@ -127,7 +125,7 @@ func generateStore(bin litBinary, root string, rows int, env []string, run stepR
 	if err := addDependencyTree(root); err != nil {
 		return generatedStore{}, err
 	}
-	return resolved(generatedStore{root: root, fleetRoot: fleetRoot, env: env, ids: ids, imported: imported})
+	return resolved(generatedStore{root: root, env: env, ids: ids, imported: imported})
 }
 
 // A real working tree holds far more than its store: ~/code's 95 working trees
