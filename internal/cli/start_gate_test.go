@@ -112,12 +112,15 @@ func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 	blocker := f.loose("Blocker")
 	inner := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Inner epic"), Lane: storage.MustParseLane("inner"), Topic: "gate", IssueType: "epic", ParentID: f.epic.ID})
 	child := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Deep child"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: inner.ID})
-	f.addDependency(f.epic.ID, blocker.ID)
-	f.addDependency(inner.ID, blocker.ID)
-
 	drop := func(holder model.ID) string {
 		return "`lit dep rm " + holder.Raw() + " --blocked-by " + blocker.ID.Raw() + "`"
 	}
+	f.addDependency(inner.ID, blocker.ID)
+	if got, want := f.refusal(child.ID).Error(), "or when "+drop(inner.ID)+" drops every edge"; !strings.Contains(got, want) {
+		t.Fatalf("refusal with one gating epic lacks %q:\n%s", want, got)
+	}
+
+	f.addDependency(f.epic.ID, blocker.ID)
 	if got, want := f.refusal(child.ID).Error(), drop(inner.ID)+" and "+drop(f.epic.ID)+" drops every edge"; !strings.Contains(got, want) {
 		t.Fatalf("inherited refusal lacks %q:\n%s", want, got)
 	}
@@ -223,7 +226,8 @@ func TestClearingTheLastReasonMakesTheTicketStartable(t *testing.T) {
 }
 
 // Every start that takes blocked work is refused, in flight or finished: taking
-// it over, and reopening it closed. The holder's own repeat start takes nothing
+// it over, reopening it closed, and taking back the lane another checkout's
+// start of a lane-mate moved away. The holder's own repeat start takes nothing
 // and lands, and the holder still finishes it.
 func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 	t.Parallel()
@@ -238,6 +242,13 @@ func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 	f.addDependency(closed.ID, blocker.ID)
 	f.closeIssue(closed.ID, "")
 	f.refusal(closed.ID)
+
+	reclaimed := f.task("Reclaimed", "reclaimed")
+	laneMate := f.task("Its lane-mate", "reclaimed")
+	f.started(reclaimed.ID)
+	f.startIn(foreignStream, laneMate.ID, "other")
+	f.addDependency(reclaimed.ID, blocker.ID)
+	f.refusal(reclaimed.ID)
 
 	ours := f.task("Ours", "ours")
 	f.started(ours.ID)
