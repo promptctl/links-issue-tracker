@@ -574,6 +574,30 @@ func TestAnEpicsBlockingLabelIsSaidOnceOnItsHeader(t *testing.T) {
 	if got := headerAbove(t, text, nested.ID); got != inner.ID {
 		t.Errorf("%s sits under %q, want %s, nested under %s:\n%s", nested.ID, got, inner.ID, outer.ID, text)
 	}
+	// On the epic's own line, "via epic <it>" would only repeat the line it
+	// sits on, and no row repeats the reason, so the suffix appears nowhere.
+	if via := "(via epic " + outer.ID.Raw() + ")"; strings.Contains(text, via) {
+		t.Errorf("%q is printed; %s's header words the label as its own:\n%s", via, outer.ID, text)
+	}
+}
+
+// A row's own reason is not its epic's, even when both say the same thing:
+// clearing the epic's label leaves the row's own label holding it, so the
+// header saying the epic's does not say the row's.
+func TestARowsOwnReasonIsSaidBesideTheSameReasonOnItsHeader(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	plain := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("plain"), Topic: "own", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+	labelled := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("labelled"), Topic: "own", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("b"), Labels: []string{annotation.NeedsDesignLabel}})
+
+	text := h.runWorkableText()
+	if got := rowContext(text, labelled.ID); !strings.Contains(got, "blocked: "+annotation.NeedsDesignLabel) {
+		t.Errorf("%s states %q, want its own %s beneath it — the header says only %s's:\n%s", labelled.ID, got, annotation.NeedsDesignLabel, epic.ID, text)
+	}
+	if got := rowContext(text, plain.ID); strings.Contains(got, annotation.NeedsDesignLabel) {
+		t.Errorf("%s states %q; it carries only its epic's label, which the header says:\n%s", plain.ID, got, text)
+	}
 }
 
 // What an epic's header says holds for every row beneath it, so a reason the
