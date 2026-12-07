@@ -724,12 +724,12 @@ These types live in the contract, not in an engine, because a capability interfa
 ### 2.4 Internal derivations
 
 - **`mustRecord(id)`** — the one place "you named an issue that isn't here" is decided; returns `storage.NotFoundError{Entity: "issue", ID: id}` (`internal/storage/memory/engine.go`).
-- **`positions()`** — derives an id→index map from `order` on every read rather than maintaining a cached index (`internal/storage/memory/engine.go`).
+- **`snapshot()`** — derives, on every read, an id→index map from `order` (`position`) and each child's parent (`parent`, `parentByChild`), rather than maintaining a cached index; one read builds it once and hands it to every hydration (`internal/storage/memory/engine.go`).
 - **`rankAt(index int) string`** — renders a position as `fmt.Sprintf("%09d", index)`. Any encoding whose ascending string order matches the engine's order satisfies the contract; the width is fixed so the comparison stays lexicographic (`internal/storage/memory/engine.go`).
-- **`hydrate(rec, pos, set)`** (`internal/storage/memory/engine.go`) — composes `model.Issue` from the record: `ID`, `Title`, `Description`, `Prompt`, `Priority`, `IssueType`, `Topic`, `Assignee`, `Rank: rankAt(pos[rec.id])`, `Lane`, `Labels: e.labelNames(rec.id)`, `CreatedAt`, `UpdatedAt`; then `SetRetention(rec.retention)`; then `model.HydrateRow(issue, rec.status, children, set)` with `children` = lifecycle children and `set` the status set in force.
+- **`hydrate(rec, snap, set)`** (`internal/storage/memory/engine.go`) — composes `model.Issue` from the record: `ID`, `Title`, `Description`, `Prompt`, `Priority`, `IssueType`, `Topic`, `Assignee`, `Rank: rankAt(snap.position[rec.id])`, `Lane`, `Labels: e.labelNames(rec.id)`, `CreatedAt`, `UpdatedAt`; `Inherited: model.InheritedLabels` over `e.epicsAbove(rec.id, snap.parent)` (`storage.EpicsAbove` over `snap.parent`, an error propagating); then `SetRetention(rec.retention)`; then `model.HydrateRow(issue, rec.status, children, set)` with `children` = lifecycle children and `set` the status set in force.
 - **`lifecycleChildren`** (`internal/storage/memory/engine.go`) — a non-container returns nil; a container returns its rank-ordered children filtered by `visibleUnder`.
 - **`visibleUnder(parent, child model.Retention) bool`** (`internal/storage/memory/engine.go`) — `model.Frozen(parent) || !model.Frozen(child)`. A live container shows only live children, so archiving a child removes it from the epic's progress; a container itself out of the flow keeps its whole child set (`internal/storage/memory/engine.go`).
-- **`childRecords(parentID, pos)`** (`internal/storage/memory/engine.go`) — scans `relations` for `RelParentChild` edges with `DstID == parentID`, collects existing `SrcID` records, then `slices.SortStableFunc` by `pos[a.id] - pos[b.id]` (rank order).
+- **`childRecords(parentID, snap)`** (`internal/storage/memory/engine.go`) — scans `relations` for `RelParentChild` edges with `DstID == parentID`, collects existing `SrcID` records, then `slices.SortStableFunc` by `snap.position[a.id] - snap.position[b.id]` (rank order).
 - **`labelNames(issueID)`** (`internal/storage/memory/engine.go`) — returns the stored rows' names in stored (sorted-by-name) order.
 - **`recordEvent(issueID, spec, now)`** (`internal/storage/memory/engine.go`) — the ONE place history is written. Sets `ID: "evt-" + uuid.NewString()`, `IssueID`, `Action: strings.TrimSpace(spec.action)`, `Reason: strings.TrimSpace(spec.reason)`, `Actor` (trimmed; empty → `"unknown"`), `CreatedAt: now`, `Attribution: e.attribution` (read off the engine here, not passed in), `Changes: spec.changes`.
 - **`recordEvents`** writes every event a mutation owed, in order; a mutation that moved nothing owes none (`internal/storage/memory/engine.go`).
@@ -739,7 +739,7 @@ These types live in the contract, not in an engine, because a capability interfa
 Order of checks is stated as contract: the parent must be resolved before the cosmetic prefix, so naming a missing parent reports the missing issue (`internal/storage/memory/issues.go`).
 
 1. `in.Title.Text()` and `in.Lane.Text()` — the parsed `storage.Title` and `storage.Lane` (`internal/storage/title.go`); a zero `Title` → `model.ValidationError{Message: "title is required"}`, a `Lane` no parser made → an error.
-2. `canonicalLabels(in.Labels)` — normalize/dedupe/sort; error propagates.
+2. `model.CanonicalizeLabels(in.Labels)` — normalize/dedupe/sort; error propagates.
 3. `issueid.NormalizeTopicForCreate(in.Topic)` — error propagates.
 4. `issueType`: if `in.IssueType == ""` → `model.TypeTask`.
 5. `parentID = strings.TrimSpace(in.ParentID)`; `storage.RejectLeafWithoutParent(issueType, parentID)` → `ValidationError` for a leaf with none; if non-empty, `mustRecord(parentID)` → `NotFoundError` on miss, then `storage.RejectParentThatIsNotAContainer(parentID, parent.issueType)` → `ValidationError` for a parent that is not an epic.
@@ -749,7 +749,7 @@ Order of checks is stated as contract: the parent must be resolved before the co
 9. `e.place(id, e.filingFrame(parentID), in.Placement)` — error propagates; then `e.issues[id] = rec`; `e.setLabels(id, labels, now, actor)`.
 10. If `parentID != ""`, appends `model.Relation{SrcID: id, DstID: parentID, Type: model.RelParentChild, CreatedAt: now, CreatedBy: actor}`.
 11. Records one `created` event, `reason: "issue created"`, `actor: actor`. Changes: a leaf records one `FieldChange{Field:"status", From:"", To:<first not-started status>}`; **a container records none**.
-12. Returns `e.hydrate(rec, e.positions())`.
+12. Returns `e.hydrate(rec, e.snapshot(), set)`.
 
 **`place(id, f, placement)`** (`internal/storage/memory/issues.go`) — `RankTop` takes the first slot among the frame `f`'s members; `RankBottom` (the zero value) appends to the whole order; any other value → `fmt.Errorf("unknown rank placement: %d", p)` from `orderEdgeFor`. A population with no members takes neither end: `place` takes the slot from `e.slotInsideContainer(f)`, propagates its error, and otherwise inserts there, so the first member of a frame lands immediately after the issue that frames it — `slices.Index(e.order, string(f))` plus one. `storage.TopLevel` names no such issue and gives slot `0`; a frame absent from the order is refused with `fmt.Errorf("frame %s holds no position in the order; an issue cannot be filed inside one that is not there", f)`.
 
@@ -797,7 +797,7 @@ Order of checks is stated as contract: the parent must be resolved before the co
 
 Pipeline is fixed and every stage always runs: **hydrate → select → order → cap** (`internal/storage/memory/list.go`).
 
-1. `e.rankAncestry(pos)` over `e.positions()` — for each edge in `e.relations` that `frames` (a `RelParentChild` edge to a parent that is not deleted — the rule `parentOf` applies), a `storage.ParentLink{ChildID: rel.SrcID, ParentID: rel.DstID, ParentRank: rankAt(pos[rel.DstID])}`, handed to `storage.NewRankAncestry` (`internal/storage/memory/list.go`).
+1. `e.rankAncestry(snap)` over `e.snapshot()` — for each edge in `e.relations` that `frames` (a `RelParentChild` edge to a parent that is not deleted — the rule `parentOf` applies), a `storage.ParentLink{ChildID: rel.SrcID, ParentID: rel.DstID, ParentRank: rankAt(pos[rel.DstID])}`, handed to `storage.NewRankAncestry` (`internal/storage/memory/list.go`).
 2. `storage.CheckStatusCriteria(set, filter.Statuses)` under the status set in force (`e.statuses()`), then `storage.IssueOrdering(filter.SortBy, ancestry, set)` — parsed before selection, so an unknown sort field errors before any hydration (`internal/storage/memory/list.go`).
 3. `storage.ParseIssueCriteria(filter)` — canonicalizes the label criteria the same way stored labels are normalized, and is the one step of selection that can fail; everything after it answers yes or no.
 4. `e.mustRecord(id)` for each of `filter.ParentIDs`, in order — the first id with no record returns `NotFoundError`; a deleted record still exists.
@@ -853,7 +853,7 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 5. `planLifecycle(current, actor, strings.TrimSpace(c.Reason), c.Action, now)` → `(afterAction, actionEvents, handover, err)`.
 6. `planFields(afterAction, c.Fields, actor, now)` — **the field write baselines on the POST-action issue**, so a start's new assignee is what the patch diffs against rather than producing a second assignee change row.
 7. `writeIssue`, `writeLabels`, `recordEvents(actionEvents)`, `recordEvents(patch.events)` — in that order.
-8. Returns `storage.Applied{Issue: hydrate(rec, e.positions()), Handover: handover}`.
+8. Returns `storage.Applied{Issue: hydrate(rec, e.snapshot(), set), Handover: handover}`.
 
 **`planLifecycle`** (`internal/storage/memory/apply.go`) — a type switch on the sealed `model.Action` sum: `nil` → no transition (`current, nil, nil, nil`); `model.StatusAction` → `planStatus`; `model.RetentionAction` → `planRetention`, with a nil handover; `default` → **panics** with `fmt.Sprintf("illegal Action value %T", action)` (only an impostor `Action` reaches here).
 
@@ -929,8 +929,6 @@ Pipeline is fixed and every stage always runs: **hydrate → select → order �
 The engine has no label method; the label verbs are `Apply` plans (§1.6), and `apply` moves the rows with `setLabels` on every apply.
 
 **`setLabels`** — the one label write, shared by create and `apply`: a name the issue already holds keeps its row, `CreatedAt` and `CreatedBy` included; a new name gets a row authored by `storage.Actor(createdBy)` at the write's instant; a name the set leaves out loses its row.
-
-**`canonicalLabels`** — normalizes each name via `model.NormalizeLabel` (error propagates), collapses duplicates, then `slices.Sort`. It is a parser: nothing downstream re-normalizes.
 
 
 ### 2.11 Relations (`internal/storage/memory/edges.go`)

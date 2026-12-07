@@ -38,7 +38,7 @@ func labelAddLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := printLabels(inv.Stdout, issue.Labels); err != nil {
+		if err := printLabels(inv.Stdout, issue); err != nil {
 			return err
 		}
 		return emitBreadcrumb(inv.Stdout, "update")
@@ -57,7 +57,7 @@ func labelRmLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		if err := printLabels(inv.Stdout, issue.Labels); err != nil {
+		if err := printLabels(inv.Stdout, issue); err != nil {
 			return err
 		}
 		return emitBreadcrumb(inv.Stdout, "update")

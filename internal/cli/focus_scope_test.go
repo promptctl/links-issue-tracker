@@ -465,7 +465,7 @@ func TestNextRefusesToSubstituteOffPathWorkForAStuckFocusPath(t *testing.T) {
 }
 
 // The focus-scoped lead may say rows sit off the path. It may not say they are
-// startable: withheldByScope names every excluded row
+// startable: withheldRows carries every excluded row
 // without consulting capacityFor, because the kind records which question the
 // run asked rather than a verdict about the row. A lead promising startable
 // work off the path is therefore an assertion nothing checked.
@@ -627,7 +627,7 @@ func TestFocusedBacklogListsThisCheckoutsOwnWork(t *testing.T) {
 	if got, want := ev.Facts["backlog.focus_goals"], []any{goal}; !reflect.DeepEqual(got, want) {
 		t.Errorf("backlog.focus_goals = %#v, want %#v", got, want)
 	}
-	if got, want := ev.Facts["backlog.off_path"], []any{map[string]any{"id": unrelated, "ticket": unrelated, "reach": "off_focus_path"}}; !reflect.DeepEqual(got, want) {
+	if got, want := ev.Facts["backlog.off_path"], []any{map[string]any{"id": unrelated, "ticket": unrelated, "reach": "off_focus_path", "held_via": []any{}}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("backlog.off_path = %#v, want %#v", got, want)
 	}
 	if got := ev.Facts["backlog.own_off_path"]; !sameIDs(got, mine, sibling) {
@@ -810,5 +810,21 @@ func TestFilterHidingAFocusedPoolTicketNamesTheFocus(t *testing.T) {
 	}
 	if row := h.runNextRowArgs("--all", "--type", "bug"); row.ID != bug.ID {
 		t.Fatalf("`lit next --all --type bug` = %q, want the off-path bug %q the focus withheld", row.ID, bug.ID)
+	}
+}
+
+// An epic labeled focus is the goal; the tickets under it inherit the label
+// but are on its path, attributed to it, rather than goals of their own.
+func TestAFocusedEpicIsTheOneGoalUnderIt(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Focused"), Lane: storage.SharedLane, Topic: "focus", IssueType: "epic", Labels: []string{FocusLabel}})
+	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "focus", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+	path, err := fetchFocusPathGoals(h.ctx, h.ap.Store)
+	if err != nil {
+		t.Fatalf("fetchFocusPathGoals: %v", err)
+	}
+	if path[epic.ID] != epic.ID || path[child.ID] != epic.ID {
+		t.Fatalf("focus path = %v, want %s and %s both attributed to the goal %s", path, epic.ID, child.ID, epic.ID)
 	}
 }

@@ -30,8 +30,8 @@ func (e *Engine) listIssues(filter storage.ListIssuesFilter) ([]model.Issue, err
 			return nil, err
 		}
 	}
-	pos := e.positions()
-	ancestry := e.rankAncestry(pos)
+	snap := e.snapshot()
+	ancestry := e.rankAncestry(snap)
 	if err := storage.CheckStatusCriteria(set, filter.Statuses); err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (e *Engine) listIssues(filter storage.ListIssuesFilter) ([]model.Issue, err
 	for _, id := range e.order {
 		ranked = append(ranked, e.issues[id])
 	}
-	hydrated, err := e.hydrateAll(ranked, pos, set)
+	hydrated, err := e.hydrateAll(ranked, snap, set)
 	if err != nil {
 		return nil, err
 	}
@@ -119,11 +119,11 @@ func capLimit(issues []model.Issue, limit int) []model.Issue {
 // lookup applies (frames), keyed as rankAt renders it. Every edge goes in, so
 // a child two edges claim is placed and reported exactly as in the SQL engine.
 // [LAW:one-source-of-truth]
-func (e *Engine) rankAncestry(pos map[model.ID]int) storage.RankAncestry {
+func (e *Engine) rankAncestry(snap snapshot) storage.RankAncestry {
 	var links []storage.ParentLink
 	for _, rel := range e.relations {
 		if e.frames(rel) {
-			links = append(links, storage.ParentLink{ChildID: rel.SrcID, ParentID: rel.DstID, ParentRank: rankAt(pos[rel.DstID])})
+			links = append(links, storage.ParentLink{ChildID: rel.SrcID, ParentID: rel.DstID, ParentRank: rankAt(snap.position[rel.DstID])})
 		}
 	}
 	return storage.NewRankAncestry(links)

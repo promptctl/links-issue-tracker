@@ -395,7 +395,7 @@ Test evidence:
 1. `in.Title.Text()` and `in.Lane.Text()` — the parsed `storage.Title` / `storage.Lane` (`internal/storage/title.go`); a zero `Title` → `model.ValidationError{Message: "title is required"}`, a `Lane` no parser made → an error (`store.go`).
 2. `issueType := in.IssueType`; if `""` → `model.TypeTask` (`store.go`).
 3. `now := time.Now().UTC()` (`store.go`).
-4. `canonicalizeLabels(in.Labels)` (`store.go`; `internal/store/labels.go`) — error propagated.
+4. `model.CanonicalizeLabels(in.Labels)` (`store.go`; `internal/model/label.go`) — error propagated.
 5. `issueid.NormalizeTopicForCreate(in.Topic)` (`store.go`) — error propagated. Missing topic yields an error containing `"topic is required"` (`store_test.go`).
 6. `createdBy := storage.Actor(in.Actor)` — the event actor, the label creator, the parent-edge creator, and the id hash's creator (`store.go`).
 7. Builds `model.Issue` with **`strings.TrimSpace` applied to** Title, Description, Prompt, Plan, Lane, Assignee; `Priority`, `IssueType`, `Topic`, `Labels` copied; `CreatedAt = UpdatedAt = now` (`store.go`).
@@ -568,7 +568,7 @@ WHERE clauses, appended in this exact order:
 | `filter.UpdatedBefore != nil` | `i.updated_at <= ?` same formatting | `store.go` |
 | `filter.HasComments != nil`, true | `EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
 | `filter.HasComments != nil`, false | `NOT EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)` | `store.go` |
-| each canonicalized label in `filter.LabelsAll` | `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (one clause per label — AND semantics) | `store.go` |
+| the canonicalized labels in `filter.LabelsAll` | no clause of its own: `selectedIssueIDs` resolves them, when any are named, to the issues that have every one, carried or inherited (`labelHolders`), and intersects that into the id filter below — AND semantics | `store.go`, `inherited.go` |
 | `len(filter.ParentIDs) > 0` (after `requireIssues(ctx, filter.ParentIDs)` passes) | no clause of its own: `selectedIssueIDs` resolves the parents to their children's ids and folds them into the id filter below | `store.go` |
 | `selectedIssueIDs` reports the ids restricted (even to none) | no clause: the scan's row source becomes the `idSet` joined to `issues i ON i.id = sel.id`, so the listing is one query however many ids it names | `store.go` |
 | each non-blank `filter.SearchTerms` term, lowercased & trimmed | `(LOWER(i.title) LIKE ? OR LOWER(i.description) LIKE ? OR LOWER(COALESCE(i.agent_prompt, '')) LIKE ? OR LOWER(i.work_plan) LIKE ? OR LOWER(i.topic) LIKE ?)` with `%term%` bound five times | `store.go` |
@@ -764,7 +764,7 @@ Evidence: a hard-deleted endpoint makes both `AddRelation` and `SetParent` fail 
 - `Priority != nil` → assigned as-is (`store.go`);
 - `Assignee != nil` → trimmed (`store.go`);
 - `Lane != nil` → trimmed (`store.go`);
-- `Labels != nil` → `canonicalizeLabels(*in.Labels)`, error propagated (`store.go`).
+- `Labels != nil` → `model.CanonicalizeLabels(*in.Labels)`, error propagated (`store.go`).
 
 Change rows, emitted only for fields that actually moved, in this order (`store.go`; `storage.ApplyIssueFields`, `internal/storage/fields.go`): `title`, `description`, `prompt`, `plan`, `issue_type` (string cast), `priority` (`strconv.Itoa(int(...))` — the numeric wire encoding, not the display name), `assignee` (compared via `AssigneeValue()`), `lane`, `labels` (compared as `strings.Join(labels, ",")` on both sides).
 
@@ -940,7 +940,7 @@ Called on every write open (`store.go`) and by the bootstrap (`store.go`).
 | `s.migrate` | `migration_runner.go` | `store.go` |
 | `snapshotGuard` | `migrate_snapshot.go` | `store.go` |
 | `newIssueID` | `issue_ids.go` | `store.go` |
-| `canonicalizeLabels` / `writeLabelsTx` | `labels.go` | `store.go` |
+| `writeLabelsTx` | `labels.go` | `store.go` |
 | `relationWrites` / `bucketRelations` / `relatedFrom` / `siblingsOf` | `relations.go` | `store.go` |
 | `smoothRanksIfNeededTx` | `ranking.go` | `store.go` |
 | `insertRecord` / `recordsWhere` / `selectStored` / `deleteStored` / `groupStored` / `scanCells` | `records_sql.go` | `store.go` |
@@ -2633,7 +2633,7 @@ There is no ID parser or validator in this slice: lookups bind the id verbatim (
 - Contains a comma → `model.ValidationError{Message: "label cannot contain commas"}`.
 - No other characters are rejected; no length cap in code (the column is `VARCHAR(191)`, `migrations/00001_baseline.sql`).
 
-`canonicalizeLabels(labels)` — `internal/store/labels.go`: normalizes each (propagating the first error), de-duplicates on the normalized value keeping first occurrence, then `sort.Strings(out)`. Result is ascending-sorted, unique, lowercase.
+`model.CanonicalizeLabels(labels)` — `internal/model/label.go`: normalizes each (propagating the first error), de-duplicates on the normalized value keeping first occurrence, then `slices.Sort(out)`. Result is ascending-sorted, unique, lowercase.
 
 ### 3.2 The label verbs: `storage.AddLabel` / `storage.RemoveLabel`
 
@@ -2650,7 +2650,7 @@ The label set is an issue field, written only through `Apply`. `lit label add|rm
 - each name only `after` holds: `labelWrites.insertRow` with `CreatedAt: at` and `CreatedBy: storage.Actor(author)` (trimmed; empty → `"unknown"`);
 - a name both hold keeps its row, `created_at`/`created_by` included.
 
-Callers: `applyFieldsTx` on every field write, from the patch's baseline set (`fieldWrite.priorLabels`) to the planned one, so a write that leaves the set as it was moves no row; and `CreateIssue`, from the empty set to `canonicalizeLabels(in.Labels)` — `internal/store/store.go`.
+Callers: `applyFieldsTx` on every field write, from the patch's baseline set (`fieldWrite.priorLabels`) to the planned one, so a write that leaves the set as it was moves no row; and `CreateIssue`, from the empty set to `model.CanonicalizeLabels(in.Labels)` — `internal/store/store.go`.
 
 Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`deleteRow`) — `internal/store/row_writes.go`. `writeLabelsTx` ignores the affected count: the plan decided from the set it read under the commit lock that the row is present, and `RemoveLabel`'s NotFound comes from that set, never from the count.
 
@@ -2658,7 +2658,7 @@ Errors: a failed delete renders `delete labels [<issue> <name>]: <err>` (`delete
 
 - `loadLabelsByIssueIDs` — `internal/store/store.go`: one query, the ids joined as an `idSet` — `SELECT l.issue_id, l.label FROM <idSet> named JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`; error → `fmt.Errorf("load labels by issue ids: %w", err)`.
 - `listAllLabels` — `internal/store/store.go`: `SELECT issue_id, label, created_at, created_by FROM labels ORDER BY issue_id ASC, label ASC`; error → `fmt.Errorf("list all labels: %w", err)`.
-- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `canonicalizeLabels` and each label adds a conjunct `EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)` (AND semantics, one clause per label).
+- List filtering by label — `internal/store/store.go`: `filter.LabelsAll` is run through `model.CanonicalizeLabels`, and, when it names any, `selectedIssueIDs` intersects the ids `labelHolders(labels)` (`internal/store/inherited.go`) returns. Its candidates are the issues carrying the first label (`SELECT issue_id FROM labels WHERE label = ?`) and every issue below one of them, one `childIDsOfParents` query per level; it keeps each candidate for which `storage.HasEveryLabel(model.HeldLabels(<its own labels>, <inheritedLabels>), labels)` holds — the rule `IssueCriteria.Selects` reads through `AllLabels` (AND semantics).
 - Insert (`labelWrites.insertRow`, shared by `writeLabelsTx`, import/restore and the delta replay): `labelWrites`, built by `rowWritesOf("labels", []string{"issue_id", "label", "created_at", "created_by"}, []string{"issue_id", "label"}, labelRowValues)` (`internal/store/import_export.go`): an INSERT naming those four columns, each bound `?`, with error `"insert labels [<issue> <name>]: <err>"` — `internal/store/row_writes.go`.
 - In-place write (`labelWrites.updateRow`, the delta replay's changed label): an UPDATE setting `created_at` and `created_by` where `issue_id` and `label` match, which must change exactly one row — `internal/store/row_writes.go`.
 - Orphan check: `SELECT COUNT(*) FROM labels l LEFT JOIN issues i ON i.id = l.issue_id WHERE i.id IS NULL` — `internal/store/import_export.go`.
@@ -3906,7 +3906,7 @@ Note the create branch does **not** require `LocalID` (unlike ImportTree), and d
 
 `BulkApply(ctx, prefix, actor string, specs)` (`import_bulk.go`):
 
-1. `s.issueTypesByIDs(ctx, storage.BulkExistingRefs(specs))` (`store.go`) reads the `issue_type` column of every parent the file names and every update document that states a parent into `existingTypes`, keyed by id, found ids only. It hydrates nothing, so it answers on a hierarchy holding a parent loop, which a `parent: ""` document repairs (error → `bulk: read the issues the file places: %w`); `file, err := storage.ParseBulkFile(specs, existingTypes)` — whole file validated before anything is written, and returned parsed: `file.Creates` in the topological write order (§4.4), `file.Reparents`, `file.BlockedBy` and `file.Updates` in file order. An update document is a node of the gate's reference graph, named by its id, so a parent or blocked_by cycle the file states through update documents, across any number of them, is refused here; a cycle reads `bulk: cycle detected involving "x"`, `x` the document's local_id or id (`internal/storage/import_validate.go`). The engine parses nothing itself.
+1. `issueTypesByIDs(ctx, s.db, storage.BulkExistingRefs(specs))` (`store.go`) reads the `issue_type` column of every parent the file names and every update document that states a parent into `existingTypes`, keyed by id, found ids only. It hydrates nothing, so it answers on a hierarchy holding a parent loop, which a `parent: ""` document repairs (error → `bulk: read the issues the file places: %w`); `file, err := storage.ParseBulkFile(specs, existingTypes)` — whole file validated before anything is written, and returned parsed: `file.Creates` in the topological write order (§4.4), `file.Reparents`, `file.BlockedBy` and `file.Updates` in file order. An update document is a node of the gate's reference graph, named by its id, so a parent or blocked_by cycle the file states through update documents, across any number of them, is refused here; a cycle reads `bulk: cycle detected involving "x"`, `x` the document's local_id or id (`internal/storage/import_validate.go`). The engine parses nothing itself.
 2. Every write below runs inside `s.withBatch` (§4.5), with `createdIDs` (ordered, parallel to `file.Creates`) and the `localRealID` map; a batch that did not land returns the zero result beside its error (`import_bulk.go`).
 3. Create loop over `file.Creates` (`import_bulk.go`): `CreateIssue(ctx, create.Input(storage.ResolveRef(create.Parent, localRealID), prefix))`. The gate built that input: `Title` and `Topic` trimmed, `Description`/`Prompt`/`Plan`/`Assignee`/`Lane`/`Labels` the document's value or the zero value, `IssueType` and `Priority` parsed (priority `model.PriorityNormal` when unset), `Placement` left at its zero value `RankBottom` so file order is preserved, matching ImportTree. Failure → `"bulk: create doc %d: %w"`.
    - Append `createdIDs`. If `create.LocalID != ""` → `localRealID[LocalID] = issue.ID`; `result.Created` gets `storage.NewIDMapping(create.LocalID, issue.ID)`, **self-keyed when there is no local id** (`import_bulk.go`).

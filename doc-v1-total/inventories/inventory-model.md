@@ -808,16 +808,22 @@ Wire struct `issueJSON` — `model.go`. Keys in declaration order:
 `id`, `title`, `description`, `prompt` (omitempty), `plan` (omitempty),
 `status` (`*StatusName`, omitempty), `category` (`*Category`, omitempty),
 `priority`, `issue_type`, `topic`, `assignee`
-(omitempty), `rank`, `lane`, `labels`, `follows_up` (omitempty), `created_at`,
+(omitempty), `rank`, `lane`, `labels`, `inherited_labels` (`[]Inheritance`,
+omitempty, tagged `inheritanceOf:"labels"`), `follows_up` (omitempty), `created_at`,
 `updated_at`, `closed_at` (omitempty),
 `resolution` (omitempty), `redirect_target` (omitempty), `archived_at`
 (omitempty), `deleted_at` (omitempty). Notably: no `progress` key (pinned by
 `TestIssueJSONOmitsProgress`, `model_test.go`).
 
 `IssueWireFields() []string` — `model.go`: reflects over `issueJSON`,
-cuts each `json` tag at the first comma; skips fields tagged `-`; falls back to
-the Go field name when the tag name is empty. Pinned by
-`TestIssueWireFieldsCoverMarshalOutput`, `model_test.go`.
+naming each field by `wireName`, which cuts the `json` tag at the first comma,
+skips fields tagged `-`, and falls back to the Go field name when the tag name
+is empty. Pinned by `TestIssueWireFieldsCoverMarshalOutput`, `model_test.go`.
+
+`RequirableWireFields() map[string][]string` — `model.go`: each wire field not
+tagged `inheritanceOf` maps to itself; each field tagged
+`inheritanceOf:"<field>"` is appended to that field's list. So `labels` maps to
+`labels` and `inherited_labels`, and `inherited_labels` is no key.
 
 `(Issue).MarshalJSON()` — `model.go`:
 - `pendingHydration` → error `issue %s requires store hydration`.
@@ -1567,7 +1573,6 @@ Complete registered kind set (`annotation.go`):
 |---|---|---|---|
 | `MissingField` | `missing_field` | `RoleBlocking` | a required field is empty or unset |
 | `OpenDependency` | `open_dependency` | `RoleBlocking` | issue depends on an open ticket |
-| `InheritedDependency` | `inherited_dependency` | `RoleBlocking` | an open ticket blocks an epic this issue sits under |
 | `RankInversion` | `rank_inversion` | `RoleRankInversion` | dependency is ranked below the dependent |
 | `Orphaned` | `orphaned` | `RoleOrphaned` | active with no update past the orphaned threshold |
 | `NeedsDesign` | `needs_design` | `RoleBlocking` | carries the needs-design label |
@@ -1575,9 +1580,17 @@ Complete registered kind set (`annotation.go`):
 | `EarlierSiblingPending` | `earlier_sibling_pending` | `RoleBlocking` | an earlier same-lane sibling under the parent epic is still open |
 | `FocusPath` | `focus_path` | `RoleNone` | a focused goal or a derived prerequisite of one; an ordering signal |
 
-Alias (`annotation.go`): `init()` maps the registry key `"blocked_by"` to
+A reason an epic above the issue holds for itself, passed down to the issue,
+is an annotation of the same kind whose `Annotation.Via` names the epic; a
+fact about the issue itself leaves `Via` empty. `PassedPhrase` and
+`PassedClears` (`blocker.go`) word a reason from its kind's `Blocker`, its
+message and its `Via`: a passed-down reason reads ` (via epic <epic>)` after
+its phrase, and clears as it clears on the epic, or when the issue moves out
+from under the epic.
+
+Aliases (`annotation.go`): `init()` maps the registry key `"blocked_by"` to
 the **same** `OpenDependency` kind — a deserialization alias for data written
-before the rename. It is never minted as its own kind.
+before the rename. It is not minted as its own kind.
 
 - `Kinds() []Kind` — `annotation.go`: a fresh copy of the canonical kinds
   in declaration order; aliases excluded. Pinned by `TestKindsExcludesAliases`

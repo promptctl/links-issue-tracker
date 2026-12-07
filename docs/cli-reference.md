@@ -500,7 +500,9 @@ one bad member fails the whole listing and is named. An empty `--ids`, `--parent
 repeated too, but a comma is ordinary search text, so each occurrence is one term,
 whole; a row must match every term, and a blank `--search` is refused. Every one of
 these refusals exits 3. `--labels` requires every label named, so each one added
-narrows the listing.
+narrows the listing. A label matches an issue that carries it and every issue
+under an epic that carries it, since an issue has its epics' labels while it
+sits under them.
 
 `--parent <csv>` (token `parent:<id>`; comma-separated and/or repeated) keeps only the
 direct children of the named issues, read from the parent-child edge, so a grandchild is not listed. An id that
@@ -721,7 +723,14 @@ lit label rm <issue-id> <label> [--by <name>]
 ```
 
 Incremental label edits. Each is an edit of the labels field, so `lit history` lists
-it and `lit undo` reverts it. Three labels are reserved and carry derived behavior:
+it and `lit undo` reverts it. An issue also has every label of every epic above
+it, for as long as it sits under that epic, without carrying it: `lit show`,
+`lit show --field labels`, `lit ls` and the `labels` column print them after its own, as
+`from <epic>: <label>, ...`, `lit show --field inherited_labels` prints them
+alone, and JSON names them under `inherited_labels`, apart from its own
+`labels`. A `ready.required_fields` entry of `labels` is met by an inherited
+label, and `inherited_labels` is not a field a policy can require. `lit label rm` of a label an issue only
+inherits is refused, naming the epic to remove it from. Three labels are reserved and carry derived behavior:
 `needs-design` marks an issue blocked (membership); `external` marks it blocked
 because its resolution is an event outside the repository, such as an upstream
 fix, so whatever depends on it waits too; and `focus` marks an issue
@@ -875,14 +884,18 @@ same edge from both ends: under `blocked_by` on the issue that waits, and under
 `blocks` on the issue it waits for. `blocked-by` edges are not allowed between two
 issues in the same epic, or between an issue and any epic above it at any depth —
 within an epic, rank is the ordering signal. `lit import` refuses both in
-`blocked_by` too. A `blocked-by` edge onto an
-epic holds back every issue in that epic and in epics nested inside it, in every
-lane: `lit next` offers none of them until the blocker closes, and `lit backlog` shows
-the blocker on each one as `blocked by: <id> (via epic)`. The one exception is an
-issue the blocker already waits on, directly or through other issues, such as
-its own dependencies, its earlier lane-mates, or the blocker itself when it sits
+`blocked_by` too. Whatever blocks an epic (a
+`blocked-by` edge, an earlier lane-mate still open, a reserved label, a missing
+required field the epic can hold) holds back every issue in that epic and in
+epics nested inside it, in every lane: `lit next` offers none of them and `lit
+start` refuses them until the epic's block clears or the issue moves out from
+under it, and `lit backlog`, `lit show` and `lit ls --columns blocked` name the
+reason with the epic, such as `blocked by: <id> (via epic <epic>)` or
+`needs-design (via epic <epic>)`. The one exception is an issue that a ticket
+blocking the epic already waits on, directly or through other issues, such as
+its own dependencies, its earlier lane-mates, or the ticket itself when it sits
 in that epic: holding that issue back would leave the two waiting on each other
-forever, so it stays free and the blocker waits on it. `related-to` is symmetric
+forever, so it stays free and the ticket waits on it. `related-to` is symmetric
 annotation with no scheduling effect. Adding an edge that already exists, a
 `related-to` named either way round included, exits 6 with
 `state_already_holds`: there is nothing to add.

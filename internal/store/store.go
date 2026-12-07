@@ -806,7 +806,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 		issueType = model.TypeTask
 	}
 	parentID := in.ParentID.Trim()
-	labels, err := canonicalizeLabels(in.Labels)
+	labels, err := model.CanonicalizeLabels(in.Labels)
 	if err != nil {
 		return model.Issue{}, err
 	}
@@ -928,6 +928,15 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			if err := writeLabelsTx(ctx, tx, issue.ID, nil, model.RawTexts(issue.Labels), createdBy, now); err != nil {
 				return err
 			}
+			// What the issue inherits is read on the tx that files it under its
+			// parent, so the row and its inheritance are one snapshot with the
+			// create's one outcome: a read that fails refuses the create before
+			// it commits, and a retry cannot file it twice. [LAW:no-silent-failure]
+			inherited, err := inheritedLabels(ctx, tx, []model.ID{issue.ID})
+			if err != nil {
+				return err
+			}
+			issue.Inherited = inherited[issue.ID]
 			// CreateIssue's "created" event records the initial status as a single
 			// field-change row. Containers don't carry status so no row for them.
 			createChanges := []model.FieldChange{}
@@ -1061,16 +1070,6 @@ func (s *Store) listIssues(ctx context.Context, filter storage.ListIssuesFilter,
 			where = append(where, "NOT EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = i.id)")
 		}
 	}
-	if len(filter.LabelsAll) > 0 {
-		labels, err := canonicalizeLabels(filter.LabelsAll)
-		if err != nil {
-			return nil, err
-		}
-		for _, label := range labels {
-			where = append(where, "EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label = ?)")
-			args = append(args, label)
-		}
-	}
 	for _, term := range storage.TrimmedNonEmpty(filter.SearchTerms) {
 		// Five disjuncts, fixed by the five columns a search term reads, and
 		// they stay five however many terms the caller supplies — an extra term
@@ -1143,7 +1142,7 @@ func (s *Store) scanListRows(ctx context.Context, query string, args []any) ([]i
 	return out, nil
 }
 
-// selectedIssueIDs folds ListIssues' two id-shaped filters into the single set
+// selectedIssueIDs folds ListIssues' id-shaped filters (ids, parents, labels) into the single set
 // of ids the scan may return, and says whether they narrow anything at all.
 //
 // restricted is not len(ids) > 0: a caller that asked for children of a
@@ -1161,26 +1160,43 @@ func (s *Store) scanListRows(ctx context.Context, query string, args []any) ([]i
 func (s *Store) selectedIssueIDs(ctx context.Context, filter storage.ListIssuesFilter) ([]model.ID, bool, error) {
 	selected := storage.TrimmedNonEmpty(filter.IDs)
 	restricted := len(selected) > 0
+	// narrow restricts the selection to ids: ids themselves when nothing has
+	// restricted it yet, and otherwise the selected ids ids also holds.
+	// Intersected through a set rather than slices.Contains, which would be
+	// O(len(ids) x len(selected)) — the same quadratic over two caller-supplied
+	// id lists that idSet keeps out of the planner, in Go where no index hides
+	// it. The rule beside idSet governs an id set wherever it is tested, not
+	// only where it is rendered into SQL. [LAW:one-type-per-behavior]
+	narrow := func(ids []model.ID) {
+		if restricted {
+			keep := make(map[model.ID]bool, len(ids))
+			for _, id := range ids {
+				keep[id] = true
+			}
+			ids = slices.DeleteFunc(selected, func(id model.ID) bool { return !keep[id] })
+		}
+		selected, restricted = ids, true
+	}
 	if len(filter.ParentIDs) > 0 {
 		children, err := s.childIDsOfParents(ctx, filter.ParentIDs)
 		if err != nil {
 			return nil, false, err
 		}
-		if restricted {
-			// Intersected through a set rather than slices.Contains, which
-			// would be O(len(children) x len(selected)) — the same quadratic
-			// over two caller-supplied id lists that idSet keeps out of the
-			// planner, in Go where no index hides it.
-			// The rule beside idSet governs an id set wherever it is tested,
-			// not only where it is rendered into SQL.
-			// [LAW:one-type-per-behavior]
-			keep := make(map[model.ID]bool, len(selected))
-			for _, id := range selected {
-				keep[id] = true
-			}
-			children = slices.DeleteFunc(children, func(id model.ID) bool { return !keep[id] })
+		narrow(children)
+	}
+	// A label is had by inheritance as well as carried, so which issues have
+	// it is an id set read through the climb hydration reads (labelHolders),
+	// not a clause over the labels table, which knows only the carriers.
+	labels, err := model.CanonicalizeLabels(filter.LabelsAll)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(labels) > 0 {
+		holders, err := s.labelHolders(ctx, labels)
+		if err != nil {
+			return nil, false, err
 		}
-		selected, restricted = children, true
+		narrow(holders)
 	}
 	slices.Sort(selected)
 	return slices.Compact(selected), restricted, nil
@@ -1500,9 +1516,9 @@ func (s *Store) hydratedIssues(ctx context.Context, ids []model.ID) ([]model.Iss
 // hierarchy holding a parent loop, which hydration refuses
 // (storage.ParentCycleError) — the state a caller clearing a parent is there
 // to repair, as ClearParent explains.
-func (s *Store) issueTypesByIDs(ctx context.Context, ids []model.ID) (map[model.ID]model.IssueType, error) {
+func issueTypesByIDs(ctx context.Context, q rowQueryer, ids []model.ID) (map[model.ID]model.IssueType, error) {
 	named, arg := newIDSet(ids).rows("named")
-	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.issue_type FROM `+named+` JOIN issues i ON i.id = named.id`, arg)
+	rows, err := q.QueryContext(ctx, `SELECT i.id, i.issue_type FROM `+named+` JOIN issues i ON i.id = named.id`, arg)
 	if err != nil {
 		return nil, fmt.Errorf("load issue types: %w", err)
 	}
@@ -2478,11 +2494,11 @@ func (s *Store) LaneFamily(ctx context.Context, issueID model.ID) (claims.Family
 		return claims.Family{}, err
 	}
 	named, arg := newIDSet(ids).rows("family")
-	parents, err := s.queryParentByChild(ctx, named+` JOIN relations r ON r.src_id = family.id`, arg)
+	parents, err := queryParentByChild(ctx, s.db, named+` JOIN relations r ON r.src_id = family.id`, arg)
 	if err != nil {
 		return claims.Family{}, fmt.Errorf("read lane family parents of %s: %w", issueID, err)
 	}
-	parentTypes, err := s.issueTypesByIDs(ctx, slices.Collect(maps.Values(parents)))
+	parentTypes, err := issueTypesByIDs(ctx, s.db, slices.Collect(maps.Values(parents)))
 	if err != nil {
 		return claims.Family{}, err
 	}
@@ -2914,8 +2930,27 @@ func statusForStorage(issue model.Issue) sql.NullString {
 // hydrateIssues hydrates rows under set, the statuses in force the read call
 // that scanned them read once: a read call answers from one moment (doc.go,
 // ONE ROOT PER ENGINE), so the rows and the set are one config's.
+//
+// Each issue it returns carries the labels it inherits from the epics above it
+// as they stand at this read. Rows hydrated below only to derive an epic's
+// state are never handed out, so they carry none.
 func (s *Store) hydrateIssues(ctx context.Context, rows []issueRow, set model.StatusSet) ([]model.Issue, error) {
-	return s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+	issues, err := s.hydrateBelow(ctx, rows, make([]*descent, len(rows)), set)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]model.ID, len(issues))
+	for i, issue := range issues {
+		ids[i] = issue.ID
+	}
+	inherited, err := inheritedLabels(ctx, s.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range issues {
+		issues[i].Inherited = inherited[issues[i].ID]
+	}
+	return issues, nil
 }
 
 // descent is the chain of containers a hydration descended through to reach a
@@ -2955,7 +2990,7 @@ func (s *Store) hydrateBelow(ctx context.Context, rows []issueRow, chains []*des
 	for _, row := range rows {
 		issueIDs = append(issueIDs, row.Issue.ID)
 	}
-	labelsByID, err := s.loadLabelsByIssueIDs(ctx, issueIDs)
+	labelsByID, err := loadLabelsByIssueIDs(ctx, s.db, issueIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -3068,9 +3103,9 @@ func (s *Store) scanLifecycleChildRows(ctx context.Context, epics idSet) ([]issu
 
 // loadLabelsByIssueIDs reads the labels of every issue in issueIDs, each
 // issue's in label order.
-func (s *Store) loadLabelsByIssueIDs(ctx context.Context, issueIDs []model.ID) (map[model.ID][]string, error) {
+func loadLabelsByIssueIDs(ctx context.Context, q rowQueryer, issueIDs []model.ID) (map[model.ID][]string, error) {
 	named, arg := newIDSet(issueIDs).rows("named")
-	rows, err := s.db.QueryContext(ctx, `SELECT l.issue_id, l.label FROM `+named+` JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`, arg)
+	rows, err := q.QueryContext(ctx, `SELECT l.issue_id, l.label FROM `+named+` JOIN labels l ON l.issue_id = named.id ORDER BY l.label ASC`, arg)
 	if err != nil {
 		return nil, fmt.Errorf("load labels by issue ids: %w", err)
 	}

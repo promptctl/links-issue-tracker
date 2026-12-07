@@ -100,6 +100,11 @@ type Issue struct {
 	// only within an epic; the readiness gate is what scopes it.
 	Lane   Text   `json:"lane"`
 	Labels []Text `json:"labels"`
+	// Inherited is every label the epics above the issue carry, nearest epic
+	// first, each naming its epic. The store derives it on every read and
+	// writes it nowhere: the issue has an epic's label only while it sits
+	// under that epic. [LAW:one-source-of-truth]
+	Inherited []Inheritance `json:"-"`
 	// FollowsUp is the id of the ticket this one was filed as a follow-up of
 	// (`lit followup --on`), or empty for every ticket that was not. It is a
 	// birth fact: written once at creation and absent from UpdateIssueInput, so
@@ -660,25 +665,28 @@ type issueJSON struct {
 	Description string      `json:"description"`
 	Prompt      string      `json:"prompt,omitempty"`
 	Plan        string      `json:"plan,omitempty"`
-	Status      *StatusName `json:"status,omitempty"`
+	Status      *StatusName `json:"status,omitempty" writtenBy:"status"`
 	// Category is what the status means, derived from the status set in force
 	// for a ticket and from the children for an epic; decoding ignores it.
-	Category   *Category             `json:"category,omitempty"`
-	Priority   Priority              `json:"priority"`
-	IssueType  IssueType             `json:"issue_type"`
-	Topic      Text                  `json:"topic"`
-	Assignee   Text                  `json:"assignee,omitempty"`
-	Rank       string                `json:"rank"`
-	Lane       Text                  `json:"lane"`
-	Labels     []Text                `json:"labels"`
+	Category  *Category `json:"category,omitempty"`
+	Priority  Priority  `json:"priority"`
+	IssueType IssueType `json:"issue_type"`
+	Topic     Text      `json:"topic"`
+	Assignee  Text      `json:"assignee,omitempty"`
+	Rank      string    `json:"rank"`
+	Lane      Text      `json:"lane"`
+	Labels    []Text    `json:"labels"`
+	// Inherited is derived on read, like Category; decoding ignores it, and
+	// an export never writes it (Export.MarshalJSON).
+	Inherited  []Inheritance         `json:"inherited_labels,omitempty" inheritanceOf:"labels"`
 	FollowsUp  ID                    `json:"follows_up,omitempty"`
 	CreatedAt  time.Time             `json:"created_at"`
 	UpdatedAt  time.Time             `json:"updated_at"`
-	ClosedAt   *time.Time            `json:"closed_at,omitempty"`
-	Resolution *lifecycle.Resolution `json:"resolution,omitempty"`
+	ClosedAt   *time.Time            `json:"closed_at,omitempty" writtenBy:"status"`
+	Resolution *lifecycle.Resolution `json:"resolution,omitempty" writtenBy:"status"`
 	// RedirectTarget rides beside Resolution on the wire exactly as it does in
 	// the closed leaf and the issues row: the redirecting resolution's payload.
-	RedirectTarget *string    `json:"redirect_target,omitempty"`
+	RedirectTarget *string    `json:"redirect_target,omitempty" writtenBy:"status"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty"`
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
 }
@@ -691,22 +699,57 @@ type issueJSON struct {
 // [LAW:one-source-of-truth] Derived from issueJSON itself, so the set cannot
 // drift from what MarshalJSON writes.
 func IssueWireFields() []string {
+	return issueWireFields(func(reflect.StructField) bool { return true })
+}
+
+// issueWireFields is the JSON keys of the issueJSON fields keep accepts.
+func issueWireFields(keep func(reflect.StructField) bool) []string {
 	wire := reflect.TypeOf(issueJSON{})
 	names := make([]string, 0, wire.NumField())
 	for i := 0; i < wire.NumField(); i++ {
 		field := wire.Field(i)
-		// encoding/json's tag contract: "-" excludes the field from the wire;
-		// an absent tag or empty tag name marshals under the Go field name.
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
-			continue
+		if name, onWire := wireName(field); onWire && keep(field) {
+			names = append(names, name)
 		}
-		if name == "" {
-			name = field.Name
-		}
-		names = append(names, name)
 	}
 	return names
+}
+
+// wireName is the JSON key field marshals under, by encoding/json's tag
+// contract: "-" excludes the field from the wire, and an absent tag or empty
+// tag name marshals under the Go field name.
+func wireName(field reflect.StructField) (string, bool) {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+	if name == "-" {
+		return "", false
+	}
+	if name == "" {
+		return field.Name, true
+	}
+	return name, true
+}
+
+// RequirableWireFields maps each wire field a ready policy may require to the
+// wire fields that satisfy it, any one of them holding a value: the field
+// itself, and the field holding what the issue inherits of it, tagged
+// inheritanceOf on issueJSON. An issue has the labels of the epics above it,
+// so inherited labels satisfy a policy requiring labels; and a field that is
+// only an inheritance is not one a policy can require, since no edit to the
+// issue sets it. [LAW:one-source-of-truth]
+func RequirableWireFields() map[string][]string {
+	wire := reflect.TypeOf(issueJSON{})
+	requirable := make(map[string][]string, wire.NumField())
+	for _, name := range issueWireFields(func(field reflect.StructField) bool { return field.Tag.Get("inheritanceOf") == "" }) {
+		requirable[name] = []string{name}
+	}
+	for i := 0; i < wire.NumField(); i++ {
+		field := wire.Field(i)
+		if of := field.Tag.Get("inheritanceOf"); of != "" {
+			name, _ := wireName(field)
+			requirable[of] = append(requirable[of], name)
+		}
+	}
+	return requirable
 }
 
 func (i Issue) MarshalJSON() ([]byte, error) {
@@ -750,6 +793,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 		Rank:           i.Rank,
 		Lane:           i.Lane,
 		Labels:         i.Labels,
+		Inherited:      i.Inherited,
 		FollowsUp:      i.FollowsUp,
 		CreatedAt:      i.CreatedAt,
 		UpdatedAt:      i.UpdatedAt,
@@ -759,6 +803,20 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 		ArchivedAt:     archivedAt,
 		DeletedAt:      deletedAt,
 	})
+}
+
+// statusWireFields are the wire fields a status writes (MarshalJSON fills
+// them from the Status capability alone), so only a leaf holds them. Each is
+// tagged writtenBy:"status" on issueJSON, beside its json name.
+// [LAW:one-source-of-truth]
+var statusWireFields = issueWireFields(func(field reflect.StructField) bool { return field.Tag.Get("writtenBy") == "status" })
+
+// HoldsWireField reports whether an issue of this kind can hold the wire
+// field: every field but those a status writes, which an epic, deriving its
+// state from its children, never holds. A field the issue cannot hold is not
+// one it can be missing. [LAW:types-are-the-program]
+func (i Issue) HoldsWireField(name string) bool {
+	return !i.IssueType.IsContainer() || !slices.Contains(statusWireFields, name)
 }
 
 // UnmarshalJSON refuses: a ticket's category is the status set its export's
@@ -1086,6 +1144,22 @@ type Export struct {
 	// "not carried" is a fact of the file and never of a nil slice.
 	// [LAW:types-are-the-program]
 	versionsBehind int
+}
+
+// MarshalJSON writes the export as the stored record of the workspace: each
+// issue without the labels a read derives for it from the epics above, which
+// no row holds. Every way an export is written (the sync file, a backup,
+// `lit export`) encodes through here, so a derived label can reach none of
+// them, and an epic's label change rewrites no child's row.
+// [LAW:single-enforcer]
+func (e Export) MarshalJSON() ([]byte, error) {
+	type stored Export
+	out := stored(e)
+	out.Issues = slices.Clone(e.Issues)
+	for i := range out.Issues {
+		out.Issues[i].Inherited = nil
+	}
+	return json.Marshal(out)
 }
 
 // Carries reports whether this export carries the collection: an export

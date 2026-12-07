@@ -36,10 +36,10 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 			wantBlocking: []BlockingReason{{Kind: annotation.OpenDependency, Detail: "dep-1"}},
 		},
 		{
-			name:         "inherited_dependency blocks",
-			ann:          annotation.Annotation{Kind: annotation.InheritedDependency, Message: "gate-1"},
+			name:         "an epic's open_dependency passed down blocks",
+			ann:          annotation.Annotation{Kind: annotation.OpenDependency, Message: "gate-1", Via: "epic-1"},
 			wantReady:    false,
-			wantBlocking: []BlockingReason{{Kind: annotation.InheritedDependency, Detail: "gate-1"}},
+			wantBlocking: []BlockingReason{{Kind: annotation.OpenDependency, Detail: "gate-1", Via: "epic-1"}},
 		},
 		{
 			name:         "needs_design blocks",

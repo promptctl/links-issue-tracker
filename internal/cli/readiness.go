@@ -5,7 +5,6 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/model"
-	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
 // This file is the annotation→policy boundary. Each annotation kind declares
@@ -22,8 +21,9 @@ import (
 
 // BlockingReason is one classified fact that prevents pulling an issue now.
 // Detail carries the annotation message: the missing field name, the open
-// dependency id (direct or inherited), the pending sibling id, or the
-// reserved blocking label (needs-design, external).
+// dependency id, the pending sibling id, or the reserved blocking label
+// (needs-design, external). Via is the epic above that holds the reason for
+// itself and passes it down, and empty for a reason about the issue itself.
 //
 // by is how the kind holds the issue back: the Blocker ClassifyReadiness
 // found on the kind when it classified the annotation as blocking. The reason
@@ -32,6 +32,7 @@ import (
 type BlockingReason struct {
 	Kind   annotation.Kind `json:"kind"`
 	Detail string          `json:"detail"`
+	Via    model.ID        `json:"via,omitempty"`
 	by     annotation.Blocker
 }
 
@@ -41,33 +42,19 @@ func (r BlockingReason) ticket() model.ID { return model.ID(r.Detail) }
 // Phrase renders one blocking reason as the words a reader sees. Every surface
 // that names a blocker reads this one vocabulary: the backlog's "blocked:"
 // line (minus open dependencies, which it gives their own line), the epic
-// plan's blocked marker, and the refusal of a start.
+// plan's blocked marker, the blocked column, and the refusal of a start.
 // [LAW:one-source-of-truth] A second surface phrasing kinds for itself is a
 // second list to keep current, and the shorter of the two lists is always the
 // one nobody notices.
-func (r BlockingReason) Phrase() string { return r.by.Phrase(r.Detail) }
+func (r BlockingReason) Phrase() string { return annotation.PassedPhrase(r.by, r.Detail, r.Via) }
 
-// clears says what makes this reason stop blocking the issue: the work that
-// discharges it, and the command that does, worded for the refusal of a start.
-func (r BlockingReason) clears(blocked blockedIssue) string {
-	return r.by.Clears(r.Detail, blocked)
-}
-
-// blockedIssue is a blocked issue as readiness read it: its own relations, and
-// the epics above it with their gates. A reason's clearing act can name another
-// ticket — the epic an inherited blocker's edge lives on — and reads it here.
-type blockedIssue struct {
-	relations storage.IssueRelations
-	ancestry  heldAncestry
-}
-
-// ID is the blocked issue's id.
-func (b blockedIssue) ID() model.ID { return b.relations.Issue.ID }
-
-// GatingEpics returns the epics above the issue, nearest first, whose gate on
-// blocker holds it.
-func (b blockedIssue) GatingEpics(blocker model.ID) []model.ID {
-	return b.ancestry.gatingEpics(b.relations, blocker)
+// clearing is the reason as a line that says what makes it stop blocking
+// subject — "<phrase>: <the work that discharges it, and the command that
+// does>" — the line a start's refusal and the epic plan both print, so the
+// two surfaces an agent reads to learn what clears a block read alike.
+// [LAW:one-source-of-truth]
+func (r BlockingReason) clearing(subject model.ID) string {
+	return r.Phrase() + ": " + annotation.PassedClears(r.by, r.Detail, subject, r.Via)
 }
 
 // blockedBy is every reason readiness holds an issue back for, head plus tail:
@@ -124,29 +111,30 @@ func (r IssueReadiness) IsOrphaned() bool { return r.orphaned }
 func (r IssueReadiness) RankInversions() []string { return r.rankInversions }
 
 // dependency answers whether this reason is an unfinished issue gating the one
-// classified — declared on it directly, or inherited from an epic it sits under
-// — and, when it is, how a reader sees it. The two kinds are one fact for
-// everything that acts on it (closing the id discharges either), so they share
-// every dependency surface; they differ only in where the edge lives, which is
-// the one thing the label adds, because the remedy for an inherited edge is on
-// the epic, never on this issue.
-// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the kind's Blocker
-// being a Dependency is the one answer to which kinds are dependencies, read
-// by the ids, the labels, and Phrase alike.
+// classified — declared on it directly, or on an epic it sits under — and,
+// when it is, how a reader sees it. The two are one fact for everything that
+// acts on it (closing the id discharges either), so they share every
+// dependency surface; they differ only in where the edge lives, which is the
+// one thing the label adds, because the remedy for an epic's edge is on the
+// epic, never on this issue.
+// [LAW:one-type-per-behavior] [LAW:one-source-of-truth] the reason's arm being
+// a Dependency is the one answer to which reasons are dependencies, read by
+// the ids, the labels, and Phrase alike.
 func (r BlockingReason) dependency() (label annotation.DependencyLabel, ok bool) {
 	dependency, ok := r.by.(annotation.Dependency)
 	if !ok {
 		return annotation.DependencyLabel{}, false
 	}
-	return dependency.Label(r.Detail), true
+	return dependency.Label(r.Detail, r.Via), true
 }
 
 // DependencyIDs returns the ids of the dependencies among the blocking reasons,
-// direct and inherited alike: the ids whose closing unblocks this issue.
+// direct and passed down alike, each once: the ids whose closing unblocks this
+// issue. One id can hold it by several edges — its own and an epic's.
 func (r IssueReadiness) DependencyIDs() []model.ID {
 	var ids []model.ID
 	for _, reason := range r.blocking {
-		if _, ok := reason.dependency(); ok {
+		if _, ok := reason.dependency(); ok && !slices.Contains(ids, reason.ticket()) {
 			ids = append(ids, reason.ticket())
 		}
 	}
@@ -170,11 +158,13 @@ func (r IssueReadiness) Prerequisites() []BlockingReason {
 }
 
 // inWaitersLane reports whether the reason's ticket sits in the lane of the
-// issue waiting on it — an earlier same-lane sibling — so its lane is known
-// from the waiter alone, even where the ticket's own row is not to hand.
+// issue waiting on it — its own earlier same-lane sibling — so its lane is
+// known from the waiter alone, even where the ticket's own row is not to hand.
+// An epic's earlier sibling passed down sits in the epic's lane, not the
+// waiter's.
 func (r BlockingReason) inWaitersLane() bool {
 	_, ok := r.by.(annotation.EarlierSibling)
-	return ok
+	return ok && r.Via == ""
 }
 
 // waitsOnOtherWork reports whether the reason is another ticket still open — a
@@ -182,7 +172,8 @@ func (r BlockingReason) inWaitersLane() bool {
 // issue itself, such as a reserved label or a missing field.
 func (r BlockingReason) waitsOnOtherWork() bool {
 	_, isDependency := r.dependency()
-	return isDependency || r.inWaitersLane()
+	_, isSibling := r.by.(annotation.EarlierSibling)
+	return isDependency || isSibling
 }
 
 // HeldByItself reports whether a reason about the issue itself blocks it, so
@@ -229,7 +220,7 @@ func ClassifyReadiness(anns []annotation.Annotation) IssueReadiness {
 	var r IssueReadiness
 	for _, a := range anns {
 		if by, blocks := a.Kind.Blocker(); blocks {
-			r.blocking = append(r.blocking, BlockingReason{Kind: a.Kind, Detail: a.Message, by: by})
+			r.blocking = append(r.blocking, BlockingReason{Kind: a.Kind, Detail: a.Message, Via: a.Via, by: by})
 			continue
 		}
 		switch a.Kind.ReadinessRole() {

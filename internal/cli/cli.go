@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -1219,7 +1220,7 @@ func classifyWorkable(ctx context.Context, st storage.Store, requiredFields []st
 // `lit ls --columns blocked`, the cross-project rollup — never pays for the
 // focus walk. [LAW:decomposition]
 //
-// The epics above the issues come back too: the blocker annotator already
+// The epics above the issues come back too: the epic block annotator already
 // loaded them to pass an epic's blockers down, and routing climbs the same
 // chain to find the work under an epic that blocks. One load, so "which epics
 // is this issue under" has one answer on both sides.
@@ -1249,7 +1250,7 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	for i, issue := range issues {
 		subjects[i] = details[issue.ID].Issue
 	}
-	// The lane gate and the blocker annotator read the ancestor epics' FULL
+	// The prerequisite and epic block annotators read the ancestor epics' FULL
 	// relations (unfiltered by the CLI assignee/type/label narrowing), so an
 	// earlier sibling or an epic's blocker hidden by those filters still gates.
 	// details goes in last so the fresh read of a subject wins over any seeded
@@ -1259,13 +1260,23 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	annotated, err := annotation.Annotate(ctx, subjects,
+	// blocking judges whether an issue is blocked by its own facts, and it
+	// judges each epic above the same way, so what blocks the epic is what
+	// blocks it: one annotator set over subjects and epics alike, reading both
+	// from one relations map. The rank and staleness facts are no reason to
+	// block, so they judge the subjects alone.
+	related := maps.Clone(held.ancestry.relations)
+	maps.Copy(related, details)
+	blocking := []annotation.Annotator{
 		fieldAnnotator,
-		newBlockerAnnotator(details, held, dependencyOrderOnce(ctx, st)),
-		newSiblingGateAnnotator(details, pendingSiblingsByEpic(held.ancestry.relations)),
-		newOrphanedAnnotator(orphanedThreshold),
+		newPrerequisiteAnnotator(related, held.ancestry.pending),
 		newBlockingLabelAnnotator(),
-	)
+	}
+	annotated, err := annotation.Annotate(ctx, subjects, append(blocking,
+		newRankInversionAnnotator(details, dependencyOrderOnce(ctx, st)),
+		newOrphanedAnnotator(orphanedThreshold),
+		newEpicBlockAnnotator(details, held, blocking),
+	)...)
 	if err != nil {
 		return annotatedRows{}, err
 	}
@@ -1277,8 +1288,8 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 // reading of every live edge, not of the subjects alone, so it is the store's
 // one answer rather than one derived here. [LAW:single-enforcer]
 //
-// It is a whole-store read, so it is made only when the blocker annotator meets
-// an open direct dependency, the one question it answers: the annotator decides
+// It is a whole-store read, so it is made only when the rank-inversion
+// annotator meets an open direct dependency, the one question it answers: the annotator decides
 // when the order is needed, and a pass that never asks — a start's one ready
 // issue — never reads it, keeping a start off the store's size as authorizeHold
 // holds every transition. A failed read is every later ask's error too.
@@ -1293,9 +1304,9 @@ func dependencyOrderOnce(ctx context.Context, st storage.Store) func() (storage.
 type annotatedRows struct {
 	rows    []annotation.AnnotatedIssue
 	details map[model.ID]storage.IssueRelations
-	// ancestry is every epic above a row — its relations, keyed by epic id, the
-	// chain epicsAbove climbs — each epic's gates, and which rows they hold
-	// back, as readiness read them.
+	// ancestry is every epic above a row — its relations, keyed by epic id,
+	// and each row's chain of them — each epic's gates, and which rows they
+	// hold back, as readiness read them.
 	ancestry heldAncestry
 	// loaded is every relation the pass read — the subjects, the epics above
 	// them, and the blockers' wait walks — the seed a later walk over the same
@@ -1303,9 +1314,9 @@ type annotatedRows struct {
 	loaded map[model.ID]storage.IssueRelations
 }
 
-// epics is the relations of every epic above a row, keyed by epic id.
-func (r annotatedRows) epics() map[model.ID]storage.IssueRelations {
-	return r.ancestry.ancestry.relations
+// epics is the chain of epics above each row.
+func (r annotatedRows) epics() epicChains {
+	return r.ancestry.ancestry.above
 }
 
 // runOrphaned lists active issues whose last update is older than

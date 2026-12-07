@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -282,6 +283,34 @@ func TestACancelDuringACommitIsNotAFailure(t *testing.T) {
 	}
 	if got.Title.Raw() != after {
 		t.Fatalf("title = %q, want the landed write", got.Title)
+	}
+}
+
+// A create cancelled during its commit stands, and is answered with what it
+// inherits from the epic it was filed under: the inherited labels are read
+// after the commit, and the caller's cancel must not turn the create into a
+// failure that a retry would file a second time.
+func TestACancelDuringACreateIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	st := openIssueStore(t, context.Background())
+	epic, err := st.CreateIssue(context.Background(), storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic", Labels: []string{"perf"}})
+	if err != nil {
+		t.Fatalf("CreateIssue(epic) error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st.commitWorkingSetHookForTest = func() error {
+		cancel()
+		return nil
+	}
+	created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Child"), Lane: storage.SharedLane, Topic: "sync", IssueType: "task", ParentID: epic.ID})
+	st.commitWorkingSetHookForTest = nil
+	if err != nil {
+		t.Fatalf("CreateIssue() cancelled during its commit error = %v, want nil", err)
+	}
+	if len(created.Inherited) != 1 || created.Inherited[0].From != epic.ID || !slices.Equal(created.Inherited[0].Labels, []model.Text{"perf"}) {
+		t.Fatalf("CreateIssue() answered inherited %v, want perf from %s", created.Inherited, epic.ID)
 	}
 }
 

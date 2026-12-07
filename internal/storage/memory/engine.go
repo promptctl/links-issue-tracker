@@ -279,17 +279,26 @@ func (e *Engine) mustRecord(id model.ID) (*record, error) {
 	return rec, nil
 }
 
-// positions renders the rank order as an id → index lookup.
+// snapshot is what every hydration in one read derives from the whole store:
+// the rank order as an id → index lookup, and each child's parent
+// (parentByChild). One read builds it once and hands it down, so hydrating N
+// issues climbs N chains over one parent map rather than rebuilding it per
+// issue.
 //
 // It is derived on every read rather than maintained beside the slice: a
 // cached index is a second representation of the order that every mutation
 // site would have to remember to keep true. [LAW:one-source-of-truth]
-func (e *Engine) positions() map[model.ID]int {
-	pos := make(map[model.ID]int, len(e.order))
+type snapshot struct {
+	position map[model.ID]int
+	parent   map[model.ID]model.ID
+}
+
+func (e *Engine) snapshot() snapshot {
+	position := make(map[model.ID]int, len(e.order))
 	for i, id := range e.order {
-		pos[id] = i
+		position[id] = i
 	}
-	return pos
+	return snapshot{position: position, parent: e.parentByChild()}
 }
 
 // rankAt renders a position as the issue's Rank. Any encoding whose ascending
@@ -305,7 +314,7 @@ func rankAt(index int) string { return fmt.Sprintf("%09d", index) }
 // derived fact — rank, labels, a container's state — is computed here and
 // stored nowhere, so a read is the record plus its derivations and never a
 // snapshot that could have gone stale.
-func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet) (model.Issue, error) {
+func (e *Engine) hydrate(rec *record, snap snapshot, set model.StatusSet) (model.Issue, error) {
 	issue := model.Issue{
 		ID:          rec.id,
 		Title:       model.Text(rec.title),
@@ -316,15 +325,20 @@ func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet)
 		IssueType:   rec.issueType,
 		Topic:       model.Text(rec.topic),
 		Assignee:    model.Text(rec.assignee),
-		Rank:        rankAt(pos[rec.id]),
+		Rank:        rankAt(snap.position[rec.id]),
 		Lane:        model.Text(rec.lane),
 		Labels:      model.Texts(e.labelNames(rec.id)),
 		FollowsUp:   rec.followsUp,
 		CreatedAt:   rec.createdAt,
 		UpdatedAt:   rec.updatedAt,
 	}
+	epics, err := e.epicsAbove(rec.id, snap.parent)
+	if err != nil {
+		return model.Issue{}, err
+	}
+	issue.Inherited = model.InheritedLabels(epics, func(epic model.ID) []model.Text { return model.Texts(e.labelNames(epic)) })
 	issue.SetRetention(rec.retention)
-	children, err := e.lifecycleChildren(rec, pos, set)
+	children, err := e.lifecycleChildren(rec, snap, set)
 	if err != nil {
 		return model.Issue{}, err
 	}
@@ -333,10 +347,10 @@ func (e *Engine) hydrate(rec *record, pos map[model.ID]int, set model.StatusSet)
 
 // hydrateAll composes the issues for a list of records, preserving input
 // order.
-func (e *Engine) hydrateAll(recs []*record, pos map[model.ID]int, set model.StatusSet) ([]model.Issue, error) {
+func (e *Engine) hydrateAll(recs []*record, snap snapshot, set model.StatusSet) ([]model.Issue, error) {
 	out := make([]model.Issue, 0, len(recs))
 	for _, rec := range recs {
-		issue, err := e.hydrate(rec, pos, set)
+		issue, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return nil, err
 		}
@@ -349,17 +363,17 @@ func (e *Engine) hydrateAll(recs []*record, pos map[model.ID]int, set model.Stat
 // container's state, rank-ordered. A leaf has none — its state is its own
 // primitive — so it always returns an empty set rather than a case that skips
 // the call. [LAW:dataflow-not-control-flow]
-func (e *Engine) lifecycleChildren(rec *record, pos map[model.ID]int, set model.StatusSet) ([]model.Issue, error) {
+func (e *Engine) lifecycleChildren(rec *record, snap snapshot, set model.StatusSet) ([]model.Issue, error) {
 	if !rec.issueType.IsContainer() {
 		return nil, nil
 	}
 	kids := make([]*record, 0)
-	for _, child := range e.childRecords(rec.id, pos) {
+	for _, child := range e.childRecords(rec.id, snap) {
 		if visibleUnder(rec.retention, child.retention) {
 			kids = append(kids, child)
 		}
 	}
-	return e.hydrateAll(kids, pos, set)
+	return e.hydrateAll(kids, snap, set)
 }
 
 // visibleUnder decides whether a child counts toward its container's derived
@@ -372,7 +386,7 @@ func visibleUnder(parent, child model.Retention) bool {
 }
 
 // childRecords returns the parent-child children of parentID in rank order.
-func (e *Engine) childRecords(parentID model.ID, pos map[model.ID]int) []*record {
+func (e *Engine) childRecords(parentID model.ID, snap snapshot) []*record {
 	out := make([]*record, 0)
 	for _, rel := range e.relations {
 		if rel.Type != model.RelParentChild || rel.DstID != parentID {
@@ -382,8 +396,18 @@ func (e *Engine) childRecords(parentID model.ID, pos map[model.ID]int) []*record
 			out = append(out, child)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b *record) int { return pos[a.id] - pos[b.id] })
+	slices.SortStableFunc(out, func(a, b *record) int { return snap.position[a.id] - snap.position[b.id] })
 	return out
+}
+
+// epicsAbove is storage.EpicsAbove over this engine's parent edges, each
+// parent the one parentByChild names (parents), whatever its retention.
+func (e *Engine) epicsAbove(issueID model.ID, parents map[model.ID]model.ID) ([]model.ID, error) {
+	return storage.EpicsAbove(issueID, func(child model.ID) (storage.Parent, bool) {
+		parent, ok := parents[child]
+		rec, present := e.issues[parent]
+		return storage.Parent{ID: parent, Container: present && rec.issueType.IsContainer()}, ok && present
+	})
 }
 
 // labelNames returns an issue's label set, sorted by name.

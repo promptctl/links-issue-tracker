@@ -492,67 +492,85 @@ The store's default ordering is `item_rank ASC` (`cli.go`).
 `Capabilities().Status != nil` (i.e. leaves, not containers) and that are
 `InPlay()` — not finished, not archived or deleted (`cli.go`). Epics are therefore never workable rows.
 
-**Step 3 — annotators** applied via `annotation.Annotate` (`cli.go`):
+**Step 3 — annotators** applied via `annotation.Annotate` (`cli.go`), in this
+order: the `blocking` set (1–3), then 4–6.
 1. `newFieldAnnotator(requiredFields)` — from `config.Load(...).Ready.RequiredFields`
    (`cli.go`). Empty policy → no-op annotator (`ready_state.go`).
-   A required field name not present in `model.IssueWireFields()` →
+   A required field name that is not a key of `model.RequirableWireFields()` →
    `ValidationError{"required field %q does not exist on issue"}`
-   (`ready_state.go`). For each unset required field it emits a
-   `MissingField` annotation (`ready_state.go`). "Set" means: non-nil, and
-   for strings non-blank, for arrays/maps non-empty; anything else counts as set
-   (`isRequiredFieldSet`, `ready_state.go`).
-2. `newBlockerAnnotator(details, ancestry, dependencies)` — for each `BlockedBy`
-   that is `InPlay()`, sorted by ID, emits `OpenDependency{Message: dep.ID}`;
-   and additionally `RankInversion{Message: dep.ID}` when
-   `dependencies.Inverted(issue, dep)` — tree order lists the dependency after
-   the issue, the edge is one the order holds, and the two do not sit in one group
-   (`storage.DependencyOrder`, read once per pass by `annotateIssues` through
-   `Store.DependencyOrder`).
-   Then, for each id from `ancestry.inheritedDependencies(detail)` not already
-   a direct dependency, emits `InheritedDependency{Message: dep.ID}` and no rank
-   inversion (`ready_state.go`). `ancestry` is a `heldAncestry`
-, built by `fetchHeldAncestry` from an
-   `epicAncestry`: the relations of every epic above the issues, keyed by epic
-   id, and each epic's gates. `fetchContainerAncestry` builds both,
-   a gate being any `InPlay()` `BlockedBy` of a loaded epic.
-   `climbContainers` loads `parentEpicIDs` of the subjects, then of each loaded
-   level, one fetch per level, until a level names no epic it has not loaded
-. `epicsAbove` yields the container parents of an issue, nearest
-   first, and stops at a parent it has already yielded.
-   `epicAncestry.inheritedDependencies` returns the gates of every epic
-   `epicsAbove` the subject yields, other than the subject itself, deduplicated,
-   sorted by ID.
-   `fetchHeldAncestry` then loads the wait graph once with `fetchWaitGraph`: a
-   breadth-first walk of `fetchWaitLinks` from every gate over links that hold,
-   keyed by waiter. `settleWaits` computes, in memory, the ids
-   each gate waits on, and each blocker the graph's inherited links name
-. An inherited link holds unless its blocker waits on its waiter,
-   so the closures are the alternating fixpoint: `upper` starts as the closure
-   over every link; `lower` is the closure over the links `upper` lets hold, the
-   next `upper` the closure over the links `lower` lets hold, until `upper` is
-   unchanged, which is returned. `heldAncestry.inheritedDependencies` drops each
-   gate whose closure contains the subject, so a blocker never
-   holds back an issue it waits on, itself included.
-3. `newSiblingGateAnnotator(details, pendingSiblingsByEpic(held.ancestry.relations))` —
-   only when the parent exists and `parent.IsContainer()`; emits
-   `EarlierSiblingPending{Message: sib.ID}` for each sibling satisfying
-   `isEarlierSameLaneSibling` (`ready_state.go`).
+   (`ready_state.go`). `RequirableWireFields` maps each `issueJSON` wire field
+   not tagged `inheritanceOf` to itself, and adds each field tagged
+   `inheritanceOf:"<field>"` to that field's list, so `labels` maps to `labels`
+   and `inherited_labels`, and `inherited_labels` is no key (`model.go`). For
+   each required field the issue's kind can hold (`HoldsWireField`) of which no
+   listed wire field is set, it emits a `MissingField` annotation
+   (`ready_state.go`). "Set" means: non-nil, and for strings non-blank, for
+   arrays/maps non-empty; anything else counts as set (`isRequiredFieldSet`,
+   `ready_state.go`).
+2. `newPrerequisiteAnnotator(related, held.ancestry.pending)` — emits
+   `prerequisitesOf(related[issue.ID], pending)`, each as its kind with the
+   ticket's id as message: `OpenDependency` for each `InPlay()` `BlockedBy`,
+   sorted by ID (`openDependencies`), then `EarlierSiblingPending` for the one
+   latest-ranked sibling satisfying `isEarlierSameLaneSibling`, the higher id
+   breaking a rank tie (`lanePrerequisites`), among `pending` under
+   `model.LaneOf(issue, parent).Epic()`, which keys nothing for a parent that is
+   not an epic (`ready_state.go`).
    `isEarlierSameLaneSibling(sib, leaf) := sib.ID != leaf.ID && sib.Lane == leaf.Lane && sib.Rank < leaf.Rank`
-   (`ready_state.go`). The sibling set is the epic's **unfiltered**
-   `InPlay()` children (`pendingSiblingsByEpic`, `ready_state.go`), fetched
-   via `fetchHeldAncestry(ctx, memo, details)` (`cli.go`), so siblings
-   hidden by `--assignee/--type/--labels` still gate.
-4. `newOrphanedAnnotator(orphanedThreshold)` — only for issues in the `active`
-   category with `time.Since(UpdatedAt) >= 6h`; message
-   `"<status> for <dur truncated to minute> with no update"`, the ticket's status name
-   (`ready_state.go`; threshold constant `orphanedThreshold = 6 * time.Hour`
-   at `ready_state.go`).
-5. `newBlockingLabelAnnotator()` — emits `NeedsDesign` for any issue carrying
+   (`ready_state.go`). `pending` is each loaded epic's **unfiltered**
+   `InPlay()` children (`pendingSiblingsByEpic`, `ready_state.go`), built once
+   by `fetchContainerAncestry` through `fetchHeldAncestry(ctx, memo, details)`
+   (`cli.go`), so siblings hidden by `--assignee/--type/--labels` still gate.
+   `related` is the epics' relations with the subjects' `details` over them.
+3. `newBlockingLabelAnnotator()` — emits `NeedsDesign` for any issue carrying
    the label `needs-design` and `External` for any carrying `external`, each
    with the label as its message, in the order the annotation registry
    declares the two kinds; each kind's `ReservedLabel` blocker names its label
    (`ready_state.go`; the kinds in `internal/annotation/annotation.go`, the
    blocker in `internal/annotation/blocker.go`).
+4. `newRankInversionAnnotator(details, dependencyOrderOnce(ctx, st))` — for
+   each `openDependencies` entry, `RankInversion{Message: dep.ID}` when
+   `dependencies.Inverted(issue, dep)` — tree order lists the dependency after
+   the issue, the edge is one the order holds, and the two do not sit in one group
+   (`storage.DependencyOrder`, read through `Store.DependencyOrder` on the
+   first ask and reused for the rest of the pass, `cli.go`).
+5. `newOrphanedAnnotator(orphanedThreshold)` — only for issues in the `active`
+   category with `time.Since(UpdatedAt) >= 6h`; message
+   `"<status> for <dur truncated to minute> with no update"`, the ticket's status name
+   (`ready_state.go`; threshold constant `orphanedThreshold = 6 * time.Hour`
+   at `ready_state.go`).
+6. `newEpicBlockAnnotator(details, held, blocking)` — for each epic in
+   `held.ancestry.above.of(issue.ID)`, nearest first, annotates the epic's
+   issue (`epicAncestry.epic`, which panics for an epic it did not load) with
+   the `blocking` annotators, once per epic per pass, and keeps
+   `ClassifyReadiness(...).BlockingReasons()`. Each reason is emitted on the
+   issue as `{Kind, Message: Detail, Via: epic}`, except one that
+   `waitsOnOtherWork` whose ticket `held.holdsBack` says does not hold the
+   issue back (`ready_state.go`).
+   `held` is a `heldAncestry`, built by `fetchHeldAncestry` from an
+   `epicAncestry`: the relations of every epic above the issues, keyed by epic
+   id, each epic's pending children, each epic's gates (the tickets of
+   `prerequisitesOf(epic, pending)`), and each issue's chain of epics.
+   `fetchContainerAncestry` builds them all.
+   `climbContainers` loads `parentEpicIDs` of the subjects, then of each loaded
+   level, one fetch per level, until a level names no epic it has not loaded.
+   `chainsAbove` gives each subject its chain, `storage.EpicsAbove`: the
+   container parents nearest first, ending at a parent that is not a container,
+   a stored parent loop refused as `storage.ParentCycleError`; a step onto an
+   issue `climbContainers` did not load panics.
+   `epicAncestry.inheritedGates` returns the gates of every epic above the
+   subject, other than the subject itself, deduplicated, sorted by ID.
+   `fetchHeldAncestry` then loads the wait graph once with `fetchWaitGraph`: a
+   breadth-first walk of `fetchWaitLinks` from every gate over links that hold,
+   keyed by waiter. `settleWaits` computes, in memory, the ids
+   each gate waits on, and each blocker the graph's inherited links name, each
+   closure containing its blocker. An inherited link holds unless its blocker
+   waits on its waiter, so the closures are the alternating fixpoint: `upper`
+   starts as the closure over every link; `lower` is the closure over the links
+   `upper` lets hold, the next `upper` the closure over the links `lower` lets
+   hold, until `upper` is unchanged, which is returned. `holdsBack(gate,
+   subject)` is false when the gate's closure contains the subject, so a
+   blocker never holds back an issue it waits on, itself included, and panics
+   for a gate `settleWaits` did not settle.
 
 `annotateIssues` takes optional relation seeds that prime the memo
 `fetchHeldAncestry` reads through, with `details` copied in last; `buildEpicContext`
@@ -579,10 +597,10 @@ seeds; `focusQueue` passes the queue's `loaded` — every relation the memo
 
 **Wait links** (`fetchWaitLinks`, `ready_state.go`): for each frontier
 issue, in frontier order, a `waitLink{waiter, prereq, holds, kind}` for
-each `InPlay()` `BlockedBy` (`waitDependency`), each `epicAncestry.inheritedDependencies` entry over
-the frontier's `fetchContainerAncestry` (every gate, before `heldAncestry` drops
+each `InPlay()` `BlockedBy` (`waitDependency`), each `epicAncestry.inheritedGates` entry over
+the frontier's `fetchContainerAncestry` (every gate, before `holdsBack` drops
 any; `waitInherited`), each `InPlay()` child of a container (`waitChild`), and each earlier same-lane
-`InPlay()` sibling under a container parent (`waitEarlierSibling`). `holds` is true for a child link,
+sibling in the ancestry's `pending` under a container parent (`waitEarlierSibling`). `holds` is true for a child link,
 and for any other link only when the waiter is not a container. A frontier id
 missing from the fetch → `storage.NotFoundError`. The focus walk
 follows every link; `fetchWaitGraph` keeps only links that hold.
@@ -598,11 +616,14 @@ each annotation is dispatched on its declared `ReadinessRole`:
   (`readiness.go`).
 
 `IsReady() := len(blocking) == 0` (`readiness.go`). So an issue is **ready**
-iff it has no `MissingField`, no `OpenDependency`, no `InheritedDependency`, no
-`EarlierSiblingPending`, no `NeedsDesign`, and no `External` annotation. `DependencyIDs()`
-returns the details of the `OpenDependency` and `InheritedDependency` reasons,
-and `DependencyLabels()` the same list with ` (via epic)` appended to each
-inherited one, which the backlog and `lit next` print on their `blocked by:`
+iff it has no annotation of a blocking kind: `MissingField`, `OpenDependency`,
+`EarlierSiblingPending`, `NeedsDesign`, `External`, whether about the issue
+itself or passed down by an epic above it, which raises it on the issue with
+`Via` naming the epic (`newEpicBlockAnnotator` judges each epic above by the
+issue's own annotator set). `DependencyIDs()` returns the ids of the
+`OpenDependency` reasons, own and passed down, each once, and
+`DependencyLabels()` the same reasons with ` (via epic <epic>)` appended to each
+one passed down, which the backlog and `lit next` print on their `blocked by:`
 lines (`readiness.go`).
 
 **Step 5 — canonical ordering** (`cli.go`): the rows arrive in the listing's
@@ -972,9 +993,9 @@ lines|table") is built from the same map (`cli.go`, `output.go`).
   not-started child gets the readiness verdict — ready →
   `[ready]`, otherwise `[blocked: <reason>[; <reason>…]]` over every blocking
   reason the annotation registry minted, phrased by `BlockingReason.Phrase`
-  (`readiness.go`): `blocker <id> still open` (`blocker <id> (via epic) still
-  open` for one an epic above passes down), `earlier sibling <id> still open`,
-  `missing <field>`, `needs-design`, `external`.
+  (`readiness.go`): `blocker <id> still open`, `earlier sibling <id> still
+  open`, `missing <field>`, `needs-design`, `external`, and for a reason an
+  epic above passes down, the epic's phrase followed by ` (via epic <epic>)`.
 - Cross-epic edges: for the epic node and every child that is not closed, each
   open `BlockedBy` outside the epic membership set becomes a `BlockedFromOutside`
   edge, and each open `Blocks` outside becomes a `BlocksOutside` edge
@@ -1627,7 +1648,7 @@ serves nothing, over every row; both dependency walks read every row either way:
    `Epics` is `slices.Sorted(maps.Keys(own.epics))` and `Blocked` is
    `blockersOf(gating, workToward)` — the walk step 2b declined; `blockersOf`
    drops the gated id and marks each entry `Clearable`. `Held` is `heldByThemselves` over the rows whose lane `own.covers` admits: in rank order, the rows `reachOf` classifies `reachHeldByItself` or `reachAwaitingOutside` that `IssueReadiness.HeldByItself()` reports held by a reason about the row itself (a reserved label, a missing field) rather than by a dependency or an earlier sibling. When step 4's pick finds nothing, `OffPath` is set to
-   `withheldByScope` over the focus-excluded rows, none of them ours since the
+   the focus-excluded rows, a `withheldRows`, none of them ours since the
    scope owns our work. If step 4's pick finds a row →
    **`ServedPastExhaustion{poolPick: pick, Exhaustion: exhausted}`**;
    else, if the pool over every row picks one, `Narrowing` is set to
@@ -1641,10 +1662,12 @@ Step 4 is reached directly by a checkout holding no lanes:
    `pickFrom(pool, selected, func(model.LaneID) bool { return true }, serveWork)` →
    **`ServedFromNewLane{poolPick{Row, Lane: laneOf(row), Scope: scope}}`**.
    Else, the same pick over every row → **`Narrowed{Hidden: pick.Row, Scope: pick.Scope}`**.
-   Else → **`NoWork{Unreachable: passedOver(<pool rows asked selects>, reachFor), OffPath: withheldByScope(<offPath rows asked selects>)}`**
+   Else → **`NoWork{Unreachable: passedOver(<pool rows asked selects>, reachFor), OffPath: <offPath rows asked selects>}`**
    (`next_route.go`), where `passedOver` stamps every walked pool row with
-   `reachFor(row)` (`next_route.go`) and `withheldByScope` returns the ids of
-   the scope-excluded rows (`next_route.go`).
+   `reachFor(row)` (`next_route.go`) and `OffPath` is a `withheldRows`, the
+   scope-excluded rows with no reach kind, which diagnostics name by id
+   (`withheldRows.ids`) and the event records as read rows (`next_route.go`,
+   `next_event.go`).
 
 Steps 1-3 walk every gathered row; step 4 walks the focus-scoped pool. The row
 set is passed to `pickFrom` explicitly at each step so that difference stays

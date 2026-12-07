@@ -74,10 +74,10 @@ func TestBlockedColumnOnFrozenRows(t *testing.T) {
 			// against these rather than against literals is what makes the test
 			// about the freeze: it cannot pass by every row reading "-".
 			wantGated, wantUngated := cellOf(gated.ID), cellOf(ungated.ID)
-			if wantGated != "blocked" || wantUngated != "-" {
+			if blocked := "blocker " + blocker.ID.Raw() + " still open"; wantGated != blocked || wantUngated != "-" {
 				t.Fatalf("before freezing: gated=%q ungated=%q, want %q and %q — "+
 					"the fixture must carry both answers or freezing them proves nothing",
-					wantGated, wantUngated, "blocked", "-")
+					wantGated, wantUngated, blocked, "-")
 			}
 
 			var sink bytes.Buffer

@@ -127,7 +127,7 @@ filter, writes `"outcome": "error"` and none of these keys.
 | `next.exhausted_progress` | How far the stopped scope had come, counted over every lane of it: `done` is how many of its tickets are closed and `total` is how many there are, archived and deleted tickets left out. Both are `0` when no scope stopped. |
 | `next.exhausted_own_progress` | The same count over only the lanes this checkout holds: whether its own work was unfinished, which decides `next.start_place` for a pick past the scope. Both are `0` when no scope stopped. |
 | `next.blocked` | The prerequisites from outside those epics that block them, at any depth: dependencies, and the earlier ticket of a blocker's own lane. Each entry also carries `clearable`: whether a ticket filed here could free it, which is what the route to stay offers to clear. |
-| `next.held` | Tickets in those epics held by something about the ticket itself, such as a reserved label. |
+| `next.held` | Tickets in those epics held by something about the ticket itself or an epic above it, such as a reserved label. |
 | `next.off_path` | Tickets a focus label kept out of the pick. |
 | `next.hidden_by_filter` | The ticket the `--type`, `--status`, `--labels` or `--assignee` filter left out when that is why the run served past its epic or served nothing: the one `lit next` without the filter would hand you. Always set for `served_past_narrowing` and `narrowed`, set for `exhausted` when the filter hid every ready ticket outside the epic, and `null` otherwise. |
 | `next.hidden_focus_goals` | The focus goals whose prerequisite path the pool was narrowed to, when the global pool offered the ticket in `next.hidden_by_filter`. Empty when that ticket came from your own lanes or epic, for a pool over the whole queue, and when no filter hid one. |
@@ -141,17 +141,20 @@ filter, writes `"outcome": "error"` and none of these keys.
 Each entry in the four ticket lists has the same shape:
 
 ```json
-{"id": "app-auth-082", "ticket": "app-auth-082.oa5", "reach": "held_fresh"}
+{"id": "app-auth-082", "ticket": "app-auth-082.oa5", "reach": "held_fresh", "held_via": ["app-auth"]}
 ```
 
 `id` is the id the output named, `ticket` is the ticket the entry's reach was
 read from (the same id, a ticket under an epic, or empty when lit could see
-none), and `reach` is what this checkout can do about it:
+none), `held_via` is every epic above that ticket passing down a reason that
+holds it back (empty when every reason is the ticket's own, and `null` when lit
+read no ticket for the entry), and `reach` is what this checkout can do about
+it:
 
 | `reach` | Meaning |
 | --- | --- |
 | `held_fresh` | Another checkout holds its lane right now. |
-| `held_by_itself` | Not held elsewhere, but held by something about the ticket itself, such as a reserved label or a missing field. |
+| `held_by_itself` | Not held elsewhere, but held by something about the ticket itself or an epic above it, such as a reserved label or a missing field. |
 | `not_ready` | Not held elsewhere, but blocked by further open tickets and nothing about itself. |
 | `awaiting_outside` | Labeled `external`: it waits on an event outside this repository. |
 | `out_of_view` | Nothing that would clear it was among the tickets this run read, for example an epic with no open ticket under it. A filter never causes it: `lit next` reads every workable ticket and filters only what it hands you. |

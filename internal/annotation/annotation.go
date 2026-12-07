@@ -169,8 +169,7 @@ func register(key string, d disposition) Kind {
 
 var (
 	MissingField          = register("missing_field", RequiredField{})                                      // a required field is empty or unset
-	OpenDependency        = register("open_dependency", Dependency{ViaEpic: false})                         // issue depends on an open ticket
-	InheritedDependency   = register("inherited_dependency", Dependency{ViaEpic: true})                     // an open ticket blocks an epic this issue sits under
+	OpenDependency        = register("open_dependency", Dependency{})                                       // issue depends on an open ticket
 	RankInversion         = register("rank_inversion", rankHygieneSignal{})                                 // dependency is ranked below the dependent
 	Orphaned              = register("orphaned", stalenessSignal{})                                         // in_progress with no update past the orphaned threshold
 	NeedsDesign           = register("needs_design", ReservedLabel{Label: NeedsDesignLabel})                // carries the needs-design label
@@ -201,6 +200,11 @@ func parseKind(key string) (Kind, bool) {
 type Annotation struct {
 	Kind    Kind   `json:"kind"`
 	Message string `json:"message"`
+	// Via is the epic above the issue that holds this reason for itself and
+	// passes it down to everything under it, and empty for a fact about the
+	// issue itself. A reason's kind is the same wherever it was raised: only
+	// where it clears differs. [LAW:one-source-of-truth]
+	Via model.ID `json:"via,omitempty"`
 }
 
 // ParentEpicRef identifies an issue's containing epic by id and title.

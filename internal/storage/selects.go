@@ -83,10 +83,10 @@ func (c IssueCriteria) Selects(issue model.Issue) bool {
 	if c.filter.UpdatedBefore != nil && issue.UpdatedAt.After(*c.filter.UpdatedBefore) {
 		return false
 	}
-	for _, label := range c.labels {
-		if !slices.Contains(issue.Labels, model.Text(label)) {
-			return false
-		}
+	// A label is had by inheritance as well as carried, so the criterion
+	// reads every label the issue has.
+	if !HasEveryLabel(issue.AllLabels(), c.labels) {
+		return false
 	}
 	for _, term := range c.filter.SearchTerms {
 		if !matchesSearch(issue, term) {
@@ -206,4 +206,16 @@ func ParseNames(refusal string, inputs ...string) ([]string, error) {
 // hydrated lifecycle; no criteria keeps every issue.
 func FilterByStatus(issues []model.Issue, criteria []StatusCriterion) []model.Issue {
 	return slices.DeleteFunc(slices.Clone(issues), func(issue model.Issue) bool { return !matchesStatuses(issue, criteria) })
+}
+
+// HasEveryLabel reports whether held, every label an issue has
+// (model.HeldLabels), includes each of labels: the label criterion of a
+// listing, however the engine reads the labels held.
+func HasEveryLabel(held []model.Text, labels []string) bool {
+	for _, label := range labels {
+		if !slices.Contains(held, model.Text(label)) {
+			return false
+		}
+	}
+	return true
 }

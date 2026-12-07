@@ -99,7 +99,7 @@ func evidenceIn(t testing.TB, ctx context.Context, ap *app.App) claims.Evidence 
 	return evidence
 }
 
-func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, map[model.ID]storage.IssueRelations) {
+func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]storage.IssueRelations, epicChains) {
 	h.t.Helper()
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(h.t), h.ap, workableFilter{})
 	if err != nil {
@@ -564,7 +564,7 @@ func TestRouteNextExhaustionNamesReadyRowsTheFocusWithheld(t *testing.T) {
 	if !ok {
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the focus path holds nothing ready", outcome, outcome)
 	}
-	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0] != offPath.ID {
+	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0].ID != offPath.ID {
 		t.Fatalf("exhausted.OffPath = %+v, want exactly [%s] — %s is epic A's own, walked by steps 1-2b", exhausted.OffPath, offPath.ID, a2.ID)
 	}
 	msg := exhausted.Error()
@@ -1003,8 +1003,8 @@ func TestRouteNextExhaustionUnderAFilterNamesOnlyWithheldRowsItSelects(t *testin
 	if !ok {
 		t.Fatalf("routeNext = %#v (%T), want Exhausted — the focus path holds nothing ready", outcome, outcome)
 	}
-	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0] != offBug.ID {
-		t.Fatalf("exhausted.OffPath = %+v, want exactly [%s] — the task off the path is not what this run asked for", exhausted.OffPath, offBug.ID)
+	if len(exhausted.OffPath) != 1 || exhausted.OffPath[0].ID != offBug.ID {
+		t.Fatalf("exhausted.OffPath = %v, want exactly [%s] — the task off the path is not what this run asked for", exhausted.OffPath.ids(), offBug.ID)
 	}
 }
 
@@ -1489,7 +1489,7 @@ func TestExhaustionNamesTheScopesOwnTicketHeldByALabel(t *testing.T) {
 		note  string
 	}{
 		{label: annotation.ExternalLabel, note: "on your path but waiting on an event outside this repository"},
-		{label: annotation.NeedsDesignLabel, note: "on your path but held by something about the ticket itself"},
+		{label: annotation.NeedsDesignLabel, note: "on your path but held by what the brackets name"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			h := newReadyTestHarness(t)
@@ -1504,7 +1504,7 @@ func TestExhaustionNamesTheScopesOwnTicketHeldByALabel(t *testing.T) {
 			if !ok {
 				t.Fatalf("routeNext = %#v (%T), want Exhausted — A.1 is held by %q and A.2 waits behind it", outcome, outcome, tc.label)
 			}
-			want := "no ready work in epic(s) " + epicA.ID.Raw() + " (0/2 done) — held here: " + lead.ID.Raw() + " (" + tc.note
+			want := "no ready work in epic(s) " + epicA.ID.Raw() + " (0/2 done) — held here: " + lead.ID.Raw() + " [" + tc.label + "] (" + tc.note
 			if msg := exhausted.Error(); !strings.HasPrefix(msg, want) {
 				t.Fatalf("exhausted.Error() = %q, want it to start %q", msg, want)
 			}
@@ -1552,7 +1552,7 @@ func TestAnExternalTicketInFlightIsNeverServed(t *testing.T) {
 				served = o.Row
 			case ServedPastExhaustion:
 				served = o.Row
-				if want := waiting.ID.Raw() + " (on your path but waiting on an event outside this repository"; !strings.Contains(o.Exhaustion.why(), want) {
+				if want := waiting.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository"; !strings.Contains(o.Exhaustion.why(), want) {
 					t.Fatalf("exhaustion = %q, want it to contain %q", o.Exhaustion.why(), want)
 				}
 			default:
@@ -1644,7 +1644,7 @@ func TestExhaustionNeverOffersToClearABlockerAwaitingAnOutsideEvent(t *testing.T
 				t.Fatalf("exhausted.Blocked = %v, want %q classified reachAwaitingOutside", exhausted.Blocked, upstream.ID)
 			}
 			msg := exhausted.Error()
-			if want := upstream.ID.Raw() + " (on your path but waiting on an event outside this repository"; !strings.Contains(msg, want) {
+			if want := upstream.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository"; !strings.Contains(msg, want) {
 				t.Fatalf("exhausted.Error() = %q, want it to contain %q", msg, want)
 			}
 			if wantRoute == "" && strings.Contains(msg, "to stay") {
@@ -2140,7 +2140,7 @@ func TestEveryReachKindHasWordsInBothDiagnostics(t *testing.T) {
 // is: the message names the withheld rows as off the path.
 func TestNoWorkWithEveryRowOffThePathIsNotAnEmptyBacklog(t *testing.T) {
 	t.Parallel()
-	msg := NoWork{OffPath: []model.ID{"test-off"}}.Error()
+	msg := NoWork{OffPath: withheldRows{rowFor("test-off")}}.Error()
 	if !strings.HasPrefix(msg, "no ready work on the focus path — ") || !strings.Contains(msg, "test-off ("+offFocusPathNote+")") {
 		t.Fatalf("NoWork.Error() = %q, want the focus-path lead naming test-off as off the focus path", msg)
 	}
@@ -2237,7 +2237,7 @@ func TestNoWorkReportsARowHeldByItself(t *testing.T) {
 	if len(noWork.Unreachable) != 1 || noWork.Unreachable[0].ID != held.ID || noWork.Unreachable[0].Kind != reachHeldByItself {
 		t.Fatalf("NoWork.Unreachable = %+v, want exactly %s, held by itself", noWork.Unreachable, held.ID)
 	}
-	if want := held.ID.Raw() + " (" + poolNotes[reachHeldByItself] + ")"; !strings.Contains(noWork.Error(), want) {
+	if want := held.ID.Raw() + " [" + annotation.NeedsDesignLabel + "] (" + poolNotes[reachHeldByItself] + ")"; !strings.Contains(noWork.Error(), want) {
 		t.Fatalf("NoWork.Error() = %q, want %q", noWork.Error(), want)
 	}
 }

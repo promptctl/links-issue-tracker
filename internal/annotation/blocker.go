@@ -2,7 +2,6 @@ package annotation
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 )
@@ -28,33 +27,24 @@ const ExternalLabel = "external"
 // out Phrase or Clears does not satisfy Blocker, and the unexported
 // disposition method keeps every arm in this package, beside the kinds that
 // declare them. An arm says nothing about its readiness role: being a Blocker
-// is what makes its kind RoleBlocking.
+// is what makes its kind RoleBlocking. Nor does it say whether the reason was
+// passed down from an epic: that is the annotation's Via, and PassedPhrase and
+// PassedClears are the one place it is worded.
 // [LAW:one-type-per-behavior] Kinds that behave alike share an arm: the two
-// dependency kinds differ only in where the edge lives, the two label kinds
-// only in the label and who settles it.
+// label kinds differ only in the label and who settles it.
 type Blocker interface {
 	// Phrase is the reason as a reader sees it, from the annotation's message.
 	Phrase(message string) string
-	// Clears says what makes the reason stop blocking the issue: the work that
-	// discharges it, and the command that does.
-	Clears(message string, blocked Blocked) string
+	// Clears says what makes the reason stop blocking holder, the issue that
+	// holds it for itself: the work that discharges it, and the command that
+	// does.
+	Clears(message string, holder model.ID) string
 	disposition
 }
 
-// Blocked is the issue a reason holds back, as a clearing act reads it: the
-// issue's id, and the epics above it whose gates hold it. The readiness layer
-// implements it; this package only asks.
-type Blocked interface {
-	ID() model.ID
-	// GatingEpics returns the epics above the issue, nearest first, whose
-	// blocked-by edge on blocker holds it.
-	GatingEpics(blocker model.ID) []model.ID
-}
-
-// Dependency is an open ticket the issue depends on, by its own blocked-by
-// edge or, ViaEpic, by the edge of an epic above it. The message is the
-// ticket's id.
-type Dependency struct{ ViaEpic bool }
+// Dependency is an open ticket the issue depends on by its own blocked-by
+// edge. The message is the ticket's id.
+type Dependency struct{}
 
 // EarlierSibling is an earlier ticket in the issue's own lane, under the same
 // epic, still open. The message is the ticket's id.
@@ -78,66 +68,77 @@ func (EarlierSibling) disposition() {}
 func (ReservedLabel) disposition()  {}
 func (RequiredField) disposition()  {}
 
-// Label is the dependency as a "blocked by:" line names it.
-func (d Dependency) Label(message string) DependencyLabel {
-	return DependencyLabel{ID: model.ID(message), ViaEpic: d.ViaEpic}
+// Label is the dependency as a "blocked by:" line names it, passed down from
+// via or, when via is empty, the issue's own edge.
+func (Dependency) Label(message string, via model.ID) DependencyLabel {
+	return DependencyLabel{ID: model.ID(message), Via: via}
 }
 
-func (d Dependency) Phrase(message string) string {
-	return fmt.Sprintf("blocker %s still open", d.Label(message))
+func (Dependency) Phrase(message string) string {
+	return fmt.Sprintf("blocker %s still open", model.ID(message))
 }
 
-// Clears names every edge that holds the blocker: the issue's own, unless the
-// edge is inherited, and each epic above whose gate it is. One id is named
-// once, as the direct edge, even where an epic gates on it too, and dropping
-// only that edge would leave the epic's.
-func (d Dependency) Clears(message string, blocked Blocked) string {
+func (Dependency) Clears(message string, holder model.ID) string {
 	blocker := model.ID(message)
-	edges := blocked.GatingEpics(blocker)
-	if !d.ViaEpic {
-		edges = append([]model.ID{blocked.ID()}, edges...)
-	}
-	drops := make([]string, len(edges))
-	for i, edge := range edges {
-		drops[i] = fmt.Sprintf("`lit dep rm %s --blocked-by %s`", edge, blocker)
-	}
-	return fmt.Sprintf("clears when %s is done or closed, or when %s drops every edge that holds it", blocker, strings.Join(drops, " and "))
+	return fmt.Sprintf("clears when %s is done or closed, or when `lit dep rm %s --blocked-by %s` drops the edge", blocker, holder, blocker)
 }
 
 func (EarlierSibling) Phrase(message string) string {
 	return fmt.Sprintf("earlier sibling %s still open", model.ID(message))
 }
 
-func (EarlierSibling) Clears(message string, blocked Blocked) string {
-	sibling, id := model.ID(message), blocked.ID()
-	return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", sibling, id, id, id, sibling)
+func (EarlierSibling) Clears(message string, holder model.ID) string {
+	sibling := model.ID(message)
+	return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", sibling, holder, holder, holder, sibling)
 }
 
 func (l ReservedLabel) Phrase(string) string { return l.Label }
 
-func (l ReservedLabel) Clears(_ string, blocked Blocked) string {
-	return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", blocked.ID(), l.Label)
+func (l ReservedLabel) Clears(_ string, holder model.ID) string {
+	return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", holder, l.Label)
 }
 
 func (RequiredField) Phrase(message string) string { return "missing " + message }
 
-func (RequiredField) Clears(message string, _ Blocked) string {
-	return fmt.Sprintf("clears when the ticket's %s is set", message)
+func (RequiredField) Clears(message string, holder model.ID) string {
+	return fmt.Sprintf("clears when %s's %s is set", holder, message)
+}
+
+// PassedPhrase is a reason as the issue it holds reads it: the arm's phrase,
+// naming the epic it was passed down from when via is set.
+func PassedPhrase(by Blocker, message string, via model.ID) string {
+	return by.Phrase(message) + viaEpic(via)
+}
+
+// PassedClears says what makes a reason stop holding subject. A reason about
+// subject itself clears on subject. A reason passed down from epic via clears
+// as it clears on the epic, or when subject leaves the epic: an epic is
+// finished by its children, so whatever blocks it blocks them until then.
+func PassedClears(by Blocker, message string, subject, via model.ID) string {
+	if via == "" {
+		return by.Clears(message, subject)
+	}
+	return fmt.Sprintf("%s; or when %s moves out from under %s (`lit parent set --child %s --parent <epic>`)", by.Clears(message, via), subject, via, subject)
+}
+
+// viaEpic is the words after a reason that name the epic it was passed down
+// from, and nothing for a reason about the issue itself.
+func viaEpic(via model.ID) string {
+	if via == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (via epic %s)", via)
 }
 
 // DependencyLabel is a dependency as a "blocked by:" line names it: its id,
-// and whether the edge lives on an epic above. It carries the id typed, so it
-// prints held as the id does. [LAW:types-are-the-program]
+// and the epic above whose edge it is, empty for the issue's own. It carries
+// the ids typed, so it prints held as an id does. [LAW:types-are-the-program]
 type DependencyLabel struct {
-	ID      model.ID
-	ViaEpic bool
+	ID  model.ID
+	Via model.ID
 }
 
-// Format prints the id held to its row, marked when the edge is the epic's.
+// Format prints the id held to its row, naming the epic whose edge it is.
 func (l DependencyLabel) Format(f fmt.State, verb rune) {
-	rendered := l.ID.Raw()
-	if l.ViaEpic {
-		rendered += " (via epic)"
-	}
-	model.FormatHeld(f, verb, rendered)
+	model.FormatHeld(f, verb, l.ID.Raw()+viaEpic(l.Via))
 }

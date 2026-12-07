@@ -12,20 +12,26 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// requireInheritedDependency fails unless the gathered row for id carries
-// exactly one dependency annotation naming dep, of the inherited kind.
-func requireInheritedDependency(t *testing.T, rows []annotation.AnnotatedIssue, id, dep model.ID) {
+// requireInheritedDependency fails unless every dependency annotation on the
+// gathered row for id is an epic's edge passed down, onto dep, and there is
+// at least one: it returns the epics they name, nearest first.
+func requireInheritedDependency(t *testing.T, rows []annotation.AnnotatedIssue, id, dep model.ID) []model.ID {
 	t.Helper()
 	row := findRow(rows, id)
 	var got []annotation.Annotation
+	var via []model.ID
 	for _, ann := range row.Annotations {
-		if ann.Kind == annotation.OpenDependency || ann.Kind == annotation.InheritedDependency {
+		if ann.Kind == annotation.OpenDependency {
 			got = append(got, ann)
+			via = append(via, ann.Via)
 		}
 	}
-	if len(got) != 1 || got[0].Kind != annotation.InheritedDependency || got[0].Message != dep.Raw() {
-		t.Fatalf("%s dependency annotations = %v, want exactly one inherited_dependency on %s", id, got, dep)
+	if len(got) == 0 || slices.ContainsFunc(got, func(ann annotation.Annotation) bool {
+		return ann.Via == "" || ann.Message != dep.Raw()
+	}) {
+		t.Fatalf("%s dependency annotations = %v, want only epics' edges onto %s", id, got, dep)
 	}
+	return via
 }
 
 // A blocked-by edge onto an epic holds back every child of that epic, in every
@@ -56,7 +62,7 @@ func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 	}
 
 	text := h.runWorkableText()
-	if want := "blocked by: " + gate.ID + " (via epic)"; strings.Count(text, want.Raw()) != 2 {
+	if want := "blocked by: " + gate.ID + " (via epic " + epic.ID + ")"; strings.Count(text, want.Raw()) != 2 {
 		t.Fatalf("backlog should name the inherited gate once under each child as %q; got:\n%s", want, text)
 	}
 	if !unblocksLineNames(text, laneA.ID) || !unblocksLineNames(text, laneB.ID) {
@@ -74,10 +80,11 @@ func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 }
 
 // The gate reaches every depth: an epic nested under the blocked epic is under
-// it too. A gate is named once however many epics above an issue pass it down,
-// and a child that already depends on the gate directly is named once, by its
-// own edge, because the remedy for that edge is on the child.
-func TestBlockedEpicGatesNestedEpicsAndNamesADirectEdgeOnce(t *testing.T) {
+// it too. Every edge that holds an issue is a reason of its own, naming where
+// it lives, because each is cut where it lives: an issue under two epics that
+// both gate on one ticket names both, and a child that also depends on it
+// directly names its own edge beside them.
+func TestBlockedEpicGatesNestedEpicsAndNamesEveryEdge(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
@@ -91,11 +98,20 @@ func TestBlockedEpicGatesNestedEpicsAndNamesADirectEdgeOnce(t *testing.T) {
 	h.addDependency(direct.ID, gate.ID)
 
 	workable := h.runWorkableAnnotated(workableFilter{}, 0)
-	requireInheritedDependency(t, workable, deep.ID, gate.ID)
-	row := findRow(workable, direct.ID)
-	deps := ClassifyReadiness(row.Annotations).BlockingReasons()
-	if len(deps) != 1 || deps[0].Kind != annotation.OpenDependency || deps[0].Detail != gate.ID.Raw() {
-		t.Fatalf("%s blocking reasons = %v, want only its own edge on %s", direct.ID, deps, gate.ID)
+	if via := requireInheritedDependency(t, workable, deep.ID, gate.ID); !slices.Equal(via, []model.ID{inner.ID, outer.ID}) {
+		t.Fatalf("%s names the gate via %v, want via each epic that holds it, nearest first: %v", deep.ID, via, []model.ID{inner.ID, outer.ID})
+	}
+	var got []string
+	for _, reason := range ClassifyReadiness(findRow(workable, direct.ID).Annotations).BlockingReasons() {
+		got = append(got, reason.Phrase())
+	}
+	want := []string{
+		"blocker " + gate.ID.Raw() + " still open",
+		"blocker " + gate.ID.Raw() + " still open (via epic " + inner.ID.Raw() + ")",
+		"blocker " + gate.ID.Raw() + " still open (via epic " + outer.ID.Raw() + ")",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s blocking reasons = %q, want its own edge and each epic's: %q", direct.ID, got, want)
 	}
 }
 
@@ -217,9 +233,11 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			h.setLabels(s.ID, "shown")
 			return expectation{held: map[model.ID]model.ID{s.ID: g.ID}, pullable: []model.ID{x.ID}, view: "shown"}
 		}},
-		// z waits on epic k, and k stands behind l in their lane, but k's child
-		// never waits on l, so neither does z: l depending on c is no loop.
-		{"an epic's lane-mate is not what the epic waits on", func(h readyTestHarness) expectation {
+		// z waits on epic k, and k stands behind l in their lane, so k's child
+		// waits on l too: what holds an epic back holds back what is under it.
+		// l depends on c, so z waits on c, and E1's gate z holding c back would
+		// close the loop z → k → k child → l → c → z. It does not.
+		{"an epic's lane-mate is what the epic's children wait on", func(h readyTestHarness) expectation {
 			e0 := epic(h, "E0", "")
 			l := task(h, "l", e0.ID, "")
 			k := epic(h, "K", e0.ID)
@@ -230,7 +248,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			h.addDependency(z.ID, k.ID)
 			h.addDependency(l.ID, c.ID)
 			h.addDependency(e1.ID, z.ID)
-			return expectation{held: map[model.ID]model.ID{c.ID: z.ID}}
+			return expectation{pullable: []model.ID{c.ID}}
 		}},
 	}
 	for _, tc := range cases {
@@ -244,7 +262,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			for _, row := range rows {
 				var got []string
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.InheritedDependency {
+					if ann.Kind == annotation.OpenDependency && ann.Via != "" {
 						got = append(got, ann.Message)
 					}
 				}
@@ -267,7 +285,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 			}
 			for _, row := range annotated.rows {
 				for _, ann := range row.Annotations {
-					if ann.Kind == annotation.InheritedDependency && ann.Message == row.ID.Raw() {
+					if ann.Kind == annotation.OpenDependency && ann.Via != "" && ann.Message == row.ID.Raw() {
 						t.Fatalf("%s inherits itself", row.ID)
 					}
 				}
@@ -447,4 +465,71 @@ func TestRouteNextDescendsAnEpicBlockerToItsWorkableChild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A ticket under an epic carrying a blocking label is held back, and comes
+// free with no step of its own: when the label leaves the epic, and when the
+// ticket leaves the epic.
+func TestAnEpicsBlockLiftsWithNoStepOnItsChild(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	held := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Held"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	free := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Free"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: held.ID, Lane: storage.MustParseLane("a")})
+	pullable := func(want bool, when string) {
+		t.Helper()
+		if got := containsID(h.runPullableAnnotated(workableFilter{}), child.ID); got != want {
+			t.Fatalf("%s: %s pullable = %v, want %v", when, child.ID, got, want)
+		}
+	}
+	pullable(false, "under a needs-design epic")
+	if _, err := h.ap.Store.Apply(h.ctx, held.ID, storage.RemoveLabel{Name: annotation.NeedsDesignLabel, Actor: "agent"}); err != nil {
+		t.Fatalf("remove the epic's label: %v", err)
+	}
+	pullable(true, "the epic's label removed")
+	if _, err := h.ap.Store.Apply(h.ctx, held.ID, storage.AddLabel{Name: annotation.NeedsDesignLabel, Actor: "agent"}); err != nil {
+		t.Fatalf("label the epic again: %v", err)
+	}
+	pullable(false, "the epic labeled again")
+	if _, err := h.ap.Store.SetParent(h.ctx, storage.SetParentInput{ChildID: child.ID, ParentID: free.ID, CreatedBy: "agent"}); err != nil {
+		t.Fatalf("move the child out: %v", err)
+	}
+	pullable(true, "moved out from under the epic")
+}
+
+// A required field holds an epic back only where an epic can hold it: an epic
+// has no status, so a policy requiring any field a status writes holds back
+// none of its children.
+func TestARequiredFieldAnEpicCannotHoldPassesNothingDown(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"status", "closed_at", "resolution", "redirect_target"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			h := newReadyTestHarness(t)
+			h.writeReadyConfig(field)
+			epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+			child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
+			if annotations := findRow(h.runWorkableAnnotated(workableFilter{}, 0), child.ID).Annotations; slices.ContainsFunc(annotations, func(ann annotation.Annotation) bool { return ann.Via == epic.ID }) {
+				t.Fatalf("%s is held back by a %s its epic cannot have: %v", child.ID, field, annotations)
+			}
+		})
+	}
+}
+
+// A reason passed down for a gate settleWaits never settled could close a wait
+// loop with nothing to show for it, so holdsBack refuses to answer for one
+// rather than reading the missing settlement as "holds it back".
+func TestHoldsBackRefusesAGateThatWasNeverSettled(t *testing.T) {
+	t.Parallel()
+	held := heldAncestry{waitsOn: map[model.ID]map[model.ID]bool{"gate-settled": {"gate-settled": true}}}
+	child := storage.IssueRelations{Issue: model.Issue{ID: "gate-child"}}
+	if !held.holdsBack("gate-settled", child) {
+		t.Fatalf("holdsBack(settled gate, a child it does not wait on) = false, want true")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("holdsBack answered for a gate that was never settled")
+		}
+	}()
+	held.holdsBack("gate-unsettled", child)
 }

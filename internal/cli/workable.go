@@ -100,8 +100,19 @@ func readinessColumnsFor(rows []annotation.AnnotatedIssue, details map[model.ID]
 	for _, row := range rows {
 		out[row.ID] = derivedColumns{
 			parentID: parentIDOf(details[row.ID]),
-			blocked:  !ClassifyReadiness(row.Annotations).IsReady(),
+			blocked:  phrases(ClassifyReadiness(row.Annotations).BlockingReasons()),
 		}
+	}
+	return out
+}
+
+// phrases is each of reasons as a reader sees it, in order: what every surface
+// that lists a row's reasons prints, each choosing which reasons it lists.
+// [LAW:one-source-of-truth]
+func phrases(reasons []BlockingReason) []string {
+	out := make([]string, len(reasons))
+	for i, reason := range reasons {
+		out[i] = reason.Phrase()
 	}
 	return out
 }
@@ -228,7 +239,7 @@ func workableLeaf(view workableView) appLeaf {
 		notice := focusNotice{
 			scope:      gathered.scope,
 			applied:    !knobs.all,
-			offPath:    withheldByScope(excluded),
+			offPath:    excluded,
 			ownOffPath: rowIDs(slices.DeleteFunc(slices.Clone(kept), scope.onPath)),
 			trimmed:    len(kept) - len(rows),
 			escape:     "`lit " + view.name + " --all`",

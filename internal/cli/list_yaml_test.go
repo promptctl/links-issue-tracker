@@ -121,3 +121,49 @@ func TestListYAMLKeepsWhatAnotherWriterChanged(t *testing.T) {
 		t.Errorf("lit show %s after the refused import lacks the other writer's lane:\n%s", issue, shown)
 	}
 }
+
+// A ticket under a labeled epic has the epic's label on every surface that
+// prints labels, apart from its own and naming the epic, a label filter finds
+// it by it, and reading it out as YAML and importing that back stores nothing
+// inherited on it: the update document names the label in a comment above its
+// own `labels:`.
+func TestAnInheritedLabelReadsOutAndImportsBackAsNothing(t *testing.T) {
+	t.Parallel()
+	dir := newInitTestRepo(t)
+	seeded := runCLIInDir(t, dir, "import", "--path", writeImportFile(t, "seed.yaml", "local_id: epic\ntitle: epic\ntype: epic\ntopic: demo\nlabels: [perf]\n---\nlocal_id: child\ntitle: child\ntype: task\ntopic: demo\nparent: epic\nlabels: [alpha]\n"))
+	epic, child := importedID(t, seeded, "epic"), importedID(t, seeded, "child")
+	inherited := "from " + epic + ": perf"
+
+	if shown := runCLIInDir(t, dir, "show", child); !strings.Contains(shown, "labels: alpha; "+inherited+"\n") {
+		t.Errorf("lit show %s names its labels without the epic's apart:\n%s", child, shown)
+	}
+	if got := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(got) != "alpha; "+inherited {
+		t.Errorf("lit show --field labels = %q, want its own, alpha, then %q", got, inherited)
+	}
+	if got := runCLIInDir(t, dir, "show", child, "--field", "inherited_labels"); strings.TrimSpace(got) != inherited {
+		t.Errorf("lit show --field inherited_labels = %q, want %q", got, inherited)
+	}
+	for _, filter := range [][]string{{"--labels", "perf"}, {"--query", "label:perf"}} {
+		listed := runCLIInDir(t, dir, append([]string{"ls", "--columns", "id,labels"}, filter...)...)
+		if !strings.Contains(listed, child+" | alpha; "+inherited) {
+			t.Errorf("lit ls %v does not list %s by the label it inherits:\n%s", filter, child, listed)
+		}
+	}
+
+	listed := runCLIInDir(t, dir, "ls", "--query", "sort:rank:asc", "--format", "yaml")
+	if !strings.Contains(listed, "# inherited, not edited here: "+inherited+"\nlabels:\n  - alpha\n") {
+		t.Fatalf("the update document does not name the inherited label above its own labels:\n%s", listed)
+	}
+	out := runCLIInDir(t, dir, "import", "--path", writeImportFile(t, "f.yaml", listed))
+	if !strings.Contains(out, "updated 0 issues\n") {
+		t.Errorf("importing the read-out back moved something:\n%s", out)
+	}
+	if got := runCLIInDir(t, dir, "show", child, "--field", "labels"); strings.TrimSpace(got) != "alpha; "+inherited {
+		t.Errorf("after the round trip %s has labels %q, want only alpha of its own, then %q", child, got, inherited)
+	}
+
+	_, err := runCLIInDirAllowError(t, dir, "label", "rm", child, "perf")
+	if err == nil || !strings.Contains(err.Error(), "`lit label rm "+epic+" perf`") {
+		t.Errorf("lit label rm %s perf, a label it only inherits: error = %v, want a refusal naming the epic", child, err)
+	}
+}

@@ -38,7 +38,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 	if err != nil {
 		return model.Issue{}, err
 	}
-	labels, err := canonicalLabels(in.Labels)
+	labels, err := model.CanonicalizeLabels(in.Labels)
 	if err != nil {
 		return model.Issue{}, err
 	}
@@ -127,7 +127,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 	}
 	// Placement runs before the record is committed to e.issues. A failure
 	// after the map write would strand the record in e.issues while absent from
-	// e.order — findable by GetIssue, hydrated through a missing pos key, and so
+	// e.order — findable by GetIssue, hydrated through a missing position, and so
 	// reported at a fabricated rank. place reads only e.order, so ordering the
 	// two this way removes that state rather than unwinding it.
 	// [LAW:polishing-by-subtraction]
@@ -143,7 +143,7 @@ func (e *Engine) createIssue(in storage.CreateIssueInput) (model.Issue, error) {
 	}
 	e.recordEvents(created)
 
-	return e.hydrate(rec, e.positions(), set)
+	return e.hydrate(rec, e.snapshot(), set)
 }
 
 // place files a newly created issue in the rank order. RankBottom is the zero
@@ -295,7 +295,7 @@ func (e *Engine) getIssue(id model.ID) (model.Issue, error) {
 	if err != nil {
 		return model.Issue{}, err
 	}
-	return e.hydrate(rec, e.positions(), set)
+	return e.hydrate(rec, e.snapshot(), set)
 }
 
 func (e *Engine) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDetail, error) {
@@ -310,19 +310,19 @@ func (e *Engine) GetIssueDetail(ctx context.Context, id model.ID) (model.IssueDe
 	if err != nil {
 		return model.IssueDetail{}, err
 	}
-	pos := e.positions()
+	snap := e.snapshot()
 	followUps := []model.Issue{}
 	for _, rec := range e.issues {
 		if rec.followsUp != id {
 			continue
 		}
-		hydrated, err := e.hydrate(rec, pos, set)
+		hydrated, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return model.IssueDetail{}, err
 		}
 		followUps = append(followUps, hydrated)
 	}
-	e.rankAncestry(pos).Sort(followUps)
+	e.rankAncestry(snap).Sort(followUps)
 	return adjacency.Detail(model.Comments().Of(e.rows, id), e.eventsFor(id), model.PlanReviews().Of(e.rows, id), followUps), nil
 }
 
@@ -341,15 +341,15 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	if err != nil {
 		return storage.IssueAdjacency{}, err
 	}
-	pos := e.positions()
-	ancestry := e.rankAncestry(pos)
+	snap := e.snapshot()
+	ancestry := e.rankAncestry(snap)
 	relations := e.incidentRelations(id)
-	structural, err := e.bucketRelations(id, relations, pos, set, ancestry)
+	structural, err := e.bucketRelations(id, relations, snap, set, ancestry)
 	if err != nil {
 		return storage.IssueAdjacency{}, err
 	}
 	structural.Issue = issue
-	related, err := e.relatedIssues(id, relations, pos, set, ancestry)
+	related, err := e.relatedIssues(id, relations, snap, set, ancestry)
 	if err != nil {
 		return storage.IssueAdjacency{}, err
 	}
@@ -358,7 +358,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	// only child yields the empty group rather than a special case.
 	siblings := []model.Issue{}
 	if structural.Parent != nil {
-		children, err := e.hydrateAll(e.childRecords(structural.Parent.ID, pos), pos, set)
+		children, err := e.hydrateAll(e.childRecords(structural.Parent.ID, snap), snap, set)
 		if err != nil {
 			return storage.IssueAdjacency{}, err
 		}
@@ -374,7 +374,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	var redirectTarget *model.Issue
 	if target := issue.RedirectTargetValue(); target != nil {
 		if rec, ok := e.issues[model.ID(*target)]; ok {
-			hydrated, err := e.hydrate(rec, pos, set)
+			hydrated, err := e.hydrate(rec, snap, set)
 			if err != nil {
 				return storage.IssueAdjacency{}, err
 			}
@@ -385,7 +385,7 @@ func (e *Engine) adjacency(id model.ID) (storage.IssueAdjacency, error) {
 	// one whose record is gone hydrates as absent. [LAW:one-source-of-truth]
 	var followsUp *model.Issue
 	if rec, ok := e.issues[issue.FollowsUp]; ok {
-		hydrated, err := e.hydrate(rec, pos, set)
+		hydrated, err := e.hydrate(rec, snap, set)
 		if err != nil {
 			return storage.IssueAdjacency{}, err
 		}

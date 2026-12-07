@@ -550,7 +550,7 @@ func TestRunNextServesPastAnEpicWhoseWorkIsAllBlocked(t *testing.T) {
 	for _, want := range []string{
 		"no ready work in epic(s) " + epic.ID.Raw() + " (1/2 done) — ",
 		blocker.ID.Raw() + " (on your path but not startable right now",
-		upstream.ID.Raw() + " (on your path but waiting on an event outside this repository",
+		upstream.ID.Raw() + " [" + annotation.ExternalLabel + "] (on your path but waiting on an event outside this repository",
 		"\nmove on to the top ready ticket outside it: from a worktree of its own off the trunk (not this checkout, whose own work is unfinished), run `lit start " + elsewhere.ID.Raw() + "`",
 	} {
 		if !strings.Contains(text, want) {
@@ -799,11 +799,11 @@ func TestRenderNextOutcomeTerminalOutcomesKeepTheirType(t *testing.T) {
 			name: "no work withheld by focus scope",
 			outcome: NoWork{
 				Unreachable: []rowReach{{ID: "links-gate-onpath", reading: reading{Kind: reachNotReady}}},
-				OffPath:     []model.ID{"links-other-offpath"},
+				OffPath:     withheldRows{rowFor("links-other-offpath")},
 			},
 			wantReason: reasonNoReadyWork,
 			wantAct:    "lit next --all",
-			// withheldByScope names the off-path row without ever running
+			// withheldRows carries the off-path row without ever running
 			// capacityFor on it, so the remediation holds no reading of its
 			// capacity and may pass no verdict on it — in any wording, which
 			// is why the pin is the bare word and not one sentence's phrasing.
