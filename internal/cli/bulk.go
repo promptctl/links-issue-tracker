@@ -290,7 +290,12 @@ func bulkCommentLeaf() appLeaf {
 // words. [LAW:single-enforcer] [LAW:one-type-per-behavior]
 func bulkTransitionLeaf(spec transitionSpec) appLeafFn {
 	return func() appLeaf {
-		fs := newCobraFlagSet("bulk " + spec.name)
+		// The single verb's help is the one statement of what the verb refuses,
+		// so the bulk form points there rather than restating it.
+		// [LAW:one-source-of-truth]
+		fs := newCobraFlagSet("bulk " + spec.name).Detail(fmt.Sprintf(
+			"Run `lit %[1]s` on each ticket --ids names, with the same checks and refusals (`lit %[1]s --help`).",
+			spec.name))
 		issueIDsFlag := registerBulkIDs(fs)
 		reason := fs.String("reason", "", "Lifecycle reason")
 		resolveActor := registerActor(fs)

@@ -2,16 +2,11 @@ Add and remove a ticket's labels: `lit label add <id> <label>` and
 `lit label rm <id> <label>`. A label is stored lower-case, without commas.
 
 Three labels mean something to lit:
-- needs-design: the ticket needs design before anyone builds it. It blocks
-  the ticket.
-- external: the ticket waits on an event outside this repository. It blocks
-  the ticket, and `lit next` passes it over even while it is in progress.
-- focus: the ticket is a goal. `lit backlog` lists its prerequisite path,
-  and `lit next` picks new work from it (`lit next --help`). It blocks
-  nothing.
-On an epic, needs-design and external block every ticket beneath it, at any
-depth, until they are removed from the epic. `lit start --help` lists every
-reason a ticket is blocked and what clears each one.
+- needs-design and external block the ticket. `lit start --help` says what
+  each means, how an epic passes it down, and what clears it; `lit next
+  --help` says what lit next does with an external ticket.
+- focus marks a goal and blocks nothing. `lit next --help` and
+  `lit backlog --help` say how it narrows each.
 
 Labels inherited from epics
 
@@ -19,13 +14,14 @@ A ticket has every label of every epic above it for as long as it sits
 under that epic. The inherited labels are not stored on the ticket: they
 leave it when it moves out (`lit parent set`), and change when the epic's
 labels change. lit shows them apart from the ticket's own, nearest epic
-first:
+first. `lit show` prints:
 
   labels: perf; from <epic>: needs-design, ui
 
-`lit show`, `--columns labels`, and the line printed after a write read
-this way; JSON carries them under inherited_labels, and a document from
-`lit ls --format yaml` names them in a comment above its labels key.
+`--columns labels` and the line printed after a write give the same groups
+with no space after each comma (perf; from <epic>: needs-design,ui). JSON
+carries them under inherited_labels, and a document from `lit ls --format
+yaml` names them in a comment above its labels key.
 
 `lit label add` on a ticket gives it a label of its own, whether or not it
 also inherits it. `lit label rm` removes only a label the ticket carries

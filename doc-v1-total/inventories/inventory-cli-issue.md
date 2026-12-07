@@ -1420,9 +1420,8 @@ line for `done` and `close`, each group omitted when empty:
   `workableLeafFn(backlogView)`. Summary: "List the workable backlog in
   priority/rank order (blocked items inline)".
 - `backlogView` preset (`workable.go`):
-  `hasLimit: true`, `hasColumns: true`, order = `orderCanonical` (no-op,
-  `workable.go`), keep = `keepAll` (`workable.go`), render =
-  `printBacklogOutput`, columns = `id, state, title` (the projection when
+  `hasLimit: true`, `hasColumns: true`, render = `printBacklogOutput`
+  (rows reach it in the gather's order, by priority, then rank), columns = `id, state, title` (the projection when
   `--columns` names none; `lit ls` and `lit next` default to
   `defaultColumns()`, `id, state, topic, title`), occasion = `backlogOccasion()`.
 - Flags (`workableLeaf` → `registerWorkableFilter`, `workable.go`):
@@ -1527,7 +1526,7 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
      (`epicHeader.reasonLines`); the reasons it holds keep their `Via`.
    - The row line: `"%s%2d. %-7s  %s"` — the row's indent, the right-aligned
      1-based index, the verdict padded to the widest verdict's width
-     (`verdictWidth`, read off `verdictNames`), then the resolved
+     (`verdictWidth`, read off the `verdicts` table), then the resolved
      columns joined by two spaces.
    - The verdict (`judgeRow`, `backlog.go`) reads the row's blocking reasons,
      the id of the row printed directly above it (`backlogRun.row`) and the

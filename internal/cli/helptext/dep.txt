@@ -1,14 +1,9 @@
 Add, remove and list the relationships between tickets.
 
-`lit dep add <id> --blocked-by <blocker>` makes <id> wait until <blocker> is
-finished: until then <id> cannot be started (`lit start --help`) and
-`lit next` does not serve it. An epic is finished once every ticket under it
-is. Archiving or deleting the blocker also ends the wait.
-
-An edge on an epic holds back every ticket beneath it, at any depth, except
-one the blocker itself waits on, directly or through other tickets.
-Removing that edge from the epic releases them all:
-`lit dep rm <epic> --blocked-by <blocker>`.
+`lit dep add <id> --blocked-by <blocker>` makes <blocker> a reason <id> is
+blocked, and on an epic a reason it passes down to the tickets beneath it.
+`lit start --help` says what a blocked ticket cannot do, when <blocker>
+counts as finished, how an epic passes the reason down, and what clears it.
 
 Inside an epic, rank orders the work (`lit rank`), so these edges are
 refused:

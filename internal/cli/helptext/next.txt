@@ -16,10 +16,12 @@ saying so, and `lit start <id>` takes it over.
 
 lit next serves from the first of these that has a ticket to serve:
 1. a lane this checkout holds;
-2. a ticket outside those lanes that blocks one of them;
+2. a ready ticket outside those lanes that one of their tickets waits on,
+   directly or through other tickets;
 3. another lane, which no other checkout holds, of an epic this checkout
    holds a lane in;
-4. a ticket outside those epics that blocks one of them;
+4. a ready ticket outside those epics that one of their tickets waits on,
+   directly or through other tickets;
 5. the whole queue, by priority, then rank.
 A checkout that holds no lane starts at 5. When those epics have nothing it
 can serve, lit next says why and what blocks them, and then serves from the

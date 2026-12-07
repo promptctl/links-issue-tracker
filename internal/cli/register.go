@@ -551,6 +551,16 @@ type wsSubcommand struct {
 	bare    wsLeafFn
 }
 
+// nestedWsRow is a workspace row that is itself a command group, with bare as
+// its default action (nil when the group has none). The family is named once,
+// and both the walk into it and the outer resolve's help answer are read from
+// that one argument, so a row cannot walk into one family while answering
+// help for another, or walk into one with no help answer at all.
+// [LAW:one-source-of-truth]
+func nestedWsRow(name string, family *commandFamily[wsSubcommand], bare wsLeafFn) subcommandRow[wsSubcommand] {
+	return subcommandRow[wsSubcommand]{name: name, nestedHelp: family.help(), payload: wsSubcommand{nested: family, bare: bare}}
+}
+
 // resolveWsLeaf walks a workspace family — to any depth — down to the leaf the
 // argv names, returning it with the argv left for that leaf to parse. The whole
 // walk is table lookups and pure declarations, so a help request nested two

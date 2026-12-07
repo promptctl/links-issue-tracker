@@ -6,10 +6,10 @@ beneath it. `lit next` picks the one ticket to work on.
 
 Each row starts with its verdict:
 - ready: nothing blocks it.
-- queued: the row printed directly above it is its earlier sibling in its
-  lane, still open, and is in its way. It may wait for other reasons too,
-  printed under it.
-- blocked: something else is in its way.
+- queued: waits for the row directly above it, its earlier sibling in its
+  lane, which is still open. It may wait for other reasons too, printed
+  under it.
+- blocked: waits for something else.
 A sibling an epic passes down never makes a row queued. `lit start --help`
 lists every reason a ticket is blocked and what clears each one.
 
