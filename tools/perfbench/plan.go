@@ -244,8 +244,9 @@ func benchWrite(title string) []string {
 }
 
 // latencyBudget is the most any probe may take, at every size it is budgeted
-// at (probe.budgetedAt): the scale epic's destination, "every lit command returns in under a second", and not
-// a figure fitted to what the commands cost today. A probe is judged on its
+// at (probe.budgetedAt): the scale epic's destination, "every lit command
+// returns in under a second", and not a figure fitted to what the commands
+// cost today. A probe is judged on its
 // min across rounds, because noise on a shared machine only ever adds time.
 //
 // It is one value for every probe because every probe has the same budget,
