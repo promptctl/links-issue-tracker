@@ -12,6 +12,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/claims"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
 
 // gateFixture is one epic of tasks, each in a lane of its own unless a test
@@ -301,6 +302,73 @@ func TestAStartAfterTheCheckoutsOwnClaimExpiredTakesTheLaneBack(t *testing.T) {
 	if got := f.events(free.ID); got != events+1 {
 		t.Fatalf("a start after its own claim expired left %s with %d events, had %d: it renewed no claim", free.ID, got, events)
 	}
+}
+
+// startUnderCheckouts runs the hold gate on a start of id by this checkout as
+// the machine's enumeration finds live — the seam an enumeration fills — and
+// returns the action Apply would write.
+func (f gateFixture) startUnderCheckouts(id model.ID, live []claims.LiveCheckout) (model.Action, error) {
+	f.t.Helper()
+	ctx := telemetry.With(f.ctx, telemetry.Begin(telemetry.Event{}))
+	prior, err := readTicketState(ctx, f.ap.Store, f.issueDetail(id))
+	if err != nil {
+		f.t.Fatalf("readTicketState(%s): %v", id, err)
+	}
+	freshness := func() (claims.Freshness, error) { return readFreshness(ctx, runEnv(f.t), f.ap) }
+	gather := func() (checkoutFacts, error) {
+		fresh, err := freshness()
+		return checkoutFacts{fresh: fresh, local: claims.NewLocalCheckouts(f.ap.Workspace.WorkspaceID, live)}, err
+	}
+	var out bytes.Buffer
+	action, _, _, err := authorizeHold(ctx, dirInvocation(f.t, f.t.TempDir(), &out, &out, nil), f.ap, id, prior, model.Start{Assignee: "agent"}, refuseBlockedStart, false, freshness, gather)
+	return action, err
+}
+
+// Whether this checkout holds its lane is the standing the machine's checkouts
+// give, as `lit next` reads it: a lock on this checkout's worktree keeps its
+// claim past the window, and a deleted checkout's later start is voided. Either
+// way this checkout still holds the lane, so its start of its own blocked work
+// in flight takes nothing — no reclaim — and lands.
+func TestTheMachinesCheckoutsDecideWhetherThisCheckoutHoldsItsLane(t *testing.T) {
+	t.Parallel()
+	self := func(f gateFixture) claims.LiveCheckout {
+		return claims.LiveCheckout{Stream: ownAttribution(f.ap).Stream().Raw()}
+	}
+	held := func(t *testing.T, f gateFixture, id model.ID, live []claims.LiveCheckout) {
+		t.Helper()
+		action, err := f.startUnderCheckouts(id, live)
+		if err != nil {
+			t.Fatalf("this checkout's start of its own blocked work: %v", err)
+		}
+		if action.(model.Start).Reclaim {
+			t.Fatalf("this checkout's start of work in a lane it holds came back a reclaim")
+		}
+	}
+
+	t.Run("a locked worktree past the window", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture(t)
+		f.useProjectConfig("[claims]\nfreshness_window = \"1ns\"\n")
+		blocker := f.loose("Blocker")
+		ours := f.task("Ours", "ours")
+		f.started(ours.ID)
+		f.addDependency(ours.ID, blocker.ID)
+		locked := self(f)
+		locked.Locked = true
+		held(t, f, ours.ID, []claims.LiveCheckout{locked})
+	})
+
+	t.Run("a deleted checkout's later start", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture(t)
+		blocker := f.loose("Blocker")
+		ours := f.task("Ours", "ours")
+		laneMate := f.task("Its lane-mate", "ours")
+		f.started(ours.ID)
+		f.startIn(foreignStream, laneMate.ID, "other")
+		f.addDependency(ours.ID, blocker.ID)
+		held(t, f, ours.ID, []claims.LiveCheckout{self(f)})
+	})
 }
 
 // A start's event says whether it takes the ticket and every reason the ticket
