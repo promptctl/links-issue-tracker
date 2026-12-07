@@ -360,7 +360,7 @@ func TestNativeZigVersionMatchesDockerfile(t *testing.T) {
 // not exist.
 func TestNativeDescriptionsSayWhatTheComponentIs(t *testing.T) {
 	t.Parallel()
-	byName := componentsByName(decodeSBOM(t, verifiedNativeEntries(t), ""))
+	byName := componentsByName(t, decodeSBOM(t, verifiedNativeEntries(t), ""))
 
 	for _, n := range nativeLibs {
 		c, ok := byName[n.name]
@@ -666,5 +666,24 @@ func TestBuildEntriesRefusesALyingNativeRecord(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `nothing corroborates its "BUSL-1.1"`) {
 		t.Errorf("buildEntries failed for the wrong reason: %v", err)
+	}
+}
+
+// TestRealInventoryCarriesEveryNativeLib: the native libraries reach the
+// shipped artifacts only through buildEntries appending them to the Go
+// inventory. The tests above render nativeEntries directly, so they would stay
+// green if that append went missing; this asks the production pipeline. Once a
+// lib is in realEntries, the bundle, report and SBOM tests over the real
+// inventory check its section, row and component like any module's.
+func TestRealInventoryCarriesEveryNativeLib(t *testing.T) {
+	t.Parallel()
+	linked := map[Module]bool{}
+	for _, e := range realEntries(t) {
+		linked[Module{Path: e.Module.Path, Version: e.Module.Version}] = true
+	}
+	for _, n := range nativeLibs {
+		if !linked[Module{Path: n.name, Version: n.version}] {
+			t.Errorf("the real inventory has no entry for native library %s %s", n.name, n.version)
+		}
 	}
 }

@@ -408,12 +408,18 @@ var replacementEntries = []Entry{
 	},
 }
 
-// componentsByName indexes a decoded SBOM's components. Every test that looks a
-// component up needs it, and each open-coded copy is another place to forget
-// that a duplicate name would silently overwrite an earlier entry.
-func componentsByName(bom wireBOM) map[string]wireComponent {
+// componentsByName indexes a decoded SBOM's components, and fails the test on a
+// name listed twice: an index would silently keep one of them, and an SBOM
+// that lists a component twice describes a binary that does not exist. Every
+// test that looks a component up goes through here, so each one also holds the
+// SBOM it decoded to one component per name. [LAW:single-enforcer]
+func componentsByName(t *testing.T, bom wireBOM) map[string]wireComponent {
+	t.Helper()
 	byName := make(map[string]wireComponent, len(bom.Components))
 	for _, c := range bom.Components {
+		if _, dup := byName[c.Name]; dup {
+			t.Errorf("the SBOM lists component %s more than once", c.Name)
+		}
 		byName[c.Name] = c
 	}
 	return byName
@@ -436,7 +442,7 @@ func componentsByName(bom wireBOM) map[string]wireComponent {
 // ancestors would assert that dolthub/dolt derives from promptctl's fork and
 // reverse the real genealogy in a field machines read without the notes.
 func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
-	byName := componentsByName(decodeSBOM(t, replacementEntries, "1.2.3"))
+	byName := componentsByName(t, decodeSBOM(t, replacementEntries, "1.2.3"))
 
 	t.Run("module replacement carries a resolvable descendant", func(t *testing.T) {
 		c := byName["github.com/dolthub/dolt/go"]
@@ -556,7 +562,7 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 func TestSBOMDisclosesEveryReplacementInTheRealBuild(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
-	byName := componentsByName(decodeSBOM(t, entries, "9.9.9"))
+	byName := componentsByName(t, decodeSBOM(t, entries, "9.9.9"))
 	replaces := parseRootGoMod(t).Replace
 
 	replaced := 0
