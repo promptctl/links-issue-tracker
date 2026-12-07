@@ -460,13 +460,19 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   `classifyGitError` (`internal/workspace/checkouts.go`).
 - Records are filtered by `uninhabited()` = `prunable || bare`
   (`internal/workspace/checkouts.go`).
-- For each remaining record: `record.gitDir(ws.GitCommonDir)`. The main worktree (the first
-  record) is the common dir — git lists it at the git dir itself in a submodule or
+- Before the records are read, `indexAdminDirs(ws.GitCommonDir)` reads every entry under
+  `<common-dir>/worktrees/` (no such directory ⇒ an empty index): each admin dir's `gitdir`
+  file, trailing ` \t\n\r` trimmed and `/.git` stripped, a relative path anchored at the
+  admin dir by `anchorGitPath`, then `forgivingRealpath` (symlinks resolved along the longest
+  existing prefix, the missing rest appended). An entry whose `gitdir` cannot be read or
+  names nothing is kept aside as unread, not an error (`internal/workspace/checkouts.go`).
+- For each remaining record: `record.gitDir(ws.GitCommonDir, adminDirs)`. The main worktree
+  (the first record) is the common dir — git lists it at the git dir itself in a submodule or
   `--separate-git-dir` clone, where no `.git` entry exists. A linked worktree's is
-  `checkoutGitDir(record.path)` — `os.Stat(<path>/.git)`; a directory
-  is the private git dir; a regular file is a gitfile, read whole: it must begin `gitdir: `, the
-  path is the rest with trailing `\r`/`\n` removed, relative to the path, else
-  `gitfile %q does not name a git dir: …`; then `canonicalGitDir`; no git subprocess (failure ⇒
+  `adminDirOf(record.path)`: the record's path through `forgivingRealpath`, looked up in the
+  index; one admin dir ⇒ `canonicalGitDir` of it; none ⇒ `no admin dir under %q names it`
+  (naming the unread entries, if any); two or more ⇒ `the admin dirs %q all name it, so its
+  identity is ambiguous`; no git subprocess (failure ⇒
   `locate the git directory of worktree %q, which git lists as live: %w`,
   `internal/workspace/checkouts.go`) then `ReadStream(privateGitDir)` — any failure
   fails the whole enumeration (`internal/workspace/checkouts.go`).
