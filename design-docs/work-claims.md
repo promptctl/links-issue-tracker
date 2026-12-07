@@ -458,13 +458,14 @@ Interrogation has two tiers, and only one requires locality:
 
 - **The dossier travels with the data.** The evidence *is* the shared
   database: which tickets the claimant started and finished, when it last
-  acted. Any machine renders "claimed: stream 7f3a (elsewhere) · 2h ago ·
+  acted. Any machine renders "claimed elsewhere: stream 7f3a · 2h ago ·
   pgct.11 in progress, 5/9 done" — most of what "who has this and how is it
   going" means, available everywhere.
 - **The address is resolved where it exists.** For claimants that are live
   worktrees of this store on this machine, the liveness enumeration also
-  yields a path and branch at render time: "claimed here: ../links-wt-pgct
-  (links-sync-pgct.11)". A human or an agent can walk over — open the
+  yields a path and branch at render time: "claimed by another checkout on
+  this machine: ../links-wt-pgct (links-sync-pgct.11)"; the reader's own
+  checkout reads "claimed by this checkout". A human or an agent can walk over — open the
   worktree, read its log, inspect the in-progress ticket. No interrogation
   protocol; a resolvable address. Remote claimants render as the opaque
   discriminator plus the dossier — on their end, it's just claimed — and the

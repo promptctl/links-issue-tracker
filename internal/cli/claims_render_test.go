@@ -292,8 +292,8 @@ func TestFormatClaimLinePublicCheckoutIsNeverHere(t *testing.T) {
 // agent acts on that word: its own lane it works, any other it leaves. The
 // three holders a reader meets read three ways, and none can pass for
 // another — above all, another worktree on this machine never reads as this
-// checkout, which is what "claimed here" once let it do, and this checkout
-// reads as itself even though this machine enumerated its address too.
+// checkout, though this machine can address both, and this checkout reads as
+// itself even though this machine enumerated its address too.
 func TestClaimLineNamesWhoseCheckoutHoldsIt(t *testing.T) {
 	t.Parallel()
 	addresses := map[model.Attribution]workspace.Checkout{

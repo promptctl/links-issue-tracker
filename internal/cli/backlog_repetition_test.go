@@ -327,7 +327,7 @@ func renderBacklog(t *testing.T, rows []annotation.AnnotatedIssue, details map[m
 		cc:      cc,
 		now:     time.Now(),
 	}
-	if err := printBacklogOutput(&out, in); err != nil {
+	if _, err := printBacklogOutput(&out, in); err != nil {
 		t.Fatalf("printBacklogOutput error = %v", err)
 	}
 	return out.String()

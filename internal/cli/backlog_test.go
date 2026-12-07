@@ -559,3 +559,33 @@ func TestRankInversionCountIsIndependentOfTheStoreSideNarrowings(t *testing.T) {
 		t.Fatalf("rank inversion warning differs when the narrowing empties the view:\n  unnarrowed:   %q\n  --type epic:  %q\nno row survived to carry the loss, so nothing on screen contradicts the silence", whole, got)
 	}
 }
+
+// The verdicts are the backlog's decisions, so the run's event carries how many
+// rows it judged each one — zero included, so "nothing was ready" is a fact the
+// event states rather than a key it leaves out.
+func TestBacklogEventCountsEachVerdict(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	epic := newEpicInDir(t, repo, "Epic")
+	runCLIInDir(t, repo, "new", "--type", "task", "--parent", epic, "--title", "First", "--topic", "verdicts")
+	runCLIInDir(t, repo, "new", "--type", "task", "--parent", epic, "--title", "Second", "--topic", "verdicts")
+	flagged := extractTicketID(t, runCLIInDir(t, repo, "new", "--type", "task", "--parent", epic, "--lane", "flagged", "--title", "Flagged", "--topic", "verdicts"))
+	runCLIInDir(t, repo, "label", "add", flagged, annotation.NeedsDesignLabel)
+
+	for _, run := range []struct {
+		args []string
+		want map[string]int
+	}{
+		{args: []string{"backlog"}, want: map[string]int{"backlog.rows_ready": 1, "backlog.rows_queued": 1, "backlog.rows_blocked": 1}},
+		{args: []string{"backlog", "--labels", annotation.NeedsDesignLabel}, want: map[string]int{"backlog.rows_ready": 0, "backlog.rows_queued": 0, "backlog.rows_blocked": 1}},
+	} {
+		runCLIInDir(t, repo, run.args...)
+		ev := lastEvent(t)
+		for key, want := range run.want {
+			if got, ok := ev.Counts[key]; !ok || got != want {
+				t.Errorf("`lit %v` event %s = %v (recorded: %t), want %d", run.args, key, got, ok, want)
+			}
+		}
+	}
+}

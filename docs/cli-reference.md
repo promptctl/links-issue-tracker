@@ -313,7 +313,19 @@ lit backlog [--assignee <csv>]... [--labels <csv>]... [--status <csv of unfinish
 ```
 
 Workable items in rank order with blocked items shown **inline**, so the shape of
-the queue is legible. Use when grooming or re-ranking. A `focus` label narrows which
+the queue is legible. Use when grooming or re-ranking.
+
+Rows are laid out under their epics: an epic's header line, `<id>  <title>`, opens
+above its rows, one indent per level of nesting, and opens again when other rows
+interrupt its run. A reason an epic passes down to every row beneath it is said
+once, under its header, and on none of the rows. Each row reads `<n>. <verdict>
+<columns>`, the default columns being `id`, `state` and `title`. The verdict is
+`ready` when nothing blocks the row, `queued` when it waits for an earlier
+sibling in its lane that is the row printed directly above it, and `blocked`
+otherwise; the reasons a header does not state are listed under the row. A claim
+line names whose checkout holds the lane: `claimed by this checkout`, `claimed by
+another checkout on this machine: <path> (<branch>)`, or `claimed elsewhere:
+<checkout>`. A `focus` label narrows which
 rows the view answers over (see `lit label add` / `lit label rm`), and each run states
 what it is listing on its own line, just before the separator that opens the row list
 — so completeness is read there, not assumed here. `--all` lifts the scope for one run.
@@ -889,9 +901,10 @@ within an epic, rank is the ordering signal. `lit import` refuses both in
 required field the epic can hold) holds back every issue in that epic and in
 epics nested inside it, in every lane: `lit next` offers none of them and `lit
 start` refuses them until the epic's block clears or the issue moves out from
-under it, and `lit backlog`, `lit show` and `lit ls --columns blocked` name the
-reason with the epic, such as `blocked by: <id> (via epic <epic>)` or
-`needs-design (via epic <epic>)`. The one exception is an issue that a ticket
+under it. `lit show` and `lit ls --columns blocked` name the reason with the epic,
+such as `blocked by: <id> (via epic <epic>)` or `needs-design (via epic <epic>)`;
+`lit backlog` says it once, under the epic's header, when it holds every row
+there, and with the epic on each row it holds otherwise. The one exception is an issue that a ticket
 blocking the epic already waits on, directly or through other issues, such as
 its own dependencies, its earlier lane-mates, or the ticket itself when it sits
 in that epic: holding that issue back would leave the two waiting on each other

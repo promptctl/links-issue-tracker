@@ -60,7 +60,7 @@ type workableView struct {
 	// silently. They are separate TYPES because with the queue as a second
 	// []annotation.AnnotatedIssue, reading the wrong one would compile, run and
 	// print a shorter truth. [LAW:types-are-the-program]
-	render func(w io.Writer, in viewInput) error
+	render func(w io.Writer, in viewInput) (verdictCounts, error)
 	// columns is the projection a caller who names none gets.
 	columns []columnSpec
 	// occasion builds the workflow event this view fires once render has
@@ -255,7 +255,7 @@ func workableLeaf(view workableView) appLeaf {
 		// Derived unconditionally from the rows and graph data already gathered
 		// above: no extra query, and no branch deciding whether the renderer gets
 		// its data. [LAW:dataflow-not-control-flow]
-		if err := view.render(inv.Stdout, viewInput{
+		verdicts, err := view.render(inv.Stdout, viewInput{
 			columns: knobs.columns,
 			rows:    rows,
 			facts:   gathered.facts,
@@ -265,9 +265,11 @@ func workableLeaf(view workableView) appLeaf {
 			cc:      cc,
 			notice:  notice,
 			now:     time.Now(),
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		verdicts.record(ctx, view.name)
 		return dispatchOccasion(ctx, inv.Stderr, inv.Env, inv.Stdout, ap.Workspace, view.occasion(rows))
 	}}
 }

@@ -181,17 +181,22 @@ func epicPathsOf(rows []annotation.AnnotatedIssue, ancestry epicAncestry) map[mo
 // to nothing still owes the repo's rank inversions, so the empty message falls
 // through to the tail: an early return here would be a filter deciding whether
 // a repo-wide warning is shown. [LAW:dataflow-not-control-flow]
-func printBacklogOutput(w io.Writer, in viewInput) error {
-	lines := append([]string{backlogPreamble, in.notice.line(), strings.Repeat("─", 80), ""}, layoutBacklog(in)...)
+//
+// It hands back how many rows it judged each verdict, for the runner to put on
+// the command's event: the verdicts are the view's decisions, and the runner
+// holds the run's event. [LAW:nothing-unseen]
+func printBacklogOutput(w io.Writer, in viewInput) (verdictCounts, error) {
+	rows, counts := layoutBacklog(in)
+	lines := append([]string{backlogPreamble, in.notice.line(), strings.Repeat("─", 80), ""}, rows...)
 	if len(in.rows) == 0 {
 		lines = append(lines, in.notice.emptyLine())
 	}
 	for _, line := range lines {
 		if _, err := fmt.Fprintln(w, line); err != nil {
-			return err
+			return counts, err
 		}
 	}
-	return printRankInversions(w, in.facts.RankInversions())
+	return counts, printRankInversions(w, in.facts.RankInversions())
 }
 
 // rowVerdict is what a reader most needs from a row at a glance: can it be
@@ -212,6 +217,17 @@ const verdictWidth = len("blocked")
 
 func (v rowVerdict) String() string {
 	return [...]string{verdictReady: "ready", verdictQueued: "queued", verdictBlocked: "blocked"}[v]
+}
+
+// verdictCounts is how many printed rows were judged each verdict.
+type verdictCounts [verdictBlocked + 1]int
+
+// record puts every verdict's count on the command's event, zero included, so
+// a view that judged no row ready says so rather than saying nothing.
+func (c verdictCounts) record(ctx context.Context, view string) {
+	for verdict, n := range c {
+		telemetry.Count(ctx, view+".rows_"+rowVerdict(verdict).String(), n)
+	}
 }
 
 // judgeRow reads a row's verdict off its reasons and the id of the row printed
@@ -301,8 +317,9 @@ func sharedPassedReasons(epic model.ID, depth int, rest []annotation.AnnotatedIs
 // run that resumes after another epic's rows interrupted it (its header opens
 // again, because a reader who scrolled past the first one no longer has it).
 // [LAW:dataflow-not-control-flow]
-func layoutBacklog(in viewInput) []string {
+func layoutBacklog(in viewInput) ([]string, verdictCounts) {
 	var lines []string
+	var counts verdictCounts
 	var open []epicHeader
 	var above backlogRun
 	var previous model.ID
@@ -317,6 +334,7 @@ func layoutBacklog(in viewInput) []string {
 		}
 
 		verdict, rest := judgeRow(ClassifyReadiness(entry.Annotations).BlockingReasons(), previous)
+		counts[verdict]++
 		rest = slices.DeleteFunc(rest, func(reason BlockingReason) bool {
 			return slices.ContainsFunc(open, func(header epicHeader) bool { return header.stating(reason) })
 		})
@@ -336,7 +354,7 @@ func layoutBacklog(in viewInput) []string {
 		above = group.run
 		previous = entry.ID
 	}
-	return lines
+	return lines, counts
 }
 
 // sharedDepth is how many of the headers on screen the path still sits under.

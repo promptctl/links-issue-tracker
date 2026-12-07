@@ -584,11 +584,14 @@ func TestAnEpicsBlockingLabelIsSaidOnceOnItsHeader(t *testing.T) {
 func TestAReasonSomeRowsAreSparedStaysOnTheRowsItHolds(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
+	// The held row ranks first in the epic's run, so the header cannot be read
+	// off whichever row opens the run: only a reason every row carries is the
+	// header's.
 	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic"})
+	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("other"), Topic: "spare", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("other")})
 	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic", ParentID: outer.ID})
 	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
 	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
-	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("other"), Topic: "spare", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("other")})
 	h.dependThenReparent(outer.ID, second.ID, inner.ID, outer.ID)
 
 	text := h.runWorkableText()
