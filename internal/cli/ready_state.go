@@ -275,19 +275,6 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 	return epicAncestry{relations: relations, gates: gates}, nil
 }
 
-// gatingEpics returns the epics above subject, nearest first, whose gates
-// include blocker. One blocker can gate several of them, and removing one edge
-// leaves the others holding the subject back, so every one is named.
-// [LAW:one-source-of-truth] It reads the gates inheritedDependencies reads.
-func (a epicAncestry) gatingEpics(subject storage.IssueRelations, blocker model.ID) []model.ID {
-	var epics []model.ID
-	for epicID := range epicsAbove(subject, a.relations) {
-		if slices.ContainsFunc(a.gates[epicID], func(gate model.Issue) bool { return gate.ID == blocker }) {
-			epics = append(epics, epicID)
-		}
-	}
-	return epics
-}
 
 // climbContainers loads the relations of every epic above the given issues, one
 // batched query per nesting level, keyed by epic id. An issue's parent is one
@@ -391,8 +378,31 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 // hold subject back, sorted by id, each named once.
 func (h heldAncestry) inheritedDependencies(subject storage.IssueRelations) []model.Issue {
 	return slices.DeleteFunc(h.ancestry.inheritedDependencies(subject), func(gate model.Issue) bool {
-		return h.waitsOn[gate.ID][subject.Issue.ID]
+		return !h.holdsBack(gate.ID, subject)
 	})
+}
+
+// gatingEpics returns the epics above subject, nearest first, whose gate on
+// blocker holds subject back. One blocker can gate several of them, and
+// removing one edge leaves the others holding the subject back, so every one
+// is named.
+// [LAW:one-source-of-truth] It reads the gates and the rule
+// inheritedDependencies reads, so it names no edge readiness did not count.
+func (h heldAncestry) gatingEpics(subject storage.IssueRelations, blocker model.ID) []model.ID {
+	var epics []model.ID
+	for epicID := range epicsAbove(subject, h.ancestry.relations) {
+		gates := slices.ContainsFunc(h.ancestry.gates[epicID], func(gate model.Issue) bool { return gate.ID == blocker })
+		if gates && h.holdsBack(blocker, subject) {
+			epics = append(epics, epicID)
+		}
+	}
+	return epics
+}
+
+// holdsBack reports whether an epic's gate holds subject back: every issue
+// under the epic but one the gate already waits on.
+func (h heldAncestry) holdsBack(gate model.ID, subject storage.IssueRelations) bool {
+	return !h.waitsOn[gate][subject.Issue.ID]
 }
 
 // fetchWaitGraph loads the links that can hold of every issue reachable from

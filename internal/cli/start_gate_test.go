@@ -279,6 +279,30 @@ func TestAnotherSessionOfTheHoldingCheckoutStartsBlockedWorkInFlight(t *testing.
 	}
 }
 
+// An expired claim is not a claim, for the checkout that made it as for any
+// other, as `lit next` reads it: that checkout's start of its own work takes
+// the lane back, so it is refused while the work is blocked, and otherwise
+// records the reclaim that renews the claim. A 1ns window has expired every
+// claim by the next call.
+func TestAStartAfterTheCheckoutsOwnClaimExpiredTakesTheLaneBack(t *testing.T) {
+	t.Parallel()
+	f := newGateFixture(t)
+	f.useProjectConfig("[claims]\nfreshness_window = \"1ns\"\n")
+	blocker := f.loose("Blocker")
+	held := f.task("Held", "held")
+	f.started(held.ID)
+	f.addDependency(held.ID, blocker.ID)
+	f.refusal(held.ID)
+
+	free := f.task("Free", "free")
+	f.started(free.ID)
+	events := f.events(free.ID)
+	f.started(free.ID)
+	if got := f.events(free.ID); got != events+1 {
+		t.Fatalf("a start after its own claim expired left %s with %d events, had %d: it renewed no claim", free.ID, got, events)
+	}
+}
+
 // A start's event says whether it takes the ticket and every reason the ticket
 // is blocked for, with the blocker, label or field each names — a refused
 // start's and a landed one's alike, the landed one's list empty.

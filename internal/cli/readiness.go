@@ -27,8 +27,8 @@ import (
 // dependency id (direct or inherited), the pending sibling id, or the
 // reserved blocking label (needs-design, external).
 type BlockingReason struct {
-	Kind   annotation.Kind
-	Detail string
+	Kind   annotation.Kind `json:"kind"`
+	Detail string          `json:"detail"`
 }
 
 // ticket is Detail read as the id it names, for a reason about other work.
@@ -115,12 +115,13 @@ func (r BlockingReason) words() reasonWords {
 // ticket — the epic an inherited blocker's edge lives on — and reads it here.
 type blockedIssue struct {
 	relations storage.IssueRelations
-	ancestry  epicAncestry
+	ancestry  heldAncestry
 }
 
-// blockedBy is every reason readiness holds an issue back for, head plus tail,
-// so a blocked verdict naming no reason cannot be built: its claim is "not
-// startable, and here is why". [LAW:types-are-the-program]
+// blockedBy is every reason readiness holds an issue back for, head plus tail:
+// IssueReadiness.Blocked builds it, from a non-empty list, and hands it out
+// only on its true arm, so a verdict of blocked always carries a reason. Its
+// claim is "not startable, and here is why". [LAW:types-are-the-program]
 type blockedBy struct {
 	first BlockingReason
 	more  []BlockingReason
@@ -148,8 +149,12 @@ type IssueReadiness struct {
 // speaks only for the annotation facts.
 func (r IssueReadiness) IsReady() bool { return len(r.blocking) == 0 }
 
-// BlockingReasons returns the classified blocking facts, in annotation order.
-func (r IssueReadiness) BlockingReasons() []BlockingReason { return r.blocking }
+// BlockingReasons returns the classified blocking facts, in annotation order:
+// a copy, so no caller can edit the verdict, and empty rather than nil when
+// nothing blocks.
+func (r IssueReadiness) BlockingReasons() []BlockingReason {
+	return append([]BlockingReason{}, r.blocking...)
+}
 
 // Blocked returns every reason the issue is held back for, and false when
 // nothing holds it back.

@@ -123,7 +123,7 @@ func (h Handover) Live(lane Standing) bool {
 type StatusPlan struct {
 	Current, Updated model.Issue
 	Prior, Post      Claimant
-	starts, reclaims bool
+	action           model.StatusAction
 }
 
 // PlanStatus runs action against issue, whose own history is events, under
@@ -137,8 +137,7 @@ func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.Statu
 	prior := ClaimantOf(issue, events)
 	post := prior.After(action, taker)
 	updated.Assignee = post.Assignee
-	start, isStart := action.(model.Start)
-	return StatusPlan{Current: issue, Updated: updated, Prior: prior, Post: post, starts: isStart, reclaims: isStart && start.Reclaim}, nil
+	return StatusPlan{Current: issue, Updated: updated, Prior: prior, Post: post, action: action}, nil
 }
 
 // Takes reports that the transition is a start that takes the ticket: into a
@@ -147,8 +146,9 @@ func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.Statu
 // new assignee in the holding checkout takes nothing, because the checkout is
 // the holder and every session in it the same one; it still Records.
 func (p StatusPlan) Takes() bool {
+	start, starts := p.action.(model.Start)
 	holderMoves := p.Post.Established != p.Prior.Established || p.Post.Checkout != p.Prior.Checkout
-	return p.starts && (p.Updated.StatusValue() != p.Current.StatusValue() || holderMoves || p.reclaims)
+	return starts && (p.Updated.StatusValue() != p.Current.StatusValue() || holderMoves || start.Reclaim)
 }
 
 // Records reports that the transition writes: it moves the status, the
@@ -159,7 +159,8 @@ func (p StatusPlan) Takes() bool {
 // lane a sibling's start moved away (model.Start.Reclaim), even though this
 // ticket's own claimant has not changed.
 func (p StatusPlan) Records() bool {
-	return p.Updated.StatusValue() != p.Current.StatusValue() || p.Post != p.Prior || p.reclaims
+	start, starts := p.action.(model.Start)
+	return p.Updated.StatusValue() != p.Current.StatusValue() || p.Post != p.Prior || starts && start.Reclaim
 }
 
 // Handover is the claim passing hands this transition records, nil for none.

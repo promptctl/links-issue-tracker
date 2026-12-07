@@ -1269,7 +1269,7 @@ func annotateIssues(ctx context.Context, st storage.Store, requiredFields []stri
 	if err != nil {
 		return annotatedRows{}, err
 	}
-	return annotatedRows{rows: annotated, details: details, ancestry: held.ancestry, loaded: loaded}, nil
+	return annotatedRows{rows: annotated, details: details, ancestry: held, loaded: loaded}, nil
 }
 
 // dependencyOrderOnce reads which open dependencies are rank inversions the
@@ -1294,13 +1294,17 @@ type annotatedRows struct {
 	rows    []annotation.AnnotatedIssue
 	details map[model.ID]storage.IssueRelations
 	// ancestry is every epic above a row — its relations, keyed by epic id, the
-	// chain epicsAbove climbs — and each epic's gates, as readiness read them.
-	ancestry epicAncestry
+	// chain epicsAbove climbs — each epic's gates, and which rows they hold
+	// back, as readiness read them.
+	ancestry heldAncestry
 	// loaded is every relation the pass read — the subjects, the epics above
 	// them, and the blockers' wait walks — the seed a later walk over the same
 	// graph reuses rather than re-reading.
 	loaded map[model.ID]storage.IssueRelations
 }
+
+// epics is the relations of every epic above a row, keyed by epic id.
+func (r annotatedRows) epics() map[model.ID]storage.IssueRelations { return r.ancestry.ancestry.relations }
 
 // runOrphaned lists active issues whose last update is older than
 // orphanedThreshold — the same definition `lit backlog` uses for the

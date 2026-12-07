@@ -38,28 +38,12 @@ func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan c
 	}
 	readiness := ClassifyReadiness(annotated.rows[0].Annotations)
 	telemetry.Set(ctx, "start.takes", plan.Takes())
-	telemetry.Set(ctx, "start.blocking", blockingFacts(readiness.BlockingReasons()))
+	telemetry.Set(ctx, "start.blocking", readiness.BlockingReasons())
 	reasons, blocked := readiness.Blocked()
 	if !blocked || !plan.Takes() {
 		return nil
 	}
 	return blockedStartError{blocked: blockedIssue{relations: annotated.details[plan.Current.ID], ancestry: annotated.ancestry}, reasons: reasons}
-}
-
-// blockingFact is one reason a start's issue is blocked, as the event records
-// it: the annotation kind, and its detail — the blocker or sibling id, the
-// label, or the field.
-type blockingFact struct {
-	Kind   string `json:"kind"`
-	Detail string `json:"detail"`
-}
-
-func blockingFacts(reasons []BlockingReason) []blockingFact {
-	facts := make([]blockingFact, len(reasons))
-	for i, reason := range reasons {
-		facts[i] = blockingFact{Kind: reason.Kind.String(), Detail: reason.Detail}
-	}
-	return facts
 }
 
 // blockedStartError is the readiness gate's refusal of a start: the issue as
