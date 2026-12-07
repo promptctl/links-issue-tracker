@@ -301,8 +301,8 @@ func TestPrintCrossProjectRollupNotesAFailedSnapshotPrune(t *testing.T) {
 		{Label: "alpha", StorageDir: "/repos/alpha/.git/links", Ready: 3, Migrated: storage.Migrated{Snapshot: &storage.RecoverySnapshot{Name: "a-pre-migrate-1"}, PruneErr: errors.New("prune migration snapshots: stuck")}},
 		{Label: "beta", StorageDir: "/repos/beta/.git/links", Err: errors.New("unreadable"), Migrated: storage.Migrated{Snapshot: &storage.RecoverySnapshot{Name: "b-pre-migrate-1"}, PruneErr: errors.New("prune migration snapshots: stuck")}},
 		{Label: "gamma", StorageDir: "/repos/gamma/.git/links", Ready: 1, Migrated: storage.Migrated{Snapshot: &storage.RecoverySnapshot{Name: "g-pre-migrate-1"}}},
-		{Label: "delta", StorageDir: "/repos/delta/.git/links", Ready: 2, Migrated: storage.Migrated{SchemaAhead: storage.SchemaAhead{WorkspaceSchema: 12}}},
-		{Label: "epsilon", StorageDir: "/repos/epsilon/.git/links", Ready: 2, Migrated: storage.Migrated{SchemaAhead: storage.SchemaAhead{WorkspaceSchema: 12, MinWriterSchema: 12, ReadOnly: true}}},
+		{Label: "delta", StorageDir: "/repos/delta/.git/links", Ready: 2, Migrated: storage.Migrated{Operability: storage.Operability{Schema: 12, MaxSupported: 11}}},
+		{Label: "epsilon", StorageDir: "/repos/epsilon/.git/links", Ready: 2, Migrated: storage.Migrated{Operability: storage.Operability{Schema: 12, MaxSupported: 11, MinWriterSchema: 12}}},
 		{Label: "zeta", StorageDir: "/repos/zeta/.git/links", Ready: 1, Migrated: storage.Migrated{
 			Snapshot: &storage.RecoverySnapshot{Name: "z-pre-migrate-1"}, PruneErr: errors.New("prune migration snapshots: stuck"),
 			TempTableFiles: &storage.TempTableFilesCollection{Files: 2, Bytes: 10, Err: errors.New("remove dead temp table file x: denied")},

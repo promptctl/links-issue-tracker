@@ -733,7 +733,7 @@ func (f SyncFailure) whatLine() string {
 	case syncFailureRemoteSchemaAhead:
 		return fmt.Sprintf(
 			"%s has advanced to schema version %d, which this lit binary (support through version %d) may not write: %s. So this binary will not reconcile with %s until it is upgraded. (A newer schema this binary may write is reconciled onto, and a push of a head at the remote's own schema lands; only the reconcile onto this one is refused.)",
-			ref, f.RemoteAhead.RemoteVersion, f.RemoteAhead.BinarySupportedMax, f.RemoteAhead.Why(), ref)
+			ref, f.RemoteAhead.Schema, f.RemoteAhead.MaxSupported, f.RemoteAhead.Why(), ref)
 	case syncFailureUnrelatedHistories:
 		return fmt.Sprintf(
 			"the local backlog and %s share no common history — they were created independently, or one was re-initialized — so there is no shared ancestor to merge against. The field-aware reconcile combines a divergence relative to a common base; with no base it cannot merge these automatically, and it committed nothing rather than pick a side. Keeping both backlogs requires taking one side wholesale or unioning them.",
@@ -808,10 +808,17 @@ func (f SyncFailure) resolutionSteps() []string {
 		// Bare `lit upgrade` installs the latest release. No `--to <producer>`: a
 		// build identity can be unresolvable, or older than the running binary.
 		// The step carries the user gate itself, so a reader who acts on the
-		// first command it sees still meets the gate before running it.
-		return []string{
-			fmt.Sprintf("lit upgrade               # only when the user directs it: install a lit that supports schema v%d, then retry", f.RemoteAhead.RemoteVersion),
+		// first command it sees still meets the gate before running it. A head
+		// a contract locks this binary out of also names the step-back its
+		// remote's owner can take (storage.Operability.StepBack).
+		steps := []string{
+			fmt.Sprintf("lit upgrade               # only when the user directs it: install a lit that supports schema v%d, then retry", f.RemoteAhead.Schema),
 		}
+		if contract, ok := f.RemoteAhead.StepBack(); ok {
+			steps = append(steps, fmt.Sprintf("%-25s # only whoever owns the remote, when the user directs it: step it back below contract schema %d, with a lit that carries that contract, so this lit writes to it again",
+				fmt.Sprintf("lit downgrade --schema %d", contract-1), contract))
+		}
+		return steps
 	case syncFailureUnrelatedHistories:
 		// All three resolutions exist: the two wholesale takes (destructive of the
 		// OTHER side's unique issues — a deliberate choice, never run blindly; the WHAT

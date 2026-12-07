@@ -81,7 +81,7 @@ const (
 	endedByPush
 	// endedBySchemaRead: a settle read the remote head's schema and found one
 	// this binary may write. Every settle carries that read
-	// (storage.RemoteSchemaAhead), whatever state it ended in.
+	// (storage.Operability), whatever state it ended in.
 	endedBySchemaRead
 )
 
@@ -91,7 +91,7 @@ const (
 // ahead is detected by the reconcile's replay, which refuses a head this
 // binary may not write, and ended by the fact that refusal judges: a remote
 // head this binary may write, which every settle reads
-// (storage.RemoteSchemaAhead). An unsettled receive
+// (storage.Operability). An unsettled receive
 // is absent: its episode is its run of stops, keyed by when the run began,
 // and a settle ends the run itself. [LAW:one-source-of-truth]
 var ownerNotifyEnders = map[ownerNotifyKind][]episodeEnder{
@@ -121,11 +121,13 @@ func kindsEndedBy(proofs ...episodeEnder) []ownerNotifyKind {
 	return kinds
 }
 
-// settleProofs is what a settle proves, given the remote head's schema it
-// read: that the branch converged, and, when the read found a head this
-// binary may write, that the reconcile no longer refuses it.
-func settleProofs(remote storage.RemoteSchemaAhead) []episodeEnder {
-	if remote.ReadOnly {
+// settleProofs is what a settle proves, given what it read this binary may do
+// with the remote head: that the branch converged, and, when the head is one
+// this binary may write, that the reconcile no longer refuses it.
+// [LAW:dataflow-not-control-flow] the proofs are a function of the verdict
+// the read returned, and kindsEndedBy maps them to the kinds they end.
+func settleProofs(remote storage.Operability) []episodeEnder {
+	if !remote.Writable() {
 		return []episodeEnder{endedBySettle}
 	}
 	return []episodeEnder{endedBySettle, endedBySchemaRead}

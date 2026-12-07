@@ -484,13 +484,13 @@ func TestWriteCommandErrorUninitializedWorkspace(t *testing.T) {
 // schemaAheadError is the ticket's reproduction: a workspace at schema 999
 // whose baseline is broken, opened by a binary that supports up to 5.
 func schemaAheadError() *store.UnsupportedSchemaVersionError {
-	return &store.UnsupportedSchemaVersionError{WorkspaceVersion: 999, MaxSupported: 5, MissingShape: []string{"issues.title"}}
+	return &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 999, MaxSupported: 5, MissingShape: []string{"issues.title"}}}
 }
 
 // remoteSchemaAheadError is a push or reconcile against a remote whose head is
 // at schema 999, from a binary that supports up to 5.
 func remoteSchemaAheadError() *store.RemoteSchemaAheadError {
-	return &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", RemoteVersion: 999, BinarySupportedMax: 5}
+	return &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 999, MaxSupported: 5, MinWriterSchema: 999}}
 }
 
 // convergenceFailure is the open's failure at the convergence step token,

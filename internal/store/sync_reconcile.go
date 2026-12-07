@@ -364,8 +364,10 @@ type reconcilePlan struct {
 	// it was read AS OF, so the head the replay lands on is the head the guard
 	// judged. [LAW:one-source-of-truth] one read of the head per reconcile.
 	remoteSchema remoteSchema
-	// schemaAhead is remoteSchema judged against this binary's support.
-	schemaAhead storage.RemoteSchemaAhead
+	// remoteOperability is what this binary may do with that head
+	// (headOperability), read AS OF it: the replay's guard refuses on it and
+	// the result reports it.
+	remoteOperability storage.Operability
 }
 
 // captureReconcilePlan reads the reconcile decision state under the already-held
@@ -388,7 +390,9 @@ func (s *Store) captureReconcilePlan(ctx context.Context, remote storage.RemoteN
 	if plan.remoteSchema, err = s.freshnessHeadSchema(ctx, fresh, remote, branch); err != nil {
 		return reconcilePlan{}, err
 	}
-	plan.schemaAhead = schemaAheadOf(plan.remoteSchema)
+	if plan.remoteOperability, err = s.headOperability(ctx, plan.remoteSchema); err != nil {
+		return reconcilePlan{}, err
+	}
 	if fresh.State() != storage.SyncDiverged {
 		// Only a divergence needs a reconcile; every other state is the receive/push
 		// side's job. [LAW:dataflow-not-control-flow] the freshness value selects the
@@ -448,7 +452,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 			return err
 		}
 		result.Ahead, result.Behind = plan.ahead, plan.behind
-		result.RemoteSchemaAhead = plan.schemaAhead
+		result.RemoteOperability = plan.remoteOperability
 		if !plan.diverged {
 			result.State = storage.SyncReconcileNotDiverged
 			return nil
@@ -520,7 +524,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 // a refusal would discard. [LAW:one-source-of-truth] one read of the hold per
 // reconcile, however many attempts and branches lift the head.
 func (s *Store) replayUnderGuard(ctx context.Context, remote storage.RemoteName, branch string, plan reconcilePlan, body func(ctx context.Context, guard *snapshotGuard, scratchBranch reconcileScratch, head fetchedHead) error) error {
-	if err := s.refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
+	if err := refuseSchemaAhead(remote, branch, plan.remoteOperability); err != nil {
 		return err
 	}
 	head := fetchedHead{hash: plan.remoteHead, hold: plan.remoteSchema.hold}

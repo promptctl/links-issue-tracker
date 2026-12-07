@@ -225,7 +225,7 @@ func TestSyncFailureBlockRemoteSchemaAhead(t *testing.T) {
 		Remote: "origin",
 		Branch: "master",
 		RemoteAhead: &store.RemoteSchemaAheadError{
-			Remote: "origin", Branch: "master", RemoteVersion: 7, BinarySupportedMax: 4,
+			Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 7, MaxSupported: 4, MinWriterSchema: 7},
 		},
 	}.blockString()
 	assertContractElements(t, block, "lit upgrade")
@@ -248,6 +248,41 @@ func TestSyncFailureBlockRemoteSchemaAhead(t *testing.T) {
 	// It must not read as a transient, age-decaying divergence.
 	if strings.Contains(block, "INCIDENT") || strings.Contains(block, "still within the window") {
 		t.Errorf("remote-schema-ahead block used the divergence-age escalation:\n%s", block)
+	}
+	// It says why this binary may not write the head.
+	if !strings.Contains(block, "its minimum writer schema is 7, a write rule this binary predates") {
+		t.Errorf("remote-schema-ahead block does not say why this binary may not write the head:\n%s", block)
+	}
+	// With no contract locking this binary out, no step-back is offered.
+	if strings.Contains(block, "lit downgrade") {
+		t.Errorf("remote-schema-ahead block offered a step-back no contract calls for:\n%s", block)
+	}
+}
+
+// A head a contract locks this binary out of also names the step-back whoever
+// owns the remote can take, below that contract, behind the same user gate as
+// the upgrade.
+func TestSyncFailureBlockRemoteSchemaAheadNamesTheStepBackPastAContract(t *testing.T) {
+	t.Parallel()
+	block := SyncFailure{
+		Class:  syncFailureRemoteSchemaAhead,
+		Remote: "origin",
+		Branch: "master",
+		RemoteAhead: &store.RemoteSchemaAheadError{
+			Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 7, MaxSupported: 4, MinWriterSchema: 6, LockingContract: 6},
+		},
+	}.blockString()
+	var stepBack string
+	for _, line := range strings.Split(block, "\n") {
+		if strings.HasPrefix(line, "  lit downgrade --schema 5 ") {
+			stepBack = line
+		}
+	}
+	if stepBack == "" || !strings.Contains(stepBack, "below contract schema 6") || !strings.Contains(stepBack, "when the user directs it") {
+		t.Errorf("remote-schema-ahead block does not name the gated step-back below contract 6:\n%s", block)
+	}
+	if strings.Index(block, "  lit upgrade ") > strings.Index(block, "  lit downgrade ") {
+		t.Errorf("remote-schema-ahead block placed the step-back ahead of the upgrade:\n%s", block)
 	}
 }
 
@@ -426,7 +461,7 @@ func TestRemoteSchemaAheadFailureMapping(t *testing.T) {
 	t.Parallel()
 	storeErr := &store.RemoteSchemaAheadError{
 		Remote: "origin", Branch: "master",
-		RemoteVersion: 7, BinarySupportedMax: 4,
+		Operability: storage.Operability{Schema: 7, MaxSupported: 4, MinWriterSchema: 7},
 	}
 	failure, ok := remoteSchemaAheadFailure(storeErr)
 	if !ok {

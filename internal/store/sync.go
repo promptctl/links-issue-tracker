@@ -102,7 +102,7 @@ func openSync(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDi
 	if fail != nil {
 		err = fail
 	}
-	s.migrated = storage.Migrated{Bootstrap: bootstrap, SchemaAhead: op.schemaAhead(), SchemaHold: state.schemaHold()}
+	s.migrated = storage.Migrated{Bootstrap: bootstrap, Operability: op, SchemaHold: state.schemaHold()}
 	// Same per-open branch normalization Store.Open runs: the bootstrap only
 	// normalizes at creation, so a pre-made database (an adopt's clone) gets
 	// renamed to master here on the mirror's own engine. The decision is a
@@ -426,7 +426,7 @@ func (s *Store) SyncPull(ctx context.Context, remote storage.RemoteName, branch 
 		result.Ahead, result.Behind = recv.Ahead, recv.Behind
 		result.OldestDivergedUnix = recv.OldestDivergedUnix
 		result.Base = recv.Base
-		result.RemoteSchemaAhead = recv.RemoteSchemaAhead
+		result.RemoteOperability = recv.RemoteOperability
 		switch recv.State {
 		case storage.SyncReceiveUpToDate:
 			result.State = storage.SyncPullUpToDate
@@ -760,7 +760,9 @@ func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.Rem
 	if err != nil {
 		return result, err
 	}
-	result.RemoteSchemaAhead = schemaAheadOf(remoteHead)
+	if result.RemoteOperability, err = s.headOperability(ctx, remoteHead); err != nil {
+		return result, err
+	}
 	switch fresh.State() {
 	case storage.SyncBehind:
 		// A reset, not a --ff-only merge, because behind includes a fork-point

@@ -145,8 +145,8 @@ func TestGuardRemoteSchemaAheadDetects(t *testing.T) {
 	if !errors.As(err, &ahead) {
 		t.Fatalf("s.refuseSchemaAhead(tracking head) = %v, want *RemoteSchemaAheadError", err)
 	}
-	if ahead.RemoteVersion != future || ahead.BinarySupportedMax != registryMax || ahead.MinWriterSchema != future {
-		t.Fatalf("refusal = %+v, want RemoteVersion=%d Max=%d MinWriterSchema=%d", ahead, future, registryMax, future)
+	if ahead.Schema != future || ahead.MaxSupported != registryMax || ahead.MinWriterSchema != future {
+		t.Fatalf("refusal = %+v, want Schema=%d Max=%d MinWriterSchema=%d", ahead, future, registryMax, future)
 	}
 }
 
@@ -181,15 +181,19 @@ func TestGuardRemoteSchemaNotAheadAtOrBelowMax(t *testing.T) {
 }
 
 // refuseTrackingHeadAhead is the schema-ahead verdict on a branch's tracking
-// head: the reconcile's refusal (refuseSchemaAhead) judged off the read of R
-// a push makes, so the detection tests judge the one verdict on a fetched
-// head without driving a divergence.
+// head: the reconcile's refusal (refuseSchemaAhead) on the head's
+// operability, so the detection tests judge the one verdict on a fetched head
+// without driving a divergence.
 func (s *Store) refuseTrackingHeadAhead(ctx context.Context, remote storage.RemoteName, branch string) error {
 	remoteHead, err := s.trackingHeadSchema(ctx, remote, branch)
 	if err != nil {
 		return err
 	}
-	return s.refuseSchemaAhead(remote, branch, remoteHead)
+	op, err := s.headOperability(ctx, remoteHead)
+	if err != nil {
+		return err
+	}
+	return refuseSchemaAhead(remote, branch, op)
 }
 
 // TestAPushAtTheRemotesOwnSchemaLands is the push-path acceptance of the
@@ -433,23 +437,78 @@ func TestIsDoltCommitHash(t *testing.T) {
 	}
 }
 
-// TestRemoteSchemaAheadErrorStatesTheRequirement pins that the refusal tells an
-// operator to install a lit supporting the remote's schema version, and never
-// names a build identity to install.
+// TestRemoteSchemaAheadErrorStatesTheRequirement pins what the refusal tells
+// an operator: the remote, both versions, every reason this binary may not
+// write the head, `lit upgrade` to a lit supporting the remote's schema, and
+// `lit downgrade --schema` below the contract only when a contract's minimum
+// writer is what locks this binary out. It never names a build identity to
+// install.
 func TestRemoteSchemaAheadErrorStatesTheRequirement(t *testing.T) {
 	t.Parallel()
-	msg := (&RemoteSchemaAheadError{
-		Remote: "origin", Branch: "master",
-		RemoteVersion: 5, BinarySupportedMax: 4,
-	}).Error()
-
-	for _, want := range []string{"origin/master", "schema version 5", "up to 4", "lit upgrade", "supports schema version 5"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("refusal missing %q:\n%s", want, msg)
-		}
+	for _, tc := range []struct {
+		name      string
+		head      storage.Operability
+		want      []string
+		stepsBack bool
+	}{
+		{
+			name:      "a contract's minimum writer locks this binary out",
+			head:      storage.Operability{Schema: 5, MaxSupported: 4, MinWriterSchema: 5, LockingContract: 5},
+			want:      []string{"its minimum writer schema is 5, a write rule this binary predates", "below contract schema 5 with `lit downgrade --schema 4`"},
+			stepsBack: true,
+		},
+		{
+			name: "a minimum writer no contract this binary can step back declares",
+			head: storage.Operability{Schema: 5, MaxSupported: 4, MinWriterSchema: 5},
+			want: []string{"its minimum writer schema is 5, a write rule this binary predates"},
+		},
+		{
+			name: "a minimum writer that cannot be read",
+			head: storage.Operability{Schema: 5, MaxSupported: 4, MinWriterSchemaErr: errors.New("not a version"), LockingContract: 5},
+			want: []string{"its minimum writer schema cannot be read (not a version)"},
+		},
+		{
+			name: "a shape lacking what this binary reads",
+			head: storage.Operability{Schema: 5, MaxSupported: 4, MissingShape: []string{"issues.title", "labels"}},
+			want: []string{"its schema lacks tables or columns this binary reads: issues.title, labels"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseSchemaAhead(remoteName(t, "origin"), "master", tc.head)
+			var refused *RemoteSchemaAheadError
+			if !errors.As(err, &refused) {
+				t.Fatalf("refuseSchemaAhead = %v, want *RemoteSchemaAheadError", err)
+			}
+			msg := refused.Error()
+			for _, want := range append([]string{"origin/master", "schema version 5", "up to 4", "lit upgrade", "supports schema version 5"}, tc.want...) {
+				if !strings.Contains(msg, want) {
+					t.Errorf("refusal missing %q:\n%s", want, msg)
+				}
+			}
+			if got := strings.Contains(msg, "lit downgrade --schema"); got != tc.stepsBack {
+				t.Errorf("refusal names a step-back = %v, want %v:\n%s", got, tc.stepsBack, msg)
+			}
+			if strings.Contains(msg, "--to") {
+				t.Errorf("refusal named a build to install by identity:\n%s", msg)
+			}
+		})
 	}
-	if strings.Contains(msg, "--to") {
-		t.Errorf("refusal named a build to install by identity:\n%s", msg)
+}
+
+// TestAReconcileReplaysOntoAHeadThisBinaryMayWrite pins the other side of the
+// refusal: a head this binary may write, whether at its schema or ahead of
+// it, and a remote this store holds no head of, are not refused.
+func TestAReconcileReplaysOntoAHeadThisBinaryMayWrite(t *testing.T) {
+	t.Parallel()
+	for name, head := range map[string]storage.Operability{
+		"a remote this store holds no head of":          {},
+		"a head at this binary's schema":                {Schema: 4, MaxSupported: 4},
+		"a newer head declaring no minimum writer":      {Schema: 5, MaxSupported: 4},
+		"a newer head whose minimum writer it supports": {Schema: 5, MaxSupported: 4, MinWriterSchema: 4},
+	} {
+		if err := refuseSchemaAhead(remoteName(t, "origin"), "master", head); err != nil {
+			t.Errorf("%s: refuseSchemaAhead = %v, want nil", name, err)
+		}
 	}
 }
 
@@ -483,13 +542,13 @@ func TestABehindLandingAdoptsAnAheadHeadAndReportsIt(t *testing.T) {
 	syncB := openSyncOrFatal(t, ctx, rootB)
 	defer syncB.Close()
 	origin := remoteName(t, "origin")
-	want := storage.RemoteSchemaAhead{RemoteSchema: registryMax + 1, BinarySupportedMax: registryMax, MinWriterSchema: registryMax + 1, ReadOnly: true}
+	want := storage.Operability{Schema: registryMax + 1, MaxSupported: registryMax, MinWriterSchema: registryMax + 1}
 
 	landed, err := syncB.SyncReceive(ctx, origin, "master")
 	if err != nil {
 		t.Fatalf("SyncReceive(B behind an ahead remote) error = %v, want the landing", err)
 	}
-	if landed.State != storage.SyncReceiveFastForwarded || landed.RemoteSchemaAhead != want {
+	if landed.State != storage.SyncReceiveFastForwarded || !sameOperability(landed.RemoteOperability, want) {
 		t.Fatalf("SyncReceive = %+v, want fast_forwarded reporting %+v", landed, want)
 	}
 	tracking, err := commitHashOfRef(ctx, syncB.db, "remotes/origin/master")
@@ -505,7 +564,7 @@ func TestABehindLandingAdoptsAnAheadHeadAndReportsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncReceive(B up to date) error = %v", err)
 	}
-	if settled.State != storage.SyncReceiveUpToDate || settled.RemoteSchemaAhead != want {
+	if settled.State != storage.SyncReceiveUpToDate || !sameOperability(settled.RemoteOperability, want) {
 		t.Fatalf("SyncReceive = %+v, want up_to_date reporting %+v", settled, want)
 	}
 	// And so does a reconcile that finds nothing to reconcile.
@@ -513,7 +572,7 @@ func TestABehindLandingAdoptsAnAheadHeadAndReportsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncReconcile(B not diverged) error = %v", err)
 	}
-	if rec.State != storage.SyncReconcileNotDiverged || rec.RemoteSchemaAhead != want {
+	if rec.State != storage.SyncReconcileNotDiverged || !sameOperability(rec.RemoteOperability, want) {
 		t.Fatalf("SyncReconcile = %+v, want not_diverged reporting %+v", rec, want)
 	}
 }
@@ -537,7 +596,7 @@ func TestASettleReportsAHeadWithinSupportAsNotAhead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncReceive error = %v", err)
 	}
-	if settled.RemoteSchemaAhead != (storage.RemoteSchemaAhead{}) || settled.RemoteSchemaAhead.Ahead() {
-		t.Fatalf("a remote at this binary's schema reported as ahead: %+v", settled.RemoteSchemaAhead)
+	if head := settled.RemoteOperability; head.Ahead() || !head.Writable() {
+		t.Fatalf("a remote at this binary's schema reported as ahead or unwritable: %+v", head)
 	}
 }

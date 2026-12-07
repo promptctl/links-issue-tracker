@@ -43,10 +43,6 @@ type remoteSchema struct {
 	// (schema_contract.go), 0 for none: the level a push sends unless the
 	// gate raises it or a held step-back lowers it (refuseContractSend).
 	contract int64
-	// op is what this binary may do with the head, judged as the open judges
-	// a workspace (schema_operability.go), read AS OF head: a reconcile
-	// replays onto a head this binary may write, whatever its version.
-	op operability
 }
 
 // knownRemoteSchema is a remote head at schema with no schema hold.
@@ -84,15 +80,7 @@ func (s *Store) remoteHeadAt(ctx context.Context, commitHash string, remote stor
 	if err != nil {
 		return remoteSchema{}, err
 	}
-	at, err := atCommit(commitHash)
-	if err != nil {
-		return remoteSchema{}, err
-	}
-	op, err := s.operability(ctx, at, remoteVersion, s.schemaSupport().Max)
-	if err != nil {
-		return remoteSchema{}, err
-	}
-	return remoteSchema{version: remoteVersion, known: true, hold: hold, head: commitHash, contract: contract, op: op}, nil
+	return remoteSchema{version: remoteVersion, known: true, hold: hold, head: commitHash, contract: contract}, nil
 }
 
 // SchemaRaiseRequiresReleaseError refuses a push that would raise a remote's

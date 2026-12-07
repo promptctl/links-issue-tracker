@@ -348,8 +348,8 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 	// not just the stdout line; zero is honest data for outcomes that fold
 	// nothing. [LAW:dataflow-not-control-flow] recorded unconditionally.
 	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
-		"purged":              strconv.Itoa(len(purgedIDs(result.Unrelated))),
-		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10)}
+		"purged": strconv.Itoa(len(purgedIDs(result.Unrelated)))}
+	remoteHeadTrace(metadata, result.RemoteOperability)
 	// Every store-wide collection's carried count, zero where the take carried
 	// none of it. [LAW:dataflow-not-control-flow]
 	for _, c := range model.Declared().StoreWide() {
@@ -380,7 +380,7 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 	ref := remote.String() + "/" + branch
 	switch result.State {
 	case storage.SyncReconcileTookRemote:
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		state := "the local backlog now equals " + ref + " and sync is clean (no push needed)"
 		if carried := describeCarried(result.Carried); carried != "" {
 			state = fmt.Sprintf("the local backlog now equals %s, with %s carried onto it; run `lit sync push` (or let auto-sync) to deliver them", ref, carried)
@@ -392,7 +392,7 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 		}
 		return writeLanding(stdout, "the adopted backlog", result.Landing)
 	case storage.SyncReconcileTookLocal:
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		if _, err := fmt.Fprintf(stdout,
 			"took local: your backlog now sits on top of %s — %s replayed with original messages and timestamps; run `lit sync push` (or let auto-sync) to fast-forward the remote onto it.\nDISCARDED the remote-only issue(s), by design: %s\nDROPPED the issue(s) a purge on either side names: %s\n",
 			ref, describeReplayed(result.Replayed), describeIDSet(discardedIDs(result.Unrelated, storage.TakeLocal)), describeIDSet(purgedIDs(result.Unrelated))); err != nil {
@@ -403,7 +403,7 @@ func reportTakeOutcome(stderr io.Writer, env environ.Env, stdout io.Writer, ws w
 		// Not diverged is a settle: the divergence kinds end, and the remote
 		// schema kind ends on the plan's read of the remote head, which a
 		// not-diverged answer carries as a replay does.
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		_, err := fmt.Fprintln(stdout, "nothing to reconcile: the clone is not diverged from the remote")
 		return err
 	default:
@@ -464,9 +464,8 @@ func purgedIDs(inv *storage.UnrelatedInventory) []model.ID {
 func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.Env, stdout io.Writer, ws workspace.Info, owner ownerConfig, command string, remote storage.RemoteName, branch string, result storage.SyncReconcileResult, resolved bool) error {
 	// "replayed" mirrors reportTakeOutcome: the provenance-replay count is part
 	// of the durable trace for every outcome, zero included.
-	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed),
-		// The remote head's schema when ahead of this binary, 0 otherwise.
-		"remote_schema_ahead": strconv.FormatInt(result.RemoteSchemaAhead.RemoteSchema, 10)}
+	metadata := map[string]string{"remote": remote.String(), "sync_branch": branch, "replayed": strconv.Itoa(result.Replayed)}
+	remoteHeadTrace(metadata, result.RemoteOperability)
 	settleMetadata(metadata, result.Landing, result.WriterRecord)
 	metadata["prose_recorded"] = strconv.Itoa(result.ProseRecorded)
 	switch result.State {
@@ -544,14 +543,14 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 		return MergeConflictError{Message: fmt.Sprintf("reconcile holds %d free-text field(s) for inline merge; run `%s` with your merged text", len(result.Pending), proseResolveCommand)}
 	case storage.SyncReconcileLinearized:
 		recordReconcileDecisionTrace(stderr, env, ws, command, result.State, metadata)
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		if _, err := fmt.Fprintf(stdout, "reconciled: the divergence merged into linear history — %s replayed with original messages and timestamps; the next push fast-forwards\n", describeReplayed(result.Replayed)); err != nil {
 			return err
 		}
 		return writeLanding(stdout, "the merged backlog", result.Landing)
 	case storage.SyncReconcileCombined:
 		recordReconcileDecisionTrace(stderr, env, ws, command, result.State, metadata)
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		// Report what the union KEPT from each side, so "nothing dropped" is evidenced, not
 		// asserted: the both-sides partition names the kept-local, kept-remote, and
 		// field-merged shared ids. A defensively-absent inventory reads as empty sides, which
@@ -578,7 +577,7 @@ func reportReconcileResult(ctx context.Context, stderr io.Writer, env environ.En
 	case storage.SyncReconcileNotDiverged:
 		recordReconcileDecisionTrace(stderr, env, ws, command, result.State, metadata)
 		// A settle; see reportTakeOutcome's not-diverged arm.
-		endSettleEndedEpisodes(stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(stderr, ws, result.RemoteOperability)
 		_, err := fmt.Fprintln(stdout, "nothing to reconcile: the clone is not diverged from the remote")
 		return err
 	default:

@@ -453,13 +453,13 @@ func TestASchemaAheadRefusalEndsTheEventAsSchemaAheadAtEitherBoundary(t *testing
 	}{
 		{
 			name:      "workspace",
-			refusal:   fmt.Errorf("open store: %w", &store.UnsupportedSchemaVersionError{WorkspaceVersion: 7, MaxSupported: 3}),
+			refusal:   fmt.Errorf("open store: %w", &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 7, MaxSupported: 3, MinWriterSchema: 7}}),
 			wantFacts: map[string]any{"schema_ahead.rollback_snapshot": ""},
 			otherKey:  "schema_ahead.remote",
 		},
 		{
 			name:    "remote",
-			refusal: asSyncFailure(&store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", RemoteVersion: 7, BinarySupportedMax: 3}),
+			refusal: asSyncFailure(&store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 7, MaxSupported: 3, MinWriterSchema: 7}}),
 			wantFacts: map[string]any{
 				"schema_ahead.remote":             "origin",
 				"schema_ahead.branch":             "master",
@@ -543,7 +543,7 @@ func TestASchemaAheadRefusalRecordsItsRollbackOffer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			refusal := &store.UnsupportedSchemaVersionError{WorkspaceVersion: 7, MaxSupported: 3, SnapshotName: tc.snapshot, SnapshotLookupErr: tc.lookupErr, SnapshotsExamined: tc.examined, SnapshotsUnreadable: tc.unreadable}
+			refusal := &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 7, MaxSupported: 3, MinWriterSchema: 7}, SnapshotName: tc.snapshot, SnapshotLookupErr: tc.lookupErr, SnapshotsExamined: tc.examined, SnapshotsUnreadable: tc.unreadable}
 			end := invocationEnd(time.Now(), fmt.Errorf("open store: %w", refusal), nil)
 			line, err := telemetry.Line(telemetry.Begin(telemetry.Event{}).Finish(end))
 			if err != nil {
