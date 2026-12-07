@@ -1449,7 +1449,7 @@ line for `done` and `close`, each group omitted when empty:
 ```
 Backlog in rank order, highest first; blocked rows keep their rank, so the order shows why.
 Rows are indented under their epics; a line under an epic holds for every row beneath it.
-ready: nothing blocks it · queued: waits for the row directly above it, plus any reasons under it · blocked: by the reasons under it or on its epics' lines.
+ready: nothing blocks it · queued: waits for the row directly above it · blocked: waits for something else. Any other reason a row waits for is under it or on its epics' lines.
 A lane another checkout holds refuses `lit start` without --take. Use `lit next` to pick work.
 ```
 2. The focus notice, one line, printed on every run (`focusNotice.line`,
@@ -1483,9 +1483,12 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
    its lines and how many rows it judged each verdict; `printBacklogOutput`
    only writes the lines, and hands the counts to the runner, which records
    them as `<view>.rows_ready`, `.rows_queued` and `.rows_blocked`
-   (`verdictCounts.record`). Each row's path is the
-   epics above it, outermost first (`epicPathsOf`, `backlog.go`, read off the
-   gather's `epicChains` and the epics' loaded relations). One indent is four
+   (`verdictCounts.record`). Each row is read once into a `printedRow`
+   (`printedRowsOf`, `backlog.go`): its path, its lane and its blocking
+   reasons, which the headers above it and its own verdict both read. The
+   path is the epics above it, outermost first (`epicPathsOf`, read off the
+   gather's `epicChains` and the epics' loaded relations); a row without a
+   path or without relations panics (`epicPaths.of`). One indent is four
    spaces (`contextIndent`, `output.go`); a line at depth `d` starts with `d`
    indents (`indentAt`).
    - Before each row, the epic headers on screen are cut back to the longest
@@ -1496,22 +1499,26 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
      again; a row under no epic sits at depth 0.
    - A header's reasons are the reasons the epic passes down (`Via` = the
      epic) that EVERY row of its run carries — the rows from here on whose
-     path has the epic at that depth — compared by kind and detail
-     (`sharedPassedReasons`, `sameReason`), worded as the epic's own (`Via`
-     cleared, so no ` (via epic …)` suffix).
+     path has the epic at that depth — compared by kind, detail and the epic
+     they came through (`sharedPassedReasons`, `sameReason`). The header line
+     words them as the epic's own, with no ` (via epic …)` suffix
+     (`epicHeader.reasonLines`); the reasons it holds keep their `Via`.
    - The row line: `"%s%2d. %-7s  %s"` — the row's indent, the right-aligned
-     1-based index, the verdict padded to `blocked`'s width, then the resolved
+     1-based index, the verdict padded to the widest verdict's width
+     (`verdictWidth`, read off `verdictNames`), then the resolved
      columns joined by two spaces.
-   - The verdict (`judgeRow`, `backlog.go`) reads the row's blocking reasons
-     and the id of the row printed directly above it: `ready` when there is
-     no reason; `queued` when one reason is an earlier same-lane sibling
-     (`Via` empty) whose id is the row above — that reason is not printed,
-     since the row above is it; `blocked` otherwise.
+   - The verdict (`judgeRow`, `backlog.go`) reads the row's blocking reasons,
+     the id of the row printed directly above it (`backlogRun.row`) and the
+     headers open above it: `ready` when there is no reason; `queued` when
+     one reason is an earlier same-lane sibling (`Via` empty) whose id is the
+     row above; `blocked` otherwise. A reason a header states still counts
+     toward the verdict. `judgeRow` also returns the reasons the screen does
+     not already say: all of them less that sibling, which the row above is,
+     and less any reason an open header states (`epicHeader.stating`).
 6. Then the row's context block, one indent deeper than the row, each line
    omitted when empty:
-   - its remaining reasons, less any a header above it states
-     (`epicHeader.stating`), as `reasonLines` (`backlog.go`) says them — on a
-     row or on a header alike:
+   - the reasons `judgeRow` left it to say, as `reasonLines` (`backlog.go`)
+     says them — on a row or on a header alike:
      - `blocked: <reasons joined by "; ">` — the non-dependency reasons
        through `BlockingReason.Phrase` (`nonDependencyPhrases`): `missing
        <field>` for `MissingField`, `needs-design` for `NeedsDesign`,
@@ -1519,7 +1526,9 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
        `EarlierSiblingPending`, each followed by ` (via epic <epic>)` when
        passed down and not stated on a header
      - `blocked by: <ids joined by ", ">` (`dependencyLabels`,
-       `readiness.go`), likewise suffixed when passed down
+       `readiness.go`, through `idListLine`, `output.go`, the formatter
+       `lit next`'s `blocked by:` line uses), likewise suffixed when passed
+       down
    - `<status>: <age truncated to minute>[ (ORPHANED)]` for rows in the
      `active` category, `<status>` the row's status name (`inProgressSuffix`
      at `ready_state.go`); the `(ORPHANED)` suffix is withdrawn when somebody

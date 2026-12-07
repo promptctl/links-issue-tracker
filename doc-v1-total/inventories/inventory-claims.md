@@ -643,7 +643,7 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 
 - Unclaimed renders no line at all (`TestFormatClaimLineUnclaimedLaneRendersNothing`).
 - Dossier without any local address: line says `"elsewhere"`, carries `"1/2 done"`, names `"active-ticket in progress"`, and reads `"2 hours ago"` (`TestFormatClaimLineDossierNeedsNoLocalAddress`).
-- With an address entry and another checkout reading: `"claimed by another checkout on this machine: ../links-wt-pgct (links-claims-1ihf.11)"`; the same standing rendered without addresses must not carry the path and must say `"elsewhere"` (`TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine`).
+- With an address entry and another checkout reading: `"claimed by another checkout on this machine: ../links-wt-pgct (topic-branch)"`; the same standing rendered without addresses must not carry the path and must say `"elsewhere"` (`TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine`).
 - Three holders read three ways, with this checkout's address also enumerated: this checkout `"claimed by this checkout · "` with no path; another local checkout `"claimed by another checkout on this machine: ../other (theirs) · "`; a remote one `"claimed elsewhere: stream eeeeeeee · "` (`TestClaimLineNamesWhoseCheckoutHoldsIt`).
 - An expired claim whose holder's worktree is still resolvable renders nothing at all (`TestFormatClaimLineExpiredClaimRendersNothingEvenWithAnAddress`).
 - The public checkout, whatever `cc.self` is asking: `"claimed: the public checkout (unaddressed)"`, never `"this checkout"` (`TestFormatClaimLinePublicCheckoutIsNeverHere`).

@@ -322,7 +322,8 @@ once, under its header, and on none of the rows. Each row reads `<n>. <verdict>
 <columns>`, the default columns being `id`, `state` and `title`. The verdict is
 `ready` when nothing blocks the row, `queued` when it waits for an earlier
 sibling in its lane that is the row printed directly above it, and `blocked`
-otherwise; the reasons a header does not state are listed under the row. A claim
+otherwise. Any other reason a queued or blocked row waits for is listed under the
+row, or on an epic header above it. A claim
 line names whose checkout holds the lane: `claimed by this checkout`, `claimed by
 another checkout on this machine: <path> (<branch>)`, or `claimed elsewhere:
 <checkout>`. A `focus` label narrows which

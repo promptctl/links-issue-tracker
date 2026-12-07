@@ -464,7 +464,7 @@ Interrogation has two tiers, and only one requires locality:
 - **The address is resolved where it exists.** For claimants that are live
   worktrees of this store on this machine, the liveness enumeration also
   yields a path and branch at render time: "claimed by another checkout on
-  this machine: ../links-wt-pgct (links-sync-pgct.11)"; the reader's own
+  this machine: ../links-wt-pgct (topic-branch)"; the reader's own
   checkout reads "claimed by this checkout". A human or an agent can walk over — open the
   worktree, read its log, inspect the in-progress ticket. No interrogation
   protocol; a resolvable address. Remote claimants render as the opaque

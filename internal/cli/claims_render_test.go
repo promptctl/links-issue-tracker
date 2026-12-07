@@ -134,7 +134,7 @@ func TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine(t *testing.T) {
 		standings: standings,
 		evidence:  evidence,
 		addresses: map[model.Attribution]workspace.Checkout{
-			hereHolder: {Path: "../links-wt-pgct", Branch: "links-claims-1ihf.11"},
+			hereHolder: {Path: "../links-wt-pgct", Branch: "topic-branch"},
 		},
 	}
 
@@ -142,7 +142,7 @@ func TestFormatClaimLineAddressOnlyOnClaimantsOwnMachine(t *testing.T) {
 	if !ok {
 		t.Fatalf("formatClaimLine on a Held lane returned ok=false")
 	}
-	if !strings.Contains(line, "claimed by another checkout on this machine: ../links-wt-pgct (links-claims-1ihf.11)") {
+	if !strings.Contains(line, "claimed by another checkout on this machine: ../links-wt-pgct (topic-branch)") {
 		t.Fatalf("line = %q, want the resolved local address", line)
 	}
 
