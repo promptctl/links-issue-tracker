@@ -1480,7 +1480,10 @@ A lane another checkout holds refuses `lit start` without --take. Use `lit next`
    else `(backlog empty)`. The output does not stop there: step 7 still runs.
 5. Otherwise, the rows in order, laid out under their epics by
    `layoutBacklog` (`backlog.go`), a pure function from the view's input to
-   its lines; `printBacklogOutput` only writes them. Each row's path is the
+   its lines and how many rows it judged each verdict; `printBacklogOutput`
+   only writes the lines, and hands the counts to the runner, which records
+   them as `<view>.rows_ready`, `.rows_queued` and `.rows_blocked`
+   (`verdictCounts.record`). Each row's path is the
    epics above it, outermost first (`epicPathsOf`, `backlog.go`, read off the
    gather's `epicChains` and the epics' loaded relations). One indent is four
    spaces (`contextIndent`, `output.go`); a line at depth `d` starts with `d`
