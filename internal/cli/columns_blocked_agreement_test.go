@@ -2,9 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
@@ -21,6 +24,10 @@ import (
 // requires them to match, so a future predicate that drifts from the registry
 // fails here whatever the two happen to say — including in the direction where
 // backlog is the one that went wrong.
+//
+// `lit start` is held to the same verdict: it refuses exactly the rows the
+// column calls blocked, naming the reason each was seeded with, so what lit
+// reports as blocked and what it lets an agent pull cannot part ways.
 
 // blockedCellFromLS runs `lit ls --columns id,blocked` and returns the cell for
 // id. It routes through runListWithStore with the harness's own ready policy,
@@ -55,9 +62,65 @@ func blockedCellFromBacklog(h readyTestHarness, id model.ID) (cell, out string) 
 	return cells[1], rendered
 }
 
+// startRefusalKinds runs `lit start id` and returns the kinds of the reasons
+// the readiness gate refused it for, or nil when the start landed. Any other
+// error fails the test: a start refused for something else is not the gate's
+// verdict.
+func startRefusalKinds(h readyTestHarness, id model.ID) []annotation.Kind {
+	h.t.Helper()
+	_, err := h.runTransitionAs(startSpec, id, "agent")
+	if err == nil {
+		return nil
+	}
+	var refusal blockedStartError
+	if !errors.As(err, &refusal) {
+		h.t.Fatalf("start %s: error = %v (%T), want a blockedStartError or none", id, err, err)
+	}
+	if got := commandErrorReason(err); got != reasonTicketBlocked {
+		h.t.Fatalf("start %s: error reason = %v, want %v", id, got, reasonTicketBlocked)
+	}
+	var kinds []annotation.Kind
+	for _, line := range refusal.lines() {
+		kinds = append(kinds, line.reason.Kind)
+	}
+	return kinds
+}
+
+// epicPlanBlockingKinds builds the epic plan `lit show` prints for epicID, under
+// the repo's ready policy as `lit show` reads it, and returns the kinds the
+// plan marks id blocked for, or nil when it marks it anything else.
+func epicPlanBlockingKinds(h readyTestHarness, epicID, id model.ID) []annotation.Kind {
+	h.t.Helper()
+	requiredFields, err := readyRequiredFields(h.ctx, runEnv(h.t), h.ap)
+	if err != nil {
+		h.t.Fatalf("readyRequiredFields: %v", err)
+	}
+	plan, err := buildEpicContext(h.ctx, h.ap.Store, requiredFields, epicID, "")
+	if err != nil {
+		h.t.Fatalf("buildEpicContext(%s): %v", epicID, err)
+	}
+	for _, child := range plan.Children {
+		if child.Issue.ID != id {
+			continue
+		}
+		blocked, ok := child.Status.(statusBlocked)
+		if !ok {
+			return nil
+		}
+		var kinds []annotation.Kind
+		for _, reason := range append([]BlockingReason{blocked.reason}, blocked.more...) {
+			kinds = append(kinds, reason.Kind)
+		}
+		return kinds
+	}
+	h.t.Fatalf("epic %s plan has no child %s", epicID, id)
+	return nil
+}
+
 // TestBlockedColumnAgreesAcrossSurfaces is the acceptance pin: one fixture
 // carrying every blocking kind, and for each of them `lit ls` and
-// `lit backlog` print the same `blocked` cell.
+// `lit backlog` print the same `blocked` cell, and the epic plan `lit show`
+// prints and `lit start`'s refusal both name exactly the kind it was seeded with.
 //
 // One fixture rather than one per kind, because the kinds have to coexist to
 // prove anything. All but the dependency (the sibling gate, the missing field,
@@ -123,13 +186,28 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		Description: "d", Labels: []string{ExternalLabel}, ParentID: home.ID, Lane: storage.MustParseLane("by-external"),
 	})
 
+	// The inherited dependency: an epic's blocker reaches its child, which has
+	// no edge of its own. The child sits in its own lane of an epic holding
+	// nothing else, so no sibling gate reaches it.
+	epicBlocker := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Blocks an epic"), Topic: "agree", IssueType: "task", Description: "d", ParentID: home.ID, Lane: storage.MustParseLane("epic-blocker"),
+	})
+	gatedEpic := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Gated epic"),
+		Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+	})
+	h.addDependency(gatedEpic.ID, epicBlocker.ID)
+	byInherited := h.createIssue(storage.CreateIssueInput{
+		Prefix: "agree", Title: storage.MustParseTitle("Under a gated epic"), Topic: "agree", IssueType: "task", Description: "d", ParentID: gatedEpic.ID, Lane: storage.MustParseLane("by-inherited"),
+	})
+
 	// The control: nothing holds it up. Without it, a map populated with
 	// `blocked` for every row would satisfy every assertion above it.
 	unblocked := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Workable"), Topic: "agree", IssueType: "task", Description: "d", ParentID: home.ID, Lane: storage.MustParseLane("unblocked"),
 	})
 
-	for _, tc := range []struct {
+	type agreementCase struct {
 		kind string
 		id   model.ID
 		want string
@@ -139,14 +217,30 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		// a kind — a renamed label, a required field that no longer applies —
 		// would go on agreeing on "-" and passing.
 		fired string
-	}{
-		{kind: "open dependency", id: byDependency.ID, want: "blocked", fired: "blocked by: " + depBlocker.ID.Raw()},
-		{kind: "earlier sibling pending", id: bySibling.ID, want: "blocked", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open"},
-		{kind: "missing required field", id: byMissingField.ID, want: "blocked", fired: "missing description"},
-		{kind: "needs design", id: byNeedsDesign.ID, want: "blocked", fired: NeedsDesignLabel},
-		{kind: "external", id: byExternal.ID, want: "blocked", fired: "blocked: " + ExternalLabel},
-		{kind: "nothing", id: unblocked.ID, want: "-"},
-	} {
+		// refusedFor is the kind the row was seeded with, which a start of it
+		// must be refused for, alone; none for the control, whose start lands.
+		// The control comes last, so its landed start moves no other row.
+		refusedFor []annotation.Kind
+		// epic is the one the row sits under, whose plan in `lit show` marks it.
+		epic model.ID
+	}
+	cases := []agreementCase{
+		{kind: "open dependency", id: byDependency.ID, want: "blocked", fired: "blocked by: " + depBlocker.ID.Raw(), refusedFor: []annotation.Kind{annotation.OpenDependency}, epic: home.ID},
+		{kind: "inherited dependency", id: byInherited.ID, want: "blocked", fired: "blocked by: " + epicBlocker.ID.Raw() + " (via epic)", refusedFor: []annotation.Kind{annotation.InheritedDependency}, epic: gatedEpic.ID},
+		{kind: "earlier sibling pending", id: bySibling.ID, want: "blocked", fired: "earlier sibling " + firstSibling.ID.Raw() + " still open", refusedFor: []annotation.Kind{annotation.EarlierSiblingPending}, epic: epic.ID},
+		{kind: "missing required field", id: byMissingField.ID, want: "blocked", fired: "missing description", refusedFor: []annotation.Kind{annotation.MissingField}, epic: home.ID},
+		{kind: "needs design", id: byNeedsDesign.ID, want: "blocked", fired: NeedsDesignLabel, refusedFor: []annotation.Kind{annotation.NeedsDesign}, epic: home.ID},
+		{kind: "external", id: byExternal.ID, want: "blocked", fired: "blocked: " + ExternalLabel, refusedFor: []annotation.Kind{annotation.External}, epic: home.ID},
+		{kind: "nothing", id: unblocked.ID, want: "-", epic: home.ID},
+	}
+	// Every kind the registry calls blocking has a row here, so a kind it adds
+	// fails this test until the fixture seeds it, rather than passing unseen.
+	for _, kind := range annotation.Kinds() {
+		if kind.ReadinessRole() == annotation.RoleBlocking && !slices.ContainsFunc(cases, func(tc agreementCase) bool { return slices.Equal(tc.refusedFor, []annotation.Kind{kind}) }) {
+			t.Errorf("blocking kind %s has no row in this fixture", kind)
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
 			fromBacklog, rendered := blockedCellFromBacklog(h, tc.id)
 			if tc.fired != "" && !strings.Contains(rendered, tc.fired) {
@@ -161,6 +255,14 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 			if fromLS != tc.want {
 				t.Errorf("blocked cell for %s (%s) = %q on both surfaces, want %q — they agree on "+
 					"the wrong answer", tc.id, tc.kind, fromLS, tc.want)
+			}
+			if got := epicPlanBlockingKinds(h, tc.epic, tc.id); !slices.Equal(got, tc.refusedFor) {
+				t.Errorf("epic plan marks %s (%s) blocked for %v, want %v — the column says %q",
+					tc.id, tc.kind, got, tc.refusedFor, fromLS)
+			}
+			if got := startRefusalKinds(h, tc.id); !slices.Equal(got, tc.refusedFor) {
+				t.Errorf("start %s (%s) refused for %v, want %v — the column says %q",
+					tc.id, tc.kind, got, tc.refusedFor, fromLS)
 			}
 		})
 	}

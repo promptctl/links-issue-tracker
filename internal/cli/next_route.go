@@ -394,10 +394,10 @@ const (
 //
 // Two rules cover the whole table. A lane another checkout holds right now is
 // routed around, whatever is in it. In any other lane — this checkout's own,
-// or nobody's — startable work is served, and work in flight is handed back
-// when the lane is ours and served when it is nobody's: an in-progress row in
-// a lane nobody holds is abandoned by definition, because whoever started it
-// no longer holds a claim there (links-claims-y6yz).
+// or nobody's — work in flight is handed back when the lane is ours, and any
+// other row is served when nothing blocks it: an in-progress row in a lane
+// nobody holds is abandoned by definition, because whoever started it no longer
+// holds a claim there, so it is taken over like work never started.
 //
 // The row's own quiet clock — its last write by anyone — does not enter here:
 // with the lane's standing the one authority on whether anybody holds it, that
@@ -405,13 +405,13 @@ const (
 // it as a description of the row rather than a verdict about the lane.
 // [LAW:single-enforcer]
 //
-// Readiness is asked only of startable rows, with one exception. An in-flight
-// row is not gated by its dependencies — it is already past the point where
-// they applied — so a blocked-but-started row of ours is still resumed and a
-// blocked-but-started row of nobody's is still served. The external label is
-// the exception because it is not a precondition of starting: it says no work
-// in this repository moves the row, which is as true in flight as before, so a
-// row it holds is routed around in every state.
+// Readiness gates what is served, started or not: serving a row means advising
+// `lit start` on it, and the start's readiness gate (refuseBlockedStart)
+// refuses a blocked row in every status, so serving one would advise a refusal.
+// A blocked row in flight in our own lane is still resumed — resuming is no
+// start, and the holder finishes it with `lit done` — except under the external
+// label, which says no work in this repository moves the row, as true in flight
+// as before, so a row it holds is routed around in every state.
 func capacityFor(row annotation.AnnotatedIssue, standing claims.Standing, self model.Attribution) capacity {
 	relation := relationOf(standing, self)
 	started := row.Category() == model.CategoryActive
@@ -419,14 +419,12 @@ func capacityFor(row annotation.AnnotatedIssue, standing claims.Standing, self m
 	switch {
 	case relation == laneHeldForeign, readiness.AwaitsOutside():
 		return routeAround
-	case !started && readiness.IsReady():
-		return serveWork
-	case !started:
-		return routeAround
-	case relation == laneOurs:
+	case started && relation == laneOurs:
 		return resumeWork
+	case readiness.IsReady():
+		return serveWork
 	}
-	return serveWork
+	return routeAround
 }
 
 // ownScope reads this checkout's held lanes, and the epics they sit in,
@@ -806,10 +804,9 @@ type blockerReach struct {
 // whatever about itself also holds it. The walk is transitive, so each of
 // those tickets is named in Blocked beside it, named in Held, or underway in
 // our scope in another checkout — a chain whose every end awaits an outside
-// event has nothing here to file against. Prerequisites count as capacityFor
-// counts them: work in flight is past them, and the walk does not descend it,
-// while the external label holds work in every state. Read off all the work,
-// not the kind: the kind is the best of that work, and a held kind outranks
+// event has nothing here to file against. Prerequisites hold work in every
+// state, as capacityFor and the walk read them, and so does the external label.
+// Read off all the work, not the kind: the kind is the best of that work, and a held kind outranks
 // not-ready, so it keeps no trace of what the rest waits on. With no work in
 // view nothing seen holds a dependency, so an out-of-view one is clearable.
 func blockersOf(deps []gatedDep, workToward map[model.ID][]annotation.AnnotatedIssue) []blockerReach {
@@ -817,7 +814,7 @@ func blockersOf(deps []gatedDep, workToward map[model.ID][]annotation.AnnotatedI
 	for i, dep := range deps {
 		waitsElsewhere := slices.ContainsFunc(workToward[dep.ID], func(work annotation.AnnotatedIssue) bool {
 			readiness := ClassifyReadiness(work.Annotations)
-			return readiness.AwaitsOutside() || work.Category() == model.CategoryNotStarted && len(readiness.Prerequisites()) > 0
+			return readiness.AwaitsOutside() || len(readiness.Prerequisites()) > 0
 		})
 		blockers[i] = blockerReach{depReach: dep.depReach, Clearable: !waitsElsewhere}
 	}
@@ -876,11 +873,10 @@ func workTowardEach(rows []annotation.AnnotatedIssue, details, epics map[model.I
 // way: a blocker that cannot be started is cleared by whatever clears its own
 // prerequisites — its dependencies, and the earlier ticket of its lane, which
 // readiness holds it behind just the same — and a walk that stopped one hop
-// down would report as stuck a path with a ready ticket further along it. Work
-// already in flight is past its prerequisites (capacityFor), so the walk does
-// not descend it: it is takeable or held, never cleared from below. The rows in
-// scope are taken in
-// rank order and each one's chain is walked to its end before the next row's
+// down would report as stuck a path with a ready ticket further along it.
+// Prerequisites hold work in flight as they hold work not started — a start of
+// either is refused while they are open — so the walk descends both. The rows in
+// scope are taken in rank order and each one's chain is walked to its end before the next row's
 // begins, so the first takeable dependency is the one gating our highest-ranked
 // row, however far down its chain it sits: rank is the one ordering routing
 // applies, and a nearer dependency of a lower-ranked row does not outrank it.
@@ -931,9 +927,6 @@ func gatingDependencies(rows []annotation.AnnotatedIssue, laneOf func(annotation
 		chain := []onPath{{row: gated}}
 		for i := 0; i < len(chain); i++ {
 			at := chain[i]
-			if at.row.Category() != model.CategoryNotStarted {
-				continue
-			}
 			for _, prerequisite := range ClassifyReadiness(at.row.Annotations).Prerequisites() {
 				id := prerequisite.ticket()
 				if seen[id] {

@@ -349,14 +349,17 @@ func TestTheStatuslineRollupProgressMatchesTheClaimLine(t *testing.T) {
 		}
 	}
 
+	// The lane is worked in its order: the second ticket starts once the first
+	// is done, since an open earlier lane-mate blocks it.
 	runCLIInDir(t, dir, "start", first, "--by", "agent")
 	matches("starting the first ticket", statusline.RollupProgress{CompletedCount: 0, TotalCount: 2})
+	runCLIInDir(t, dir, "done", first)
 	runCLIInDir(t, dir, "start", second, "--by", "agent")
-	runCLIInDir(t, dir, "done", second)
 	runCLIInDir(t, dir, "next")
-	matches("lit next handing the first ticket back", statusline.RollupProgress{CompletedCount: 1, TotalCount: 2})
-	runCLIInDir(t, dir, "start", second, "--by", "agent")
-	matches("starting the closed ticket", statusline.RollupProgress{CompletedCount: 0, TotalCount: 2})
+	matches("lit next handing the second ticket back", statusline.RollupProgress{CompletedCount: 1, TotalCount: 2})
+	runCLIInDir(t, dir, "done", second)
+	runCLIInDir(t, dir, "start", first, "--by", "agent")
+	matches("starting the closed ticket", statusline.RollupProgress{CompletedCount: 1, TotalCount: 2})
 }
 
 // After each command that records the work, the file's status is the status
@@ -382,6 +385,9 @@ func TestTheStatuslineStatusMatchesTheTicketsStatus(t *testing.T) {
 		}
 	}
 
+	// Two tickets in flight at once need two lanes: an open earlier lane-mate
+	// blocks a start.
+	runCLIInDir(t, dir, "update", second, "--lane", "second")
 	runCLIInDir(t, dir, "start", first, "--by", "agent")
 	matches("starting the first ticket", first, "plan")
 	runCLIInDir(t, dir, "move", first, "--to", "impl")

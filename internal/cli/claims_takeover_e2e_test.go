@@ -123,7 +123,7 @@ func TestStartRefusesAndThenTakesOverAFreshForeignClaim(t *testing.T) {
 	if checkouts[1] == checkouts[2] {
 		t.Fatalf("transfer notice = %q, want two different checkouts: alpha and bravo are different clones", out)
 	}
-	if got, want := startFacts(t), map[string]any{"start.lane_family_issues": float64(1), "start.lane_held": true, "start.handover": true, "start.transfer_announced": true}; !reflect.DeepEqual(got, want) {
+	if got, want := startFacts(t), map[string]any{"start.blocking_kinds": []any{}, "start.lane_family_issues": float64(1), "start.lane_held": true, "start.handover": true, "start.transfer_announced": true}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("takeover start event facts = %v, want %v", got, want)
 	}
 
@@ -185,7 +185,7 @@ func TestStartOnAnExpiredForeignClaimIsSilent(t *testing.T) {
 	out := runCLIInDir(t, bravo, "start", ticket, "--by", "bravo-agent")
 	// The write still hands alpha's record over to bravo; it is the lane's
 	// standing that keeps the handover unannounced, and the event says which.
-	if got, want := startFacts(t), map[string]any{"start.lane_family_issues": float64(1), "start.lane_held": false, "start.handover": true, "start.transfer_announced": false}; !reflect.DeepEqual(got, want) {
+	if got, want := startFacts(t), map[string]any{"start.blocking_kinds": []any{}, "start.lane_family_issues": float64(1), "start.lane_held": false, "start.handover": true, "start.transfer_announced": false}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("start over an expired claim event facts = %v, want %v", got, want)
 	}
 	// "--take", "take over" and "taking over" rather than a bare "take": the
@@ -292,7 +292,8 @@ func TestStartTakesOverALiveLaneUnderOneSharedIdentity(t *testing.T) {
 // establishing event, so nobody holds the ticket, and its first start must
 // stay silent.
 //
-// A sibling is started first so the lane is held when the preset ticket is:
+// A sibling is started and finished first so the lane is held when the preset
+// ticket is, with nothing ahead of it in the lane to refuse its start:
 // on an unclaimed lane the notice is never asked for, and the case would pass
 // whatever the handover said. On a held lane it is the handover Apply reports
 // that has to be absent, and reading "assignee set at creation" as "previously
@@ -323,6 +324,7 @@ func TestStartOnAPresetAssigneeAnnouncesNoTransfer(t *testing.T) {
 	sibling := extractTicketID(t, runCLIInDir(t, repo, "new", "--title", "sibling", "--topic", "takeover-e2e", "--type", "task", "--parent", epic))
 	ticket := extractTicketID(t, runCLIInDir(t, repo, "new", "--title", "preset", "--topic", "takeover-e2e", "--type", "task", "--parent", epic, "--assignee", "alice"))
 	runCLIInDir(t, repo, "start", sibling, "--by", "alice")
+	runCLIInDir(t, repo, "done", sibling, "--by", "alice")
 
 	out := runCLIInDir(t, repo, "start", ticket, "--by", "alice")
 	if strings.Contains(out, "claim transferred") {

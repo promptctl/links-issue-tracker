@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/backup"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -54,6 +55,7 @@ var reasonCodes = map[string]int{
 	"sync_divergence":             5,
 	"takeover_unconfirmed":        3,
 	"template_shape_refused":      3,
+	"ticket_blocked":              3,
 	"transient_gc_contention":     1,
 	"write_conflict":              5,
 	"unknown_command":             3,
@@ -168,6 +170,7 @@ func TestCommandErrorReason(t *testing.T) {
 		{"takeover without --take", takeoverUnconfirmedError{Message: "claimed here: … — this lane is claimed and active; pass --take to confirm the takeover"}, "takeover_unconfirmed"},
 		{"takeover declined", takeoverUnconfirmedError{Message: "takeover declined"}, "takeover_unconfirmed"},
 		{"takeover declined wrapped", fmt.Errorf("start: %w", takeoverUnconfirmedError{Message: "takeover declined"}), "takeover_unconfirmed"},
+		{"blocked start wrapped", fmt.Errorf("start: %w", blockedStartError{issueID: "t-1", first: blockedLine{reason: BlockingReason{Kind: annotation.NeedsDesign, Detail: NeedsDesignLabel}}}), "ticket_blocked"},
 		// Both purge-gate arms.
 		{"purge without --yes", purgeUnconfirmedError{Message: "purging links-x cannot be undone; pass --yes to confirm it"}, "purge_unconfirmed"},
 		{"purge declined", purgeUnconfirmedError{Message: "purge declined"}, "purge_unconfirmed"},

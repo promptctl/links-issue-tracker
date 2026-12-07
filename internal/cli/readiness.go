@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
 // This file is the annotation→policy boundary. Each annotation kind declares
@@ -56,6 +58,52 @@ func (r BlockingReason) Phrase() string {
 		return fmt.Sprintf("earlier sibling %s still open", r.ticket())
 	default:
 		panic("BlockingReason.Phrase: blocking kind with no phrasing: " + r.Kind.String())
+	}
+}
+
+// reasonSite is where a blocked issue sits: its own relations and those of the
+// epics above it. A reason's clearing act can name another ticket — the epic an
+// inherited blocker's edge lives on — and that ticket is read from here.
+type reasonSite struct {
+	subject storage.IssueRelations
+	epics   map[model.ID]storage.IssueRelations
+}
+
+// clears says what makes this reason stop blocking the issue at site: the work
+// that discharges it, and the command that does, worded for the refusal of a
+// start. It is Phrase's companion, keyed by the same kinds.
+// [LAW:one-source-of-truth] The refusal reads every reason through here and
+// never lists kinds of its own, so a kind the registry adds reaches it with no
+// second list to keep current.
+// [LAW:no-silent-failure] The default panics, as Phrase's does: a kind with no
+// clearing act must fail loudly, not reach an agent as a reason it cannot act on.
+func (r BlockingReason) clears(site reasonSite) string {
+	id := site.subject.Issue.ID
+	if label, ok := blockingLabelOf(r.Kind); ok {
+		return fmt.Sprintf("clears when `lit label rm %s %s` removes the label, once the work it marks is settled", id, label)
+	}
+	if label, ok := r.dependency(); ok {
+		// Every edge that holds the blocker: the issue's own, unless the reason
+		// is inherited, and each epic above that carries it. One id is named
+		// once, as the direct edge, even where an epic carries it too, and
+		// dropping only that edge would leave the epic's holding.
+		holders := carriersOf(site.subject, site.epics, label.id)
+		if !label.viaEpic {
+			holders = append([]model.ID{id}, holders...)
+		}
+		drops := make([]string, len(holders))
+		for i, holder := range holders {
+			drops[i] = fmt.Sprintf("`lit dep rm %s --blocked-by %s`", holder, label.id)
+		}
+		return fmt.Sprintf("clears when %s is done or closed, or when %s drops every edge that holds it", label.id, strings.Join(drops, " and "))
+	}
+	switch r.Kind {
+	case annotation.EarlierSiblingPending:
+		return fmt.Sprintf("clears when %s is done or closed, or when %s leaves that lane (`lit update %s --lane <key>`) or is ranked ahead of it (`lit rank %s --above %s`)", r.ticket(), id, id, id, r.ticket())
+	case annotation.MissingField:
+		return fmt.Sprintf("clears when the ticket's %s is set", r.Detail)
+	default:
+		panic("BlockingReason.clears: blocking kind with no clearing act: " + r.Kind.String())
 	}
 }
 

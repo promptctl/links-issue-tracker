@@ -185,7 +185,7 @@ func issueRelationsOf(ctx context.Context, st storage.Store, id model.ID) (stora
 // issue already depends on directly is named once, as the direct edge. No
 // inherited edge is a rank inversion of this issue: rank hygiene of the epic's
 // own edge is a fact about the epic, which lit doctor's inversion pass orders.
-func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry heldAncestry, dependencies storage.DependencyOrder) annotation.Annotator {
+func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry heldAncestry, dependencyOrder func() (storage.DependencyOrder, error)) annotation.Annotator {
 	// [LAW:dataflow-not-control-flow] Dependency lookup runs for every issue;
 	// empty blockers list means no annotations, not a skipped operation.
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
@@ -213,6 +213,10 @@ func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry h
 				Kind:    annotation.OpenDependency,
 				Message: dep.ID.Raw(),
 			})
+			dependencies, err := dependencyOrder()
+			if err != nil {
+				return nil, err
+			}
 			if dependencies.Inverted(issue, dep) {
 				annotations = append(annotations, annotation.Annotation{
 					Kind:    annotation.RankInversion,
@@ -259,13 +263,36 @@ func fetchContainerAncestry(ctx context.Context, fetch relationsFetch, subjects 
 	}
 	gates := make(map[model.ID][]model.Issue, len(relations))
 	for epicID, epic := range relations {
-		for _, dep := range epic.BlockedBy {
-			if dep.InPlay() {
-				gates[epicID] = append(gates[epicID], dep)
-			}
-		}
+		gates[epicID] = epicGates(epic)
 	}
 	return epicAncestry{relations: relations, gates: gates}, nil
+}
+
+// epicGates returns the unfinished blockers of an epic: the blockers it passes
+// down to every issue under it. [LAW:one-source-of-truth] The ancestry the
+// readiness gates read and the refusal that names an inherited blocker's epic
+// (carriersOf) both read this one rule.
+func epicGates(epic storage.IssueRelations) []model.Issue {
+	var gates []model.Issue
+	for _, dep := range epic.BlockedBy {
+		if dep.InPlay() {
+			gates = append(gates, dep)
+		}
+	}
+	return gates
+}
+
+// carriersOf returns the epics above subject, nearest first, that pass blocker
+// down to it. One blocker can sit on several of them, and removing one edge
+// leaves the others holding the subject back, so every one is named.
+func carriersOf(subject storage.IssueRelations, epics map[model.ID]storage.IssueRelations, blocker model.ID) []model.ID {
+	var carriers []model.ID
+	for epicID := range epicsAbove(subject, epics) {
+		if slices.ContainsFunc(epicGates(epics[epicID]), func(gate model.Issue) bool { return gate.ID == blocker }) {
+			carriers = append(carriers, epicID)
+		}
+	}
+	return carriers
 }
 
 // climbContainers loads the relations of every epic above the given issues, one

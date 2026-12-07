@@ -72,6 +72,7 @@ Every reason, with the code it arrives on:
 | `template_shape_refused` | 3 | A template override on disk has the wrong shape |
 | `stored_prefix_refused` | 3 | The `issue_prefix` stored in the workspace config is not a legal prefix |
 | `takeover_unconfirmed` | 3 | The lane is held by another checkout; `--take` was not passed |
+| `ticket_blocked` | 3 | `lit start` refused a blocked ticket; the message names every reason it is blocked and what clears each one |
 | `purge_unconfirmed` | 3 | `lit purge` was not confirmed: `--yes` was not passed, or the prompt was declined |
 | `outside_git_workspace` | 3 | The working directory is not in a git repository/worktree |
 | `workspace_not_initialized` | 3 | The repository has no lit workspace (`lit init` has never run) |
@@ -156,7 +157,10 @@ The verbs that cross a category enter that category's first status:
 `lit new` and `lit open` enter the first not-started status, `lit start` the
 first active one, and `lit done` and `lit close` the first finished one. A verb
 that names the category the ticket is already in leaves it where it is, so
-`lit start` on active work reclaims it in the status it reached. Two paths lead
+`lit start` on active work reclaims it in the status it reached. A start that
+takes a blocked ticket is refused in every status: into active, over from
+another checkout, or back. A repeat start in a lane this checkout holds takes
+nothing, and lands. Two paths lead
 to finished: `done` (the work finished) and `close` (wontfix / obsolete /
 duplicate / superseded). The distinction is recorded in history.
 
@@ -363,7 +367,8 @@ those lanes that gates one of them. After that the epic continues into any of it
 other lanes no other checkout holds right now. A claim whose holder has been
 silent in the lane for the freshness window has expired, and an expired claim is
 not a claim: the lane is unclaimed, nothing about the old claim is printed, and
-`lit start` on it needs no ceremony. Only a lane another checkout holds right now
+`lit start` on it needs no ceremony unless the ticket is blocked, which `next`
+never serves, started or not, because `lit start` refuses it. Only a lane another checkout holds right now
 is passed over, and reaching one takes a deliberate `lit start` on it, which asks
 to confirm the takeover or requires `--take` when there is no terminal to ask. A
 checkout whose epic has open work it cannot reach is offered first a ready
@@ -828,7 +833,7 @@ Status lifecycle (Agent Operations):
 
 | Command | Transition | Flags | Notes |
 |---------|-----------|-------|-------|
-| `lit start` | any status → the first active status | `[--take]` | Claims the issue and assigns it to you; from finished it is a reopen-and-claim. A ticket already active stays in the status it reached and is reclaimed there. `--take` confirms taking over a lane another checkout holds fresh, and is how a caller with no terminal to prompt does it. |
+| `lit start` | any status → the first active status | `[--take]` | Claims the issue and assigns it to you; from finished it is a reopen-and-claim. A ticket already active stays in the status it reached and is reclaimed there. `--take` confirms taking over a lane another checkout holds fresh, and is how a caller with no terminal to prompt does it. Refused (`ticket_blocked`) when it would take a blocked ticket, before any takeover is asked: the message names every reason the ticket is blocked and what clears each one, and no flag gets past it. |
 | `lit done` | any unfinished status → the first finished status | | Success path; prints post-close capture guidance. Transitions are target-state: the verb names the destination category, whatever the current status. Reads no plan review: a ticket finishes the same way whatever reviews its plan has. An epic is answered by its children. |
 | `lit close` | any unfinished status → the first finished status | `--resolution <duplicate\|superseded\|obsolete\|wontfix> [--of <canonical-id>]` | Closing without finishing; `--of` names the canonical ticket for the redirecting resolutions (required for those, unrepresentable otherwise). |
 | `lit open` | any started or finished status → the first not-started status | | Returns the issue to the backlog; ownership (assignee) is untouched — only `start` rewrites it. |
