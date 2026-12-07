@@ -76,11 +76,11 @@ type heldAuthorizeFunc = func(ctx context.Context, inv Invocation, ap *app.App, 
 // admitFunc is what a transition asks of the plan it would write before it may
 // write it: the refusal, or nil. A start asks readiness of the ticket it takes
 // (refuseBlockedStart); a transition that asks nothing passes admitAll.
-type admitFunc = func(ctx context.Context, inv Invocation, ap *app.App, plan claims.StatusPlan) error
+type admitFunc = func(ctx context.Context, inv Invocation, ap *app.App, plan claims.LanePlan) error
 
 // admitAll is the admitFunc of a transition that asks nothing of the issue
 // beyond the hold.
-func admitAll(context.Context, Invocation, *app.App, claims.StatusPlan) error { return nil }
+func admitAll(context.Context, Invocation, *app.App, claims.LanePlan) error { return nil }
 
 // withHoldGate is the one wiring of the hold gate onto a transition: it
 // registers the single --take flag, runs authorizeHold ahead of the
@@ -168,8 +168,8 @@ func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) 
 // admit is asked of every transition the gate weighs, whoever holds the lane,
 // after the issue's own refusals and before the hold: crossing a hold cannot
 // satisfy it, so a takeover is not worth confirming for what it refuses. It is
-// handed the plan Apply would write, reclaim included, and what that plan
-// takes decides its verdict. [LAW:dataflow-not-control-flow]
+// handed the plan Apply would write with its lane decided (claims.LanePlan),
+// and what that plan takes decides its verdict. [LAW:dataflow-not-control-flow]
 func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, admit admitFunc, take bool, freshness func() (claims.Freshness, error), gather func() (checkoutFacts, error)) (model.Action, holdReading, string, error) {
 	// A takeover is worth confirming only for a transition that can land. The
 	// issue's own rules refuse a frozen issue, a container, and a move across
@@ -193,7 +193,7 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	start, starts := action.(model.Start)
+	_, starts := action.(model.Start)
 	if !plan.Records() && !starts {
 		return action, holdReading{}, "", nil
 	}
@@ -229,25 +229,22 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 		}
 		return laneReading{standing: lane.Standing(fresh, checkouts.local), addresses: checkouts.addresses}, nil
 	})
-	// A start the ticket's record calls a repeat is owed a write only when this
-	// checkout does not hold the lane now: somebody took it since, or the claim
-	// expired. Either way the start takes the lane back. Only that start asks
-	// the lane before admit; every other take is refused for what it takes
-	// before the hold is read.
-	if starts && !plan.Records() {
+	// What the transition takes is the plan's, decided on the lane: a start its
+	// record says takes nothing asks it, and takes the lane back from whoever
+	// holds it now or from an expired claim. Any other transition is decided by
+	// its record, so admit refuses it before the hold is read.
+	taking, err := plan.OnLane(func() (bool, error) {
 		reading, err := read()
 		if err != nil {
-			return nil, holdReading{}, "", err
+			return false, err
 		}
-		if relationOf(reading.standing, self) != laneOurs {
-			start.Reclaim = true
-			action = start
-			if plan, err = landable(prior, action, self, set, now); err != nil {
-				return nil, holdReading{}, "", err
-			}
-		}
+		return relationOf(reading.standing, self) == laneOurs, nil
+	})
+	if err != nil {
+		return nil, holdReading{}, "", err
 	}
-	if err := admit(ctx, inv, ap, plan); err != nil {
+	action = taking.Action()
+	if err := admit(ctx, inv, ap, taking); err != nil {
 		return nil, holdReading{}, "", err
 	}
 	reading, err := read()

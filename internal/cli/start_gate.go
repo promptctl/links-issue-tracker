@@ -27,12 +27,12 @@ import (
 // Every start records what it takes and every reason that blocks the issue,
 // before the verdict, so a refused start's event and a landed one carry the
 // same facts, and an empty list says the gate found nothing. [LAW:nothing-unseen]
-func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan claims.StatusPlan) error {
+func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan claims.LanePlan) error {
 	requiredFields, err := readyRequiredFields(ctx, inv.Env, ap)
 	if err != nil {
 		return err
 	}
-	annotated, err := annotateIssues(ctx, ap.Store, requiredFields, []model.Issue{plan.Current})
+	annotated, err := annotateIssues(ctx, ap.Store, requiredFields, []model.Issue{plan.Plan().Current})
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func refuseBlockedStart(ctx context.Context, inv Invocation, ap *app.App, plan c
 	if !blocked || !plan.Takes() {
 		return nil
 	}
-	return blockedStartError{blocked: blockedIssue{relations: annotated.details[plan.Current.ID], ancestry: annotated.ancestry}, reasons: reasons}
+	return blockedStartError{blocked: blockedIssue{relations: annotated.details[plan.Plan().Current.ID], ancestry: annotated.ancestry}, reasons: reasons}
 }
 
 // blockedStartError is the readiness gate's refusal of a start: the issue as

@@ -140,24 +140,67 @@ func PlanStatus(issue model.Issue, events []model.IssueEvent, action model.Statu
 	return StatusPlan{Current: issue, Updated: updated, Prior: prior, Post: post, action: action}, nil
 }
 
-// Takes reports that the transition is a start that takes the ticket: into a
-// new status, to a holder that did not hold it — nobody's claim before, or
-// another checkout's — or back with the lane a sibling's start moved away. A
-// new assignee in the holding checkout takes nothing, because the checkout is
-// the holder and every session in it the same one; it still Records.
-func (p StatusPlan) Takes() bool {
-	start, starts := p.action.(model.Start)
-	holderMoves := p.Post.Established != p.Prior.Established || p.Post.Checkout != p.Prior.Checkout
-	return starts && (p.Updated.StatusValue() != p.Current.StatusValue() || holderMoves || start.Reclaim)
+// LanePlan is a StatusPlan with what it does to the ticket's lane decided: the
+// one fact the ticket's own record cannot hold. Only OnLane builds one, so what
+// a transition takes cannot be read off a plan whose lane went unasked.
+// [LAW:types-are-the-program]
+type LanePlan struct {
+	plan StatusPlan
 }
+
+// OnLane decides what the transition takes, from the ticket's record and, where
+// the record leaves it open, from holdsLane: whether the taker holds the
+// ticket's lane now. A start that moves the status or the holder takes the
+// ticket whatever the lane says, so holdsLane is asked only of a start that
+// moves neither, a start whose record already names the taker. In a lane the
+// taker does not hold — a sibling's start moved it, or the claim expired — that
+// start takes the lane back, and becomes the reclaim (model.Start.Reclaim) Apply
+// records. [LAW:one-source-of-truth]
+func (p StatusPlan) OnLane(holdsLane func() (bool, error)) (LanePlan, error) {
+	start, starts := p.action.(model.Start)
+	if !starts || p.recordTakes() {
+		return LanePlan{plan: p}, nil
+	}
+	holds, err := holdsLane()
+	if err != nil {
+		return LanePlan{}, err
+	}
+	start.Reclaim = !holds
+	p.action = start
+	return LanePlan{plan: p}, nil
+}
+
+// recordTakes reports that the ticket's record alone says the transition takes
+// it: into a new status, or to a holder that did not hold it — nobody's claim
+// before, or another checkout's. A new assignee in the holding checkout moves
+// neither, because the checkout is the holder and every session in it the same
+// one.
+func (p StatusPlan) recordTakes() bool {
+	holderMoves := p.Post.Established != p.Prior.Established || p.Post.Checkout != p.Prior.Checkout
+	return p.Updated.StatusValue() != p.Current.StatusValue() || holderMoves
+}
+
+// Takes reports that the transition is a start that takes the ticket: by its
+// record, or back with a lane the taker does not hold.
+func (p LanePlan) Takes() bool {
+	start, starts := p.plan.action.(model.Start)
+	return starts && (p.plan.recordTakes() || start.Reclaim)
+}
+
+// Plan is the plan Apply writes, the lane's reclaim included.
+func (p LanePlan) Plan() StatusPlan { return p.plan }
+
+// Action is the action Apply writes: the one planned, or that start as the
+// reclaim its lane made it.
+func (p LanePlan) Action() model.StatusAction { return p.plan.action }
 
 // Records reports that the transition writes: it moves the status, the
 // claimant, or the lane's hold. A call whose target status and claimant both
 // already hold is the documented no-op — history records mutations that
 // happened, not calls that were made. A same-category start that moves the
 // claimant records who took the ticket. So does a start that takes back a
-// lane a sibling's start moved away (model.Start.Reclaim), even though this
-// ticket's own claimant has not changed.
+// lane the taker does not hold (model.Start.Reclaim, which OnLane decides),
+// even though this ticket's own claimant has not changed.
 func (p StatusPlan) Records() bool {
 	start, starts := p.action.(model.Start)
 	return p.Updated.StatusValue() != p.Current.StatusValue() || p.Post != p.Prior || starts && start.Reclaim

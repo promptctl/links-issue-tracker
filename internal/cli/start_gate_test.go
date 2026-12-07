@@ -56,31 +56,32 @@ func (f gateFixture) edit(id model.ID, plan storage.ChangePlan) {
 // the lane is read, so it prints nothing, the takeover prompt included.
 func (f gateFixture) refusal(id model.ID, args ...string) blockedStartError {
 	f.t.Helper()
-	out, refusal := f.refused(id, args...)
+	out, refusal := f.refused("agent", id, args...)
 	if out != "" {
 		f.t.Fatalf("refused start %s printed %q, want nothing", id, out)
 	}
 	return refusal
 }
 
-// repeatRefusal is refusal for a start the ticket's record calls a repeat. It
-// reads the lane before the gate, to decide whether it takes the lane back, so
-// the one line it may print is the warning that reading owes where it cannot
-// enumerate the machine's checkouts, as this harness, outside git, cannot.
-func (f gateFixture) repeatRefusal(id model.ID, args ...string) blockedStartError {
+// repeatRefusal is refusal for a start by `by` whose record says it takes
+// nothing: one by a session of the checkout the record names. It reads the lane
+// before the gate, to decide whether it takes the lane back, so the one line it
+// may print is the warning that reading owes where it cannot enumerate the
+// machine's checkouts, as this harness, outside git, cannot.
+func (f gateFixture) repeatRefusal(by string, id model.ID, args ...string) blockedStartError {
 	f.t.Helper()
-	out, refusal := f.refused(id, args...)
+	out, refusal := f.refused(by, id, args...)
 	if printed := strings.TrimPrefix(out, enumerationWarning(out)); printed != "" {
 		f.t.Fatalf("refused start %s printed %q, want nothing past the enumeration warning", id, printed)
 	}
 	return refusal
 }
 
-// refused runs `lit start id` and returns what it printed and the readiness
-// gate's refusal, failing the test on any other outcome.
-func (f gateFixture) refused(id model.ID, args ...string) (string, blockedStartError) {
+// refused runs `lit start id --by by` and returns what it printed and the
+// readiness gate's refusal, failing the test on any other outcome.
+func (f gateFixture) refused(by string, id model.ID, args ...string) (string, blockedStartError) {
 	f.t.Helper()
-	out, err := f.runTransitionAs(startSpec, id, "agent", args...)
+	out, err := f.runTransitionAs(startSpec, id, by, args...)
 	var refusal blockedStartError
 	if !errors.As(err, &refusal) {
 		f.t.Fatalf("start %s: error = %v (%T), want a blockedStartError", id, err, err)
@@ -280,7 +281,7 @@ func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 	f.started(reclaimed.ID)
 	f.startIn(foreignStream, laneMate.ID, "other")
 	f.addDependency(reclaimed.ID, blocker.ID)
-	f.repeatRefusal(reclaimed.ID)
+	f.repeatRefusal("agent", reclaimed.ID)
 
 	ours := f.task("Ours", "ours")
 	f.started(ours.ID)
@@ -293,8 +294,11 @@ func TestAStartThatTakesBlockedWorkInAnyStatusIsRefused(t *testing.T) {
 
 // Every session of the checkout that holds a ticket is the same holder, so
 // another session's start of it, blocked in flight, takes nothing and lands —
-// recording the new assignee — as the first session's repeat does. The run
-// clears the inherited session id so each --by is its own identity.
+// recording the new assignee — as the first session's repeat does. Once a
+// lane-mate's start moved the lane to another checkout, the same start takes
+// the lane back, so it is refused, --take or not, and the ticket keeps its
+// assignee. The run clears the inherited session id so each --by is its own
+// identity.
 func TestAnotherSessionOfTheHoldingCheckoutStartsBlockedWorkInFlight(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "")
@@ -309,22 +313,31 @@ func TestAnotherSessionOfTheHoldingCheckoutStartsBlockedWorkInFlight(t *testing.
 	if got := f.issueDetail(ours.ID).AssigneeValue(); got != "second-session" {
 		t.Fatalf("assignee after the second session's start = %q, want second-session", got)
 	}
+
+	f.startIn(foreignStream, f.task("Its lane-mate", "ours").ID, "other")
+	f.repeatRefusal("third-session", ours.ID, "--take")
+	if got := f.issueDetail(ours.ID).AssigneeValue(); got != "second-session" {
+		t.Fatalf("assignee after a refused start = %q, want second-session", got)
+	}
 }
 
 // An expired claim is not a claim, for the checkout that made it as for any
-// other, as `lit next` reads it: that checkout's start of its own work takes
-// the lane back, so it is refused while the work is blocked, and otherwise
-// records the reclaim that renews the claim. A 1ns window has expired every
-// claim by the next call.
+// other, as `lit next` reads it: a start of its own work by any of that
+// checkout's sessions takes the lane back, so it is refused while the work is
+// blocked, and otherwise records the reclaim that renews the claim. A 1ns
+// window has expired every claim by the next call. The run clears the
+// inherited session id so each --by is its own identity.
 func TestAStartAfterTheCheckoutsOwnClaimExpiredTakesTheLaneBack(t *testing.T) {
 	t.Parallel()
+	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "")
 	f := newGateFixture(t)
 	f.useProjectConfig("[claims]\nfreshness_window = \"1ns\"\n")
 	blocker := f.loose("Blocker")
 	held := f.task("Held", "held")
 	f.started(held.ID)
 	f.addDependency(held.ID, blocker.ID)
-	f.repeatRefusal(held.ID)
+	f.repeatRefusal("agent", held.ID)
+	f.repeatRefusal("second-session", held.ID)
 
 	free := f.task("Free", "free")
 	f.started(free.ID)
