@@ -57,7 +57,7 @@ func nextLeaf() appLeaf {
 		if err != nil {
 			return err
 		}
-		outcome := routeNext(gathered.rows, gathered.details, gathered.epics, cc.standings, cc.evidence, cc.self, gathered.scope.scopeFor(*all), asked)
+		outcome := routeNext(gathered.rows, gathered.details, gathered.epics(), cc.standings, cc.evidence, cc.self, gathered.scope.scopeFor(*all), asked)
 		primaryClone := ap.Workspace.PrimaryClone()
 		recordNextEvent(ctx, outcome, len(gathered.keepRows(asked).rows), primaryClone)
 		ap.Statusline.Record(nextStatuslineFacts(outcome, !filter.narrows() && !*all, cc.evidence)...)

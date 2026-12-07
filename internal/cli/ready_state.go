@@ -185,9 +185,12 @@ func issueRelationsOf(ctx context.Context, st storage.Store, id model.ID) (stora
 // issue already depends on directly is named once, as the direct edge. No
 // inherited edge is a rank inversion of this issue: rank hygiene of the epic's
 // own edge is a fact about the epic, which lit doctor's inversion pass orders.
-func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry heldAncestry, dependencies storage.DependencyOrder) annotation.Annotator {
+func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry heldAncestry, dependencyOrder func() (storage.DependencyOrder, error)) annotation.Annotator {
 	// [LAW:dataflow-not-control-flow] Dependency lookup runs for every issue;
-	// empty blockers list means no annotations, not a skipped operation.
+	// empty blockers list means no annotations, not a skipped operation. The
+	// rank-inversion question is asked of each open direct dependency, and
+	// dependencyOrder answers it from one whole-store read made on the first
+	// ask (dependencyOrderOnce), so a pass that meets none reads nothing.
 	return func(_ context.Context, issue model.Issue) ([]annotation.Annotation, error) {
 		detail := details[issue.ID]
 		// Collect the blocking deps and sort by ID for stable annotation
@@ -213,6 +216,10 @@ func newBlockerAnnotator(details map[model.ID]storage.IssueRelations, ancestry h
 				Kind:    annotation.OpenDependency,
 				Message: dep.ID.Raw(),
 			})
+			dependencies, err := dependencyOrder()
+			if err != nil {
+				return nil, err
+			}
 			if dependencies.Inverted(issue, dep) {
 				annotations = append(annotations, annotation.Annotation{
 					Kind:    annotation.RankInversion,
@@ -370,8 +377,31 @@ func fetchHeldAncestry(ctx context.Context, fetch relationsFetch, subjects map[m
 // hold subject back, sorted by id, each named once.
 func (h heldAncestry) inheritedDependencies(subject storage.IssueRelations) []model.Issue {
 	return slices.DeleteFunc(h.ancestry.inheritedDependencies(subject), func(gate model.Issue) bool {
-		return h.waitsOn[gate.ID][subject.Issue.ID]
+		return !h.holdsBack(gate.ID, subject)
 	})
+}
+
+// gatingEpics returns the epics above subject, nearest first, whose gate on
+// blocker holds subject back. One blocker can gate several of them, and
+// removing one edge leaves the others holding the subject back, so every one
+// is named.
+// [LAW:one-source-of-truth] It reads the gates and the rule
+// inheritedDependencies reads, so it names no edge readiness did not count.
+func (h heldAncestry) gatingEpics(subject storage.IssueRelations, blocker model.ID) []model.ID {
+	var epics []model.ID
+	for epicID := range epicsAbove(subject, h.ancestry.relations) {
+		gates := slices.ContainsFunc(h.ancestry.gates[epicID], func(gate model.Issue) bool { return gate.ID == blocker })
+		if gates && h.holdsBack(blocker, subject) {
+			epics = append(epics, epicID)
+		}
+	}
+	return epics
+}
+
+// holdsBack reports whether an epic's gate holds subject back: every issue
+// under the epic but one the gate already waits on.
+func (h heldAncestry) holdsBack(gate model.ID, subject storage.IssueRelations) bool {
+	return !h.waitsOn[gate][subject.Issue.ID]
 }
 
 // fetchWaitGraph loads the links that can hold of every issue reachable from

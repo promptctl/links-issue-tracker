@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
@@ -72,23 +73,51 @@ type holdReading struct {
 // guards, run after the gate with what it read.
 type heldAuthorizeFunc = func(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, hold holdReading) (afterApply, error)
 
+// admitFunc is what a transition asks of the plan it would write before it may
+// write it: the refusal, or nil. A start asks readiness of the ticket it takes
+// (refuseBlockedStart); a transition that asks nothing passes admitAll.
+type admitFunc = func(ctx context.Context, inv Invocation, ap *app.App, plan claims.LanePlan) error
+
+// admitAll is the admitFunc of a transition that asks nothing of the issue
+// beyond the hold.
+func admitAll(context.Context, Invocation, *app.App, claims.LanePlan) error { return nil }
+
 // withHoldGate is the one wiring of the hold gate onto a transition: it
 // registers the single --take flag, runs authorizeHold ahead of the
 // transition's own hook, and prints the takeover line ahead of whatever that
-// hook owes. `start`, `phase` and `done` — the verbs that act on work in
+// hook owes. `start`, `move` and `done` — the verbs that act on work in
 // flight — are built through it, so the three cannot disagree about who may
-// act or what crossing a hold takes. [LAW:single-enforcer]
-func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
+// act or what crossing a hold takes. [LAW:single-enforcer] admit is what the
+// transition asks of the plan it would write, run in the gate's fixed order, so
+// a verb with a precondition of its own supplies it as a value rather than as a
+// branch here. [LAW:dataflow-not-control-flow]
+func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 	return func(fs *cobraFlagSet) authorizeFunc {
 		take := fs.Bool("take", false, "Confirm acting on a ticket whose lane another checkout holds right now (required for non-interactive callers; without it an interactive terminal is prompted instead)")
-		// One enumeration of this machine's checkouts per invocation, made the
-		// first time a gate needs it: `lit bulk` gates every id against the
-		// same machine, and the enumeration is a subprocess.
+		// One read of the freshness window and one enumeration of this
+		// machine's checkouts per invocation, each made the first time a gate
+		// needs it: `lit bulk` gates every id against the same machine, and the
+		// enumeration is a subprocess.
+		var read *claims.Freshness
 		var gathered *checkoutFacts
 		return func(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action) (model.Action, afterApply, error) {
+			freshness := func() (claims.Freshness, error) {
+				if read == nil {
+					fresh, err := readFreshness(ctx, inv.Env, ap)
+					if err != nil {
+						return claims.Freshness{}, err
+					}
+					read = &fresh
+				}
+				return *read, nil
+			}
 			checkouts := func() (checkoutFacts, error) {
 				if gathered == nil {
-					facts, err := gatherCheckouts(ctx, inv.Env, inv.Stdout, ap)
+					fresh, err := freshness()
+					if err != nil {
+						return checkoutFacts{}, err
+					}
+					facts, err := enumerateCheckouts(inv.Env, inv.Stdout, ap, fresh)
 					if err != nil {
 						return checkoutFacts{}, err
 					}
@@ -96,7 +125,7 @@ func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 				}
 				return *gathered, nil
 			}
-			action, hold, takeover, err := authorizeHold(ctx, inv, ap, issueID, prior, action, *take, checkouts)
+			action, hold, takeover, err := authorizeHold(ctx, inv, ap, issueID, prior, action, admit, *take, freshness, checkouts)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -117,11 +146,14 @@ func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 // another checkout holds the lane right now, demands the deliberate act before
 // the transition may proceed. Every other lane — unclaimed, this checkout's
 // own, or one whose claim has expired, which is unclaimed — passes with no
-// ceremony: when this checkout was the lane's last taker, the gate pays
-// one read of the lane's family and nothing else, with no config and no
-// enumeration of the machine's checkouts. The read stays off the store's size,
-// because a transition asks about one lane; `next` and `backlog` route across
-// all of them.
+// ceremony: when this checkout holds the lane, the gate pays one read of the
+// lane's family and of the freshness window, and no enumeration of the
+// machine's checkouts.
+// Its reads stay off the store's size, because a transition asks about one lane
+// — and a start about one issue's readiness; `next` and `backlog` route across
+// all of them. The one exception is a start of a ticket with an open direct
+// dependency: annotating it reads the store's dependency order, as it does on
+// every surface that annotates the ticket (dependencyOrderOnce).
 //
 // The self it reads against is this checkout, the attribution Store.Apply
 // stamps on the event, so "ours" here is exactly the holder the write will
@@ -130,9 +162,17 @@ func withHoldGate(inner heldAuthorizeFunc) func(*cobraFlagSet) authorizeFunc {
 // takeover is the line owed once Apply lands when --take crossed a foreign
 // hold, so a transition that fails after the gate announces no takeover.
 // The action returned is the one Apply writes: a start on a ticket whose own record
-// already names this checkout, in a lane somebody took since, comes back as a
-// reclaim, so taking the lane back records the event that does it.
-func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, take bool, gather func() (checkoutFacts, error)) (model.Action, holdReading, string, error) {
+// already names this checkout, in a lane this checkout does not hold now —
+// somebody took it since, or this checkout's claim expired — comes back as a
+// reclaim, so taking the lane back records the event that does it. An expired
+// claim is not a claim, for this checkout as for any other.
+//
+// admit is asked of every transition the gate weighs, whoever holds the lane,
+// after the issue's own refusals and before the hold: crossing a hold cannot
+// satisfy it, so a takeover is not worth confirming for what it refuses. It is
+// handed the plan Apply would write with its lane decided (claims.LanePlan),
+// and what that plan takes decides its verdict. [LAW:dataflow-not-control-flow]
+func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID model.ID, prior ticketState, action model.Action, admit admitFunc, take bool, freshness func() (claims.Freshness, error), gather func() (checkoutFacts, error)) (model.Action, holdReading, string, error) {
 	// A takeover is worth confirming only for a transition that can land. The
 	// issue's own rules refuse a frozen issue, a container, and a move across
 	// categories whoever holds the lane, so their refusal answers
@@ -143,20 +183,20 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// A transition that will record nothing crosses no hold, so it is not
 	// gated: demanding --take for it, or announcing one, would describe an act
 	// that never happens. A start is the exception the ticket's own record
-	// cannot see: its lane may have been taken through a sibling since, and
-	// only the lane read below can tell.
+	// cannot see: its lane may have been taken through a sibling since, or its
+	// claim expired, and only the lane read below can tell.
 	self := ownAttribution(ap)
 	now := time.Now()
 	set, err := storage.StatusesInForce(ctx, ap.Store)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	records, err := landable(prior, action, self, set, now)
+	plan, err := landable(prior, action, self, set, now)
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	start, starts := action.(model.Start)
-	if !records && !starts {
+	_, starts := action.(model.Start)
+	if !plan.Records() && !starts {
 		return action, holdReading{}, "", nil
 	}
 	family, err := ap.Store.LaneFamily(ctx, issueID)
@@ -169,59 +209,83 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	// This checkout took the lane last, so nobody can hold it but this
-	// checkout: the transition is ours, and needs neither the clock nor the
-	// machine's checkouts to say so. The public checkout is every unattributed
-	// writer at once, so it is never ours here, as relationOf never answers it
-	// ours.
-	taker, taken := lane.LastTaker()
-	if taken && self.Present() && taker == self {
-		telemetry.Set(ctx, verb+".lane_held", true)
-		return action, holdReading{lane: lane}, "", nil
-	}
-	// A start the ticket's record calls a repeat is owed a write only when the
-	// lane went to somebody else since; the public checkout re-running its own
-	// start took nothing from anyone.
-	if starts && !records && !(taken && taker == self) {
-		start.Reclaim = true
-		action = start
-	}
-	checkouts, err := gather()
+	fresh, err := freshness()
 	if err != nil {
 		return nil, holdReading{}, "", err
 	}
-	standing := lane.Standing(checkouts.fresh, checkouts.local)
-	relation := relationOf(standing, self)
-	// Recorded before the gate, so a refused takeover's event still says whose
-	// lane it met.
+	// Whether this checkout holds the lane is relationOf over the lane's
+	// standing, the one reading routing makes. [LAW:one-source-of-truth] The
+	// machine's checkouts can only add to what that standing gives this
+	// checkout — they void other checkouts' events, and a locked worktree keeps
+	// its claim past the window — so a standing read without them that already
+	// says ours is final, and only then is the enumeration skipped. The reading
+	// is made once, when first asked.
+	read := sync.OnceValues(func() (laneReading, error) {
+		standing := lane.Standing(fresh, claims.LocalCheckouts{})
+		if relationOf(standing, self) == laneOurs {
+			return laneReading{standing: standing}, nil
+		}
+		checkouts, err := gather()
+		if err != nil {
+			return laneReading{}, err
+		}
+		return laneReading{standing: lane.Standing(fresh, checkouts.local), addresses: checkouts.addresses}, nil
+	})
+	// What the transition takes is the plan's, decided on the lane: a start its
+	// record says takes nothing asks it, and takes the lane back from whoever
+	// holds it now or from an expired claim. Any other transition is decided by
+	// its record, so admit refuses it before the hold is read.
+	taking, err := plan.OnLane(func() (bool, error) {
+		reading, err := read()
+		if err != nil {
+			return false, err
+		}
+		return relationOf(reading.standing, self) == laneOurs, nil
+	})
+	if err != nil {
+		return nil, holdReading{}, "", err
+	}
+	action = taking.Action()
+	if err := admit(ctx, inv, ap, taking); err != nil {
+		return nil, holdReading{}, "", err
+	}
+	reading, err := read()
+	if err != nil {
+		return nil, holdReading{}, "", err
+	}
+	relation := relationOf(reading.standing, self)
+	// Recorded before the takeover is weighed, so a refused takeover's event
+	// still says whose lane it met.
 	telemetry.Set(ctx, verb+".lane_held", relation != laneUnclaimed)
 	takeover := ""
 	if relation == laneHeldForeign {
 		// relationOf answers laneHeldForeign for a Held standing and nothing else.
-		line := heldByLine(issueID, standing.(claims.Held), checkouts.addresses, now)
+		line := heldByLine(issueID, reading.standing.(claims.Held), reading.addresses, now)
 		if takeover, err = confirmFreshTakeover(inv.Stdin, inv.Stdout, line, crossingOf(action.Name()), take); err != nil {
 			return nil, holdReading{}, "", err
 		}
 	}
-	return action, holdReading{lane: lane, standing: standing, addresses: checkouts.addresses}, takeover, nil
+	return action, holdReading{lane: lane, standing: reading.standing, addresses: reading.addresses}, takeover, nil
+}
+
+// laneReading is a lane's standing as the hold gate read it, and the addresses
+// of the machine's checkouts when the reading needed them.
+type laneReading struct {
+	standing  claims.Standing
+	addresses map[model.Attribution]workspace.Checkout
 }
 
 // landable runs the issue's own refusal of action on the state the gate read —
 // claims.PlanStatus, the plan both engines run inside Apply — under the status
-// set in force, at the gate's instant, and reports whether the transition
-// records anything when taken by self.
-func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (records bool, err error) {
+// set in force, at the gate's instant, taken by self, and returns that plan.
+func landable(prior ticketState, action model.Action, self model.Attribution, set model.StatusSet, at time.Time) (claims.StatusPlan, error) {
 	switch action := action.(type) {
 	case model.StatusAction:
-		plan, err := claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
-		if err != nil {
-			return false, err
-		}
-		return plan.Records(), nil
+		return claims.PlanStatus(prior.issue, prior.events, action, set, at.UTC(), self)
 	}
 	// withHoldGate wraps only start, move and done, so anything else is a
 	// wiring error, not a caller's mistake. [LAW:no-silent-failure]
-	return false, fmt.Errorf("hold gate: %T is neither a status action nor a phase move", action)
+	return claims.StatusPlan{}, fmt.Errorf("hold gate: %T is neither a status action nor a phase move", action)
 }
 
 // heldByLine names who holds a ticket the caller is about to act on: the

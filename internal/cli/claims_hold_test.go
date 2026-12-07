@@ -276,9 +276,19 @@ func TestNextNamesTheCheckoutThatStartedASiblingInFlight(t *testing.T) {
 	h := holdHarness(t)
 	epic, theirs := h.heldTicket(foreignStream, "session-a")
 	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
+	// The sibling ranks ahead of theirs, so no open lane-mate blocks its start.
+	var ranked bytes.Buffer
+	if err := runRank(t, h.ctx, &ranked, h.ap, []string{sibling.ID.Raw(), "--above", theirs.ID.Raw()}); err != nil {
+		t.Fatalf("rank %s above %s: %v", sibling.ID, theirs.ID, err)
+	}
 
 	if _, err := h.runTransitionAs(startSpec, sibling.ID, "session-b", "--take"); err != nil {
 		t.Fatalf("start %s --take: %v", sibling.ID, err)
+	}
+	// Finishing it keeps the lane this checkout's and leaves theirs the work in
+	// flight there.
+	if _, err := h.runTransitionAs(doneSpec, sibling.ID, "session-b"); err != nil {
+		t.Fatalf("done %s: %v", sibling.ID, err)
 	}
 	want := theirs.ID.Raw() + " is already in progress in a lane you hold, started by " + nameCheckout(model.NewAttribution(foreignStream, h.ap.Workspace.WorkspaceID)) + " — read its history before you continue it"
 	if got := openingLine(h.runNext()); got != want {

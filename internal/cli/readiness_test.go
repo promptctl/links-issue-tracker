@@ -2,6 +2,7 @@ package cli
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -82,7 +83,7 @@ func TestClassifyReadinessPerKind(t *testing.T) {
 			if got := r.IsReady(); got != tc.wantReady {
 				t.Errorf("IsReady() = %v, want %v", got, tc.wantReady)
 			}
-			if got := r.BlockingReasons(); !reflect.DeepEqual(got, tc.wantBlocking) {
+			if got := r.BlockingReasons(); !slices.Equal(got, tc.wantBlocking) {
 				t.Errorf("BlockingReasons() = %v, want %v", got, tc.wantBlocking)
 			}
 			if got := r.IsOrphaned(); got != tc.wantOrphaned {

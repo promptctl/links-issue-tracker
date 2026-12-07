@@ -22,14 +22,16 @@ import (
 // succeed and every probe must exit with a code that proves it did its work.
 // Nothing else here runs lit, so a rule lit gains (a ticket must live inside an
 // epic, say) breaks `just perf` with every other test green. This runs the
-// plan through lit's own entry point at the empty control and at a size with
-// more than one epic and a dependency between them. [LAW:behavior-not-structure]
+// plan through lit's own entry point at the empty control, at a size with more
+// than one epic and a dependency between them, and at one whose mid-store
+// epic's head the generator blocks, which `lit start` refuses.
+// [LAW:behavior-not-structure]
 //
 // The fleet case is a scale point of three stores, one of them a copy: lit
 // must read every store, the copy included, as a store of its own, which is
 // what `stores --counts` over the fleet root reports.
 func TestLitCarriesOutThePlan(t *testing.T) {
-	for _, sz := range []size{{name: "empty", rows: 0}, {name: "small", rows: 25}, {name: "fleet", rows: 25, beside: []int{0, 25}}} {
+	for _, sz := range []size{{name: "empty", rows: 0}, {name: "small", rows: 25}, {name: "blocked head", rows: 60}, {name: "fleet", rows: 25, beside: []int{0, 25}}} {
 		t.Run(sz.name, func(t *testing.T) {
 			state := t.TempDir()
 			env := hermeticEnv(os.Environ(), filepath.Join(state, "config"), filepath.Join(state, "state"))

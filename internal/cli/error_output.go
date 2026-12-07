@@ -89,6 +89,7 @@ var (
 	reasonStoredPrefixRefused       = commandReason{"stored_prefix_refused", ExitValidation}
 	reasonTakeoverUnconfirmed       = commandReason{"takeover_unconfirmed", ExitValidation}
 	reasonTemplateShapeRefused      = commandReason{"template_shape_refused", ExitValidation}
+	reasonTicketBlocked             = commandReason{"ticket_blocked", ExitValidation}
 	reasonUnknownCommand            = commandReason{"unknown_command", ExitValidation}
 	reasonUnsupportedFlag           = commandReason{"unsupported_flag", ExitValidation}
 	reasonValidationRefused         = commandReason{"validation_refused", ExitValidation}
@@ -319,6 +320,13 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 	var purge purgeUnconfirmedError
 	if errors.As(err, &purge) {
 		return reasonPurgeUnconfirmed
+	}
+	// A start the readiness gate refused. Not validation_refused: that line says
+	// "adjust the command", and no adjustment of `lit start` clears this — the
+	// work that blocks the ticket does.
+	var blocked blockedStartError
+	if errors.As(err, &blocked) {
+		return reasonTicketBlocked
 	}
 	var outsideWorkspace OutsideWorkspaceError
 	if errors.As(err, &outsideWorkspace) {
@@ -559,6 +567,14 @@ func commandErrorRemediation(reason commandReason) string {
 		// call the takeover is — an agent acts on this line, and --take
 		// overrides another checkout's live work.
 		return "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit move` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. " + agentInstructionsOpen + "Taking over a lane another checkout holds right now overrides that checkout's work: pass `--take` only when the user directs the takeover." + agentInstructionsClose
+	case reasonTicketBlocked:
+		// The message names every reason and what clears each, so this line
+		// defers to it rather than restating any. [LAW:one-source-of-truth] The
+		// envelope says whose call it is to clear a reason by editing the plan
+		// rather than finishing the work: an agent acts on this line, and
+		// editing the plan to get past the gate is pulling blocked work by
+		// another route.
+		return "Do not retry unchanged — `lit start` refuses this ticket until every reason listed above clears. Run `lit next` for work that is startable now. " + agentInstructionsOpen + "Every way past this refusal listed above, other than finishing the work a reason names, edits the plan: take it only when the user directs it." + agentInstructionsClose
 	case reasonPurgeUnconfirmed:
 		// The reversible way out is named beside the flag, and the envelope says
 		// whose call a purge is: it cannot be undone and reaches every store.

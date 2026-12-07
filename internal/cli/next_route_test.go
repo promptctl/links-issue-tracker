@@ -105,7 +105,7 @@ func (h readyTestHarness) gather() ([]annotation.AnnotatedIssue, map[model.ID]st
 	if err != nil {
 		h.t.Fatalf("gatherWorkableAnnotated error = %v", err)
 	}
-	return gathered.rows, gathered.details, gathered.epics
+	return gathered.rows, gathered.details, gathered.epics()
 }
 
 // A checkout's own held lane wins over a higher-ranked, entirely unclaimed
@@ -1657,11 +1657,11 @@ func TestExhaustionNeverOffersToClearABlockerAwaitingAnOutsideEvent(t *testing.T
 	}
 }
 
-// A blocker another checkout has started is past its prerequisites, as routing
-// treats work in flight: the walk does not descend it, so an open dependency
-// it still carries is named nowhere, and does not stop the route to stay from
-// offering to clear it.
-func TestExhaustionOffersToClearAStartedBlockerWhateverItStillDependsOn(t *testing.T) {
+// Prerequisites hold work in flight as they hold work not started: a blocker
+// another checkout has started, with an open dependency of its own, waits on
+// that dependency, so the walk descends it and the route to stay offers to
+// clear the dependency, never the started blocker a filed ticket could not free.
+func TestExhaustionOffersToClearWhatAStartedBlockerStillDependsOn(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic", Priority: 1})
@@ -1687,10 +1687,10 @@ func TestExhaustionOffersToClearAStartedBlockerWhateverItStillDependsOn(t *testi
 	if !ok {
 		t.Fatal("routeNext did not answer Exhausted — nothing on the path is takeable")
 	}
-	if len(exhausted.Blocked) != 1 || exhausted.Blocked[0].ID != started.ID || !exhausted.Blocked[0].Clearable {
-		t.Fatalf("exhausted.Blocked = %v, want %q alone, clearable — %q is past its prerequisites", exhausted.Blocked, started.ID, started.ID)
+	if len(exhausted.Blocked) != 2 || exhausted.Blocked[0].ID != started.ID || exhausted.Blocked[0].Clearable || exhausted.Blocked[1].ID != still.ID || !exhausted.Blocked[1].Clearable {
+		t.Fatalf("exhausted.Blocked = %v, want %q waiting on %q, and %q clearable", exhausted.Blocked, started.ID, still.ID, still.ID)
 	}
-	if want := "then make that blocker blocked by it with `lit dep add " + started.ID.Raw() + " --blocked-by <new>`"; !strings.HasSuffix(exhausted.Error(), want) {
+	if want := "then make that blocker blocked by it with `lit dep add " + still.ID.Raw() + " --blocked-by <new>`"; !strings.HasSuffix(exhausted.Error(), want) {
 		t.Fatalf("exhausted.Error() = %q, want it to end %q", exhausted.Error(), want)
 	}
 }

@@ -62,10 +62,27 @@ type checkoutFacts struct {
 // gatherCheckouts reads those facts, the half of a claim's reading that a read
 // of one lane and a read of the backlog share.
 func gatherCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap *app.App) (checkoutFacts, error) {
-	cfg, err := readConfig(ctx, env, ap.Store).run()
+	fresh, err := readFreshness(ctx, env, ap)
 	if err != nil {
 		return checkoutFacts{}, err
 	}
+	return enumerateCheckouts(env, stdout, ap, fresh)
+}
+
+// readFreshness reads how long a claim survives, as of now: the configured
+// window, read once, without enumerating the machine's checkouts.
+func readFreshness(ctx context.Context, env environ.Env, ap *app.App) (claims.Freshness, error) {
+	cfg, err := readConfig(ctx, env, ap.Store).run()
+	if err != nil {
+		return claims.Freshness{}, err
+	}
+	return claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}, nil
+}
+
+// enumerateCheckouts reads this machine's live checkouts of the workspace and
+// their addresses, beside the freshness already read: the subprocess half of a
+// claim's reading.
+func enumerateCheckouts(env environ.Env, stdout io.Writer, ap *app.App, fresh claims.Freshness) (checkoutFacts, error) {
 
 	// [LAW:no-silent-failure] This machine cannot prove which of its own
 	// worktrees are still alive. Fall back to the zero LocalCheckouts,
@@ -85,7 +102,6 @@ func gatherCheckouts(ctx context.Context, env environ.Env, stdout io.Writer, ap 
 		addresses = addressesByAttribution(ap.Workspace.WorkspaceID, checkouts)
 	}
 
-	fresh := claims.Freshness{Now: time.Now(), Window: cfg.Claims.FreshnessWindow}
 	return checkoutFacts{fresh: fresh, local: local, addresses: addresses}, nil
 }
 
