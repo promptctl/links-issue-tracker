@@ -1864,7 +1864,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "UPDATE relations SET type = 'blocked-by' WHERE type = 'blocks';", Src: "internal/store/migrations/00008_blocked_by_edge.sql"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "UPDATE relations SET type = 'blocks' WHERE type = 'blocked-by';", Src: "internal/store/migrations/00008_blocked_by_edge.sql"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "a scratch run left the store on its scratch branch and could not recover: checkout %q failed (%v); connection rotation failed: %w", Src: "a scratch run left the store on its scratch branch and could not recover: checkout %q failed (%v); connection rotation failed: %w"},
-	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "a snapshot keeps this store's journal as copied, uncut: %w", Src: "a snapshot keeps this store's journal as copied, uncut: %w"},
+	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "a snapshot could not cut the journal in its copy of this store: %w", Src: "a snapshot could not cut the journal in its copy of this store: %w"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "abandoned mirror", Src: "abandoned mirror"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "abandoned mirrors", Src: "abandoned mirrors"},
 	{Doc: "doc-v1-total/inventories/inventory-store-sync.md", Text: "acquire snapshot producer beacon: %w", Src: "acquire snapshot producer beacon: %w"},

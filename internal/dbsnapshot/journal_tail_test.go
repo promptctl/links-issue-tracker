@@ -16,12 +16,6 @@ import (
 	"github.com/dolthub/dolt/go/store/nbs"
 )
 
-// doltJournalName is the chunk journal's file name inside a noms directory,
-// Dolt's own constant (nbs's chunkJournalName), which Dolt does not export.
-// The fixtures name it to put bytes where Dolt's writer puts them; if Dolt
-// renames the file, the append below fails instead of writing nothing.
-const doltJournalName = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
-
 // journaledStore makes a database directory whose chunk store has committed
 // one chunk and closed, and returns the directory, its noms directory, and
 // the journal as its writer left it at close.
@@ -49,7 +43,7 @@ func journaledStore(t *testing.T) (db, noms string, closed []byte) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	closed, err = os.ReadFile(filepath.Join(noms, doltJournalName))
+	closed, err = os.ReadFile(filepath.Join(noms, chunks.JournalFileID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +53,7 @@ func journaledStore(t *testing.T) (db, noms string, closed []byte) {
 // appendToJournal appends tail to the journal in noms.
 func appendToJournal(t *testing.T, noms string, tail []byte) {
 	t.Helper()
-	f, err := os.OpenFile(filepath.Join(noms, doltJournalName), os.O_WRONLY|os.O_APPEND, 0)
+	f, err := os.OpenFile(filepath.Join(noms, chunks.JournalFileID), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +68,7 @@ func appendToJournal(t *testing.T, noms string, tail []byte) {
 // snapshotJournal reads the journal a snapshot holds.
 func snapshotJournal(t *testing.T, taken Taken) []byte {
 	t.Helper()
-	copied, err := os.ReadFile(filepath.Join(taken.Path, dbfactory.DoltDataDir, doltJournalName))
+	copied, err := os.ReadFile(filepath.Join(taken.Path, dbfactory.DoltDataDir, chunks.JournalFileID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +101,7 @@ func TestTake_KeepsAJournalWithRecordsPastAGapAsCopied(t *testing.T) {
 	t.Parallel()
 	db, noms, closed := journaledStore(t)
 	appendToJournal(t, noms, slices.Concat(make([]byte, 512), closed, closed))
-	live, err := os.ReadFile(filepath.Join(noms, doltJournalName))
+	live, err := os.ReadFile(filepath.Join(noms, chunks.JournalFileID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,5 +119,33 @@ func TestTake_KeepsAJournalWithRecordsPastAGapAsCopied(t *testing.T) {
 	}
 	if len(warnings) != 1 || warnings[0].Store != noms || !errors.Is(warnings[0].Err, nbs.ErrJournalDataLoss) {
 		t.Fatalf("journal warnings = %+v; want one naming %s with nbs.ErrJournalDataLoss", warnings, noms)
+	}
+}
+
+// Every journal problem a snapshot's cut meets is reported under the live
+// store's chunk store, the one whose next writable open meets the same
+// journal, and never under the copy's path, which the snapshot's rename
+// retires: here Dolt's own warning for a record whose checksum fails.
+func TestTake_NamesTheLiveStoreInEveryJournalWarning(t *testing.T) {
+	t.Parallel()
+	db, noms, closed := journaledStore(t)
+	torn := slices.Clone(closed)
+	torn[len(torn)-3] ^= 0xff
+	appendToJournal(t, noms, torn)
+	var warnings []nbs.JournalWarning
+	ctx := nbs.WithJournalWarningObserver(context.Background(), func(w nbs.JournalWarning) {
+		warnings = append(warnings, w)
+	})
+
+	if _, err := Take(ctx, os.Stderr, db, ""); err != nil {
+		t.Fatalf("Take(): %v", err)
+	}
+	if len(warnings) == 0 {
+		t.Fatal("no journal warning; want Dolt's warning for the torn record")
+	}
+	for _, w := range warnings {
+		if w.Store != noms {
+			t.Errorf("journal warning %q names %s; want the live store %s", w.Err, w.Store, noms)
+		}
 	}
 }

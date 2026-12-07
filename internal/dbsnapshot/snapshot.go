@@ -754,13 +754,16 @@ var snapshotOmits = append(slices.Clone(cloneOmits),
 // file name and record format, so nbs.CutJournalTail applies Dolt's rule and
 // this walk only finds the chunk stores.
 //
-// A journal the cut refuses (records past a gap, a record that does not
-// parse) or fails on stays as copied, byte for byte the live store's, and
-// the snapshot is still taken: the copy is exactly what a snapshot exists to
-// hold, above all of a store whose journal is damaged. The refusal goes
-// where Dolt sends every journal problem a store recovers from, the observer
-// ctx carries, naming the live store's chunk store, whose next writable open
-// meets the same journal. [LAW:no-silent-failure] Only ctx ends the walk.
+// The cut never fails the take. A journal it refuses (records past a gap, a
+// record that does not parse) stays byte for byte the live store's, since
+// the refusal comes before any truncate, and whatever else fails the cut
+// leaves the copy holding every record the live journal holds: exactly what
+// a snapshot exists to hold, above all of a store whose journal is damaged.
+// Every problem the cut meets, Dolt's own recovered warnings and the failed
+// cut with its cause, goes where Dolt sends every journal problem, the
+// observer ctx carries, under one name: the live store's chunk store, whose
+// next writable open meets the same journal, never the copy's path, which
+// the rename retires. [LAW:no-silent-failure] [LAW:one-source-of-truth]
 func cutJournalTails(ctx context.Context, databaseDir, root string) error {
 	return filepath.WalkDir(root, func(dir string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -772,16 +775,17 @@ func cutJournalTails(ctx context.Context, databaseDir, root string) error {
 		if !d.IsDir() || !strings.HasSuffix(filepath.ToSlash(dir), "/"+nomsTail) {
 			return nil
 		}
-		if cutErr := nbs.CutJournalTail(ctx, dir); cutErr != nil {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		report := nbs.JournalWarningsCb(ctx, filepath.Join(databaseDir, rel))
+		cutCtx := nbs.WithJournalWarningObserver(ctx, func(w nbs.JournalWarning) { report(w.Err) })
+		if cutErr := nbs.CutJournalTail(cutCtx, dir); cutErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			rel, relErr := filepath.Rel(root, dir)
-			if relErr != nil {
-				return relErr
-			}
-			live := filepath.Join(databaseDir, rel)
-			nbs.JournalWarningsCb(ctx, live)(fmt.Errorf("a snapshot keeps this store's journal as copied, uncut: %w", cutErr))
+			report(fmt.Errorf("a snapshot could not cut the journal in its copy of this store: %w", cutErr))
 		}
 		return filepath.SkipDir
 	})
