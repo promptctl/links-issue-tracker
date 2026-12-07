@@ -27,15 +27,17 @@ the epic's header, and not under each row.
 
 The claim line names who holds the lane, as seen from this checkout:
 - claimed by this checkout: work it from here.
-- claimed by another checkout on this machine: <path> (<branch>): that
-  checkout holds it; work it from there.
+- claimed by another checkout on this machine: <path> (<branch>): the
+  checkout at <path>, with <branch> checked out, holds it; work it from
+  there.
 - claimed elsewhere: <name>: a checkout this machine does not have holds
   it, named by its stream.
 - claimed: the public checkout (unaddressed): the holder every write made
   without a checkout identity shares, which nobody can work from.
 - unclaimed: nobody holds this lane, though a lane printed above is held.
-It continues "· verified: <action> <id> <age> ago", the last work that keeps
-the claim alive, then how far the lane has got. A lane with no claim line
+It continues "· verified: <action> <id> <age> ago", the holder's own last
+work in the lane, which keeps the claim alive, then how far the lane has
+got. A lane with no claim line
 under it and none standing above is unclaimed. `lit start --help` says when
 a claim holds and what to do about one another checkout holds.
 

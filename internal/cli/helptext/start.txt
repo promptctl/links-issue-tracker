@@ -20,8 +20,10 @@ lit start refuses:
 What blocks a ticket
 
 A refused start prints every reason that blocks the ticket, each as the
-first line of an entry below, with <id> standing for the ticket. Every one
-must clear before the ticket can start, and `lit next` serves none of them.
+first line of an entry below, with <id> standing for the ticket. No start
+takes a blocked ticket until every reason clears (see "Taking a ticket"),
+and `lit next` serves a blocked ticket only to hand back work already
+active in a lane this checkout holds.
 
   blocker <blocker> still open: clears when <blocker> is done or closed, or when `lit dep rm <id> --blocked-by <blocker>` drops the edge
     The ticket is blocked by <blocker> (`lit dep add <id> --blocked-by
@@ -84,6 +86,8 @@ all of these hold:
 - the checkout still exists. On its own machine a deleted worktree ends the
   claim at once; other machines see it end when the window runs out.
 Editing, labelling, commenting on, ranking or closing tickets keeps nothing.
+A ticket's assignee records who started it; it never refuses a start and
+never keeps `lit next` from serving the ticket.
 A claim that has ended is no claim: nothing shows it, and any checkout
 starts the lane without --take.
 
@@ -97,5 +101,7 @@ instead of refused.
 Seeing why a ticket is blocked
 
 `lit ls --columns id,blocked` prints every reason each ticket is blocked
-for, `lit show <id>` lists the reasons for the not-yet-started tickets of
-its epic, and `lit backlog` lays out the whole queue (`lit backlog --help`).
+for, in any status. `lit show <id>` prints the claim line of the ticket's
+lane, or none when nobody holds it, and lists the reasons for the
+not-yet-started tickets of its epic. `lit backlog` lays out the whole queue
+(`lit backlog --help`).
