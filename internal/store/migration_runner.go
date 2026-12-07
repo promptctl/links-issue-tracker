@@ -240,28 +240,11 @@ func (e *QuarantineBlockError) EventRecord() (map[string]any, map[string]int) {
 // drift from the registry, so no startup assertion is needed to keep them
 // coherent: they are the same number.
 //
-// [LAW:types-are-the-program] MissingShape carries the schema gaps that make
-// the workspace unreadable here. Its presence is the discriminator: empty means
-// this binary reads the workspace, non-empty names the specific tables/columns
-// it cannot operate without.
+// [LAW:one-source-of-truth] The refusal carries the workspace's
+// storage.Operability, the value the open decided on, and renders its reasons
+// through it (Why, StepBack), as the remote refusal does.
 type UnsupportedSchemaVersionError struct {
-	WorkspaceVersion int64
-	MaxSupported     int64
-	MissingShape     []string
-	// MinWriterSchema is the workspace's minimum writer schema, 0 when none
-	// was read. Above MaxSupported it is why this binary may read the
-	// workspace but not write to it: a migration this binary lacks changed a
-	// write rule.
-	MinWriterSchema int64
-	// MinWriterSchemaErr is why the workspace's minimum writer schema is not a
-	// schema version. The minimum is then unknown, so this binary reads the
-	// workspace but does not write to it.
-	MinWriterSchemaErr error
-	// LockingContract is the lowest contract the workspace holds above
-	// MaxSupported, 0 for none: when the minimum writer schema refuses this binary, the
-	// refusal names the command that steps the shared remote back below it,
-	// which steps back every contract that can lock this binary out.
-	LockingContract int64
+	storage.Operability
 	// SnapshotName is the newest migration-recovery snapshot holding a
 	// workspace this binary writes (searchRollbackSnapshot), when one exists.
 	// Populating it offers the user a lossy rollback path; emptying it means no
@@ -281,23 +264,14 @@ type UnsupportedSchemaVersionError struct {
 
 func (e *UnsupportedSchemaVersionError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b,
-		"please upgrade lit (your workspace is at schema version %d; this binary supports up to %d",
-		e.WorkspaceVersion, e.MaxSupported,
-	)
-	if len(e.MissingShape) > 0 {
-		fmt.Fprintf(&b, "; the live schema also lacks tables or columns this binary reads: %s",
-			strings.Join(e.MissingShape, ", "))
+	clauses := append([]string{
+		fmt.Sprintf("your workspace is at schema version %d", e.Schema),
+		fmt.Sprintf("this binary supports up to %d", e.MaxSupported),
+	}, e.Reasons()...)
+	if e.Readable() && !e.Writable() {
+		clauses = append(clauses, "so this binary reads this workspace but does not write to it or sync it")
 	}
-	if e.MinWriterSchema > e.MaxSupported {
-		fmt.Fprintf(&b, "; schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it",
-			e.MinWriterSchema)
-	}
-	if e.MinWriterSchemaErr != nil {
-		fmt.Fprintf(&b, "; its minimum writer schema cannot be read (%v), so this binary reads this workspace but does not write to it or sync it",
-			e.MinWriterSchemaErr)
-	}
-	b.WriteString(")")
+	fmt.Fprintf(&b, "please upgrade lit (%s)", strings.Join(clauses, "; "))
 	// The workspace is ahead of this binary, so the lossless fix is a NEWER
 	// binary, never a schema reverse. The remedy names the schema version that
 	// binary must support, not the build that wrote it: a recorded build can be
@@ -309,11 +283,11 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 	// refusal; only the lossy rollback line varies, with SnapshotName.
 	fmt.Fprintf(&b,
 		"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)",
-		e.WorkspaceVersion)
-	if e.MinWriterSchema > e.MaxSupported && e.LockingContract > 0 {
+		e.Schema)
+	if contract, ok := e.StepBack(); ok {
 		fmt.Fprintf(&b,
 			"\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries that contract:\n  lit downgrade --schema %d",
-			e.LockingContract, e.LockingContract-1)
+			contract, contract-1)
 	}
 	switch {
 	case e.SnapshotName != "":
@@ -333,14 +307,14 @@ func (e *UnsupportedSchemaVersionError) Error() string {
 // lossy rollback — "" when none — why snapshots could not be read, and how
 // many it read.
 func (e *UnsupportedSchemaVersionError) EventRecord() (map[string]any, map[string]int) {
-	return map[string]any{
-		"schema_ahead.workspace_schema":        e.WorkspaceVersion,
-		"schema_ahead.running_schema_max":      e.MaxSupported,
-		"schema_ahead.min_writer_schema":       e.MinWriterSchema,
-		"schema_ahead.min_writer_schema_error": telemetry.ErrorText(e.MinWriterSchemaErr),
-		"schema_ahead.rollback_snapshot":       e.SnapshotName,
-		"schema_ahead.rollback_lookup_error":   telemetry.ErrorText(e.SnapshotLookupErr),
-	}, map[string]int{
+	facts := e.Operability.EventRecord("schema_ahead.")
+	maps.Copy(facts, map[string]any{
+		"schema_ahead.workspace_schema":      e.Schema,
+		"schema_ahead.running_schema_max":    e.MaxSupported,
+		"schema_ahead.rollback_snapshot":     e.SnapshotName,
+		"schema_ahead.rollback_lookup_error": telemetry.ErrorText(e.SnapshotLookupErr),
+	})
+	return facts, map[string]int{
 		"schema_ahead.snapshots_examined":   e.SnapshotsExamined,
 		"schema_ahead.snapshots_unreadable": e.SnapshotsUnreadable,
 	}
@@ -508,8 +482,8 @@ func (st migrationState) undoInterrupted(ctx context.Context, db *sql.DB) error 
 // the carrier, so a newer lit whose pre-Up work wrote another table leaves that
 // write for the stranded-write commit. One it may not write over is the
 // writer's to undo.
-func (st migrationState) undoDue(op operability) bool {
-	return st.interrupted() && op.writable()
+func (st migrationState) undoDue(op storage.Operability) bool {
+	return st.interrupted() && op.Writable()
 }
 
 // willMutate reports whether this Open will write. Fresh and adopt always
@@ -541,7 +515,7 @@ func (s *Store) migrate(ctx context.Context) (storage.Migrated, error) {
 		fail.PruneErr = pruneErr
 		return storage.Migrated{}, fail
 	}
-	done := storage.Migrated{SchemaAhead: op.schemaAhead(), SchemaHold: state.schemaHold(), PruneErr: pruneErr, Probed: probed}
+	done := storage.Migrated{Operability: op, SchemaHold: state.schemaHold(), PruneErr: pruneErr, Probed: probed}
 	snap, ok := guard.took()
 	if !ok {
 		return done, nil
@@ -575,7 +549,7 @@ func (s *Store) Migrated() storage.Migrated {
 type migrationAssessment struct {
 	state migrationState
 	// op is what this binary may do with the workspace.
-	op operability
+	op storage.Operability
 	// drift is nil when every applied version's registered content is
 	// present on the live schema.
 	drift *VersionContentMismatchError
@@ -637,9 +611,9 @@ func (s *Store) assessMigration(ctx context.Context) (migrationAssessment, *Sche
 
 // classify is every open's first convergence step: the workspace's phase and
 // what this binary may do with it, refusing one it may not read.
-func (s *Store) classify(ctx context.Context) (migrationState, operability, *SchemaConvergenceError) {
+func (s *Store) classify(ctx context.Context) (migrationState, storage.Operability, *SchemaConvergenceError) {
 	var state migrationState
-	var op operability
+	var op storage.Operability
 	fail := attempt(stepClassify, func() (err error) {
 		state, op, err = s.assessOperability(ctx)
 		return err
@@ -657,7 +631,7 @@ func (s *Store) classify(ctx context.Context) (migrationState, operability, *Sch
 // the half step: the sync open's stranded-write commit would make it HEAD's.
 // Undone, the workspace is classified again, and the step runs again through
 // upByOne, settle, Up and replay, as one step.
-func (s *Store) checkWritable(ctx context.Context) (migrationState, operability, *SchemaConvergenceError) {
+func (s *Store) checkWritable(ctx context.Context) (migrationState, storage.Operability, *SchemaConvergenceError) {
 	state, op, fail := s.classifyWritable(ctx)
 	if fail != nil || !state.undoDue(op) {
 		return state, op, fail
@@ -677,7 +651,7 @@ func (s *Store) checkWritable(ctx context.Context) (migrationState, operability,
 			return s.undoInterruptedLocked(ctx, state)
 		})
 	}); fail != nil {
-		return migrationState{}, operability{}, fail
+		return migrationState{}, storage.Operability{}, fail
 	}
 	return s.classifyWritable(ctx)
 }
@@ -703,13 +677,13 @@ func (s *Store) undoInterruptedLocked(ctx context.Context, state migrationState)
 
 // classifyWritable is checkWritable's classify and minimum writer schema, run once before an
 // undo and once after it.
-func (s *Store) classifyWritable(ctx context.Context) (migrationState, operability, *SchemaConvergenceError) {
+func (s *Store) classifyWritable(ctx context.Context) (migrationState, storage.Operability, *SchemaConvergenceError) {
 	state, op, fail := s.classify(ctx)
 	if fail != nil {
-		return migrationState{}, operability{}, fail
+		return migrationState{}, storage.Operability{}, fail
 	}
 	if fail := attempt(stepRefuseUnwritable, func() error { return s.refuseUnwritable(ctx, op) }); fail != nil {
-		return migrationState{}, operability{}, fail
+		return migrationState{}, storage.Operability{}, fail
 	}
 	return state, op, nil
 }
@@ -717,8 +691,8 @@ func (s *Store) classifyWritable(ctx context.Context) (migrationState, operabili
 // assessContent verifies a managed workspace's applied versions against the
 // registry and carries the content drift it finds as data, for the write open
 // to repair and the read open to hand off on.
-func (s *Store) assessContent(ctx context.Context, state migrationState, op operability) (migrationAssessment, *SchemaConvergenceError) {
-	if op.ahead() || state.phase != phaseManaged {
+func (s *Store) assessContent(ctx context.Context, state migrationState, op storage.Operability) (migrationAssessment, *SchemaConvergenceError) {
+	if op.Ahead() || state.phase != phaseManaged {
 		return migrationAssessment{state: state, op: op}, nil
 	}
 	var mismatch *VersionContentMismatchError
@@ -747,14 +721,14 @@ func (s *Store) assessContent(ctx context.Context, state migrationState, op oper
 // [LAW:dataflow-not-control-flow] The same assess -> repair -> snapshot ->
 // adopt -> apply sequence runs every Open; variability lives in the phase and
 // the set of pending versions, not in whether stages execute.
-func (s *Store) runMigration(ctx context.Context, guard *snapshotGuard, probed probedFacts) (state migrationState, op operability, pruneErr error, fail *SchemaConvergenceError) {
+func (s *Store) runMigration(ctx context.Context, guard *snapshotGuard, probed probedFacts) (state migrationState, op storage.Operability, pruneErr error, fail *SchemaConvergenceError) {
 	state, op, fail = s.checkWritable(ctx)
 	if fail != nil {
-		return migrationState{}, operability{}, nil, fail
+		return migrationState{}, storage.Operability{}, nil, fail
 	}
 	assessment, fail := s.assessContent(ctx, state, op)
 	if fail != nil {
-		return migrationState{}, operability{}, nil, fail
+		return migrationState{}, storage.Operability{}, nil, fail
 	}
 	pruneErr, fail = s.applyMigration(ctx, guard, assessment, probed)
 	return state, op, pruneErr, fail
@@ -1296,7 +1270,7 @@ var canonicalQuarantineColumns = []string{"version", "name", "error_text", "crea
 // unreadable version of that authority, so Open corrects it in place rather
 // than trusting CREATE TABLE IF NOT EXISTS to have produced the real one.
 func (s *Store) ensureQuarantineTable(ctx context.Context) error {
-	cols, err := s.tableColumns(ctx, "migration_quarantine")
+	cols, err := s.tableColumns(ctx, liveRevision, "migration_quarantine")
 	if err != nil {
 		return fmt.Errorf("ensure migration_quarantine table: %w", err)
 	}
@@ -1659,7 +1633,7 @@ func (s *Store) missingVersionContent(ctx context.Context, appliedVersion int64)
 		for _, target := range m.adds {
 			cols, ok := tableCols[target.table]
 			if !ok {
-				cols, err = s.tableColumns(ctx, target.table)
+				cols, err = s.tableColumns(ctx, liveRevision, target.table)
 				if err != nil {
 					return nil, err
 				}
@@ -1933,15 +1907,15 @@ func (s *Store) verifyBaselineShape(ctx context.Context) (present int, missing [
 	if err != nil {
 		return 0, nil, err
 	}
-	return s.shapeGaps(ctx, schema)
+	return s.shapeGaps(ctx, liveRevision, schema)
 }
 
-// shapeGaps compares the live store against schema: how many of its tables are
+// shapeGaps compares the store at r against schema: how many of its tables are
 // present, and every gap, a fully-absent table as "<table>" and a present
 // table's missing column as "<table>.<column>".
-func (s *Store) shapeGaps(ctx context.Context, schema map[string][]string) (present int, missing []string, err error) {
+func (s *Store) shapeGaps(ctx context.Context, r revision, schema map[string][]string) (present int, missing []string, err error) {
 	for _, table := range sortedKeys(schema) {
-		actual, err := s.tableColumns(ctx, table)
+		actual, err := s.tableColumns(ctx, r, table)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -1959,27 +1933,29 @@ func (s *Store) shapeGaps(ctx context.Context, schema map[string][]string) (pres
 	return present, missing, nil
 }
 
-// tableColumns returns the set of column names a table has in the active
-// database. An absent table yields an empty set.
-func (s *Store) tableColumns(ctx context.Context, table string) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?`,
-		table,
-	)
+// tableColumns returns the set of column names a table has at r. An absent
+// table yields an empty set. The columns are a zero-row select's, since
+// information_schema answers only for the store as it stands and a remote
+// head is read AS OF its commit.
+func (s *Store) tableColumns(ctx context.Context, r revision, table string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT * FROM `+r.table(table)+` LIMIT 0`)
+	if isMissingTableError(err) {
+		return map[string]bool{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("probe columns of %q: %w", table, err)
 	}
 	defer rows.Close()
-	columns := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, fmt.Errorf("scan column of %q: %w", table, err)
-		}
-		columns[strings.ToLower(name)] = true
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("read columns of %q: %w", table, err)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate columns of %q: %w", table, err)
+		return nil, fmt.Errorf("read columns of %q: %w", table, err)
+	}
+	columns := make(map[string]bool, len(names))
+	for _, name := range names {
+		columns[strings.ToLower(name)] = true
 	}
 	return columns, nil
 }

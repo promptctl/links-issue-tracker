@@ -204,7 +204,7 @@ func TestRevertWritesRefusesWhatNoDocumentCanPutBack(t *testing.T) {
 	started := headWrite(t, st)
 	// The label row an older lit's `lit label add` wrote, with no event.
 	if err := st.withMutation(ctx, "add label", func(ctx context.Context, tx *sql.Tx) error {
-		return insertLabelTx(ctx, tx, model.Label{IssueID: task.ID, Name: "x", CreatedAt: time.Now(), CreatedBy: "ada"})
+		return labelWrites.insertRow(ctx, tx, model.Label{IssueID: task.ID, Name: "x", CreatedAt: time.Now(), CreatedBy: "ada"})
 	}); err != nil {
 		t.Fatalf("insert label row error = %v", err)
 	}

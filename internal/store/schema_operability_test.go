@@ -62,11 +62,11 @@ func TestWriteOpenRefusesAWorkspaceWhoseWriteRulesItPredates(t *testing.T) {
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError", err, err)
 	}
-	if unsupported.WorkspaceVersion != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingShape) != 0 {
+	if unsupported.Schema != ahead || unsupported.MaxSupported != registryMax || unsupported.MinWriterSchema != ahead || len(unsupported.MissingShape) != 0 {
 		t.Errorf("refusal = %+v, want workspace v%d, max v%d, min writer v%d, no missing shape", unsupported, ahead, registryMax, ahead)
 	}
 	for _, want := range []string{
-		fmt.Sprintf("schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it", ahead),
+		fmt.Sprintf("its minimum writer schema is %d, a write rule this binary predates; so this binary reads this workspace but does not write to it or sync it", ahead),
 		fmt.Sprintf("install a lit that supports schema version %d:\n  lit upgrade", ahead),
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -84,9 +84,9 @@ func TestWriteOpenRefusesAWorkspaceWhoseWriteRulesItPredates(t *testing.T) {
 		}
 	}()
 	assertIssuesQueryable(t, ctx, reader)
-	want := storage.SchemaAhead{WorkspaceSchema: ahead, MinWriterSchema: ahead, ReadOnly: true}
-	if got := reader.Migrated().SchemaAhead; got != want {
-		t.Errorf("read open reported %+v, want %+v", got, want)
+	want := storage.Operability{Schema: ahead, MaxSupported: registryMax, MinWriterSchema: ahead}
+	if got := reader.Migrated().Operability; !sameOperability(got, want) || got.Writable() {
+		t.Errorf("read open reported %+v, want %+v, read-only", got, want)
 	}
 }
 
@@ -114,9 +114,9 @@ func TestWriteOpenWritesAWorkspaceAheadWhoseWriteRulesItKeeps(t *testing.T) {
 			doltRoot := migratedDoltDir(t)
 			ahead := stampWriteRuleChangeAhead(t, ctx, doltRoot, tc.declared)
 			withStore(t, ctx, doltRoot, func(st *Store) {
-				want := storage.SchemaAhead{WorkspaceSchema: ahead, MinWriterSchema: tc.want}
-				if got := st.Migrated().SchemaAhead; got != want {
-					t.Errorf("write open reported %+v, want %+v", got, want)
+				want := storage.Operability{Schema: ahead, MaxSupported: registryMax, MinWriterSchema: tc.want}
+				if got := st.Migrated().Operability; !sameOperability(got, want) || !got.Writable() {
+					t.Errorf("write open reported %+v, want %+v, writable", got, want)
 				}
 				mustExec(t, ctx, st, `INSERT INTO meta (meta_key, meta_value) VALUES ('test_write', 'ok')`)
 			})
@@ -148,7 +148,7 @@ func minWriterSchemaThatIsNotAVersionRefusesWritesOnly(t *testing.T, raw string)
 	want := fmt.Sprintf(`meta min_writer_schema = %q is not a schema version`, raw)
 	_, err := Open(ctx, testEnv(), testStderr(), doltRoot, "test-workspace-id")
 	var unsupported *UnsupportedSchemaVersionError
-	if !errors.As(err, &unsupported) || unsupported.WorkspaceVersion != ahead || unsupported.MinWriterSchemaErr == nil {
+	if !errors.As(err, &unsupported) || unsupported.Schema != ahead || unsupported.MinWriterSchemaErr == nil {
 		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError at v%d with the parse error", err, err, ahead)
 	}
 	if !strings.Contains(err.Error(), "its minimum writer schema cannot be read ("+want) {
@@ -165,8 +165,8 @@ func minWriterSchemaThatIsNotAVersionRefusesWritesOnly(t *testing.T, raw string)
 		}
 	}()
 	assertIssuesQueryable(t, ctx, reader)
-	got := reader.Migrated().SchemaAhead
-	if got.WorkspaceSchema != ahead || !got.ReadOnly || got.MinWriterSchemaErr == nil || !strings.Contains(got.MinWriterSchemaErr.Error(), want) {
+	got := reader.Migrated().Operability
+	if got.Schema != ahead || got.Writable() || got.MinWriterSchemaErr == nil || !strings.Contains(got.MinWriterSchemaErr.Error(), want) {
 		t.Errorf("read open reported %+v, want v%d read-only with the parse error", got, ahead)
 	}
 }
@@ -201,7 +201,7 @@ func TestSyncOpenMeetsTheMinimumWriterSchema(t *testing.T) {
 				t.Fatalf("OpenSync() error = %v (%T); want refused %v", err, err, tc.refused)
 			}
 			if tc.refused {
-				if unsupported.WorkspaceVersion != ahead {
+				if unsupported.Schema != ahead {
 					t.Errorf("refusal = %+v, want workspace v%d", unsupported, ahead)
 				}
 				// The same step the migrating open refuses at.
@@ -215,9 +215,9 @@ func TestSyncOpenMeetsTheMinimumWriterSchema(t *testing.T) {
 					t.Errorf("Close() error = %v", err)
 				}
 			}()
-			want := storage.SchemaAhead{WorkspaceSchema: ahead, MinWriterSchema: registryMax}
-			if got := st.Migrated().SchemaAhead; got != want {
-				t.Errorf("sync open reported %+v, want %+v", got, want)
+			want := storage.Operability{Schema: ahead, MaxSupported: registryMax, MinWriterSchema: registryMax}
+			if got := st.Migrated().Operability; !sameOperability(got, want) || !got.Writable() {
+				t.Errorf("sync open reported %+v, want %+v, writable", got, want)
 			}
 		})
 	}
@@ -259,4 +259,12 @@ func TestRollbackSnapshotIsOneTheOlderLitWrites(t *testing.T) {
 			})
 		})
 	}
+}
+
+// sameOperability compares two verdicts by every field: an operability holds
+// a slice and errors, so it is not comparable with ==. Its printed form names
+// every field, errors by their text, the form a verdict reports them in, so a
+// field added to the verdict is compared without a hand-kept list.
+func sameOperability[V storage.Operability | storage.HeadOperability](a, b V) bool {
+	return fmt.Sprintf("%+v", a) == fmt.Sprintf("%+v", b)
 }

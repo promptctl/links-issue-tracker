@@ -125,6 +125,24 @@ func landingMetadata(metadata map[string]string, landing storage.Landing) {
 	metadata["settled_moves"] = strings.Join(describeSettles(landing.Settled, identity), ", ")
 }
 
+// replayMetadata records what a reconcile's replay landed on its durable
+// trace, for every outcome: "replayed", how many folded commits landed, zero
+// for an outcome that folds nothing; and, by table, the rows its landings
+// removed, wrote in place and added (rows_<table>_removed, _changed, _added),
+// each zero where it touched none and every table absent when nothing was
+// replayed. A removed row counts under its own table only: the rows a
+// foreign key cascades away with it are not counted. [LAW:single-enforcer] every reconcile surface records it here.
+// [LAW:nothing-unseen] a head whose rows were kept in place reads apart from
+// one whose rows were re-created.
+func replayMetadata(metadata map[string]string, replayed int, rows map[string]storage.RowWrites) {
+	metadata["replayed"] = strconv.Itoa(replayed)
+	for table, n := range rows {
+		metadata["rows_"+table+"_removed"] = strconv.Itoa(n.Removed)
+		metadata["rows_"+table+"_changed"] = strconv.Itoa(n.Changed)
+		metadata["rows_"+table+"_added"] = strconv.Itoa(n.Added)
+	}
+}
+
 // settleMetadata records what a reconcile's marker commit wrote on a trace
 // record: what the settled backlog changed on the way in, and whether the
 // marker did with this checkout's writer record entry. [LAW:single-enforcer]

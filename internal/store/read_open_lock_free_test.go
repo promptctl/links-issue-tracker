@@ -143,7 +143,7 @@ func TestOpenForReadRepairsContentDrift(t *testing.T) {
 		t.Fatalf("OpenForRead() of a drifted workspace error = %v; want a transparent repair, not a refusal", err)
 	}
 	defer reader.Close()
-	cols, err := reader.tableColumns(ctx, "issues")
+	cols, err := reader.tableColumns(ctx, liveRevision, "issues")
 	if err != nil {
 		t.Fatalf("tableColumns(issues) error = %v", err)
 	}

@@ -52,36 +52,82 @@ func insertStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, store
 }
 
 func insertCells(ctx context.Context, tx *sql.Tx, shape model.Shape, cells model.Cells) error {
-	stmt := "INSERT INTO " + shape.Table + "(" + strings.Join(shape.ColumnNames(), ", ") + ") VALUES (" + placeholders(len(cells)) + ")"
-	if _, err := tx.ExecContext(ctx, stmt, cellArgs(cells)...); err != nil {
-		return fmt.Errorf("insert %s %v: %w", shape.Table, shape.KeyOf(cells).Parts(), err)
+	return cellWrites(shape).insertRow(ctx, tx, cells)
+}
+
+// cellWrites are a declared table's whole-row statements: each declared
+// column binds its cell, as text or NULL, and the key binds a stored key's
+// parts in the declaration's key order. They are built per call: a string
+// per row costs nothing next to the query, and a cache would be a shared map.
+func cellWrites(shape model.Shape) rowWrites[model.RowKey, model.Cells] {
+	key := make([]column[model.RowKey], len(shape.Key))
+	for i, name := range shape.Key {
+		key[i] = bind(name, func(k model.RowKey) any { return k.Parts()[i] })
+	}
+	columns := make([]column[model.Cells], len(shape.Columns))
+	for i, c := range shape.Columns {
+		columns[i] = bind(c.Name, func(cells model.Cells) any {
+			text, valid := cells[i].Value()
+			if !valid {
+				return nil
+			}
+			return text
+		})
+	}
+	return rowWritesOf(shape.Table, key, columns...)
+}
+
+// updateStored writes a changed record in place. Its main row and each nested
+// table are diffed by key, so only a row whose cells changed is written, a
+// nested row the change keeps is written in place, and only one it dropped is
+// deleted. Nothing outside the columns its shapes name is touched, and no
+// cascade fires on a row it keeps. [LAW:one-type-per-behavior] the main row is
+// one more table of the record, diffed like the nested ones.
+func updateStored(ctx context.Context, tx *sql.Tx, shape model.TableShape, was, now model.Stored) error {
+	for _, table := range storedDelta(shape, tableRows(shape, was), tableRows(shape, now)) {
+		if err := applyRowDelta(ctx, tx, table.writes, table.delta); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// cellArgs binds each cell as its text, or NULL.
-func cellArgs(cells model.Cells) []any {
-	args := make([]any, len(cells))
-	for i, cell := range cells {
-		if text, valid := cell.Value(); valid {
-			args[i] = text
-		}
+// cellsDelta is the change to one declared table's rows, with the statements
+// that make it.
+type cellsDelta struct {
+	table  string
+	writes rowWrites[model.RowKey, model.Cells]
+	delta  tableDelta[model.RowKey, model.Cells]
+}
+
+// storedDelta turns a record's rows from was into now, table by table: its
+// main table, then each nested table, in the shape's order. was and now are
+// tableRows. [LAW:one-source-of-truth] the one diff a changed record is
+// written by and counted by.
+func storedDelta(shape model.TableShape, was, now [][]model.Cells) []cellsDelta {
+	tables := append([]model.Shape{shape.Main}, shape.Nested...)
+	deltas := make([]cellsDelta, len(tables))
+	for i, table := range tables {
+		w := cellWrites(table)
+		deltas[i] = cellsDelta{table: table.Table, writes: w, delta: diffTable(was[i], now[i], table.KeyOf, w.same)}
 	}
-	return args
+	return deltas
+}
+
+// tableRows is a record's rows table by table, in storedDelta's order: its
+// main row, then the rows of each nested table.
+func tableRows(shape model.TableShape, stored model.Stored) [][]model.Cells {
+	rows := [][]model.Cells{{stored.Cells}}
+	for i := range shape.Nested {
+		rows = append(rows, stored.Nested(i))
+	}
+	return rows
 }
 
 // deleteStored deletes one record by its key. The rows nested under it go
 // with it: every nested table cascades from its main table.
 func deleteStored(ctx context.Context, tx *sql.Tx, shape model.Shape, key model.RowKey) (int64, error) {
-	parts := key.Parts()
-	conditions := make([]string, len(shape.Key))
-	args := make([]any, len(parts))
-	for i, column := range shape.Key {
-		conditions[i] = column + " = ?"
-		args[i] = parts[i]
-	}
-	return execDelete(ctx, tx, "DELETE FROM "+shape.Table+" WHERE "+strings.Join(conditions, " AND "),
-		fmt.Sprintf("%s %v", shape.Table, parts), args...)
+	return cellWrites(shape).deleteRow(ctx, tx, key)
 }
 
 // selectStored reads the stored form of every record where selects from the

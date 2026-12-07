@@ -134,6 +134,6 @@ func (w edgeWriterTx) Add(id, target model.ID, relType model.RelationType) error
 }
 
 func (w edgeWriterTx) Remove(edge model.Relation) error {
-	_, err := deleteRelationRowTx(w.ctx, w.tx, relationKey{srcID: edge.SrcID, dstID: edge.DstID, kind: edge.Type})
+	_, err := relationWrites.deleteRow(w.ctx, w.tx, relationKey{srcID: edge.SrcID, dstID: edge.DstID, kind: edge.Type})
 	return err
 }

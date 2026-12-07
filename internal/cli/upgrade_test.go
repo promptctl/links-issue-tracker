@@ -40,8 +40,8 @@ func olderCurrentInfo() version.Info {
 // other open failure must NOT be swallowed.
 func TestAppliedVersionFromOpenErr(t *testing.T) {
 	t.Parallel()
-	// The schema-ahead refusal carries WorkspaceVersion as data; upgrade reads it.
-	ahead := &store.UnsupportedSchemaVersionError{WorkspaceVersion: 7, MaxSupported: 3}
+	// The schema-ahead refusal carries the workspace's Schema as data; upgrade reads it.
+	ahead := &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 7, MaxSupported: 3, MinWriterSchema: 7}}
 	if v, ok := appliedVersionFromOpenErr(ahead); !ok || v != 7 {
 		t.Errorf("appliedVersionFromOpenErr(schema-ahead) = (%d, %v); want (7, true)", v, ok)
 	}
@@ -660,6 +660,7 @@ func TestRunUpgradeOnAnOpenableWorkspacePastRunningSupportNamesNoDowngrade(t *te
 		"migration.schema_ahead":            float64(ahead),
 		"migration.min_writer_schema":       float64(0),
 		"migration.min_writer_schema_error": nil,
+		"migration.missing_shape":           []any{},
 		"migration.read_only":               false,
 		"migration.schema_hold":             float64(0),
 		"writer_record":                     "not_reached",

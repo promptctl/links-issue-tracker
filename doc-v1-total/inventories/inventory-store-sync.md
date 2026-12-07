@@ -410,20 +410,19 @@ Test `TestSyncCompactRunsCleanlyAndPreservesData` (`sync_test.go`).
 
 ### 4.1 `RemoteSchemaAheadError`
 
-Fields (`sync_schema_guard.go`): `Remote`, `Branch`, `RemoteVersion int64`, `BinarySupportedMax int64`. It declares `SchemaAheadOfBinary()`, so it is a `model.SchemaAhead` (`sync_schema_guard.go`).
+Fields (`sync_schema_guard.go`): `Remote`, `Branch`, and the embedded `storage.Operability` it refuses on (`Schema`, `MaxSupported`, `MissingShape`, `MinWriterSchema`, `MinWriterSchemaErr`, `LockingContract`; `internal/storage/capabilities.go`). It declares `SchemaAheadOfBinary()`, so it is a `model.SchemaAhead` (`sync_schema_guard.go`).
 
-`Error()` (`sync_schema_guard.go`) renders:
-``"remote %s/%s is at schema version %d but this binary supports only up to %d; refusing to reconcile onto its head, since the replay would re-create every row it changes from this binary's columns and reset the newer schema's fields — run `lit upgrade` to install a lit that supports schema version %d"`` (Remote, Branch, RemoteVersion, BinarySupportedMax, RemoteVersion).
+`Operability.Reasons()` (`capabilities.go`) lists each reason the lit may not write the store, the one wording both refusals render: `"its schema lacks tables or columns this binary reads: "` + the missing shape, comma-joined, when not `Readable()`; `"its minimum writer schema is %d, a write rule this binary predates"` when `MinWriterSchema > MaxSupported`; `"its minimum writer schema cannot be read (%v)"`. `Writable()` is `len(Reasons()) == 0`. `Why()` joins them with `"; "`. `StepBack()` is `(LockingContract, MinWriterSchema > MaxSupported && LockingContract > 0)`.
+
+`Error()` (`sync_schema_guard.go`) renders ``"remote %s/%s is at schema version %d, which this binary (support up to %d) may not write: %s"`` (Remote, Branch, Schema, MaxSupported, `Why()`), then ``"; refusing to reconcile onto its head — run `lit upgrade` to install a lit that supports schema version %d"`` (Schema), then, when `StepBack()` is ok, ``", or have whoever owns the remote step it back below contract schema %d with `lit downgrade --schema %d`"``. `EventRecord()` is `Operability.EventRecord("schema_ahead.")` plus `schema_ahead.remote`, `.branch`, `.remote_schema` and `.running_schema_max`.
 
 ### 4.2 Guard paths
 
 `refuseSchemaAhead(remote, branch, remoteHead)` (`sync_schema_guard.go`) is the **reconcile's** refusal alone, run by `replayUnderGuard` (`sync_reconcile.go`) on the plan's captured read of the remote head before any write. A push runs no schema-ahead refusal: `refuseSchemaSend` (`sync.go`) judges the head it sends against the remote head's schema (the ceiling on a raise, the raise rule, the lowering rule), so a head at the remote's own schema lands (`design-docs/schema-reversibility.md`). A never-synced branch has no remote head (`unknownRemoteSchema`), which is never ahead.
 
-`judgeSchemaAhead(remoteHead)` (`sync_schema_guard.go`) — shared core, which every settle reports as `storage.RemoteSchemaAhead`:
-1. `version.CarriedSchemaSupport()` → `support`.
-2. `remoteHeadSchema(commitHash)` → `remoteVersion`.
-3. `remoteVersion <= support.Max` → nil.
-4. else `&RemoteSchemaAheadError{...}`.
+`headOperability(remoteHead)` (`sync_schema_guard.go`) is what this binary may do with the remote head the caller read, a `storage.HeadOperability` (`capabilities.go`), built only by `JudgedHead(verdict)` or `UnjudgedHead(schema, maxSupported, err)`, its verdict reached only through `Verdict()`, which returns the read's error for a head not judged: the zero value for a remote this store holds no head of, else `s.operability(ctx, atCommit(remoteHead.head), remoteHead.version, s.schemaSupport().Max)`, read AS OF the head, the judgement an open makes of a workspace. A failed `operability` read is not the settle's error: it returns `UnjudgedHead(remoteHead.version, max, err)`, a head not judged, so the landing proceeds (`TestAHeadWhoseVerdictCannotBeReadIsNotJudged`, `head_operability_test.go`). `HeadOperability.Writable()` is a judged verdict's `Writable()`, false for a head not judged; `SchemaAhead()` is known either way; `EventRecord(prefix)` is the verdict's `EventRecord(prefix)`, every value `nil` for a head not judged, plus `<prefix>schema_ahead` and `<prefix>read_error`. Every settle reports it as `RemoteOperability`, and only the settle and the reconcile plan read it; a push reads none.
+
+`refuseSchemaAhead(remote, branch, head)` takes `head.Verdict()`: its error wrapped as `"judge remote %s/%s's head before replaying onto it: %w"` for a head not judged, nil for a writable verdict, else `&RemoteSchemaAheadError{Remote, Branch, Operability: verdict}`.
 
 `trackingHeadHash` (`sync_schema_guard.go`): `SELECT COUNT(*) FROM dolt_remote_branches WHERE name = ?` on `remotes/<remote>/<branch>`; count 0 → `("", false, nil)`; else `commitHashOfRef`.
 
@@ -568,7 +567,7 @@ The branch a session is on is per-connection state, and a fresh connection opens
 3. `cutParentLoops(ctx, s.db)`; error `"cut parent loops in %v: %w"`. Returns its cuts.
 Only ever run on a scratch branch.
 
-`cutParentLoops(ctx, db) ([]storage.Unlooped, error)` (`sync_reconcile.go`): `loadParentEdges` (every stored `parent-child` edge, no hydration), then `storage.Unloop` on it (`01-data-model.md`), then for each cut `DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = 'parent-child'` in the working set (error `"cut parent edge %s -> %s: %w"`). A commit an older lit or a hand edit wrote can hold a loop, and every read of a commit hydrates, which refuses a loop (`storage.ParentCycleError`); the cut is what lets a sync read such a commit. Tests `TestSyncReconcileCutsALoopTheRemoteHeadHolds`, `TestSyncReconcileCutsALoopTheLocalHeadHolds`, `TestSyncReconcileReplaysALoopAnUnpushedCommitHeldAfterItsRepair` (`sync_parent_loop_test.go`).
+`cutParentLoops(ctx, db) ([]storage.Unlooped, error)` (`sync_reconcile.go`): `loadParentEdges` (every stored `parent-child` edge, no hydration), then `storage.Unloop` on it (`01-data-model.md`), then deletes each cut edge in the working set through `relationWrites.removeRow` (`row_writes.go`), which fails naming the table and the key unless it removed exactly that edge. A commit an older lit or a hand edit wrote can hold a loop, and every read of a commit hydrates, which refuses a loop (`storage.ParentCycleError`); the cut is what lets a sync read such a commit. Tests `TestSyncReconcileCutsALoopTheRemoteHeadHolds`, `TestSyncReconcileCutsALoopTheLocalHeadHolds`, `TestSyncReconcileReplaysALoopAnUnpushedCommitHeldAfterItsRepair` (`sync_parent_loop_test.go`).
 
 `exportAtCommit(ctx, readBranch, at commitRead) (model.Export, []storage.Unlooped, error)` (`sync_reconcile.go`):
 1. `s.checkout(readBranch)` — the branch is an **argument**, never inherited from session state; error `"switch to reconcile read branch %q to read %v: %w"`.
@@ -767,22 +766,22 @@ Detection-only: `TestSyncReconcileDetectsUnrelatedHistories` (`sync_unrelated_te
 
 ### 7.1 Delta types
 
-`tableDelta[K comparable, R any]{remove []K; add []R}` (`export_delta.go`); `empty()` at `export_delta.go`.
+`tableDelta[K comparable, R any]{remove []K; change []rowChange[R]; add []R}` (`export_delta.go`), where `rowChange[R]{was, now R}` is one row whose value changed under its key; `empty()` at `export_delta.go`.
 `exportDelta{issues, relations, labels, records []recordDelta}` (`export_delta.go`), ordered so issues precede everything referencing them; `recordDelta{shape model.TableShape; rows tableDelta[model.RowKey, model.Row]}` is one declared record collection's, one per collection in declaration order. `exportDelta.empty()` at `export_delta.go`.
 
 ### 7.2 `diffTable` — the per-table comparison rule
 
 `diffTable(live, wanted []R, key func(R) K, same func(a, b R) bool)` (`export_delta.go`):
 1. Index `live` and `wanted` by key.
-2. For each row in `live` **in slice order**: queue its key for removal when the key is absent from `wanted` **or** `!same(row, want)`.
-3. For each row in `wanted` **in slice order**: queue the row for addition when the key is absent from `live` **or** `!same(have, row)`.
-A row whose value changed under a stable key appears in **both** lists — removed by key, then re-added — so no UPDATE statement exists (`export_delta.go`).
+2. For each row in `live` **in slice order**: queue its key for removal when the key is absent from `wanted`.
+3. For each row in `wanted` **in slice order**: queue the row for addition when the key is absent from `live`; otherwise, when `!same(have, row)`, queue `rowChange{was: have, now: row}` as a change.
+A changed row is written in place, naming only this binary's columns, so a column a newer schema added keeps its value and no `ON DELETE CASCADE` fires on the row's children; only a row the wanted state lacks is deleted (`export_delta.go`).
 Determinism: the input slices are walked, not the maps, so identical inputs produce an identical statement sequence (`export_delta.go`).
-For issues, relations and labels `same` is `sameProjection(persisted)`, whose `reflect.DeepEqual` makes the comparison total; its failure direction is a redundant rewrite, never a missed one (`export_delta.go`).
+For issues, relations and labels `same` is the table writer's `same` (`issueWrites`, `relationWrites`, `labelWrites`; `row_writes.go`): `reflect.DeepEqual` over the value tuple the writer binds, so a row is changed exactly when its in-place write changes the stored row, which that write requires (`updateRow`: one changed row, or the replay fails naming the table and key).
 
 ### 7.3 Projections
 
-- `wholeRow[R](row R) any { return row }` (`export_delta.go`) — used for relations and labels.
+- relations and labels compare `relationRowValues` and `labelRowValues`, the tuples their writers bind (`relations.go`; `import_export.go`).
 - comments, events, purges and plan reviews compare by `sameStored`: `model.Stored.Equal` over the cells the record's tables hold, nested rows included. An event's change rows are part of its stored form, so an event whose changes differ is a changed row (`export_delta.go`).
 - `issues` uses `issueRowValues(i)` because `model.Issue` is a hydrated view that also carries labels from another table and, for a container, a lifecycle derived from its children; comparing those made every label edit and every child status change look like an issue-row change (`export_delta.go`).
 
@@ -792,13 +791,13 @@ For issues, relations and labels `same` is `sameProjection(persisted)`, whose `r
 - relations: `relationKey{srcID, dstID, kind: r.Type}` (`export_delta.go`)
 - labels: `labelKey{issueID, name}` (`export_delta.go`)
 - comments, events, purges, plan reviews: the row's stored key, `model.RowKey` — its main table's key columns' cells: the id, and for a purge record the issue id and the birth spelled in UTC RFC3339Nano (`export_delta.go`; `internal/model/stored.go`)
-Primary-key types live in `/Users/bmf/code/links-issue-tracker/internal/store/row_deletes.go`, except `model.RowKey` in `internal/model/stored.go` (`export_delta.go`).
+Primary-key types live in `internal/store/row_writes.go`, except `model.RowKey` in `internal/model/stored.go` (`export_delta.go`).
 
 ### 7.5 Cascade rule
 
 `diffExports(records, prev, next)` (`export_delta.go`):
 1. The **issues** diff is computed first.
-2. `survivors = cascadeSurvivors(prev.Issues, issues.remove)` (`export_delta.go`, definition `export_delta.go`) — the complement of the removal list, read **off the issues diff** rather than recomputed.
+2. `survivors = cascadeSurvivors(prev.Issues, issues.remove)` (`export_delta.go`, definition `export_delta.go`) — the complement of the removal list, read **off the issues diff** rather than recomputed. The removal list holds only the issues `next` lacks, so a changed issue survives, is written in place, and keeps its children (`export_delta.go`).
 3. Each child table's `live` input is `prev`'s rows **filtered to post-cascade survivors**:
    - relations: kept when `survivors[r.SrcID] && survivors[r.DstID]` — a relation cascades away if **either** endpoint does (`export_delta.go`)
    - labels: `survivors[l.IssueID]` (`export_delta.go`)
@@ -808,7 +807,7 @@ The schema fact this rests on: every child table is `ON DELETE CASCADE` from iss
 
 ### 7.6 Application order
 
-`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) applies, in this exact order: issues, relations, labels, then each record collection in declaration order, comments, events, purges, plan reviews, through `deleteStored` and `insertStored` (`export_delta.go`; `records_sql.go`), each via `applyTableDelta` (`export_delta.go`) which performs **all removals before all additions** for that table (`export_delta.go`). Row counts from deletions are deliberately ignored (`export_delta.go`).
+`applyExportDelta(ctx, tx, delta)` (`export_delta.go`) applies, in this exact order: issues, relations, labels, then each record collection in declaration order, comments, events, purges, plan reviews, through `deleteStored`, `updateStored` and `insertStored` (`export_delta.go`; `records_sql.go`), each via `applyTableDelta` (`export_delta.go`) which performs **all removals, then all in-place writes, then all additions** for that table (`export_delta.go`). Issues, relations and labels are written in place by `updateIssueTx`, `updateRelationTx` and `updateLabelTx`, whose UPDATE is built with the table's INSERT from one column list by `rowWritesOf` (`row_writes.go`); a changed record's `updateStored` writes its main row through `updateCells` and diffs its nested rows by their key with `diffTable`, applying them through `applyTableDelta` with `deleteStored`, `updateCells` and `insertCells` (`records_sql.go`). Row counts from deletions are deliberately ignored (`export_delta.go`).
 
 ---
 
@@ -859,8 +858,8 @@ Builders (`convergence.go`): `attempt(step, work)` = `failAt(step, atFailpoint(s
 
 `runMigration(ctx, guard) (operability, error, *SchemaConvergenceError)` (`migration_runner.go`), in exact order:
 
-1. `checkWritable(ctx)`: `classify` — `attempt(stepClassify, assessOperability)`, where `assessOperability` runs `classifyMigrationState`, then `op = s.operability(ctx, state.appliedVersion, state.support.Max)`, and `!op.readable()` → `s.schemaAheadRefusal(ctx, op)` — then `attempt(stepRefuseUnwritable, refuseUnwritable(ctx, op))`, which refuses `!op.writable()` with the same `schemaAheadRefusal` before any write. `OpenSync` calls `checkWritable` too; `OpenForRead` calls `assessMigration` (`classify`, then `assessContent`) and never refuses unwritable.
-2. **Version-content drift check** — `assessContent(ctx, state, op)`: returns at once when `op.ahead()` or `state.phase != phaseManaged`; otherwise **independently of `willMutate`** (`migration_runner.go`):
+1. `checkWritable(ctx)`: `classify` — `attempt(stepClassify, assessOperability)`, where `assessOperability` runs `classifyMigrationState`, then `op = s.operability(ctx, liveRevision, state.appliedVersion, state.support.Max)`, and `!op.Readable()` → `s.schemaAheadRefusal(ctx, op)` — then `attempt(stepRefuseUnwritable, refuseUnwritable(ctx, op))`, which refuses `!op.Writable()` with the same `schemaAheadRefusal` before any write. `OpenSync` calls `checkWritable` too; `OpenForRead` calls `assessMigration` (`classify`, then `assessContent`) and never refuses unwritable.
+2. **Version-content drift check** — `assessContent(ctx, state, op)`: returns at once when `op.Ahead()` or `state.phase != phaseManaged`; otherwise **independently of `willMutate`** (`migration_runner.go`):
    - `attempt(stepVerifyContent, verifyAppliedVersionsMatchRegistry(ctx, state.appliedVersion))`, with a `*VersionContentMismatchError` taken as data (the drift), not a failure.
    - In `applyMigration`, a drift triggers `repairVersionContentDriftWithRollback(ctx, appliedVersion, mismatch)`; on clean repair, **no error reaches the caller**, and its prune failure is returned beside a nil failure.
 3. `!state.willMutate()` → return (no snapshot, no writes).
@@ -929,7 +928,7 @@ CREATE TABLE migration_quarantine (
 `canonicalQuarantineColumns = []string{"version", "name", "error_text", "created_at"}` (`migration_runner.go`).
 
 `ensureQuarantineTable(ctx)` (`migration_runner.go`):
-1. `s.tableColumns(ctx, "migration_quarantine")`; error → `"ensure migration_quarantine table: %w"`.
+1. `s.tableColumns(ctx, liveRevision, "migration_quarantine")`; error → `"ensure migration_quarantine table: %w"`.
 2. `len(cols) == 0` → execute `quarantineTableStmt`.
 3. `quarantineShapeMatches(cols)` → nil.
 4. else `recreateQuarantineTable(ctx, cols)`.
@@ -969,7 +968,7 @@ Tests: `TestParseAddColumnTargetsRecognizesPlainForm` (`migration_runner_test.go
 3. **Skip `v <= baselineVersion` and `v > maxVersion`** (`migration_runner.go`).
 4. Read the file, `parseAddColumnTargets(name, gooseUpSection(string(data)))`.
 
-`missingVersionContent(ctx, appliedVersion)` (`migration_runner.go`): for each registered target, look up (and cache per table) `s.tableColumns(target.table)`; a target whose column is absent becomes a `missingContentTarget{version, name, table, column, stmt}` (`migration_runner.go`). Returned in ascending version order with each version's targets contiguous.
+`missingVersionContent(ctx, appliedVersion)` (`migration_runner.go`): for each registered target, look up (and cache per table) `s.tableColumns(ctx, liveRevision, target.table)`; a target whose column is absent becomes a `missingContentTarget{version, name, table, column, stmt}` (`migration_runner.go`). Returned in ascending version order with each version's targets contiguous.
 
 `verifyAppliedVersionsMatchRegistry(ctx, appliedVersion)` (`migration_runner.go`): reports only the **earliest** mismatched version — it walks the leading run of targets sharing `missing[0].version` and names them as `"<table>.<column>"` — returning `&VersionContentMismatchError{Version, Name, Missing}`.
 
@@ -1011,14 +1010,14 @@ Tests: `TestOpenRepairsVersionSlotReuseContentMismatch` (`migration_runner_test.
 `firstIdentifier(s)` (`migration_runner.go`): skips leading whitespace, consumes `isIdentByte` bytes and backticks, then strips backticks.
 `isIdentByte(b)` (`migration_runner.go`): `_`, `a-z`, `A-Z`, `0-9`.
 
-`verifyBaselineShape(ctx)` (`migration_runner.go`) is `shapeGaps(ctx, baselineSchema())`. `shapeGaps(ctx, schema)` (`migration_runner.go`): for each table in `sortedKeys(schema)` (deterministic, `migration_runner.go`): `tableColumns(table)`; empty → append `"<table>"` to `missing` and continue (`present` NOT incremented); otherwise `present++` and for each expected column absent from the actual set append `"<table>.<column>"`. **Column NAMES only** are compared — not types, constraints, or indexes (`migration_runner.go`).
+`verifyBaselineShape(ctx)` (`migration_runner.go`) is `shapeGaps(ctx, liveRevision, baselineSchema())`. `shapeGaps(ctx, r, schema)` (`migration_runner.go`): for each table in `sortedKeys(schema)` (deterministic, `migration_runner.go`): `tableColumns(ctx, r, table)`; empty → append `"<table>"` to `missing` and continue (`present` NOT incremented); otherwise `present++` and for each expected column absent from the actual set append `"<table>.<column>"`. **Column NAMES only** are compared — not types, constraints, or indexes (`migration_runner.go`).
 
-`tableColumns(ctx, table)` (`migration_runner.go`): `SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?`, lowercasing each name. An absent table yields an empty set.
+`tableColumns(ctx, r, table)` (`migration_runner.go`): a zero-row `SELECT * ... LIMIT 0` from `r.table(table)` (the table, or the table `AS OF` r's commit), lowercasing each name `rows.Columns()` returns. An absent table (MySQL error 1146, `isMissingTableError`) yields an empty set. Errors: `"probe columns of %q: %w"`, `"read columns of %q: %w"`.
 `tableExists(ctx, table)` (`migration_runner.go`): `SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1`; `sql.ErrNoRows` → `false, nil`.
 
-`operability(ctx, workspaceSchema, maxSupported)` (`schema_operability.go`): at or below `maxSupported` → `operability{}` with nothing read; otherwise `verifyConvergedShape` (`converged_shape.go`: `shapeGaps` against `convergedSchema()`, the embedded `schema_snapshot.sql` with its `--` lines stripped, less the tables `quarantineTableStmt` creates) sets `missingShape`, and with it empty, `minWriterSchema` reads `SELECT meta_value FROM meta WHERE meta_key = ?` (`min_writer_schema`): no row → 0; a value `strconv.ParseInt` rejects sets `minWriterSchemaErr` to `"meta %s = %q is not a schema version: %w"`, and a failed read is the open's error. `readable()` is `len(missingShape) == 0`; `writable()` is `readable() && minWriterSchemaErr == nil && minWriterSchema <= maxSupported`. `schemaAhead()` is `storage.SchemaAhead{WorkspaceSchema, MinWriterSchema, MinWriterSchemaErr, ReadOnly: !writable()}` when ahead, else the zero value.
+`operability(ctx, r, workspaceSchema, maxSupported)` (`schema_operability.go`) returns a `storage.Operability{Schema: workspaceSchema, MaxSupported: maxSupported}`: at or below `maxSupported`, with nothing read; otherwise `verifyConvergedShape(ctx, r)` (`converged_shape.go`: `shapeGaps` at r against `convergedSchema()`, the embedded `schema_snapshot.sql` with its `--` lines stripped, less the tables `quarantineTableStmt` creates) sets `MissingShape`, and with it empty, `minWriterSchema(ctx, r)` reads `SELECT meta_value FROM meta WHERE meta_key = ?` (`min_writer_schema`), naming `meta` at r: no row → 0; a value `strconv.ParseInt` rejects sets `MinWriterSchemaErr` to `"meta %s = %q is not a schema version: %w"`, and a failed read is the open's error; then `lowestContractAbove(ctx, r, maxSupported)` (`schema_contract.go`) sets `LockingContract`. `Readable()` is `len(MissingShape) == 0`; `Writable()` is `len(Reasons()) == 0`; `SchemaAhead()` is `Schema` when ahead, else 0 (`internal/storage/capabilities.go`).
 
-`schemaAheadRefusal(ctx, op)` (`schema_operability.go`): `&UnsupportedSchemaVersionError{WorkspaceVersion, MaxSupported, MissingBaseline, MinWriterSchema, MinWriterSchemaErr, SnapshotName, SnapshotLookupErr, SnapshotsExamined, SnapshotsUnreadable}` from `s.searchRollbackSnapshot(ctx, op.maxSupported)`. **Performs no write.**
+`schemaAheadRefusal(ctx, op)` (`schema_operability.go`): `&UnsupportedSchemaVersionError{Operability: op, SnapshotName, SnapshotLookupErr, SnapshotsExamined, SnapshotsUnreadable}` from `s.searchRollbackSnapshot(ctx)`. **Performs no write.**
 
 Tests: `TestOpenToleratesAheadOfRegistryWhenBaselineIntact` (`migration_runner_test.go`), `TestOpenToleratesGooseLogWithOnlyAheadRow`, `TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt`, `TestOpenAllowsWorkspaceExactlyAtMax`, `TestOpenToleratesHealthyManagedWorkspace`, `TestWriteOpenRefusesAWorkspaceWhoseWriteRulesItPredates` (`schema_operability_test.go`), `TestWriteOpenWritesAWorkspaceAheadWhoseWriteRulesItKeeps`, `TestAMinWriterSchemaThatIsNotAVersionRefusesWritesOnly`, `TestSyncOpenMeetsTheMinimumWriterSchema`.
 
@@ -1036,7 +1035,7 @@ Tests: `TestPreGooseAdoptionStampsWithoutRerunningBaseline` (`migration_runner_t
 
 `searchRollbackSnapshot(ctx, maxSupported)` (`migrate_snapshot.go`) returns a `rollbackSearch{snapshot string; examined, unreadable int; err error}`. `dbsnapshot.List(s.doltRootDir)`; a listing error → `err: "list snapshots: %w"`. For each entry passing `IsMigrationSnapshotName`, newest first: `snapshotWritable`; then a canceled `ctx` → `"stopped looking for a rollback snapshot: %w"` ends the search, counting nothing for that entry; otherwise `examined++`, and an error → `unreadable++`, `"read the schema snapshot %s holds: %w"` kept, the entry passed over; the first writable entry is the `snapshot`. The kept errors are joined into `err`.
 
-`snapshotWritable(ctx, snapshotPath, workspaceID, maxSupported)` (`migrate_snapshot.go`): `openStoreConnection(ctx, snapshotPath, workspaceID, engineRead)` on the snapshot in place, then `classifyMigrationState`: `phaseFresh` → false; otherwise `operability(ctx, appliedVersion, maxSupported).writable()`. The store is closed and a close error joined. The read engine writes nothing to the snapshot's chunk store; it adds only the empty `.dolt/temptf` directory the snapshot omits.
+`snapshotWritable(ctx, snapshotPath, workspaceID, maxSupported)` (`migrate_snapshot.go`): `openStoreConnection(ctx, snapshotPath, workspaceID, engineRead)` on the snapshot in place, then `classifyMigrationState`: `phaseFresh` → false; otherwise `operability(ctx, liveRevision, appliedVersion, maxSupported).writable()`. The store is closed and a close error joined. The read engine writes nothing to the snapshot's chunk store; it adds only the empty `.dolt/temptf` directory the snapshot omits.
 
 ### 8.13 Migration error types
 
@@ -1051,15 +1050,13 @@ Both reset outcomes' `EventRecord()` is `checkpointRecoveryFacts(Checkpoint, rec
 `QuarantineBlockError{Version, Name, ErrorText; Next *QuarantinedMigration}` (`migration_runner.go`), `Next` the quarantine the open is refused on once this one is cleared; `EventRecord()` records `migration.quarantine_version`. `Error()` (`migration_runner.go`):
 `"migration v%d %q is quarantined after a previous failure:\n  %s\n\nto recover, either:\n  (a) restore from a dbsnapshot: lit snapshots restore <name>\n  (b) clear the quarantine (if transient): lit unquarantine"`.
 
-`UnsupportedSchemaVersionError{WorkspaceVersion, MaxSupported int64; MissingShape []string; MinWriterSchema int64; MinWriterSchemaErr error; SnapshotName string; SnapshotLookupErr error; SnapshotsExamined, SnapshotsUnreadable int}` (`migration_runner.go`). `Error()` (`migration_runner.go`) composes:
-1. `"please upgrade lit (your workspace is at schema version %d; this binary supports up to %d"`.
-2. If `len(MissingShape) > 0`: `"; the live schema also lacks tables or columns this binary reads: %s"` (comma-joined).
-3. If `MinWriterSchema > MaxSupported`: `"; schema version %d changed a write rule this binary predates, so it reads this workspace but does not write to it or sync it"` (`MinWriterSchema`).
-4. If `MinWriterSchemaErr != nil`: `"; its minimum writer schema cannot be read (%v), so this binary reads this workspace but does not write to it or sync it"`.
-5. `")"`.
-6. Always: ``"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)"`` (`WorkspaceVersion`).
-7. If `SnapshotName != ""` → `"\n\nif you are stuck and need to roll back this workspace to match this binary:\n  lit snapshots restore %s\n\nthis is a LOSSY recovery — any data written under the newer binary will be discarded."`; else if `SnapshotLookupErr == nil` → `"\n\nno migration snapshot holds this workspace's data in a shape this binary writes; lossy rollback is not possible from this workspace."`.
-8. If `SnapshotLookupErr != nil`, after either: `"\n\nsome snapshots could not be read while looking for one to roll this workspace back to: %v"`.
+`UnsupportedSchemaVersionError{storage.Operability; SnapshotName string; SnapshotLookupErr error; SnapshotsExamined, SnapshotsUnreadable int}` (`migration_runner.go`). `Error()` (`migration_runner.go`) composes:
+1. `"please upgrade lit ("`, then the clauses joined by `"; "`: `"your workspace is at schema version %d"` (`Schema`), `"this binary supports up to %d"` (`MaxSupported`), each of `Reasons()`, and, when `Readable() && !Writable()`, `"so this binary reads this workspace but does not write to it or sync it"`.
+2. `")"`.
+3. Always: ``"\n\nto operate this workspace, install a lit that supports schema version %d:\n  lit upgrade\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)"`` (`Schema`).
+4. If `StepBack()` is ok: ``"\n\nwhoever owns the shared remote can step it back below contract schema %d, so this lit writes to it again, with a lit that carries that contract:\n  lit downgrade --schema %d"`` (the contract, the contract less 1).
+5. If `SnapshotName != ""` → `"\n\nif you are stuck and need to roll back this workspace to match this binary:\n  lit snapshots restore %s\n\nthis is a LOSSY recovery — any data written under the newer binary will be discarded."`; else if `SnapshotLookupErr == nil` → `"\n\nno migration snapshot holds this workspace's data in a shape this binary writes; lossy rollback is not possible from this workspace."`.
+6. If `SnapshotLookupErr != nil`, after either: `"\n\nsome snapshots could not be read while looking for one to roll this workspace back to: %v"`.
 Tests: `TestUnsupportedSchemaVersionMessageShape` (`migration_runner_test.go`), `TestRefusalSurfacesRecoveryDataFromWorkspace`, `TestRefusalReportsUnreadableSnapshots`.
 
 ### 8.14 The transient schema lift

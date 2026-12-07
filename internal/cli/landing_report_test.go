@@ -258,3 +258,31 @@ func TestWriteLandingNamesEachSettleAndRecordsIt(t *testing.T) {
 		t.Errorf("metadata settled = %q, settled_moves = %q", metadata["settled"], metadata["settled_moves"])
 	}
 }
+
+// A reconcile's trace says how many folded commits its replay landed and, by
+// table, the rows its landings removed, wrote in place and added; an outcome
+// that replayed nothing records the zero count and no row counts.
+func TestReplayMetadataRecordsTheRowsAReplayWrote(t *testing.T) {
+	t.Parallel()
+	replayed := map[string]string{}
+	replayMetadata(replayed, 2, map[string]storage.RowWrites{
+		"issues": {Removed: 1, Changed: 4, Added: 2}, "labels": {},
+	})
+	want := map[string]string{
+		"replayed":            "2",
+		"rows_issues_removed": "1",
+		"rows_issues_changed": "4",
+		"rows_issues_added":   "2",
+		"rows_labels_removed": "0",
+		"rows_labels_changed": "0",
+		"rows_labels_added":   "0",
+	}
+	if fmt.Sprint(replayed) != fmt.Sprint(want) {
+		t.Errorf("replay metadata = %v, want %v", replayed, want)
+	}
+	none := map[string]string{}
+	replayMetadata(none, 0, nil)
+	if fmt.Sprint(none) != fmt.Sprint(map[string]string{"replayed": "0"}) {
+		t.Errorf("replay metadata of an outcome that replayed nothing = %v, want only replayed=0", none)
+	}
+}

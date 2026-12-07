@@ -22,7 +22,7 @@ func writeLabelsTx(ctx context.Context, tx *sql.Tx, issueID model.ID, before, af
 			continue
 		}
 		// [LAW:single-enforcer] one labels DELETE, shared with the replay's delta.
-		if _, err := deleteLabelTx(ctx, tx, labelKey{issueID: issueID, name: name}); err != nil {
+		if _, err := labelWrites.deleteRow(ctx, tx, labelKey{issueID: issueID, name: name}); err != nil {
 			return err
 		}
 	}
@@ -30,7 +30,7 @@ func writeLabelsTx(ctx context.Context, tx *sql.Tx, issueID model.ID, before, af
 		if slices.Contains(before, name) {
 			continue
 		}
-		if err := insertLabelTx(ctx, tx, model.Label{IssueID: issueID, Name: name, CreatedAt: at, CreatedBy: model.Text(storage.Actor(author))}); err != nil {
+		if err := labelWrites.insertRow(ctx, tx, model.Label{IssueID: issueID, Name: name, CreatedAt: at, CreatedBy: model.Text(storage.Actor(author))}); err != nil {
 			return err
 		}
 	}

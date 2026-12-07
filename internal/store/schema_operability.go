@@ -10,87 +10,34 @@ import (
 // schema: the oldest schema version a lit must support to write to the store,
 // the highest expand any contract the store holds declares. A lit whose
 // registry stops below it reads the store but refuses to write, because its
-// writes would not obey the contract's rule — the read-only compatible
-// feature of ext4, where a kernel that lacks the feature may mount the
-// filesystem read-only. No row means no contract the store holds declares
-// one. Only the store writes it, from the contract level; a contract names
+// writes would not obey the contract's rule (storage.Operability). No row
+// means no contract the store holds declares one. Only the store writes it, from the contract level; a contract names
 // its expand as internal/store/migrations/README.md says.
 const minWriterSchemaKey = "min_writer_schema"
-
-// operability is what a lit whose registry tops out at maxSupported may do
-// with a workspace at workspaceSchema. A schema at or below maxSupported is one
-// the lit's own registry produced, so nothing restricts it; one ahead of it is
-// readable while it still holds every table and column this lit reads
-// (convergedSchema), and writable while the lit also supports the store's
-// minimum writer schema.
-type operability struct {
-	workspaceSchema, maxSupported int64
-	// missingShape names the tables and columns this lit reads that the live
-	// schema lacks: a newer migration renamed or dropped them.
-	missingShape []string
-	// minWriterSchema is the store's meta.min_writer_schema, 0 when no
-	// migration set it. It is read only from a schema ahead of the lit that it
-	// can read: below that, no migration the lit lacks could have set it.
-	minWriterSchema int64
-	// minWriterSchemaErr is why the row is not a schema version. The minimum
-	// is then unknown, so the lit may not write; reading obeys no write rule,
-	// so it may still read, and `lit upgrade` can still read the workspace's
-	// schema version to fetch a lit that writes it.
-	minWriterSchemaErr error
-	// lockingContract is the lowest contract the store holds above
-	// maxSupported (the contract table), 0 for none: the contract a refused
-	// writer's remote owner steps back below. A contract at or below
-	// maxSupported declares an expand below it, which this lit carries, so
-	// stepping back below lockingContract clears every contract that can lock
-	// this lit out. Read beside minWriterSchema, on the same terms.
-	lockingContract int64
-}
-
-func (o operability) ahead() bool { return o.workspaceSchema > o.maxSupported }
-
-func (o operability) readable() bool { return len(o.missingShape) == 0 }
-
-func (o operability) writable() bool {
-	return o.readable() && o.minWriterSchemaErr == nil && o.minWriterSchema <= o.maxSupported
-}
-
-// schemaAhead is the newer schema an open served, as the open reports it; the
-// zero value when the workspace was not ahead of this binary.
-func (o operability) schemaAhead() storage.SchemaAhead {
-	if !o.ahead() {
-		return storage.SchemaAhead{}
-	}
-	return storage.SchemaAhead{
-		WorkspaceSchema:    o.workspaceSchema,
-		MinWriterSchema:    o.minWriterSchema,
-		MinWriterSchemaErr: o.minWriterSchemaErr,
-		ReadOnly:           !o.writable(),
-	}
-}
 
 // operability reads what decides whether a lit whose registry tops out at
 // maxSupported may read and write this workspace, now at workspaceSchema.
 // [LAW:single-enforcer] the open's refusal and the rollback search
 // (snapshotWritable) both decide by this one rule, so the refusal never offers
 // a snapshot it would refuse to write once restored.
-func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported int64) (operability, error) {
-	op := operability{workspaceSchema: workspaceSchema, maxSupported: maxSupported}
-	if !op.ahead() {
+func (s *Store) operability(ctx context.Context, r revision, workspaceSchema, maxSupported int64) (storage.Operability, error) {
+	op := storage.Operability{Schema: workspaceSchema, MaxSupported: maxSupported}
+	if !op.Ahead() {
 		return op, nil
 	}
-	missing, err := s.verifyConvergedShape(ctx)
+	missing, err := s.verifyConvergedShape(ctx, r)
 	if err != nil {
-		return operability{}, err
+		return storage.Operability{}, err
 	}
-	op.missingShape = missing
-	if !op.readable() {
+	op.MissingShape = missing
+	if !op.Readable() {
 		return op, nil
 	}
-	op.minWriterSchema, op.minWriterSchemaErr, err = s.minWriterSchema(ctx)
+	op.MinWriterSchema, op.MinWriterSchemaErr, err = s.minWriterSchema(ctx, r)
 	if err != nil {
 		return op, err
 	}
-	op.lockingContract, err = s.lowestContractAbove(ctx, maxSupported)
+	op.LockingContract, err = s.lowestContractAbove(ctx, r, maxSupported)
 	return op, err
 }
 
@@ -98,8 +45,8 @@ func (s *Store) operability(ctx context.Context, workspaceSchema, maxSupported i
 // when no migration set the row; malformed, why the row is not a schema
 // version; and err, why the row could not be read. The read is
 // metaSchemaVersionRow's, shared with the schema hold (schema_hold.go).
-func (s *Store) minWriterSchema(ctx context.Context) (version int64, malformed, err error) {
-	row := s.db.QueryRowContext(ctx, `SELECT meta_value FROM meta WHERE meta_key = ?`, minWriterSchemaKey)
+func (s *Store) minWriterSchema(ctx context.Context, r revision) (version int64, malformed, err error) {
+	row := s.db.QueryRowContext(ctx, `SELECT meta_value FROM `+r.table("meta")+` WHERE meta_key = ?`, minWriterSchemaKey)
 	read, err := metaSchemaVersionRow(minWriterSchemaKey, row)
 	if err != nil {
 		return 0, nil, err
@@ -119,17 +66,17 @@ func (s *Store) minWriterSchema(ctx context.Context) (version int64, malformed, 
 // trimming the log would destroy true "these migrations ran" information and
 // leave the live schema ahead of a reset log, the landmine a later registry
 // catch-up detonates.
-func (s *Store) assessOperability(ctx context.Context) (migrationState, operability, error) {
+func (s *Store) assessOperability(ctx context.Context) (migrationState, storage.Operability, error) {
 	state, err := s.classifyMigrationState(ctx)
 	if err != nil {
-		return migrationState{}, operability{}, err
+		return migrationState{}, storage.Operability{}, err
 	}
-	op, err := s.operability(ctx, state.appliedVersion, state.support.Max)
+	op, err := s.operability(ctx, liveRevision, state.appliedVersion, state.support.Max)
 	if err != nil {
-		return migrationState{}, operability{}, err
+		return migrationState{}, storage.Operability{}, err
 	}
-	if !op.readable() {
-		return migrationState{}, operability{}, s.schemaAheadRefusal(ctx, op)
+	if !op.Readable() {
+		return migrationState{}, storage.Operability{}, s.schemaAheadRefusal(ctx, op)
 	}
 	return state, op, nil
 }
@@ -137,8 +84,8 @@ func (s *Store) assessOperability(ctx context.Context) (migrationState, operabil
 // refuseUnwritable is the minimum writer schema, applied by every open whose
 // engine writes: the migrating open and the sync open. A read open serves the
 // same workspace, since reading obeys no write rule. [LAW:single-enforcer]
-func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {
-	if op.writable() {
+func (s *Store) refuseUnwritable(ctx context.Context, op storage.Operability) error {
+	if op.Writable() {
 		return nil
 	}
 	return s.schemaAheadRefusal(ctx, op)
@@ -147,15 +94,10 @@ func (s *Store) refuseUnwritable(ctx context.Context, op operability) error {
 // schemaAheadRefusal is the refusal of a workspace ahead of this binary that op
 // says it may not use, with the newest migration snapshot it may use offered
 // as a lossy rollback.
-func (s *Store) schemaAheadRefusal(ctx context.Context, op operability) *UnsupportedSchemaVersionError {
+func (s *Store) schemaAheadRefusal(ctx context.Context, op storage.Operability) *UnsupportedSchemaVersionError {
 	search := s.searchRollbackSnapshot(ctx)
 	return &UnsupportedSchemaVersionError{
-		WorkspaceVersion:    op.workspaceSchema,
-		MaxSupported:        op.maxSupported,
-		MissingShape:        op.missingShape,
-		MinWriterSchema:     op.minWriterSchema,
-		MinWriterSchemaErr:  op.minWriterSchemaErr,
-		LockingContract:     op.lockingContract,
+		Operability:         op,
 		SnapshotName:        search.snapshot,
 		SnapshotLookupErr:   search.err,
 		SnapshotsExamined:   search.examined,

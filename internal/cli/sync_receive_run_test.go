@@ -298,7 +298,7 @@ func TestEveryStopMapsToItsSyncFailure(t *testing.T) {
 		err  error
 		want syncFailureClass
 	}{
-		{&store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", RemoteVersion: 9, BinarySupportedMax: 8}, syncFailureRemoteSchemaAhead},
+		{&store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}}, syncFailureRemoteSchemaAhead},
 		{&store.SchemaCeilingLiftError{Remote: "origin", Branch: "master", Lift: store.SchemaCeilingError{Raise: store.RaiseLift, WorkspaceVersion: 8, TargetVersion: 9, Ceiling: version.SchemaCeiling{Max: 8, Bound: version.BoundHold}}}, syncFailureSchemaCeilingLift},
 	}
 	for _, refusal := range refusals {
@@ -322,7 +322,7 @@ func TestEveryClassRendersItsOwnBlock(t *testing.T) {
 	for _, class := range syncFailureClasses {
 		failure := SyncFailure{
 			Class: class, Remote: "origin", Branch: "master",
-			RemoteAhead:     &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", RemoteVersion: 9, BinarySupportedMax: 8},
+			RemoteAhead:     &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}},
 			AboveCeiling:    &store.SchemaCeilingPushError{Remote: "origin", Branch: "master", CommitSchema: 9},
 			LiftRefused:     &store.SchemaCeilingLiftError{Remote: "origin", Branch: "master", Lift: store.SchemaCeilingError{Raise: store.RaiseLift, WorkspaceVersion: 8, TargetVersion: 9}},
 			RaiseRefused:    &store.SchemaRaiseRequiresReleaseError{Remote: "origin", Branch: "master", RemoteSchema: 8, RemoteKnown: true, CommitSchema: 9},
@@ -353,7 +353,7 @@ func TestEveryClassRendersItsOwnBlock(t *testing.T) {
 	// the fetch and the settle included, so its headline names the upgrade,
 	// not a divergence.
 	schemaAhead := SyncFailure{Class: syncFailureRemoteSchemaAhead, Remote: "origin", Branch: "master",
-		RemoteAhead: &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", RemoteVersion: 9, BinarySupportedMax: 8}}
+		RemoteAhead: &store.RemoteSchemaAheadError{Remote: "origin", Branch: "master", Operability: storage.Operability{Schema: 9, MaxSupported: 8, MinWriterSchema: 9}}}
 	if want := "lit sync cannot reconcile with the remote's backlog until this lit is upgraded, and needs you.\n"; !strings.HasPrefix(schemaAhead.blockString(), agentInstructionsOpen+"\n"+want) {
 		t.Errorf("remote_schema_ahead block does not open with %q:\n%s", want, schemaAhead.blockString())
 	}

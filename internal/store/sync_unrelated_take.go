@@ -133,7 +133,7 @@ func (s *Store) SyncResolveUnrelated(ctx context.Context, remote storage.RemoteN
 			return err
 		}
 		result.Ahead, result.Behind = plan.ahead, plan.behind
-		result.RemoteSchemaAhead = plan.schemaAhead
+		result.RemoteOperability = plan.remoteOperability
 		if !plan.diverged {
 			// Nothing to resolve — a re-run after the divergence already cleared lands
 			// here. [LAW:dataflow-not-control-flow] the freshness value selects the outcome.

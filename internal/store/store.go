@@ -388,7 +388,7 @@ func OpenForRead(ctx context.Context, env environ.Env, stderr io.Writer, doltRoo
 		return nil, errors.Join(fail, s.Close())
 	}
 	if !assessment.needsWrite() {
-		s.migrated = storage.Migrated{SchemaAhead: assessment.op.schemaAhead(), SchemaHold: assessment.state.schemaHold()}
+		s.migrated = storage.Migrated{Operability: assessment.op, SchemaHold: assessment.state.schemaHold()}
 		return s, nil
 	}
 	// The schema trails this binary. A read never applies a migration — its
@@ -900,17 +900,12 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 			if err != nil {
 				return err
 			}
-			archivedCol, deletedCol := retentionColumns(issue)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO issues(
-			id, title, description, agent_prompt, work_plan, status_name, priority, issue_type, topic, assignee, item_rank, lane, follows_up, created_at, updated_at, closed_at, archived_at, deleted_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-				issue.ID, issue.Title, issue.Description, nullableString(issue.Prompt), issue.Plan, statusForStorage(issue), issue.Priority, issue.IssueType, issue.Topic,
-				issue.AssigneeValue(), issue.Rank, issue.Lane, nullableString(issue.FollowsUp.Raw()), issue.CreatedAt.Format(time.RFC3339Nano), issue.UpdatedAt.Format(time.RFC3339Nano), archivedCol, deletedCol); err != nil {
-				return fmt.Errorf("insert issue: %w", err)
+			if err := issueWrites.insertRow(ctx, tx, issue); err != nil {
+				return err
 			}
 			if parentID != "" {
 				// [LAW:one-source-of-truth] Build the edge as a value and route through
-				// insertRelationTx; the relations INSERT statement lives only there.
+				// relationWrites; the relations INSERT statement lives only there.
 				//
 				// This is the one parent edge that needs no cycle check, and the
 				// reason is structural rather than a judgment call: the id was
@@ -926,7 +921,7 @@ func (s *Store) CreateIssue(ctx context.Context, in storage.CreateIssueInput) (m
 					CreatedAt: issue.CreatedAt,
 					CreatedBy: model.Text(createdBy),
 				}
-				if err := insertRelationTx(ctx, tx, parentEdge); err != nil {
+				if err := relationWrites.insertRow(ctx, tx, parentEdge); err != nil {
 					return err
 				}
 			}

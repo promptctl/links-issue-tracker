@@ -52,7 +52,7 @@ func (s *Store) Purge(ctx context.Context, in storage.PurgeInput) (storage.Purge
 		// [LAW:single-enforcer] one issues DELETE, shared with the replay's
 		// delta; ON DELETE CASCADE takes the comments, labels, history, plan
 		// reviews and edges.
-		if _, err := deleteIssueTx(ctx, tx, id); err != nil {
+		if _, err := issueWrites.deleteRow(ctx, tx, id); err != nil {
 			return err
 		}
 		result.Purge = model.Purge{IssueID: id, IssueCreatedAt: born, PurgedAt: s.clock.Now(), PurgedBy: in.Actor}

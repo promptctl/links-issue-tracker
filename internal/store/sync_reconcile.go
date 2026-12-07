@@ -363,8 +363,10 @@ type reconcilePlan struct {
 	// it was read AS OF, so the head the replay lands on is the head the guard
 	// judged. [LAW:one-source-of-truth] one read of the head per reconcile.
 	remoteSchema remoteSchema
-	// schemaAhead is remoteSchema judged against this binary's support.
-	schemaAhead storage.RemoteSchemaAhead
+	// remoteOperability is what this binary may do with that head
+	// (headOperability), read AS OF it: the replay's guard refuses on it and
+	// the result reports it.
+	remoteOperability storage.HeadOperability
 }
 
 // captureReconcilePlan reads the reconcile decision state under the already-held
@@ -387,7 +389,9 @@ func (s *Store) captureReconcilePlan(ctx context.Context, remote storage.RemoteN
 	if plan.remoteSchema, err = s.freshnessHeadSchema(ctx, fresh, remote, branch); err != nil {
 		return reconcilePlan{}, err
 	}
-	plan.schemaAhead = s.judgeSchemaAhead(plan.remoteSchema)
+	if plan.remoteOperability, err = s.headOperability(ctx, plan.remoteSchema); err != nil {
+		return reconcilePlan{}, err
+	}
 	if fresh.State() != storage.SyncDiverged {
 		// Only a divergence needs a reconcile; every other state is the receive/push
 		// side's job. [LAW:dataflow-not-control-flow] the freshness value selects the
@@ -447,7 +451,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 			return err
 		}
 		result.Ahead, result.Behind = plan.ahead, plan.behind
-		result.RemoteSchemaAhead = plan.schemaAhead
+		result.RemoteOperability = plan.remoteOperability
 		if !plan.diverged {
 			result.State = storage.SyncReconcileNotDiverged
 			return nil
@@ -500,10 +504,9 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 }
 
 // replayUnderGuard runs a mutating reconcile body — the shared-history three-way OR the
-// no-base combine — inside the one safety envelope both need: refuse a schema-ahead remote
-// BEFORE any write (the replay re-creates every row it changes from this binary's columns,
-// so onto an ahead head it would reset the newer schema's fields on every row it touched;
-// RemoteSchemaAheadError), sweep any scratch branch a killed run abandoned
+// no-base combine — inside the one safety envelope both need: refuse a remote head this
+// binary may not write BEFORE any write (RemoteSchemaAheadError; a newer head it may write
+// is replayed onto, since the replay writes a changed row in place), sweep any scratch branch a killed run abandoned
 // (the commit lock guarantees every one is an orphan), derive this run's unique scratch name,
 // and carry ONE snapshot guard across GC-contention retries so exactly one recovery point of
 // the pre-reconcile head is taken however many attempts run.
@@ -520,7 +523,7 @@ func (s *Store) reconcile(ctx context.Context, remote storage.RemoteName, branch
 // a refusal would discard. [LAW:one-source-of-truth] one read of the hold per
 // reconcile, however many attempts and branches lift the head.
 func (s *Store) replayUnderGuard(ctx context.Context, remote storage.RemoteName, branch string, plan reconcilePlan, body func(ctx context.Context, guard *snapshotGuard, scratchBranch reconcileScratch, head fetchedHead) error) error {
-	if err := s.refuseSchemaAhead(remote, branch, plan.remoteSchema); err != nil {
+	if err := refuseSchemaAhead(remote, branch, plan.remoteOperability); err != nil {
 		return err
 	}
 	head := fetchedHead{hash: plan.remoteHead, hold: plan.remoteSchema.hold}
@@ -836,6 +839,9 @@ type spineWriter struct {
 	// record entry: decided at construction from the entry the spine holds,
 	// which no replay step changes.
 	writerEntry writerWrite
+	// rows counts, by table, what every landing so far removed, wrote in
+	// place and added, advanced with landed.
+	rows map[string]storage.RowWrites
 }
 
 // newSpineWriter switches to the spine branch and seeds the writer by EXPORTING
@@ -862,7 +868,7 @@ func (s *Store) newSpineWriter(ctx context.Context, branch string) (*spineWriter
 	if err != nil {
 		return nil, err
 	}
-	return &spineWriter{store: s, branch: branch, landed: landed, writerEntry: entry}, nil
+	return &spineWriter{store: s, branch: branch, landed: landed, writerEntry: entry, rows: map[string]storage.RowWrites{}}, nil
 }
 
 // land commits next onto the spine under stamp, with every ticket inside an
@@ -898,6 +904,9 @@ func (w *spineWriter) land(ctx context.Context, next model.Export, stamp commitS
 		return storage.Landing{}, err
 	}
 	w.landed = landed
+	for table, n := range delta.rowWrites() {
+		w.rows[table] = w.rows[table].Plus(n)
+	}
 	return landing, nil
 }
 
@@ -1163,7 +1172,7 @@ func (s *Store) commitReplayAndAdvance(ctx context.Context, guard *snapshotGuard
 	// command to report. [LAW:no-silent-failure] loud, but not a false failure over a
 	// durable success.
 	s.pruneAfterLanding(ctx)
-	return replayLanding{replayed: replayed, landing: landing, writerRecord: writerRecord}, nil
+	return replayLanding{replayed: replayed, rows: writer.rows, landing: landing, writerRecord: writerRecord}, nil
 }
 
 // pruneAfterLanding rolls the recovery snapshots off once a reconcile's outcome
@@ -1204,6 +1213,7 @@ func unionUnlooped(sets ...[]storage.Unlooped) []storage.Unlooped {
 // what the marker did with this checkout's writer record entry.
 type replayLanding struct {
 	replayed     int
+	rows         map[string]storage.RowWrites
 	landing      storage.Landing
 	writerRecord storage.WriterRecordOutcome
 }
@@ -1212,6 +1222,7 @@ type replayLanding struct {
 // [LAW:single-enforcer] every replaying reconcile reports through here.
 func (l replayLanding) report(result *storage.SyncReconcileResult) {
 	result.Replayed = l.replayed
+	result.ReplayedRows = l.rows
 	result.Landing = l.landing
 	result.WriterRecord = l.writerRecord
 }
@@ -1288,8 +1299,8 @@ func cutParentLoops(ctx context.Context, db *sql.DB) ([]storage.Unlooped, error)
 	}
 	unlooped := storage.Unloop(parentOf)
 	for _, cut := range unlooped {
-		if _, err := db.ExecContext(ctx, `DELETE FROM relations WHERE src_id = ? AND dst_id = ? AND type = 'parent-child'`, cut.IssueID, cut.Parent); err != nil {
-			return nil, fmt.Errorf("cut parent edge %s -> %s: %w", cut.IssueID, cut.Parent, err)
+		if err := relationWrites.removeRow(ctx, db, relationKey{srcID: cut.IssueID, dstID: cut.Parent, kind: model.RelParentChild}); err != nil {
+			return nil, err
 		}
 	}
 	return unlooped, nil

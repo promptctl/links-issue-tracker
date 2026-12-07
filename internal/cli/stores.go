@@ -209,10 +209,10 @@ func rollupMigrationCounts(rows []projectRollup) map[string]int {
 	counts := map[string]int{"stores.migrated": 0, "stores.prune_failures": 0, "stores.schema_ahead": 0, "stores.read_only": 0,
 		"stores.temp_table_files_collected": 0, "stores.temp_table_files_failures": 0}
 	for _, row := range rows {
-		if row.Migrated.SchemaAhead.WorkspaceSchema != 0 {
+		if row.Migrated.Operability.Ahead() {
 			counts["stores.schema_ahead"]++
 		}
-		if row.Migrated.SchemaAhead.ReadOnly {
+		if !row.Migrated.Operability.Writable() {
 			counts["stores.read_only"]++
 		}
 		if row.Migrated.Snapshot != nil {

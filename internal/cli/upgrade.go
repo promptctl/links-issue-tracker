@@ -321,7 +321,7 @@ func (r workspaceSchemaReader) AppliedSchemaVersion(ctx context.Context, stderr 
 
 // appliedVersionFromOpenErr recovers the workspace's applied schema version from
 // a store-open failure when — and only when — that failure is the schema-ahead
-// refusal. UnsupportedSchemaVersionError.WorkspaceVersion IS the applied version,
+// refusal. UnsupportedSchemaVersionError.Schema IS the applied version,
 // stated by the binary that could not operate it, so upgrade reads it and moves
 // on. handled=false means the error is something else entirely (a genuine open
 // failure the caller must surface). [LAW:types-are-the-program] the typed refusal
@@ -329,7 +329,7 @@ func (r workspaceSchemaReader) AppliedSchemaVersion(ctx context.Context, stderr 
 func appliedVersionFromOpenErr(err error) (version int64, handled bool) {
 	var ahead *store.UnsupportedSchemaVersionError
 	if errors.As(err, &ahead) {
-		return ahead.WorkspaceVersion, true
+		return ahead.Schema, true
 	}
 	return 0, false
 }

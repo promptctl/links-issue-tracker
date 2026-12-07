@@ -79,19 +79,19 @@ const (
 	// push at the remote head's own schema lands, so a landed push proves
 	// nothing about whether that schema is within this binary's support.
 	endedByPush
-	// endedBySchemaRead: a settle read the remote head's schema and found it
-	// within this binary's support. Every settle carries that read
-	// (storage.RemoteSchemaAhead), whatever state it ended in.
+	// endedBySchemaRead: a settle read the remote head's schema and found one
+	// this binary may write. Every settle carries that read
+	// (storage.Operability), whatever state it ended in.
 	endedBySchemaRead
 )
 
 // ownerNotifyEnders is each paging kind's enders. A kind pages only if some
 // outcome ends its episode, and the mapping reads this table, so a class
 // cannot page and never clear, or clear and never page. A remote schema
-// ahead is detected by the reconcile's replay, which refuses to re-create
-// rows onto a head at a schema above this binary's, and ended by the fact
-// that refusal judges: the remote head's schema is within support, which
-// every settle reads (storage.RemoteSchemaAhead). An unsettled receive
+// ahead is detected by the reconcile's replay, which refuses a head this
+// binary may not write, and ended by the fact that refusal judges: a remote
+// head this binary may write, which every settle reads
+// (storage.Operability). An unsettled receive
 // is absent: its episode is its run of stops, keyed by when the run began,
 // and a settle ends the run itself. [LAW:one-source-of-truth]
 var ownerNotifyEnders = map[ownerNotifyKind][]episodeEnder{
@@ -121,11 +121,14 @@ func kindsEndedBy(proofs ...episodeEnder) []ownerNotifyKind {
 	return kinds
 }
 
-// settleProofs is what a settle proves, given the remote head's schema it
-// read: that the branch converged, and, when the read found the head within
-// this binary's support, that the remote's schema is not ahead.
-func settleProofs(remote storage.RemoteSchemaAhead) []episodeEnder {
-	if remote.Ahead() {
+// settleProofs is what a settle proves, given what it read this binary may do
+// with the remote head: that the branch converged, and, when the head was
+// judged one this binary may write, that the reconcile no longer refuses it.
+// A head not judged proves nothing about its schema.
+// [LAW:dataflow-not-control-flow] the proofs are a function of the verdict
+// the read returned, and kindsEndedBy maps them to the kinds they end.
+func settleProofs(remote storage.HeadOperability) []episodeEnder {
+	if !remote.Writable() {
 		return []episodeEnder{endedBySettle}
 	}
 	return []episodeEnder{endedBySettle, endedBySchemaRead}
@@ -172,8 +175,8 @@ func (ev ownerNotifyEvent) fingerprint() string {
 // or write to it, is off the shared backlog, and only the owner, who wrote
 // the hold or cut the release, can clear that. The kind is the class,
 // whichever half of the channel detected it, so a condition pages under one
-// kind with one marker however it was detected (a remote schema ahead of
-// this binary is the reconcile's replay's refusal; a push at the remote's
+// kind with one marker however it was detected (a remote head this binary
+// may not write is the reconcile's replay's refusal; a push at the remote's
 // own schema lands). [LAW:single-enforcer] one mapping from class to kind,
 // for both halves.
 // A push refused over a peer's commits and a lost forced-push lease are

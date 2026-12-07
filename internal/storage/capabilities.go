@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/promptctl/links-issue-tracker/internal/merge"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -408,10 +409,11 @@ func (o WriterRecordOutcome) MarshalText() ([]byte, error) { return []byte(o.Str
 // finding nothing to migrate, would succeed without retrying the prune. The
 // collection's error is a field for the same reason.
 type Migrated struct {
-	Bootstrap   Bootstrap
-	Snapshot    *RecoverySnapshot
-	PruneErr    error
-	SchemaAhead SchemaAhead
+	Bootstrap Bootstrap
+	Snapshot  *RecoverySnapshot
+	PruneErr  error
+	// Operability is what this lit may do with the workspace the open served.
+	Operability Operability
 	// SchemaHold is the schema version the store's hold keeps it at, as the
 	// open read it, or 0 when the store holds none: a schema version starts
 	// at the baseline, so 0 is not a hold.
@@ -489,27 +491,167 @@ func recoveryFacts(prefix string, snapshot *RecoverySnapshot) map[string]any {
 	}
 }
 
-// SchemaAhead is a workspace schema newer than the binary that served it: the
-// workspace's schema version; the oldest a lit must support to write the
-// workspace, 0 when no migration set one; why that minimum could not be read
-// as a schema version, if it could not; and whether the binary served it for
-// reading only, since it may not write to it. The zero value is a workspace
-// that was not ahead.
-type SchemaAhead struct {
-	WorkspaceSchema    int64
-	MinWriterSchema    int64
+// Operability is what a lit whose registry tops out at MaxSupported may do with
+// a store at Schema: a workspace an open served, or a remote head a settle
+// read AS OF its commit. A schema at or below MaxSupported is one the lit's
+// own registry produced, so nothing restricts it. One ahead of it is readable
+// while it still holds every table and column the lit reads, and writable
+// while the lit also supports the store's minimum writer schema: the
+// read-only compatible feature of ext4, where a kernel that lacks the feature
+// may mount the filesystem read-only. The zero value is a store this lit
+// never read, which is not ahead.
+//
+// [LAW:one-source-of-truth] the open's report, the settle's, and both
+// refusals (a workspace this lit may not use, a remote head it may not write)
+// carry this one value, so the verdict, its reasons and its event facts
+// cannot disagree between them.
+type Operability struct {
+	Schema, MaxSupported int64
+	// MissingShape names the tables and columns the lit reads that the
+	// store's schema lacks: a newer migration renamed or dropped them.
+	MissingShape []string
+	// MinWriterSchema is the store's meta.min_writer_schema, 0 when no
+	// migration set it. It is read only from a schema ahead of the lit that
+	// it can read: below that, no migration the lit lacks could have set it.
+	MinWriterSchema int64
+	// MinWriterSchemaErr is why the row is not a schema version. The minimum
+	// is then unknown, so the lit may not write. Reading obeys no write rule,
+	// so it may still read, and `lit upgrade` can still read the store's
+	// schema version to fetch a lit that writes it.
 	MinWriterSchemaErr error
-	ReadOnly           bool
+	// LockingContract is the lowest contract the store holds above
+	// MaxSupported, 0 for none: the contract a refused writer's remote owner
+	// steps back below. A contract at or below MaxSupported declares an
+	// expand below it, which this lit carries, so stepping back below
+	// LockingContract clears every contract that can lock this lit out. Read
+	// beside MinWriterSchema, on the same terms.
+	LockingContract int64
 }
 
-// EventRecord is the schema as event facts, all zero when it was not ahead.
-func (a SchemaAhead) EventRecord() map[string]any {
-	return map[string]any{
-		"migration.schema_ahead":            a.WorkspaceSchema,
-		"migration.min_writer_schema":       a.MinWriterSchema,
-		"migration.min_writer_schema_error": telemetry.ErrorText(a.MinWriterSchemaErr),
-		"migration.read_only":               a.ReadOnly,
+// Ahead reports whether the store's schema is above the lit's support.
+func (o Operability) Ahead() bool { return o.Schema > o.MaxSupported }
+
+// Readable reports whether the lit may read the store.
+func (o Operability) Readable() bool { return len(o.MissingShape) == 0 }
+
+// writeRulesAhead reports whether a migration the lit lacks changed a write
+// rule: the store's minimum writer schema is above the lit's support.
+func (o Operability) writeRulesAhead() bool { return o.MinWriterSchema > o.MaxSupported }
+
+// Writable reports whether the lit may write the store: no reason forbids it.
+// [LAW:one-source-of-truth] each write rule is stated once, in Reasons.
+func (o Operability) Writable() bool { return len(o.Reasons()) == 0 }
+
+// SchemaAhead is the store's schema when it is above the lit's support, and 0
+// when it is not.
+func (o Operability) SchemaAhead() int64 {
+	if !o.Ahead() {
+		return 0
 	}
+	return o.Schema
+}
+
+// Reasons are every reason the lit may not write the store, none for a store
+// it may write. Both refusals render their reasons through them.
+// [LAW:one-source-of-truth] one wording for one fact.
+func (o Operability) Reasons() []string {
+	var reasons []string
+	if !o.Readable() {
+		reasons = append(reasons, "its schema lacks tables or columns this binary reads: "+strings.Join(o.MissingShape, ", "))
+	}
+	if o.writeRulesAhead() {
+		reasons = append(reasons, fmt.Sprintf("its minimum writer schema is %d, a write rule this binary predates", o.MinWriterSchema))
+	}
+	if o.MinWriterSchemaErr != nil {
+		reasons = append(reasons, fmt.Sprintf("its minimum writer schema cannot be read (%v)", o.MinWriterSchemaErr))
+	}
+	return reasons
+}
+
+// Why is the Reasons as one clause, joined by "; ".
+func (o Operability) Why() string { return strings.Join(o.Reasons(), "; ") }
+
+// StepBack is the contract whoever owns the shared remote steps it back
+// below, with `lit downgrade --schema <contract-1>`, so the lit writes to it
+// again: ok only when a contract's minimum writer schema is what locks the lit
+// out.
+func (o Operability) StepBack() (contract int64, ok bool) {
+	return o.LockingContract, o.writeRulesAhead() && o.LockingContract > 0
+}
+
+// EventRecord is why the lit may or may not write the store, as event facts
+// under prefix: its minimum writer schema, why that could not be read, the
+// shape it lacks, and whether the lit may not write it. Each surface names the
+// store's schema under a key of its own.
+func (o Operability) EventRecord(prefix string) map[string]any {
+	return map[string]any{
+		prefix + "min_writer_schema":       o.MinWriterSchema,
+		prefix + "min_writer_schema_error": telemetry.ErrorText(o.MinWriterSchemaErr),
+		prefix + "missing_shape":           append([]string{}, o.MissingShape...),
+		prefix + "read_only":               !o.Writable(),
+	}
+}
+
+// HeadOperability is what a settle learned this lit may do with the remote
+// head it read: the head's Operability, judged as an open judges a
+// workspace, or why that judgement could not be read (its shape, minimum
+// writer or contract read failed). A head not judged is neither writable nor
+// read-only: nothing is known of its write rules, and a reconcile onto it
+// fails with the read's error, which a retry can clear, never with a refusal
+// of its schema. A landing adopts the head either way, as it does at any
+// schema. The zero value is a remote this store holds no head of, which is
+// judged within support.
+// [LAW:types-are-the-program] a failed read is a fact about the settle, not
+// about the store, so it lives here and never in an Operability the open
+// and both refusals share; and a head's verdict is reached only through
+// Verdict, which answers with the read's error for a head not judged.
+type HeadOperability struct {
+	// verdict holds only Schema and MaxSupported when readErr is set.
+	verdict Operability
+	readErr error
+}
+
+// JudgedHead is a head whose verdict was read.
+func JudgedHead(verdict Operability) HeadOperability { return HeadOperability{verdict: verdict} }
+
+// UnjudgedHead is a head at schema, for a lit supporting up to
+// maxSupported, whose verdict could not be read, for err.
+func UnjudgedHead(schema, maxSupported int64, err error) HeadOperability {
+	return HeadOperability{verdict: Operability{Schema: schema, MaxSupported: maxSupported}, readErr: err}
+}
+
+// Verdict is the head's verdict, or why it could not be judged.
+func (h HeadOperability) Verdict() (Operability, error) {
+	if h.readErr != nil {
+		return Operability{}, h.readErr
+	}
+	return h.verdict, nil
+}
+
+// SchemaAhead is the head's schema when it is above the lit's support, and 0
+// when it is not. The schema is read before the judgement, so it is known
+// whether or not the head was judged.
+func (h HeadOperability) SchemaAhead() int64 { return h.verdict.SchemaAhead() }
+
+// Writable reports whether the head was judged and the lit may write it.
+func (h HeadOperability) Writable() bool {
+	verdict, err := h.Verdict()
+	return err == nil && verdict.Writable()
+}
+
+// EventRecord is the head's schema when ahead, its verdict, and why it could
+// not be judged, as event facts under prefix. Every verdict key of a head not
+// judged is null: no verdict was read.
+func (h HeadOperability) EventRecord(prefix string) map[string]any {
+	facts := h.verdict.EventRecord(prefix)
+	if h.readErr != nil {
+		for key := range facts {
+			facts[key] = nil
+		}
+	}
+	facts[prefix+"schema_ahead"] = h.SchemaAhead()
+	facts[prefix+"read_error"] = telemetry.ErrorText(h.readErr)
+	return facts
 }
 
 // Bootstrap is what an open did to make its database exist. Its zero value
@@ -574,7 +716,8 @@ func OpenMigration(st Store) Migrated {
 func (m Migrated) EventRecord() map[string]any {
 	facts := m.Bootstrap.EventRecord()
 	maps.Copy(facts, MigrationRecoveryFacts(m.Snapshot, m.PruneErr))
-	maps.Copy(facts, m.SchemaAhead.EventRecord())
+	maps.Copy(facts, m.Operability.EventRecord("migration."))
+	facts["migration.schema_ahead"] = m.Operability.SchemaAhead()
 	facts["migration.schema_hold"] = m.SchemaHold
 	facts["writer_record"] = m.WriterRecord.String()
 	maps.Copy(facts, m.TempTableFiles.EventRecord())

@@ -233,30 +233,16 @@ type SyncReceiveResult struct {
 	Behind             int64
 	OldestDivergedUnix int64
 	Base               ReconcileBaseSource
-	// RemoteSchemaAhead is the remote head's schema against this binary, as
-	// the settle read it; zero when it is within this binary's support.
-	RemoteSchemaAhead RemoteSchemaAhead
+	// RemoteOperability is what this binary may do with the remote head, as
+	// the settle read it AS OF that head, or why it could not be judged. A
+	// settle reads it on every run, whatever state the branch is in, so it is
+	// a fact the settle established, never one inferred from the state it
+	// ended in: a landing adopts a head at any schema, and only this read says
+	// whether a reconcile onto that remote would be refused. The zero value is
+	// a remote this store holds no head of. [LAW:parse-dont-validate] the
+	// verdict the reconcile's guard refuses on, carried as a value.
+	RemoteOperability HeadOperability
 }
-
-// RemoteSchemaAhead is a remote head's schema newer than the binary that
-// read it: the schema the head records, and the highest this binary supports.
-// It is the remote mirror of SchemaAhead, and like it the zero value is a
-// head that was not ahead, a head this store has never fetched included. A
-// settle (receive, pull, reconcile) reads it off the remote-tracking head on
-// every run, whatever state the branch is in, so the value is a fact the
-// settle established, never one inferred from the state it ended in: a
-// landing adopts a head at any schema, and only this read says whether a
-// reconcile onto that remote would be refused (a push of a head at the
-// remote's schema lands). [LAW:parse-dont-validate] the verdict the
-// reconcile's guard refuses on, carried as a value.
-type RemoteSchemaAhead struct {
-	RemoteSchema       int64 `json:"remote_schema"`
-	BinarySupportedMax int64 `json:"binary_supported_max"`
-}
-
-// Ahead reports whether the remote head's schema is above this binary's
-// support.
-func (a RemoteSchemaAhead) Ahead() bool { return a.RemoteSchema > a.BinarySupportedMax }
 
 // StrandedWritesCommit is one commit an engine landed over writes a failed
 // DOLT_COMMIT left in the working set, before anything that would discard
@@ -393,9 +379,9 @@ type SyncPullResult struct {
 	// SyncReceiveResult carries it, so a pull that landed across a fork point
 	// reads apart from a fast-forward along shared history.
 	Base ReconcileBaseSource `json:"base"`
-	// RemoteSchemaAhead is carried from the receive that settled, as
-	// SyncReceiveResult carries it.
-	RemoteSchemaAhead RemoteSchemaAhead    `json:"remote_schema_ahead"`
+	// RemoteOperability is carried from the receive that settled, as
+	// SyncReceiveResult carries it. It renders through EventRecord, not JSON.
+	RemoteOperability HeadOperability      `json:"-"`
 	Pending           []merge.ProsePending `json:"pending,omitempty"`
 	// OldestDivergedUnix dates the divergence this pull observed (Unix seconds),
 	// so a held-conflict surface can escalate by age. Zero unless the pull met a
@@ -419,6 +405,11 @@ type SyncPullResult struct {
 	// writer record entry, straight off it as Landing is; not reached when
 	// the pull ran no reconcile.
 	WriterRecord WriterRecordOutcome `json:"writer_record"`
+	// Replayed and ReplayedRows are what that reconcile's replay landed,
+	// straight off it as Landing is; zero and nil when the pull ran no
+	// reconcile.
+	Replayed     int                  `json:"replayed"`
+	ReplayedRows map[string]RowWrites `json:"replayed_rows,omitempty"`
 }
 
 // GCMode is how deep a compaction pass collects. The depths nest rather than
@@ -735,6 +726,17 @@ const (
 	SyncReconcileCombined SyncReconcileState = "combined"
 )
 
+// RowWrites counts the rows a replay removed, wrote in place, and added in
+// one table.
+type RowWrites struct {
+	Removed, Changed, Added int
+}
+
+// Plus is the two counts summed.
+func (n RowWrites) Plus(m RowWrites) RowWrites {
+	return RowWrites{Removed: n.Removed + m.Removed, Changed: n.Changed + m.Changed, Added: n.Added + m.Added}
+}
+
 // SyncReconcileResult reports the reconcile outcome, the ahead/behind counts it
 // was decided from, and the three commit anchors it merged. Pending is non-empty
 // only for SyncReconcileProsePending.
@@ -745,10 +747,10 @@ type SyncReconcileResult struct {
 	LocalHead  string
 	RemoteHead string
 	BaseCommit string
-	// RemoteSchemaAhead is the remote head's schema against this binary, read
-	// when the plan was captured, in every state: a not-diverged answer
+	// RemoteOperability is what this binary may do with the remote head,
+	// read when the plan was captured, in every state: a not-diverged answer
 	// carries it as a replay does.
-	RemoteSchemaAhead RemoteSchemaAhead
+	RemoteOperability HeadOperability
 	// Pending carries the free-text fields that diverged on both sides, with
 	// base/ours/theirs, so the agent surface can merge intent instead of picking a
 	// side. Empty unless State is SyncReconcileProsePending.
@@ -772,6 +774,11 @@ type SyncReconcileResult struct {
 	// landed). It is read back off the spine after the replay, so it reports what
 	// actually landed, not what was attempted. [FRAMING:representation]
 	Replayed int
+	// ReplayedRows counts, by table, the rows the replay's landings removed,
+	// wrote in place and added, every table of every landing included, zero
+	// where it touched none: what the replay did to the remote head's rows.
+	// Nil for an outcome that replayed nothing.
+	ReplayedRows map[string]RowWrites
 	// Carried counts, by store-wide collection name, the local records a
 	// take-remote carried onto the remote head. A count above zero means local
 	// is ahead of the remote by the commit that carries them, and the next push

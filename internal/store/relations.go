@@ -374,7 +374,7 @@ func addRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
 	if rel.Type.SingleValuedFromSrc() {
 		return setSingleValuedEdgeTx(ctx, tx, rel)
 	}
-	return insertRelationTx(ctx, tx, rel)
+	return relationWrites.insertRow(ctx, tx, rel)
 }
 
 // rejectHeldRelationTx answers an add whose state already holds with the
@@ -388,8 +388,8 @@ func addRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
 // It runs before every rule that judges a write: the containment, same-epic
 // and cycle rules govern what a new edge may change, and a held state changes
 // nothing, so a shape a reparent left behind is answered as held rather than
-// refused as a write. It sits here and not in insertRelationTx, which stays
-// the raw replay-faithful write.
+// refused as a write. It sits here and not in relationWrites' insert, which
+// stays the raw replay-faithful write.
 // [LAW:one-source-of-truth] [LAW:dataflow-not-control-flow]
 func rejectHeldRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
 	rows, err := tx.QueryContext(ctx, `SELECT dst_id FROM relations WHERE src_id = ? AND type = ? AND (? OR dst_id = ?)`, rel.SrcID, string(rel.Type), rel.Type.SingleValuedFromSrc(), rel.DstID)
@@ -457,17 +457,22 @@ func issueTypeTx(ctx context.Context, tx *sql.Tx, issueID model.ID) (model.Issue
 	return issueType, nil
 }
 
-// insertRelationTx writes one relation row on the given transaction. It runs on
-// a caller-supplied tx so the write can join a larger atomic unit rather than
-// opening its own transaction. Endpoint canonicalization and validation are the
-// caller's responsibility; this is the raw write.
-// [LAW:one-source-of-truth] The relations INSERT statement lives only here.
-func insertRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO relations(src_id, dst_id, type, created_at, created_by) VALUES (?, ?, ?, ?, ?)`, rel.SrcID, rel.DstID, rel.Type, rel.CreatedAt.Format(time.RFC3339Nano), rel.CreatedBy); err != nil {
-		return fmt.Errorf("insert relation %s->%s (%s): %w", rel.SrcID, rel.DstID, rel.Type, err)
-	}
-	return nil
-}
+// relationWrites are the relations table's whole-row statements, keyed by both
+// endpoints and the type. Their insert is the raw write: endpoint
+// canonicalization and validation are the caller's, and it runs on the
+// caller's tx so it can join a larger atomic unit.
+var relationWrites = rowWritesOf("relations",
+	[]column[relationKey]{
+		bind("src_id", func(k relationKey) any { return k.srcID }),
+		bind("dst_id", func(k relationKey) any { return k.dstID }),
+		bind("type", func(k relationKey) any { return string(k.kind) }),
+	},
+	bind("src_id", func(r model.Relation) any { return r.SrcID }),
+	bind("dst_id", func(r model.Relation) any { return r.DstID }),
+	bind("type", func(r model.Relation) any { return string(r.Type) }),
+	bind("created_at", func(r model.Relation) any { return r.CreatedAt.Format(time.RFC3339Nano) }),
+	bind("created_by", func(r model.Relation) any { return r.CreatedBy }),
+)
 
 // setSingleValuedEdgeTx writes rel while enforcing its src's outgoing
 // cardinality: it first deletes any existing edge of rel.Type sharing rel.SrcID,
@@ -475,15 +480,15 @@ func insertRelationTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error
 // hardcoded type, it is the single owner of the clear-then-insert that
 // single-valued relation types (RelationType.SingleValuedFromSrc) require — every
 // write path routes here, so the cardinality is enforced once, not per-caller.
-// It sits above insertRelationTx, which stays the raw replay-faithful write that
-// import restore depends on; the clear belongs to the relation boundary, not the
+// It sits above relationWrites' insert, which stays the raw replay-faithful
+// write that import restore depends on; the clear belongs to the relation boundary, not the
 // raw insert.
 // [LAW:single-enforcer] The single-valued clear-then-insert lives only here.
 func setSingleValuedEdgeTx(ctx context.Context, tx *sql.Tx, rel model.Relation) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM relations WHERE src_id = ? AND type = ?`, rel.SrcID, string(rel.Type)); err != nil {
 		return fmt.Errorf("clear single-valued relation: %w", err)
 	}
-	return insertRelationTx(ctx, tx, rel)
+	return relationWrites.insertRow(ctx, tx, rel)
 }
 
 // rejectBlocksCycle errors if inserting the blocked-by edge dependent->dependency
@@ -587,7 +592,7 @@ func rejectParentCycle(ctx context.Context, tx *sql.Tx, childID, parentID model.
 //
 // The map is multi-valued because single-parent cardinality is enforced at the
 // write boundary, and this reads the rows the boundary was not there to gate:
-// the reconcile replay writes relation rows verbatim through insertRelationTx,
+// the reconcile replay writes relation rows verbatim through relationWrites,
 // so restored data can hold two parents for one child. Keeping one parent per
 // child here would be a theorem about the data that the restore path falsifies,
 // and the detector exists for precisely that data.
@@ -717,10 +722,9 @@ func queryParentEdges(ctx context.Context, q rowQueryer, parentFilter string, ar
 func (s *Store) RemoveRelation(ctx context.Context, srcID, dstID model.ID, relType model.RelationType) error {
 	srcID, dstID = relType.CanonicalEndpoints(srcID, dstID)
 	return s.withMutation(ctx, "remove relation", func(ctx context.Context, tx *sql.Tx) error {
-		// [LAW:single-enforcer] the relations DELETE lives in deleteRelationRowTx,
-		// shared with the reconcile replay's delta, exactly as the INSERT lives
-		// only in insertRelationTx.
-		affected, err := deleteRelationRowTx(ctx, tx, relationKey{srcID: srcID, dstID: dstID, kind: relType})
+		// [LAW:single-enforcer] the relations by-key DELETE is relationWrites',
+		// shared with the reconcile replay's delta.
+		affected, err := relationWrites.deleteRow(ctx, tx, relationKey{srcID: srcID, dstID: dstID, kind: relType})
 		if err != nil {
 			return err
 		}

@@ -453,10 +453,14 @@ func syncPullLeaf() syncLeaf {
 		// along shared history. [LAW:nothing-unseen]
 		telemetry.Set(ctx, "pull.state", string(result.State))
 		telemetry.Set(ctx, "pull.base", string(result.Base))
-		// The remote head's schema when it is ahead of this binary, 0 otherwise:
-		// what the settle learned about the remote, beside how it settled.
-		telemetry.Set(ctx, "pull.remote_schema_ahead", result.RemoteSchemaAhead.RemoteSchema)
-		pullTraceMetadata["remote_schema_ahead"] = fmt.Sprintf("%d", result.RemoteSchemaAhead.RemoteSchema)
+		// The remote head's schema when it is ahead of this binary, 0 otherwise,
+		// and why this binary may or may not write it, or why it could not be
+		// judged: what the settle learned about the remote, beside how it
+		// settled.
+		for key, value := range result.RemoteOperability.EventRecord("pull.remote_") {
+			telemetry.Set(ctx, key, value)
+		}
+		remoteHeadTrace(pullTraceMetadata, result.RemoteOperability)
 		// A held free-text conflict is a non-transient divergence the agent must
 		// resolve: it routes through the one sync-failure contract and is RETURNED, so
 		// the command exits ExitConflict — the same exit `lit sync reconcile` gives for
@@ -469,12 +473,13 @@ func syncPullLeaf() syncLeaf {
 			notifyOwnerForFailure(ctx, inv.Stderr, inv.Env, ws, heldOwnerConfig(ctx, inv.Env, session.engine), failure.Failure)
 			return failure
 		}
+		replayMetadata(pullTraceMetadata, result.Replayed, result.ReplayedRows)
 		settleMetadata(pullTraceMetadata, result.Landing, result.WriterRecord)
 		recordSyncCommandTrace(inv.Stderr, inv.Env, ws, "lit sync pull", string(result.State), nil, pullTraceMetadata)
 		// A pull that completed without a held state converged (or found nothing to
 		// converge): the divergence episode, if one was notified, is over, and the
 		// remote-schema episode too when the settle read the head within support.
-		endSettleEndedEpisodes(inv.Stderr, ws, result.RemoteSchemaAhead)
+		endSettleEndedEpisodes(inv.Stderr, ws, result.RemoteOperability)
 		return printSyncPullOutcome(inv.Stdout, syncPullOutcome{remote: remoteName, branch: resolvedBranch, state: result.State, landing: result.Landing}, *verbose)
 	}}
 }
@@ -694,7 +699,7 @@ func pushLiveStore(ctx context.Context, inv Invocation, ws workspace.Info, sessi
 		// refused over a peer's commits surface as the one sync-failure
 		// contract rather than the raw non-fast-forward/refusal string; the
 		// last exits 5 naming the pull that merges the peer's commits. A
-		// remote schema ahead of this binary is no push refusal: a push at
+		// remote head this binary may not write is no push refusal: a push at
 		// the remote's own schema lands, and the reconcile that pull runs is
 		// what refuses it. [LAW:single-enforcer]
 		// A contract line that failed to print joins the push's failure and

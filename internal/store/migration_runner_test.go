@@ -12,6 +12,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/fsperm"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store/migrations"
 )
 
@@ -308,8 +309,8 @@ func TestOpenRefusesAheadOfRegistryWhenBaselineCorrupt(t *testing.T) {
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("Open() error = %v (%T); want *UnsupportedSchemaVersionError", err, err)
 	}
-	if unsupported.WorkspaceVersion != ahead {
-		t.Errorf("WorkspaceVersion = %d, want %d", unsupported.WorkspaceVersion, ahead)
+	if unsupported.Schema != ahead {
+		t.Errorf("Schema = %d, want %d", unsupported.Schema, ahead)
 	}
 	if unsupported.MaxSupported != registryMax {
 		t.Errorf("MaxSupported = %d, want %d", unsupported.MaxSupported, registryMax)
@@ -384,7 +385,7 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	// No snapshot this binary opens: the supported path and the unavailable
 	// rollback, naming the schema a snapshot would have to hold, pinned
 	// by exact equality so the remedy cannot silently change shape.
-	bare := (&UnsupportedSchemaVersionError{WorkspaceVersion: 7, MaxSupported: 3}).Error()
+	bare := (&UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 7, MaxSupported: 3}}).Error()
 	const wantBare = upgradeHead + ")" +
 		"\n\nto operate this workspace, install a lit that supports schema version 7:\n  lit upgrade" +
 		"\n\n(this is the supported path — `lit upgrade` runs even from this too-old binary, installs the latest release, and refuses a release that cannot operate this workspace.)" +
@@ -397,9 +398,7 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	// MissingShape: gap names surface inside the parenthetical alongside
 	// the upgrade phrase.
 	withGaps := (&UnsupportedSchemaVersionError{
-		WorkspaceVersion: 7,
-		MaxSupported:     3,
-		MissingShape:     []string{"issues.title", "comments"},
+		Operability: storage.Operability{Schema: 7, MaxSupported: 3, MissingShape: []string{"issues.title", "comments"}},
 	}).Error()
 	if !strings.HasPrefix(withGaps, upgradeHead) {
 		t.Errorf("MissingShape message lost the forward-only remediation phrasing: %q", withGaps)
@@ -412,9 +411,8 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	// Snapshot present: the lossy-rollback line surfaces the verbatim snapshot
 	// name, and the supported upgrade path still leads.
 	withSnap := (&UnsupportedSchemaVersionError{
-		WorkspaceVersion: 7,
-		MaxSupported:     3,
-		SnapshotName:     "1700000000-pre-migrate-1700000000",
+		Operability:  storage.Operability{Schema: 7, MaxSupported: 3},
+		SnapshotName: "1700000000-pre-migrate-1700000000",
 	}).Error()
 	for _, want := range []string{
 		upgradeHead,
@@ -437,8 +435,7 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	// Snapshots unreadable: the failure is named, never reported as "no
 	// snapshot exists", and the supported upgrade path still leads.
 	lookupFailed := (&UnsupportedSchemaVersionError{
-		WorkspaceVersion:  7,
-		MaxSupported:      3,
+		Operability:       storage.Operability{Schema: 7, MaxSupported: 3},
 		SnapshotLookupErr: errors.New("list snapshots: permission denied"),
 	}).Error()
 	const lookupLine = "\n\nsome snapshots could not be read while looking for one to roll this workspace back to: list snapshots: permission denied"
@@ -456,8 +453,7 @@ func TestUnsupportedSchemaVersionMessageShape(t *testing.T) {
 	// An offer found past an unreadable snapshot: the offer, then the read
 	// failure, since the unreadable one may have been a closer rollback.
 	offeredPastUnread := (&UnsupportedSchemaVersionError{
-		WorkspaceVersion:  7,
-		MaxSupported:      3,
+		Operability:       storage.Operability{Schema: 7, MaxSupported: 3},
 		SnapshotName:      "1700000000-pre-migrate-1700000000",
 		SnapshotLookupErr: errors.New("list snapshots: permission denied"),
 	}).Error()
@@ -666,7 +662,7 @@ func TestOpenRepairsVersionSlotReuseContentMismatch(t *testing.T) {
 		t.Fatalf("Open() of version-slot-reuse workspace error = %v; want a transparent repair, not a refusal", err)
 	}
 
-	cols, err := repaired.tableColumns(ctx, "issues")
+	cols, err := repaired.tableColumns(ctx, liveRevision, "issues")
 	if err != nil {
 		t.Fatalf("tableColumns(issues) error = %v", err)
 	}
@@ -785,7 +781,7 @@ func TestVersionContentDriftResetSurvivesCallerCancel(t *testing.T) {
 		if fail == nil || fail.Step != stepDriftRepair || !errors.Is(fail, context.Canceled) || !errors.As(fail, &held) {
 			t.Fatalf("repairVersionContentDriftWithRollback() failure = %v; want step drift_repair reporting the cancelled repair with a completed reset", fail)
 		}
-		cols, err := st.tableColumns(bg, "issues")
+		cols, err := st.tableColumns(bg, liveRevision, "issues")
 		if err != nil {
 			t.Fatalf("tableColumns(issues) error = %v", err)
 		}

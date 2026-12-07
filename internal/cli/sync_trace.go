@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/trace"
@@ -229,4 +231,21 @@ func recordSyncHeldTrace(stderr io.Writer, env environ.Env, ws workspace.Info, c
 		BuildNote: failure.Failure.BuildNote,
 		Metadata:  metadata,
 	})
+}
+
+// remoteHeadTrace records what a settle learned about the remote head on a
+// sync trace: its schema when it is ahead of this binary, 0 otherwise,
+// whether this binary may not write it, and why it could not be judged, so a
+// reconcile that replayed onto a newer head reads apart from one refused on
+// it. A head not judged has no read_only answer, as its event's verdict keys
+// are null: the read's error stands in its place.
+// [LAW:one-source-of-truth] every sync trace names the head under these keys.
+func remoteHeadTrace(metadata map[string]string, head storage.HeadOperability) {
+	metadata["remote_schema_ahead"] = strconv.FormatInt(head.SchemaAhead(), 10)
+	verdict, err := head.Verdict()
+	if err != nil {
+		metadata["remote_read_error"] = err.Error()
+		return
+	}
+	metadata["remote_read_only"] = strconv.FormatBool(!verdict.Writable())
 }

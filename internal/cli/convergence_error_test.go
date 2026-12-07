@@ -111,7 +111,7 @@ func TestAConvergenceFailureIsRefinedByItsCause(t *testing.T) {
 		{"check_quarantine", store.ErrWorkspaceBusy, "workspace_busy"},
 		{"snapshot", store.ErrTransientGCContention, "transient_gc_contention"},
 		{"commit_migration", store.WorkspaceWriteBlockedError{Cause: errors.New("database is read only")}, "workspace_write_blocked"},
-		{"refuse_unwritable", &store.UnsupportedSchemaVersionError{WorkspaceVersion: 99, MaxSupported: 11}, "workspace_schema_ahead"},
+		{"refuse_unwritable", &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 99, MaxSupported: 11, MinWriterSchema: 99}}, "workspace_schema_ahead"},
 		{"migration_reset", store.ErrWorkspaceBusy, "migration_partially_applied"},
 		{"adopt_stamp", store.ErrTransientGCContention, "migration_partially_applied"},
 	} {
@@ -203,7 +203,7 @@ func TestAConvergenceFailureRecordsItsStepSnapshotAndCause(t *testing.T) {
 		Step:     convergenceStep(t, "refuse_unwritable"),
 		Snapshot: &dbsnapshot.Taken{Snapshot: dbsnapshot.Snapshot{Name: "1-pre-migrate-1", Path: "/snapshots/1-pre-migrate-1"}, LeftOut: []string{"links/.dolt/git-remote-cache"}},
 		PruneErr: errors.New("prune stuck"),
-		Cause:    &store.UnsupportedSchemaVersionError{WorkspaceVersion: 99, MaxSupported: 11},
+		Cause:    &store.UnsupportedSchemaVersionError{Operability: storage.Operability{Schema: 99, MaxSupported: 11, MinWriterSchema: 99}},
 	}
 	end := invocationEnd(time.Now(), fmt.Errorf("open store: %w", err), nil)
 	if end.Reason != "workspace_schema_ahead" {
