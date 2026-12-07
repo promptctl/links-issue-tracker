@@ -115,13 +115,20 @@ hold:
    also states how clock skew then reaches leg 3.
 3. **The claim is fresh.** Once established, *any* mutation by S on L's
    tickets refreshes it — ordinary working commentary keeps a claim alive
-   through a long stretch on a single ticket. A claim whose last refresh is
-   older than T no longer holds.
+   through a long stretch on a single ticket — provided each comes within T
+   of the one before. A claim whose last refresh is older than T no longer
+   holds, and a gap longer than T ends it for good: a later mutation by S is
+   no refresh of a claim that already lapsed, so only a new establishing
+   event takes the lane again. The last refresh is the claim's evidence that
+   work is happening on it, and every surface that shows a claim prints it.
+   It is the only evidence: a holder silent for longer than T may be working
+   or may be gone, and lit cannot tell which, so the claim does not hold — a
+   wrong refusal stops the next session outright, while a wrong release costs
+   at most two sessions on one ticket, which the second notices (owner,
+   2026-12-07).
 4. **S is live, as far as this machine can tell.** See the liveness prune
    below; machines that cannot check assume liveness and rely on freshness.
-   The prune answers with what it found, not merely whether to void, and a
-   worktree the holder has locked carries its claim past T — leg 3 defers to
-   leg 4 in that one case, and in no other.
+   The prune can only void a holder; nothing it finds carries a claim past T.
 
 An expired claim is not a claim, and it is not the record of one either: the
 lane derives **unclaimed**, exactly as a lane nobody ever started does, and no
@@ -182,29 +189,21 @@ is deliberate and honest: deletion is a local fact, and only its owner can
 observe it instantly. A different clone on the same machine has a different
 workspace id and is never pruned by this one.
 
-The enumeration answers with more than a yes or no. The finding is one of
-four: *gone* (this machine enumerated and the worktree is absent — the void
-above), *present*, *locked* (`git worktree lock`), or *unprovable* (another
-clone, or the public checkout, which names no worktree to look for). Two of
-the four decide anything. *Gone* voids. *Locked* is the one finding that
-outranks the clock: it carries the claim past T, so the lane is **held** —
-routed around and gated exactly as a fresh one is, with no separate word for
-it. Every other signal here says a worktree EXISTS, which a dead session leaves
-behind just as readily; a lock is the holder speaking, and nobody sets it by
-walking away. Mere presence deliberately does not sustain a claim — a worktree
-outliving its session is ordinary, and letting that hold a lane would strand
-every uncleaned tree's work with the age-out that exists to release it never
-firing. A lock never outranks proven absence in the other direction either:
-git withholds `prunable` from a locked record, so a stream missing from the
-listing is gone whatever it once claimed about itself, and reading it the
-other way would make a lock an unkillable claim.
+The enumeration decides one thing: whether a holder of this workspace is
+*gone* — enumerated and absent, the void above. Nothing it finds sustains a
+claim. A worktree on disk outlives its session as a matter of course, and a
+`git worktree lock` is the holder's declaration, which a dead session leaves
+behind just as readily; neither is evidence that work is happening, and a
+claim held on either would strand its lane for as long as the tree sat there,
+with the age-out that exists to release it never firing. Another clone, and
+the public checkout, which names no worktree to look for, are never void:
+their claims age out.
 
-*Present* and *unprovable* change nothing: past T, with no lock, the claim has
-expired and the lane is unclaimed whatever this machine can see of the
-worktree. The enumeration once decided what an expired claim was called —
-"stale, worktree present" against "orphaned" — which presupposed that an
-expired claim was something to describe (links-claims-2wk2). It is not, so
-the finding is read for the two decisions above and nothing else.
+Past T the claim has expired and the lane is unclaimed whatever this machine
+can see of the worktree. The enumeration once decided what an expired claim
+was called — "stale, worktree present" against "orphaned" — which presupposed
+that an expired claim was something to describe (links-claims-2wk2). It is
+not, so the enumeration is read for the void and nothing else.
 
 ### Granularity: why the lane
 
@@ -342,7 +341,8 @@ step, so each step below says only which lanes it looks in:
 3. **Exhaustion is loud, and it is not a wall.** When steps 1 and 2 have both
    found nothing, `next` says why, and how far the epic had come: "no ready
    work in epic(s) E (5/9 done) — blocked on E.4 (on your path but claimed by
-   another checkout right now)". Each blocker
+   another checkout right now — `lit show` it names the holder and the work
+   that verifies the claim)". Each blocker
    is named by what it is to this checkout — held by another checkout, not
    startable yet, or outside the view this run gathered — so the diagnostic
    never recommends what `lit start` would refuse, and never asserts a
@@ -672,9 +672,9 @@ sidecar maps.
   With the defect gone, the own-lane reading corrected in links-claims-em7h,
   and the expired standing removed in links-claims-y6yz, expiry means "no
   longer a claim, and nothing to say about it", and 6 hours of lane-wide
-  silence — measured from the holder's last event anywhere in the lane, so
-  finishing a ticket restarts the clock — is the weaker claim of activity it
-  was always meant to be. T equals the orphaned-ticket threshold in value only: separate policies
+  silence — measured from the holder's last refresh in the lane, so finishing
+  a ticket restarts the clock, and ended for good by any gap longer than T —
+  is the weaker claim of activity it was always meant to be. T equals the orphaned-ticket threshold in value only: separate policies
   over separate subjects (an abandoned claim vs. an abandoned ticket), derived
   separately, deliberately not backed by a shared constant.
 - **Takeover confirmation shape** for fresh-claim override (interactive

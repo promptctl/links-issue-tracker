@@ -216,9 +216,9 @@ func authorizeHold(ctx context.Context, inv Invocation, ap *app.App, issueID mod
 	// Whether this checkout holds the lane is relationOf over the lane's
 	// standing, the one reading routing makes. [LAW:one-source-of-truth] The
 	// machine's checkouts can only add to what that standing gives this
-	// checkout — they void other checkouts' events, and a locked worktree keeps
-	// its claim past the window — so a standing read without them that already
-	// says ours is final, and only then is the enumeration skipped. The reading
+	// checkout — they void other checkouts' events, never this live one's — so
+	// a standing read without them that already says ours is final, and only
+	// then is the enumeration skipped. The reading
 	// is made once, when first asked.
 	read := sync.OnceValues(func() (laneReading, error) {
 		standing := lane.Standing(fresh, claims.LocalCheckouts{})

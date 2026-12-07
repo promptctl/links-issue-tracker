@@ -37,17 +37,23 @@ Sealed sum with two variants, discriminated by unexported marker `isStanding()` 
 - `Unclaimed struct{}` — no holder: never started, finished, or the claim's evidence has aged out (`internal/claims/standing.go`).
 - `Held struct { Tenure }` (`internal/claims/standing.go`).
 
-There is no variant for an expired claim. `Stale struct { Tenure; Holder Presence }` existed until links-claims-y6yz and was removed: an expired claim is not a claim, and the type has nowhere to record that one existed.
+There is no variant for an expired claim: an expired claim is not a claim, and the type has nowhere to record that one existed.
 
 `Tenure`:
 ```go
 type Tenure struct {
 	By           model.Attribution
 	Since        time.Time
-	LastActivity time.Time
+	LastActivity Activity
+}
+
+type Activity struct {
+	Action  string
+	IssueID model.ID
+	At      time.Time
 }
 ```
-`internal/claims/standing.go`. `Since` = timestamp of the establishing event that put the holder there; `LastActivity` = the holder's most recent mutation of any kind in the lane, and freshness is measured against `LastActivity`, not `Since` (`internal/claims/standing.go`).
+`internal/claims/standing.go`. `Since` = timestamp of the establishing event that put the holder there; `LastActivity` = the newest event of the holder checkout's unbroken run of activity in the lane (§6, `lastActivityOf`), and freshness is measured against `LastActivity.At`, not `Since` (`internal/claims/standing.go`). `Activity` is what a claim's evidence names: the event's `Action` (empty for a plain field edit), its `IssueID`, and its `CreatedAt` as `At`, built by `activityOf(event)` (`internal/claims/standing.go`).
 
 `Standings map[model.LaneID]Standing` with total read `Of(lane)`: a missing key returns `Unclaimed{}` rather than a nil interface (`internal/claims/standing.go`).
 
@@ -230,17 +236,15 @@ E2E manipulation of the window: a test commits and applies a `.lit/config.toml` 
 ### 5.1 `claims.LocalCheckouts`
 
 ```go
-type LocalCheckouts struct { workspace string; live map[string]struct{} }
+type LocalCheckouts struct { workspace string; live map[string]bool }
 ```
-`internal/claims/local.go`. Constructed by `NewLocalCheckouts(workspaceID, live)` (`internal/claims/local.go`).
+`internal/claims/local.go`. Constructed by `NewLocalCheckouts(workspaceID string, liveStreams []string)`, which records each live checkout by the stream token it holds (`internal/claims/local.go`).
 
 **Zero value = "this machine has enumerated nothing and therefore proves nothing"**; it voids nothing, which is the "where uncheckable, assume live and let freshness govern" default (`internal/claims/local.go`). Callers that cannot enumerate must pass the zero value, never a guess (`internal/claims/local.go`).
 
 **`Void(at model.Attribution) bool`** (`internal/claims/local.go`):
 ```go
-if !at.Present() || at.Workspace() != l.workspace { return false }
-_, alive := l.live[at.Stream()]
-return !alive
+return at.Present() && at.Workspace() == l.workspace && !l.live[at.Stream().Raw()]
 ```
 So an event is void iff: attribution present **and** its workspace equals this machine's workspace **and** its stream token is not in the live set. An unattributed event can never be void, which also keeps the zero `LocalCheckouts` inert (its empty workspace would otherwise match an absent pair's empty workspace) (`internal/claims/local.go`).
 
@@ -260,9 +264,9 @@ type Checkout struct { Stream StreamID; Path string; Branch string }
 2. `parseWorktreeList`, then `slices.DeleteFunc(records, worktreeRecord.uninhabited)`.
 3. For each remaining record: `record.gitDir(ws.GitCommonDir)`, read with no git subprocess — the main worktree (git lists it first) is the common dir, because git lists it at the git dir itself in a submodule or `--separate-git-dir` clone, where no `.git` entry exists; a linked worktree's is `checkoutGitDir(record.path)`, the gitfile at its root — then `ReadStream(privateGitDir)`; any failure aborts the **whole** enumeration rather than dropping the checkout, because dropping it would silently assert the checkout is deleted (rationale).
 
-`worktreeRecord{path, main, branch, prunable, bare, locked}` (`internal/workspace/checkouts.go`); `uninhabited() = prunable || bare`. A worktree deleted with `rm -rf` leaves its private git dir behind, so filesystem listing would report it alive — git reports it `prunable`; a *locked* worktree is not prunable even with a missing directory (removable media), and this inherits git's judgment (`internal/workspace/checkouts.go`).
+`worktreeRecord{path, main, branch, prunable, bare}` (`internal/workspace/checkouts.go`); `uninhabited() = prunable || bare`. A worktree deleted with `rm -rf` leaves its private git dir behind, so filesystem listing would report it alive — git reports it `prunable`; a *locked* worktree is not prunable even with a missing directory (removable media), and this inherits git's judgment (`internal/workspace/checkouts.go`).
 
-`parseWorktreeList` (`internal/workspace/checkouts.go`): splits on `\x00`; `strings.Cut(field, " ")` on the FIRST space only; `worktree <path>` opens a record, the first one marked `main`; empty field skipped; an attribute field before any `worktree` field → error `git worktree list --porcelain -z opened with %q, which is not a 'worktree <path>' field`. Recognized attributes: `branch` (with `refs/heads/` prefix trimmed), `prunable`, `bare`, `locked`; unknown keys ignored (documented). `locked` is read but deliberately does not vote on liveness — git already withholds `prunable` from a locked record — and it leaves as `Checkout.Locked`, reaching the `claims.Locked` presence via `internal/app/claims.go` and `internal/claims/local.go`. It is the signal `relationOf` reads. Zero records → error `git worktree list --porcelain -z named no worktrees at all`, because git always lists the current worktree and reporting zero would void every claim.
+`parseWorktreeList` (`internal/workspace/checkouts.go`): splits on `\x00`; `strings.Cut(field, " ")` on the FIRST space only; `worktree <path>` opens a record, the first one marked `main`; empty field skipped; an attribute field before any `worktree` field → error `git worktree list --porcelain -z opened with %q, which is not a 'worktree <path>' field`. Recognized attributes: `branch` (with `refs/heads/` prefix trimmed), `prunable`, `bare`; `HEAD`, `locked`, and unknown keys ignored (documented). `locked` needs no reading: git already withholds `prunable` from a locked record. Zero records → error `git worktree list --porcelain -z named no worktrees at all`, because git always lists the current worktree and reporting zero would void every claim.
 
 ### 5.3 `app.App.LocalCheckouts` (the boundary)
 
@@ -274,7 +278,7 @@ return claims.NewLocalCheckouts(a.Workspace.WorkspaceID, LiveCheckoutsOf(checkou
 ```
 On error it returns the zero value **and** the error — it reports what it proved or that it proved nothing (`internal/app/claims.go`).
 
-`LiveCheckoutsOf(checkouts)` drops any checkout whose `Stream` is not `Present()` and projects each remaining one onto `claims.LiveCheckout{Stream: checkout.Stream.Value(), Locked: checkout.Locked}` (`internal/app/claims.go`); a never-mutated checkout carries no token, holds no claim, and voids nothing (`internal/app/claims.go`). Pinned by `TestLiveCheckoutsOfCountsOnlyMintedIdentities` (`internal/app/claims_test.go`).
+`LiveCheckoutsOf(checkouts)` drops any checkout whose `Stream` is not `Present()` and projects each remaining one onto its stream token, `checkout.Stream.Value()`, returning `[]string` (`internal/app/claims.go`); a never-mutated checkout carries no token, holds no claim, and voids nothing (`internal/app/claims.go`). Pinned by `TestLiveCheckoutsOfCountsOnlyMintedIdentities` (`internal/app/claims_test.go`).
 
 ---
 
@@ -306,18 +310,18 @@ holder := establisher.Attribution
 
 **The derivation stops at the latest establisher, attributed or not; it never scans back to an older ancestor** (`internal/claims/derive.go`). An establishing event with no attribution belongs to the public checkout — `model.Attribution`'s zero value — and holds the lane exactly like any other holder: an older attributed event is positively known to be superseded, so scanning past the newest establisher would hand the lane to a checkout that has demonstrably moved on. Pinned by `TestUnattributedLatestStopsRatherThanScanning` (`internal/claims/claims_test.go`): A starts then completes T1, then the public checkout starts T2 later — the lane reads `Held{By: public}`, **not** `Held{By: A}`. Contrast with a *void* event, which is disproven rather than merely superseded and therefore falls through at leg 4, before leg 2 ever runs (`internal/claims/local.go`).
 
-`lastActivityOf(establisher, admissible)` returns the establisher's checkout's latest act (`internal/claims/derive.go`): seeded with `establisher.CreatedAt`, then overwritten by every event whose `Attribution` matches the establisher's and that is `Decided()` (`internal/model/model.go`: false only for a `settle` event, `model.ActionSettle`), whichever actor recorded it (last write wins → the checkout's latest act, because events are oldest-first). A settle is lit carrying the lane's tickets onto a changed status set, so it keeps no hold fresh and revives none that expired.
+`lastActivityOf(establisher, admissible, fresh.Window) model.IssueEvent` returns the newest event of the establisher's checkout's unbroken run of activity in the lane (`internal/claims/derive.go`). It starts at the establisher and reads the events after it, oldest first (the establisher found by `ID`): an event whose `Attribution` differs from the establisher's, or that is not `Decided()` (`internal/model/model.go`: false only for a `settle` event, `model.ActionSettle`), is skipped; any other event, whichever actor recorded it, continues the run when `Freshness{Now: event.CreatedAt, Window: window}.Covers(last.CreatedAt)` — the gap is judged by `Freshness.Covers` at the later event's instant — and the first gap the window does not cover ends the run (`break`). A lapsed claim therefore stays lapsed: a later edit by the same checkout does not revive it, and only a new establishing event takes the lane again. A settle is lit carrying the lane's tickets onto a changed status set, so it continues no run and revives none that expired.
 
-`tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: lastActivityOf(establisher, admissible)}` (`internal/claims/derive.go`).
+`tenure := Tenure{By: holder, Since: establisher.CreatedAt, LastActivity: activityOf(lastActivityOf(establisher, admissible, fresh.Window))}` (`internal/claims/derive.go`).
 
 **Leg 3 — the claim is fresh.**
 ```go
-if !fresh.Covers(tenure.LastActivity) && local.PresenceOf(holder) != Locked { return Unclaimed{} }
+if !fresh.Covers(tenure.LastActivity.At) { return Unclaimed{} }
 return Held{Tenure: tenure}
 ```
-`internal/claims/derive.go`. Freshness is measured from the holder's **last mutation of any kind in the lane**, not from the establishing event, so ordinary commentary carries a claim through a long stretch (`internal/claims/derive.go`). Pinned by `TestAnyMutationRefreshes`: `start` 80 h ago plus a bare field edit 30 min ago → Held with `Since = -80h`, `LastActivity = -30m` under a 24 h window. A `Locked` holder is the one leg-4 finding that carries a claim past the window; `Present` and `Unprovable` do not.
+`internal/claims/derive.go`. Freshness is measured from the end of the holder's **unbroken run of activity in the lane**, not from the establishing event, so ordinary commentary carries a claim through a long stretch as long as no gap in the run exceeds the window (`internal/claims/derive.go`). Pinned by `TestAnyMutationRefreshes`: `start` 80 h ago, then bare field edits 60 h, 40 h, 20 h and 30 min ago → Held with `Since = -80h`, `LastActivity.At = -30m` under a 24 h window. Pinned by `TestALapsedClaimStaysLapsed`: `start` 47 days ago plus an edit by the same checkout now → `Unclaimed{}`; a `start` now on top of them → `Held` with `Since` and `LastActivity.At` both now (`internal/claims/claims_test.go`).
 
-Expired example: `start` at −72 h plus a field edit at −48 h under a 24 h window → `Unclaimed{}` (`TestPredicateGrid`'s "leg 3 dropped" case). The same fixture with streamA's worktree locked → `Held{By: streamA, Since: -72h, LastActivity: -48h}`; with it merely present, gone, or unenumerable → `Unclaimed{}` (`TestExpiredClaimPresenceGrid`).
+Expired example: `start` at −72 h plus a field edit at −48 h under a 24 h window → `Unclaimed{}` (`TestPredicateGrid`'s "leg 3 dropped" case). The same fixture with streamA's worktree present, gone, or unenumerable → `Unclaimed{}` (`TestExpiredClaimPresenceGrid`).
 
 **Cold start.** A repository whose whole history predates attribution derives every lane `Held` by the public checkout, subject to freshness. Real pre-attribution history is almost always older than the freshness window, so in practice those claims have expired and the lanes read `Unclaimed`. Pinned by `TestColdStartDerivesThePublicCheckout`: recent all-public-checkout history reads `Held{public}`; the same shape 89-90 days old under a 24 h window reads `Unclaimed`.
 
@@ -327,7 +331,7 @@ Expired example: `start` at −72 h plus a field edit at −48 h under a 24 h wi
 
 | dropped leg | fixture | result |
 |---|---|---|
-| none | `start` by A at −2 h, both streams live | `Held{A, Since:-2h, LastActivity:-2h}` |
+| none | `start` by A at −2 h, both streams live | `Held{A, Since:-2h, LastActivity.At:-2h}` |
 | 1 (closed) | both tickets closed | `Unclaimed` |
 | 1 (archived) | sole open ticket archived | `Unclaimed` |
 | 2 (no establishing verb) | `reopen`, `archive`, `close`, bare edit | `Unclaimed` |
@@ -388,7 +392,7 @@ No events are emitted by `app`; the package publishes no event/observer surface.
 
 `internal/app/claims.go`. Covered in §5.3. Placement rationale (effects at the boundary, `internal/claims` importing only `internal/model`) at `internal/app/claims.go`; workspace-id scoping as both a correctness and a privacy property.
 
-### 7.7 `LiveCheckoutsOf(checkouts []workspace.Checkout) []claims.LiveCheckout`
+### 7.7 `LiveCheckoutsOf(checkouts []workspace.Checkout) []string`
 
 `internal/app/claims.go`. Covered in §5.3. Exported because the CLI enumerates checkouts itself (it needs the addresses off the same listing) and projects them through this function rather than a copy of it (`internal/cli/claims_context.go`).
 
@@ -434,7 +438,7 @@ Callers: `next` (`internal/cli/next.go`), `workable`/`backlog` runner (`internal
 
 The `self.Present()` half is load-bearing: a zero checkout compared against the public checkout would otherwise prove ownership of a lane nobody identifiable holds, so a public-checkout hold is always `laneHeldForeign`. Every session in this checkout reads its holds as `laneOurs`; a worktree of it, or another clone, is a different holder and reads `laneHeldForeign`.
 
-There is no row for an expired claim. The derivation returns `Unclaimed` the moment the window closes (unless the holder's worktree is locked), so `relationOf` never learns a claim existed. The `laneRelation` constants are at `internal/cli/claims_takeover.go`. Pinned by `TestRelationOf` (`internal/cli/claims_takeover_test.go`).
+There is no row for an expired claim. The derivation returns `Unclaimed` the moment the window closes, so `relationOf` never learns a claim existed. The `laneRelation` constants are at `internal/cli/claims_takeover.go`. Pinned by `TestRelationOf` (`internal/cli/claims_takeover_test.go`).
 
 **`authorizeHold(ctx, inv, ap, issueID, prior, action, take)`** (`internal/cli/claims_takeover.go`):
 1. `landable(prior, action, self, set, at)` — `claims.PlanStatus` (`internal/claims/claimant.go`) under the status set in force (`storage.StatusesInForce`), at the gate's instant `at`, the plan both engines run inside `Apply` — so a transition that cannot land (a frozen issue, a container, a move to an undefined status or across categories) is refused before any lane is gated. A transition whose plan records nothing (`StatusPlan.Records`) is not gated, except a `start`.
@@ -443,7 +447,7 @@ There is no row for an expired claim. The derivation returns `Unclaimed` the mom
 4. `relationOf(standing, ownAttribution(ap))` over `standing := lane.Standing(checkouts.fresh, checkouts.local)`; `<verb>.lane_held` is set on the invocation's event to whether the relation is anything but `laneUnclaimed`, then `laneHeldForeign` → `confirmFreshTakeover` runs and its error aborts the transition.
 5. `withHoldGate` prints the takeover line `confirmFreshTakeover` returned (empty unless `--take` crossed a foreign hold) ahead of whatever the verb's own `afterApply` owes. `authorizeStart`'s is `transferNotice(standing, handover)`, and it sets `start.handover` and `start.transfer_announced` (whether the transfer notice is non-empty) on the event. `lit move`'s hook (`authorizeMove`) sets `move.from`, `move.to` and `move.changed` and returns the `status: <from> → <to>` (or `status: <to> (unchanged)`) line; `lit done`'s (`authorizeDone`) and every other transition's (`noAuthorize`) returns `""`. An unclaimed lane, this checkout's own lane when nothing changed hands, and a lane whose claim has expired all pass with no output.
 
-**`confirmFreshTakeover(stdin, stdout, line, how, take)`** (`internal/cli/claims_takeover.go`). `authorizeHold` reads `time.Now()` once, plans `landable` at it, and renders `line` with `heldByLine(issueID, standing.(claims.Held), checkouts.addresses, now)` at the same instant — `"%s is held by %s (active %s ago)"`: the ticket, the holding checkout named by `checkoutAddress` (`<path> (<branch>)` when this machine enumerated it, else the stream label), and how long since the holder last acted in the lane — since it reaches here only for a `Held` standing.
+**`confirmFreshTakeover(stdin, stdout, line, how, take)`** (`internal/cli/claims_takeover.go`). `authorizeHold` reads `time.Now()` once, plans `landable` at it, and renders `line` with `heldByLine(issueID, standing.(claims.Held), checkouts.addresses, now)` at the same instant — `"%s is held by %s (%s)"`: the ticket, the holding checkout named by `checkoutAddress` (`<path> (<branch>)` when this machine enumerated it, else the stream label), and `claimEvidence(held, now)`, the work that verifies the claim (`verified: <verb> <issue-id> <age> ago`, §10.1), e.g. `<id> is held by <checkout> (verified: start <id> under a minute ago)` — since it reaches here only for a `Held` standing.
 - `take == true`, at a terminal or not → returns `"<line> — taking over (--take)\n"` and proceeds; the transition prints it as part of its notice after `Apply`, so one that fails at `Apply` prints none. It is read before the terminal is.
 - **Non-interactive** (`!isTerminal(stdout)`, the same signal `openOrPrintWorkflowFile` uses) and no `--take` → **refusal**: `takeoverUnconfirmedError{Message: line + " — pass --take to take it over"}`.
 - **Interactive** and no `--take`: calls `askYesNo(stdin, stdout, line+"\ntake it over?")` with the invocation's stdin, which prints `"%s [y/N] "` — so `"<line>\ntake it over? [y/N] "` — and reads a line from that stdin one byte at a time, up to `\n` or EOF, so a later prompt in the same run reads the next line. A read error other than `io.EOF` → `fmt.Errorf("read confirmation: %w", err)`. The answer is accepted iff `strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), "y")`; otherwise → `takeoverUnconfirmedError{Message: "takeover declined"}`. `askYesNo` is shared with the `lit purge` confirmation (`internal/cli/purge.go`).
@@ -483,7 +487,7 @@ The leaf gathers rows, relation details and the focus scope, then the claim cont
 | 4 | `started` and `relation == laneOurs` | `resumeWork` |
 | 5 | `started`, otherwise (`laneUnclaimed`) | `serveWork` |
 
-Row 5 is where abandonment lives: an in-flight row in a lane nobody holds is abandoned by definition, because whoever started it no longer holds a claim there, and it is served on that fact alone. The orphan annotation — the row's own quiet clock — does not enter routing; `lit backlog` and `lit orphaned` still read it as a description of the row. `laneHeldForeign` — a lane another checkout holds — is the one relation routed around on ownership alone; a locked worktree past the clock derives `Held`, so it is one of these.
+Row 5 is where abandonment lives: an in-flight row in a lane nobody holds is abandoned by definition, because whoever started it no longer holds a claim there, and it is served on that fact alone. The orphan annotation — the row's own quiet clock — does not enter routing; `lit backlog` and `lit orphaned` still read it as a description of the row. `laneHeldForeign` — a lane another checkout holds — is the one relation routed around on ownership alone.
 
 **`ownScope(standings, self) ownWork`** (`internal/cli/next_route.go`): `ownWork.lanes` is every lane whose `relationOf(standing, self)` is `laneOurs`, and `ownWork.epics` each such lane's non-empty `Epic()`. `holds(lane)` is `lanes[lane]`; `covers(lane)` is `holds(lane) || epics[lane.Epic()]`; `holdsAny()` is `len(lanes) > 0`. `routeNext` and `lit backlog` both read this checkout's own work from it, and both put it in the focus scope with `focusScope.owning`. It reads the **standings**, not the gathered rows — a lane is held whether or not any of its tickets is workable, and one whose tickets are all closed gathers no rows, so deriving ownership from the rows would drop the whole self-aware branch.
 
@@ -509,12 +513,12 @@ Steps 1-3 walk every gathered row; step 4 walks the focus-scoped pool. The row s
 **`describeReach(rows, lead, notes)`** renders `"<lead><names> (<note>)"` for each kind that has rows, joined by `"; "`, from the highest `reachKind` down, through `clause(lead, ids, note)`, which renders nothing for no ids, and `joinClauses`, which joins the non-empty clauses with `"; "`. An entry's name (`rowReach.name`) is its `ID`, or `"<Row.ID> under <ID>"` when it carries a `Row` whose id differs — a dependency read through a ticket under it. `nameCapped(items, sep)` names at most `maxNamedPerKind = 12` items, joined by `sep`, and states how many it left out. `reachNotes` is `[reachTakeable]string`, indexed by the kind itself.
 
 `exhaustedNotes`, exact strings (no `reachTakeable`: exhaustion reports the very walk step 2b declined, so it never holds one):
-- `reachHeldFresh`: `on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim`
+- `reachHeldFresh`: ``on your path but claimed by another checkout right now — `lit show` it names the holder and the work that verifies the claim``
 - `reachNotReady`: ``on your path but not startable right now — `lit show` it``
 - `reachAwaitingOutside`: ``on your path but waiting on an event outside this repository — `lit show` it names the event``
 
 `poolNotes`, exact strings:
-- `reachHeldFresh`: `in progress or claimed in a lane another checkout holds right now`
+- `reachHeldFresh`: ``in progress or claimed in a lane another checkout holds right now — `lit show` it names the holder and the work that verifies the claim``
 - `reachNotReady`: ``not startable right now — `lit show` it names what blocks it``
 - `reachAwaitingOutside`: ``waiting on an event outside this repository — `lit show` it names the event``
 
@@ -575,6 +579,7 @@ For the five served cases the announcement is written only when non-empty, then 
 
 - `lit backlog` — `printBacklogContext` prints the claim line, indented, after the `<status>: <age>` line an active row carries and before `unblocks:` (`internal/cli/backlog.go`). `backlogView` is the only `workableView` preset (`internal/cli/workable.go`), and its render function is `printBacklogOutput(w, columns, issues, details, cc)` (`internal/cli/backlog.go`).
 - `printInlineDeps` — the shared epic/blocked-by/claim/unblocks block used by `lit next`'s summary, printing the claim line between `blocked by` and `unblocks` (`internal/cli/ready_state.go`). `printNextSummary` calls it after the issue's column line (`internal/cli/ready_state.go`).
+- `lit show` — `showLeaf` (`internal/cli/cli.go`) reads `laneClaimLines(ctx, env, stdout, ap, issueID)` (`internal/cli/claims_context.go`): `ap.Store.LaneFamily`, `claims.NewLane`, `gatherCheckouts`, then `lane.Standing(checkouts.fresh, checkouts.local)`; a `Held` standing yields the one line `claimLineOf(held, lane, checkouts.addresses, checkouts.fresh.Now)`, anything else none. `printIssueDetail(w, detail, claim []string)` prints the lines after the status/assignee (or container progress) block and before `unblocks:` (`internal/cli/output.go`). The lines are read before the body is written, so a failure to read them prints no body.
 
 No other command consults `claims.Standings`: the only readers of `cc.standings` / `cc.self` outside `internal/cli/claims_*.go` are `next.go` (routing) — everything else consumes `cc` only for rendering (`internal/cli/workable.go`, `internal/cli/backlog.go`, `internal/cli/ready_state.go`).
 
@@ -586,7 +591,8 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 
 `internal/cli/claims_render.go`. Returns `("", false)` for anything that is not `Held` — an Unclaimed lane renders **no line at all**, not an empty or placeholder one; and a lane whose claim has expired is Unclaimed, so nothing is printed about it even when its holder's worktree is still on this machine and resolvable through `cc.addresses` (pinned `TestFormatClaimLineUnclaimedLaneRendersNothing`, `TestFormatClaimLineExpiredClaimRendersNothingEvenWithAnAddress`, `internal/cli/claims_render_test.go`).
 
-- `Held` → `parts := []string{claimPrefix(held.By, cc), humanizeCoarseDuration(now.Sub(held.LastActivity)) + " ago"}`; if `formatLaneProgress(cc.evidence.LaneProgress(lane))` is non-empty, append it; join with `" · "`.
+- `Held` → `claimLineOf(held, cc.evidence.Lane(lane), cc.addresses, now)`: `parts := []string{claimPrefix(held.By, addresses), claimEvidence(held, now)}`; if `formatLaneProgress(lane.Progress())` is non-empty, append it; join with `" · "`.
+- `claimEvidence(held, now)` = `fmt.Sprintf("verified: %s %s %s ago", eventVerb(last.Action), last.IssueID, humanizeCoarseDuration(now.Sub(last.At)))` with `last = held.LastActivity` — the work that verifies the claim. `eventVerb(action)` (`internal/cli/output.go`) is the word the history trail prints for an event: the action itself, or `update` when it is empty. `heldByLine` prints the same text.
 
 **Two tiers**: the dossier (holder badge, freshness, lane progress) comes entirely from `cc.evidence` and `cc.standings` — the shared, synced data — so it renders identically on any clone; the address renders only when `cc.addresses` resolves the holder to a live worktree **this machine** enumerated (`internal/cli/claims_render.go`).
 
@@ -597,7 +603,7 @@ No other command consults `claims.Standings`: the only readers of `cc.standings`
 - If `cc.addresses[by]` resolves: returns `"claimed here: " + checkoutAddress(by, addresses)`.
 - Otherwise: returns `fmt.Sprintf("claimed: %s (%s)", checkoutAddress(by, addresses), holdState(by))`.
 - `holdState(by)`: `"elsewhere"` (an identified `by`) or `"unaddressed"` — the public checkout, since `by` is the zero Attribution and `by.Present()` is false.
-- The prefix carries no freshness tag: a locked worktree past the clock derives an ordinary `Held` lane and renders like any other, and an expired claim derives `Unclaimed` and renders nothing.
+- The prefix carries no freshness tag: an expired claim derives `Unclaimed` and renders nothing.
 - **The public checkout never renders `claimed here`, whoever is asking.** `by` is the zero Attribution and a live worktree's holder in `cc.addresses` is always an identified checkout, so the first branch above can never match it. Pinned by `TestFormatClaimLinePublicCheckoutIsNeverHere` (`internal/cli/claims_render_test.go`): `"claimed: the public checkout (unaddressed)"` in every row regardless of `cc.self`.
 
 ### 10.3 `formatLaneProgress(progress)`
