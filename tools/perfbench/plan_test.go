@@ -447,13 +447,8 @@ func TestParseSizes(t *testing.T) {
 	if _, err := parseSizes("118,118"); err == nil {
 		t.Error("parseSizes accepted a duplicate size; both columns would name one workspace")
 	}
-	if _, err := parseSizes("10x-fleet,10x-fleet"); err == nil {
+	if _, err := parseSizes("10x-store,10x-store"); err == nil {
 		t.Error("parseSizes accepted a named scale point twice; both columns would name one workspace")
-	}
-	// Two names generate into two directories, whatever their measured
-	// stores' row counts.
-	if _, err := parseSizes("1074,10x-fleet"); err != nil {
-		t.Errorf("parseSizes refused two differently named sizes: %v", err)
 	}
 }
 

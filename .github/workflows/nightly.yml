@@ -77,12 +77,10 @@ jobs:
           go build -o "$RUNNER_TEMP/perfbench" ./tools/perfbench
           "$RUNNER_TEMP/perfbench" --sizes design
 
-  # The budget at ten times, on both axes the fleet grows along: one store ten
-  # times today's largest (10x-store), and ten times today's stores, each at
-  # its own size (10x-fleet), both derived from one census
-  # (tools/perfbench/plan.go fleetCensus). The PR gate catches the cliff at
-  # today's size; this catches the slope, the night after it lands, and never
-  # blocks a pull request.
+  # The budget at ten times: one store ten times today's largest (10x-store),
+  # derived from the census in tools/perfbench/plan.go (fleetCensus). The PR
+  # gate catches the cliff at today's size; this catches the slope, the night
+  # after it lands, and never blocks a pull request.
   #
   # A RED LIMIT IS THE DESIGN'S LIMIT, NOT A BAD COMMIT. Every verdict
   # perfbench reaches is written to --limits the moment it is reached, keyed
@@ -104,16 +102,16 @@ jobs:
       # no step budget names. 45 minutes clears the import's own bound (23m29s,
       # perfbench importBudget) plus the probes, compaction, history and storm,
       # 7m on ubuntu-latest in run 40043414613, so a hung import is named as
-      # one. 10x-fleet took 7m. job is that bound plus the leg's other steps,
+      # one. job is that bound plus the leg's other steps,
       # so a run cut off at its bound fails as a step and the job lives on to
       # upload what it reached.
       - id: points
         run: |
-          points=$(jq -nc '[{name: "10x-store", minutes: 45}, {name: "10x-fleet", minutes: 30}] | map(.job = .minutes + 15)')
+          points=$(jq -nc '[{name: "10x-store", minutes: 45}] | map(.job = .minutes + 15)')
           echo "points=$points" >> "$GITHUB_OUTPUT"
 
-  # One leg per scale point, each on its own runner and disk, so neither waits
-  # on the other and a failed fleet keeps the store's figures. Each leg's
+  # One leg per scale point, each on its own runner and disk, so no point
+  # waits on another and a failed leg keeps the others' figures. Each leg's
   # artifact is its report (every command's figure), its limits, and
   # perfbench's exit code: 0 measured within every budget, 2 measured and
   # breached, anything else (or nothing) the leg did not finish measuring.

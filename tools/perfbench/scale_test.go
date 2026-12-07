@@ -10,39 +10,10 @@ import (
 	"testing"
 )
 
-// Ten times on both axes, from the one census: the store is ten times the
-// largest store counted, and the fleet is every store counted, ten times.
-func TestTheTenfoldScalePointsAreTenTimesTheCensus(t *testing.T) {
+// The ten-times store is ten times the largest store counted.
+func TestTheTenfoldStoreIsTenTimesTheLargestCensusStore(t *testing.T) {
 	if want := 10 * slices.Max(fleetCensus); tenfoldStore.rows != want || len(tenfoldStore.beside) != 0 {
 		t.Errorf("10x-store = %d rows beside %d stores, want one store of %d", tenfoldStore.rows, len(tenfoldStore.beside), want)
-	}
-	members := tenfoldFleet.members()
-	if len(members) != 10*len(fleetCensus) {
-		t.Fatalf("10x-fleet holds %d stores, want %d", len(members), 10*len(fleetCensus))
-	}
-	want := slices.Concat(slices.Repeat([][]int{fleetCensus}, 10)...)
-	slices.Sort(want)
-	got := slices.Clone(members)
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("10x-fleet's stores are not the census ten times over")
-	}
-	if members[0] != slices.Max(fleetCensus) {
-		t.Errorf("10x-fleet measures a %d-row store, want its largest, %d", members[0], slices.Max(fleetCensus))
-	}
-}
-
-// The storm writes to the first stormWriters members, so they must be the
-// fleet's shape rather than its ten largest stores ten times each.
-func TestTheStormedMembersOfTheFleetCoverEveryCensusSize(t *testing.T) {
-	stormed := map[int]int{}
-	for _, rows := range tenfoldFleet.members()[:stormWriters] {
-		stormed[rows]++
-	}
-	for _, rows := range fleetCensus {
-		if stormed[rows] < 3 {
-			t.Errorf("the storm writes to %d store(s) of %d rows, want every census size at least three times", stormed[rows], rows)
-		}
 	}
 }
 
@@ -53,7 +24,7 @@ func TestParseSizesTakesEveryNamedScalePoint(t *testing.T) {
 			t.Errorf("parseSizes(%q) = (%v, %v), want the named scale point", named.name, got, err)
 		}
 	}
-	if _, err := parseSizes("11x-store"); err == nil || !strings.Contains(err.Error(), `"10x-fleet"`) {
+	if _, err := parseSizes("11x-store"); err == nil || !strings.Contains(err.Error(), `"10x-store"`) {
 		t.Errorf("parseSizes of an unknown name = %v, want an error listing the names it takes", err)
 	}
 }

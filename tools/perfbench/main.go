@@ -56,7 +56,7 @@ func main() {
 func run(args []string, out, progress io.Writer) error {
 	fs := flag.NewFlagSet("perfbench", flag.ContinueOnError)
 	fs.SetOutput(progress)
-	sizesFlag := fs.String("sizes", "", "comma-separated store row counts to measure, or a named scale point: design for the store the size ceiling is derived to hold, 10x-store for ten times today's largest store, 10x-fleet for ten times today's stores (default: the repository's envelope, 0,118,590)")
+	sizesFlag := fs.String("sizes", "", "comma-separated store row counts to measure, or a named scale point: design for the store the size ceiling is derived to hold, 10x-store for ten times today's largest store (default: the repository's envelope, 0,118,590)")
 	keep := fs.String("keep", "", "directory to build the stores in and leave behind (default: a temporary directory, removed on exit)")
 	limitsPath := fs.String("limits", "", "file to write each verdict to as a JSON line the moment it is reached, keyed by the limit it breaks (default: none)")
 	if err := fs.Parse(args); err != nil {
@@ -277,8 +277,7 @@ func parseSizes(raw string) ([]size, error) {
 		// exactly what generate() refuses; failing here names the real mistake
 		// instead of surfacing it as a directory error three steps later. And
 		// one set of stores under two names (`design,2800`) measures the same
-		// thing twice. `1074,10x-fleet` is neither: their measured stores share
-		// a row count, but one is a store and the other a fleet.
+		// thing twice.
 		for _, seen := range sizes {
 			if seen.name == sz.name {
 				return nil, fmt.Errorf("--sizes: %s is named twice", sz.name)

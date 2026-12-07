@@ -306,58 +306,20 @@ func (s size) members() []int {
 // fleetCensus is the row count of each lit store on the development machine,
 // measured 2026-10-23: `lit stores ~/code` found 30, and `lit ls --status
 // open,in_progress,closed --columns id | wc -l` in each counted its rows. It is
-// "today" for both ten-times scale points, counted by one rule, so the store
-// and the fleet cannot be ten times of two different todays.
-// [LAW:one-source-of-truth] Most stores are small (median 35) and one is this
-// repository (1,074); that shape is what a fleet of stores costs, and ten
-// copies of the largest would not be the fleet being modelled.
+// "today" for the ten-times scale point. [LAW:one-source-of-truth]
 var fleetCensus = []int{0, 3, 4, 7, 8, 11, 13, 16, 17, 22, 22, 28, 28, 32, 35, 38, 43, 66, 77, 81, 107, 119, 156, 157, 196, 221, 486, 568, 591, 1074}
 
-// scaleFactor is the ten in "ten times": the scale on both axes the budget is
-// asked to hold at, the store's rows and the machine's stores.
+// scaleFactor is the ten in "ten times": the scale of the store's rows the
+// budget is asked to hold at.
 const scaleFactor = 10
 
 // tenfoldStore is one store of ten times today's largest.
 var tenfoldStore = size{name: "10x-store", rows: scaleFactor * slices.Max(fleetCensus)}
 
-// tenfoldFleet is ten times today's stores, each at today's size: every census
-// entry scaleFactor times. The measured store is the largest, so the per-store
-// figures in its column describe the fleet's heaviest store. The rest follow
-// round-robin, copy k of every entry before copy k+1, because the storm writes
-// to the first stormWriters members: in this order those hundred cover every
-// census size more than three times rather than ten copies each of the ten
-// largest.
-//
-// WHAT IT CANNOT SEE. A generated workspace holds its store and a dependency
-// tree (addDependencyTree), not a real project's source and build output, so
-// `lit stores` over it pays a working tree's worth of directories only if it
-// walks into one. And a generated store is row data: one import's history, no
-// recovery snapshots, no remote cache, and, with no remote, none of the
-// background receive and mirror work a live store does. So its fleet bytes
-// are the rows' cost on disk, not the machine's lit disk, which the same
-// stores' history, snapshots and caches multiply several times over.
-var tenfoldFleet = fleetOf("10x-fleet", fleetCensus, scaleFactor)
-
 // namedSizes are the scale points `--sizes` takes by name. Each is a value
 // defined beside the facts it is derived from; this list only gives them
 // their names. [LAW:one-source-of-truth]
-var namedSizes = []size{designSize, tenfoldStore, tenfoldFleet}
-
-// fleetOf is census, copies times over, as one scale point measured at its
-// largest store.
-func fleetOf(name string, census []int, copies int) size {
-	largest := slices.Index(census, slices.Max(census))
-	var beside []int
-	for k := range copies {
-		for i, rows := range census {
-			if k == 0 && i == largest {
-				continue
-			}
-			beside = append(beside, rows)
-		}
-	}
-	return size{name: name, rows: census[largest], beside: beside}
-}
+var namedSizes = []size{designSize, tenfoldStore}
 
 // defaultSizes is the repository's established performance envelope, and the
 // numbers come from the rule that already owns them rather than a second one
