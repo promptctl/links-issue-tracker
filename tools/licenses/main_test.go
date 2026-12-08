@@ -249,6 +249,23 @@ func TestOutputCollisionPreservesBundle(t *testing.T) {
 	}
 }
 
+func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
+	for _, tc := range []struct{ pkg, sbom, want string }{
+		{litPkg, "bundle", "same destination"},
+		{litModulePath + "/tools/licenses", "sbom", "release inventory requires"},
+	} {
+		dir := t.TempDir()
+		err := run(tc.pkg, filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, tc.sbom), "", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("generation: %v, want %s", err, tc.want)
+		}
+		items, err := os.ReadDir(dir)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("rejected generation left %v, %v", items, err)
+		}
+	}
+}
+
 // TestParseCommandLineAcceptReject is the accept/reject table for the command
 // line. The modes are independent booleans and every flag is defined for every
 // mode, so a user can type a command line that asks for something no run will

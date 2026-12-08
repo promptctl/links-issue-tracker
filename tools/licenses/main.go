@@ -69,6 +69,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -272,6 +274,16 @@ func buildEntries(pkg string) ([]Entry, error) {
 		return nil, fmt.Errorf("no linked modules found for %s; refusing to write an empty bundle/report", pkg)
 	}
 
+	// Native attribution and the document subject both describe the release
+	// command. Resolve aliases through Go so relative and import paths agree.
+	target, err := exec.Command("go", "list", "-f", "{{.ImportPath}}", "--", pkg).Output()
+	if err != nil {
+		return nil, fmt.Errorf("resolve release target %q: %w", pkg, err)
+	}
+	if strings.TrimSpace(string(target)) != litModulePath+"/cmd/lit" {
+		return nil, fmt.Errorf("package %q resolves to %q; release inventory requires %s/cmd/lit", pkg, strings.TrimSpace(string(target)), litModulePath)
+	}
+
 	classifier, err := lc.New(lc.DefaultConfidenceThreshold)
 	if err != nil {
 		return nil, fmt.Errorf("build license classifier: %w", err)
@@ -329,43 +341,112 @@ type artifact struct {
 	write func(*os.File) error
 }
 
-// Open without truncating so the filesystem itself identifies aliases,
-// including hard links and case-insensitive names. Render through the same
-// descriptors we checked, after the complete set has passed.
+// Stage each directory's artifacts together on that filesystem. Exclusive
+// creation in this private directory uses the destination's own name
+// comparison rules, including case folding. No final path is opened to render.
 func writeArtifacts(outputs []artifact) (err error) {
-	var files []*os.File
-	var identities []os.FileInfo
-	defer func() {
-		for _, f := range files {
-			err = errors.Join(err, f.Close())
-		}
-	}()
+	type staged struct {
+		path, temp, backup string
+		original           os.FileInfo
+	}
+	var ready []staged
+	type directory struct {
+		info  os.FileInfo
+		stage string
+	}
+	var dirs []directory
+	keepStaging := false
 	for _, output := range outputs {
-		f, err := os.OpenFile(output.path, os.O_WRONLY|os.O_CREATE, 0666)
+		parent := filepath.Dir(output.path)
+		info, err := os.Stat(parent)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", output.path, err)
 		}
-		files = append(files, f)
-		info, err := f.Stat()
+		var dir string
+		for _, d := range dirs {
+			if os.SameFile(d.info, info) {
+				dir = d.stage
+				break
+			}
+		}
+		if dir == "" {
+			dir, err = os.MkdirTemp(parent, ".licenses-*")
+			if err != nil {
+				return fmt.Errorf("create staging directory: %w", err)
+			}
+			defer func(path string) {
+				if !keepStaging {
+					err = errors.Join(err, os.RemoveAll(path))
+				}
+			}(dir)
+			dirs = append(dirs, directory{info, dir})
+		}
+		item := staged{path: output.path, temp: filepath.Join(dir, filepath.Base(output.path))}
+		item.original, err = os.Lstat(output.path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if item.original != nil {
+			if !item.original.Mode().IsRegular() {
+				return fmt.Errorf("output %s must be a regular file", item.path)
+			}
+			for _, other := range ready {
+				if other.original != nil && os.SameFile(item.original, other.original) {
+					return fmt.Errorf("outputs %s and %s have the same destination", item.path, other.path)
+				}
+			}
+		}
+		f, err := os.OpenFile(item.temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+		if os.IsExist(err) {
+			return fmt.Errorf("outputs have the same destination: %s", item.path)
+		}
 		if err != nil {
 			return err
 		}
-		for i, prev := range identities {
-			if os.SameFile(prev, info) {
-				return fmt.Errorf("outputs %q and %q have the same destination", outputs[i].path, output.path)
-			}
+		if item.original != nil {
+			err = f.Chmod(item.original.Mode().Perm())
 		}
-		identities = append(identities, info)
+		if err == nil {
+			err = output.write(f)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return fmt.Errorf("stage %s: %w", item.path, err)
+		}
+		ready = append(ready, item)
 	}
-	for i, f := range files {
-		if err := f.Truncate(0); err != nil {
-			return fmt.Errorf("truncate %s: %w", f.Name(), err)
+
+	// Keep the previous files available until every rename succeeds, so a
+	// failed publication can restore the artifacts already installed.
+	for i := range ready {
+		item := &ready[i]
+		if item.original == nil {
+			continue
 		}
-		if err := outputs[i].write(f); err != nil {
-			return fmt.Errorf("write %s: %w", f.Name(), err)
+		backupDir, err := os.MkdirTemp(filepath.Dir(item.temp), ".previous-*")
+		if err != nil {
+			return err
 		}
-		if err := f.Sync(); err != nil {
-			return fmt.Errorf("sync %s: %w", f.Name(), err)
+		item.backup = filepath.Join(backupDir, "original")
+		if err := os.Link(item.path, item.backup); err != nil {
+			return fmt.Errorf("back up %s: %w", item.path, err)
+		}
+	}
+	for i, item := range ready {
+		if err := os.Rename(item.temp, item.path); err != nil {
+			for _, prev := range ready[:i] {
+				if prev.backup == "" {
+					err = errors.Join(err, os.Remove(prev.path))
+				} else {
+					if restoreErr := os.Rename(prev.backup, prev.path); restoreErr != nil {
+						keepStaging = true
+						err = errors.Join(err, fmt.Errorf("restore %s from %s: %w", prev.path, prev.backup, restoreErr))
+					}
+				}
+			}
+			return err
 		}
 	}
 	return nil
