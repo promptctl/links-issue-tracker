@@ -55,6 +55,40 @@ func TestJoinWaitsForEverySharedHold(t *testing.T) {
 	}
 }
 
+// TestAGrantedAttemptLeavesTheLockFreeWhileACopyOfItsFileIsOpen pins that an
+// attempt releases what it was granted for every copy of the join's file. A
+// child forked while the join's file is open holds such a copy until it
+// execs; a dup is one in this process.
+func TestAGrantedAttemptLeavesTheLockFreeWhileACopyOfItsFileIsOpen(t *testing.T) {
+	t.Parallel()
+	withoutForks(t)
+	storageDir := t.TempDir()
+	hold, err := workerlock.HoldShared(storageDir)
+	if err != nil {
+		t.Fatalf("HoldShared() = %v", err)
+	}
+	if err := hold.Close(); err != nil {
+		t.Fatalf("release the shared hold: %v", err)
+	}
+	file, err := os.Open(workerlock.Path(storageDir))
+	if err != nil {
+		t.Fatalf("open the lock: %v", err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	copyFD, err := syscall.Dup(int(file.Fd()))
+	if err != nil {
+		t.Fatalf("dup the lock's file: %v", err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(copyFD) })
+
+	if granted, err := (probe{file}).TryExclusive(); err != nil || !granted {
+		t.Fatalf("TryExclusive() with no hold open = granted %v, err %v; want granted", granted, err)
+	}
+	if err := Join(storageDir, 0); err != nil {
+		t.Fatalf("Join() after a granted attempt whose file has another copy open = %v; want nil", err)
+	}
+}
+
 // TestJoinOfAStoreNoWorkerWasSpawnedForReturnsWithoutMakingALock pins that a
 // store with no worker lock answers at once, and is left without one.
 func TestJoinOfAStoreNoWorkerWasSpawnedForReturnsWithoutMakingALock(t *testing.T) {
