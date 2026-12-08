@@ -17,7 +17,6 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/version"
-	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -292,9 +291,6 @@ func TestTheWorkerSpecIsTheSpawnsDecision(t *testing.T) {
 	decoded, err := decodeHandoff(strings.NewReader(string(spec.handoff)))
 	if err != nil || !reflect.DeepEqual(decoded, handoff) {
 		t.Fatalf("spec handoff decodes to %+v, %v; want %+v", decoded, err, handoff)
-	}
-	if spec.hold != (workerlock.Hold{}) || spec.log != nil {
-		t.Fatalf("spec carries hold %v and log %v; the spawner takes those", spec.hold, spec.log)
 	}
 }
 

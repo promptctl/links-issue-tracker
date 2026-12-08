@@ -212,11 +212,11 @@ func handedWorkspace(env environ.Env, loc workspace.Location, stdin io.Reader) (
 	return ws, handedEnv, launched, err
 }
 
-// workerSpecOf is the detached worker a spawn starts, everything but the holds
+// workerSpecOf is the detached worker a spawn starts, everything but the hold
 // it inherits and the log it writes: its directory, its command line, its
 // environment and its handoff's bytes. It reads nothing and starts nothing, so
 // what a spawn starts is decided here and tested without a repository or a
-// lock; the spawner takes the holds, opens the log and starts it.
+// lock; the spawner takes the hold, opens the log and starts it.
 // [LAW:effects-at-boundaries]
 func workerSpecOf(handoff workerHandoff, storageDir, subcommand string, env environ.Env, from spawner) (detachedWorker, error) {
 	payload, err := json.Marshal(handoff)

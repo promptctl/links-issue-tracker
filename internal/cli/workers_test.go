@@ -15,6 +15,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/dirtemplate"
 	"github.com/promptctl/links-issue-tracker/internal/litbuild"
 	"github.com/promptctl/links-issue-tracker/internal/runfacts"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 )
 
 // refusedWorkers is the launcher every invocation a test builds starts with
@@ -137,7 +138,7 @@ func TestRunRefusesAnInvocationGivenNoWorkersOrRunFacts(t *testing.T) {
 func TestATestGivenNoRealWorkerFailsWhenItStartsOne(t *testing.T) {
 	t.Parallel()
 	rec := &errorRecorder{TB: t}
-	err := dirInvocation(rec, t.TempDir(), io.Discard, io.Discard, nil).Workers.start(detachedWorker{args: []string{backgroundMirrorSubcommand, "--store", "/s"}})
+	err := dirInvocation(rec, t.TempDir(), io.Discard, io.Discard, nil).Workers.start(detachedWorker{args: []string{backgroundMirrorSubcommand, "--store", "/s"}}, workerlock.Hold{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "given no real worker") || !strings.Contains(err.Error(), backgroundMirrorSubcommand) {
 		t.Fatalf("start() = %v; want it refused, naming the worker", err)
 	}

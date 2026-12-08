@@ -199,7 +199,7 @@ func detachedWorkerLeaf(subcommand, parentPIDUsage string, work func(ctx context
 //
 // What it starts is workerSpecOf's to decide, from the handoff; the effects
 // are here, at the spawn: the reads the handoff is made of (handoffOf), the
-// holds the worker inherits, the log it writes, and the start, which
+// hold the worker inherits, the log it writes, and the start, which
 // inv.Workers performs, so which program it runs as is the run's composition
 // root's to say. [LAW:effects-at-boundaries]
 func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead, subcommand, logName string, from spawner) error {
@@ -223,11 +223,11 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	}
 	// The child shares the hold's open file description, so closing the
 	// parent's copy once the worker is started leaves the lock held by the
-	// worker; after a failed start it is the release. A close frees the
-	// descriptor even when it reports an error, so the hold is released
-	// either way.
+	// worker; after a failed start it is the release.
+	// [LAW:no-silent-failure] exception: a close frees the descriptor even
+	// when it reports an error, so the hold is released either way, and the
+	// worker is already running or already failed to start.
 	defer func() { _ = hold.Close() }()
-	worker.hold = hold
 	log, err := openWorkerLog(stderr, filepath.Join(ws.StorageDir, logName), logName)
 	if err != nil {
 		return err
@@ -235,8 +235,7 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	// The child inherits its own dup of the fd at exec; the parent's copy is
 	// not needed past the start. Closing it cannot affect the child's logging.
 	defer func() { _ = log.Close() }()
-	worker.log = log
-	return inv.Workers.start(worker)
+	return inv.Workers.start(worker, hold, log)
 }
 
 // openWorkerLog opens the detached worker's durable log at path, rotated

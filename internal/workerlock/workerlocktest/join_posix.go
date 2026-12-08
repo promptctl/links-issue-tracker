@@ -26,7 +26,9 @@ const poll = 20 * time.Millisecond
 // no worker was ever spawned for has no lock and nothing to wait for.
 func Join(storageDir string, patience time.Duration) (err error) {
 	path := workerlock.Path(storageDir)
-	file, err := os.Open(path)
+	// Read-write, as an exclusive flock emulated over NFS needs, and never
+	// created.
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

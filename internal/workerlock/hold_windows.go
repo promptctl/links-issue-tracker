@@ -10,6 +10,9 @@ import "os"
 type Hold struct{}
 
 // HoldShared takes no hold on Windows.
+// [LAW:no-silent-failure] exception: Windows has no way to hand a worker a
+// hold, so the spawn succeeds holding nothing, and no join is built here to
+// read one.
 func HoldShared(string) (Hold, error) { return Hold{}, nil }
 
 // ExtraFiles is none: there is no hold to hand.
