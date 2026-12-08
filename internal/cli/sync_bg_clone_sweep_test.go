@@ -52,11 +52,10 @@ func TestMirrorCycleSweepsADeadMirrorsClone(t *testing.T) {
 		}
 	}
 	// open= is the clone engine's open and push= the whole span that holds
-	// it, the push after it and the close, so the open is a real share of
-	// push= and a strictly smaller one.
-	open, push := cycleEndDuration(t, out, "open"), cycleEndDuration(t, out, "push")
-	if open <= 0 || open >= push {
-		t.Fatalf("open=%s is not a nonzero share of push=%s:\noutput:\n%s", open, push, out)
+	// it, the push after it and the close, both read from the span's one
+	// start (pushSpan), so the open is a share of push= at any speed.
+	if open, push := cycleEndDuration(t, out, "open"), cycleEndDuration(t, out, "push"); open > push {
+		t.Fatalf("open=%s is not a share of push=%s:\noutput:\n%s", open, push, out)
 	}
 }
 

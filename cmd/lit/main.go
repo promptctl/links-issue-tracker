@@ -52,7 +52,8 @@ func main() {
 // every store open, and the run hands them to each worker it spawns. The workers are started as this
 // binary, so a process that cannot name its own executable fails here, before
 // the run, rather than at its first spawn. A sync opens lit's embedded engine,
-// and the mirror's push deadline is real time.
+// and the mirror's push deadline is real time. [LAW:effects-at-boundaries]
+// this is the one place a run's real engine and real clock are chosen.
 func processInvocation() (cli.Invocation, error) {
 	released, err := version.ReadReleasedSchemaCeiling()
 	if err != nil {

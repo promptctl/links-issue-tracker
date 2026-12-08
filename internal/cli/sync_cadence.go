@@ -324,8 +324,8 @@ func remoteAbsentMarkerPath(ws workspace.Info) string {
 // rather than collapsing it into false: "no remote configured" (false, nil) is a
 // legitimate silent skip, but "could not read remotes" is an unexpected failure
 // the caller must surface, not silently treat as absence. [LAW:no-silent-failure]
-// [LAW:no-defensive-null-guards] The two conditions are distinct values, not one
-// folded bool.
+// [LAW:parse-dont-validate] The two conditions are distinct values, not one
+// folded bool whose false would be an answer-shaped void.
 func workspaceHasGitRemote(ctx context.Context, ws workspace.Info) (bool, error) {
 	remotes, err := ws.Remotes.List(ctx)
 	if err != nil {

@@ -773,7 +773,7 @@ func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 	defer clone.remove(log)
 	fmt.Fprintf(log, "%s mirror hold released step=clone elapsed=%s\n", time.Now().UTC().Format(time.RFC3339), held.Round(time.Millisecond))
 
-	pushStart := time.Now()
+	span := pushSpan{start: time.Now()}
 	pushCtx, cancel := inv.PushDeadline.Start(ctx, deadlines.MirrorPush())
 	defer cancel()
 	// ending is the error the attempt ended on, every step's verdict on the
@@ -783,10 +783,9 @@ func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 	// attributable. [LAW:no-silent-failure] [LAW:single-enforcer]
 	var ending error
 	var landed pushedHead
-	var openElapsed time.Duration
 	attempted = func() bool {
 		session, closeStore, err := openSyncSessionAt(pushCtx, env, inv.SyncEngines, stderr, clone.databasePath, ws.WorkspaceID)
-		openElapsed = time.Since(pushStart)
+		span.opened = time.Now()
 		if err != nil {
 			ending = cutByPushDeadline(pushCtx, ctx, deadlines, fmt.Errorf("open sync store on the clone: %w", err))
 			completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, ending, stopAnswering)
@@ -796,14 +795,27 @@ func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 		landed, ending = mirrorOnce(pushCtx, ctx, stderr, env, session, ws)
 		return true
 	}()
-	pushElapsed := time.Since(pushStart)
+	span.closed = time.Now()
 
 	record, recordHeld := liveStoreLearns(ctx, stderr, env, inv.SyncEngines, log, ws, clone.liveClone, landed, handed)
 	fmt.Fprintf(log, "%s mirror cycle end attempted=%t push_deadline_cut=%t hold=%s record=%s ref=%s open=%s push=%s elapsed=%s\n",
 		time.Now().UTC().Format(time.RFC3339), attempted, pushDeadlineCutOf(ending),
-		held.Round(time.Millisecond), recordHeld.Round(time.Millisecond), record, openElapsed.Round(time.Millisecond), pushElapsed.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
+		held.Round(time.Millisecond), recordHeld.Round(time.Millisecond), record, span.open().Round(time.Millisecond), span.push().Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
 	return attempted
 }
+
+// pushSpan is when a mirror cycle's clone session began opening, finished
+// opening, and closed. The cycle-end line's open= and push= are both read
+// from its one start, so the open is a share of the push however fast either
+// ran. [LAW:types-are-the-program]
+type pushSpan struct{ start, opened, closed time.Time }
+
+// open is the clone session's open: open= on the cycle-end line.
+func (s pushSpan) open() time.Duration { return s.opened.Sub(s.start) }
+
+// push is the clone session end to end, its open, push and close: push= on
+// the cycle-end line.
+func (s pushSpan) push() time.Duration { return s.closed.Sub(s.start) }
 
 // liveStoreLearns runs the live-store step a cycle's facts chose
 // (pushedHead.liveStoreStep) and puts the step, and how it ended, on the

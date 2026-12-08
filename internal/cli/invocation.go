@@ -19,8 +19,9 @@ import (
 // which engine a sync opens, and the timer the mirror's push deadline starts
 // on. cmd/lit's main builds it once, and a test builds its own, so nothing
 // under internal/ reads the process's working directory, arguments,
-// environment or stdin, nor reaches a process-wide engine or clock, and two
-// runs in one process cannot see each other's. [LAW:effects-at-boundaries]
+// environment or stdin, nor opens a sync's engine or starts the mirror's push
+// deadline on anything the run was not handed, and two runs in one process
+// cannot see each other's. [LAW:effects-at-boundaries]
 // [LAW:no-shared-mutable-globals]
 type Invocation struct {
 	Dir WorkingDir

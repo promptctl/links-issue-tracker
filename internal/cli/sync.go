@@ -1220,7 +1220,7 @@ func printSyncPullOutcome(w io.Writer, o syncPullOutcome, verbose bool) error {
 		_, err := fmt.Fprintln(w, "skipped sync pull: no eligible git remote")
 		return err
 	case syncTargetRemoteEmpty:
-		// [LAW:dataflow-not-control-flow] exception: first-push skip message must always reach the caller so agents/humans see why sync did nothing.
+		// The first-push skip says why sync did nothing, so agents and humans see it.
 		_, err := fmt.Fprintln(w, firstPushSkipMessage)
 		return err
 	}
@@ -1282,7 +1282,7 @@ func printSyncPushOutcome(w io.Writer, o syncPushOutcome, verbose bool) error {
 		_, err := fmt.Fprintln(w, "no upstream remote and no single configured remote; skipping sync push")
 		return err
 	case syncTargetRemoteEmpty:
-		// [LAW:dataflow-not-control-flow] exception: first-push skip message must always reach the caller so agents/humans see why sync did nothing.
+		// The first-push skip says why sync did nothing, so agents and humans see it.
 		_, err := fmt.Fprintln(w, firstPushSkipMessage)
 		return err
 	}
