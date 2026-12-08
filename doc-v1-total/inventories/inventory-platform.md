@@ -460,13 +460,30 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   `classifyGitError` (`internal/workspace/checkouts.go`).
 - Records are filtered by `uninhabited()` = `prunable || bare`
   (`internal/workspace/checkouts.go`).
-- For each remaining record: `record.gitDir(ws.GitCommonDir)`. The main worktree (the first
-  record) is the common dir — git lists it at the git dir itself in a submodule or
+- Before the records are read, `indexPrivateGitDirs(ws.GitCommonDir)` reads every entry under
+  `<common-dir>/worktrees/` (no such directory ⇒ an empty index) and keys each private git dir
+  by `listedPath`, the path `git worktree list` prints for it, computed as git's
+  `get_linked_worktree` does: the `gitdir` file with trailing ` \t\n\r` trimmed and `/.git`
+  stripped, taken as written when absolute; when relative, appended to the private git dir
+  uncleaned, resolved by `forgivingRealpath` (a port of git's `strbuf_realpath_forgiving` walk:
+  one component at a time, `..` dropping the last resolved component, every symlink followed —
+  one whose target is missing too — with 33 resolving and one more refused as a loop, as git's
+  `MAXSYMLINKS` test allows, and a missing component kept as written with the rest after it),
+  and given `/` separators. A `gitdir` that is missing or unreadable
+  ⇒ `read the path of a linked worktree from %q: %w`; empty ⇒
+  `%q, which holds the path of a linked worktree, is empty`. Such an entry, or a stray file,
+  takes git's prune judgment via `locked` (a `locked` file stats): unlocked ⇒ left out;
+  locked ⇒ ``the locked worktree whose private git dir is %q has no path git can list, so its
+  claims cannot be tied to a checkout (a `git worktree add` still writing it is in this state for an
+  instant): %w``, failing the enumeration (`internal/workspace/checkouts.go`).
+- For each remaining record: `record.gitDir(ws.GitCommonDir, privateGitDirs)`. The main worktree
+  (the first record) is the common dir — git lists it at the git dir itself in a submodule or
   `--separate-git-dir` clone, where no `.git` entry exists. A linked worktree's is
-  `checkoutGitDir(record.path)` — `os.Stat(<path>/.git)`; a directory
-  is the private git dir; a regular file is a gitfile, read whole: it must begin `gitdir: `, the
-  path is the rest with trailing `\r`/`\n` removed, relative to the path, else
-  `gitfile %q does not name a git dir: …`; then `canonicalGitDir`; no git subprocess (failure ⇒
+  `privateGitDirOf(record.path)`: the record's path, as git printed it, looked up in the
+  index; one private git dir ⇒ `canonicalGitDir` of it; none ⇒
+  `no private git dir under %q names it, or it was removed while lit read the list`; two or
+  more ⇒ `the private git dirs %q all name it, so its identity is ambiguous`; no git
+  subprocess (failure ⇒
   `locate the git directory of worktree %q, which git lists as live: %w`,
   `internal/workspace/checkouts.go`) then `ReadStream(privateGitDir)` — any failure
   fails the whole enumeration (`internal/workspace/checkouts.go`).

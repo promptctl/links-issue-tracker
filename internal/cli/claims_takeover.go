@@ -117,7 +117,7 @@ func withHoldGate(admit admitFunc, inner heldAuthorizeFunc) func(*cobraFlagSet) 
 					if err != nil {
 						return checkoutFacts{}, err
 					}
-					facts, err := enumerateCheckouts(inv.Env, inv.Stdout, ap, fresh)
+					facts, err := enumerateCheckouts(ctx, inv.Env, inv.Stdout, ap, fresh)
 					if err != nil {
 						return checkoutFacts{}, err
 					}
