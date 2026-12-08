@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"text/tabwriter"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
@@ -11,6 +12,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
+	"golang.org/x/sync/errgroup"
 )
 
 // runStores lists every discovered lit store beneath the given roots, one
@@ -119,26 +121,54 @@ type projectRollup struct {
 }
 
 // gatherCrossProjectRollup discovers every lit store beneath roots and rolls each
-// up read-only into its workable counts. [LAW:effects-at-boundaries] The discovery
-// walk and the per-store opens/reads are the IO; each row's counts are a pure
-// partition over that store's already-listed workable leaves. Discovery failure is
-// fatal and loud, but a single store that fails to open or read becomes an error
-// row [LAW:no-silent-failure] — surfaced, never skipped — so one broken store can
-// never hide the projects that read cleanly.
+// up read-only into its workable counts, a core's worth of stores at a time.
+// [LAW:effects-at-boundaries] The discovery walk and the per-store opens/reads are
+// the IO; each row's counts are a pure partition over that store's already-listed
+// workable leaves. Discovery failure is fatal and loud, but a single store that
+// fails to open or read becomes an error row [LAW:no-silent-failure] — surfaced,
+// never skipped — so one broken store can never hide the projects that read
+// cleanly.
 func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Writer, roots []string) ([]projectRollup, error) {
 	locations, err := discoverStores(ctx, env, roots)
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]projectRollup, 0, len(locations))
-	for _, loc := range locations {
-		row := rollupLocation(ctx, env, stderr, loc)
+	// The driver builds one embedded engine at a time process-wide; what a
+	// store pays after its engine exists (the read's queries, classification,
+	// the close) is CPU, so a core each overlaps one store's open with the
+	// others' reads.
+	workers := runtime.GOMAXPROCS(0)
+	telemetry.Record(ctx, nil, map[string]int{"stores.rollup_workers": workers})
+	rows := rollupEach(locations, workers, func(loc workspace.Location) projectRollup {
+		return rollupLocation(ctx, env, stderr, loc)
+	})
+	for _, row := range rows {
 		// Each store's counts ran on that store's own config in force, one
-		// entry per store: one command reads many. [LAW:nothing-unseen]
+		// entry per store, in row order: one command reads many.
+		// [LAW:nothing-unseen]
 		telemetry.Append(ctx, "stores.configs", map[string]any{"stores.storage_dir": row.StorageDir, "stores.config": row.Config})
-		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// rollupEach rolls up every location, up to workers of them at once, and
+// returns row i for location i. [LAW:one-source-of-truth] Discovery's sorted
+// order is the only order: a row's place is its location's index, never the
+// moment its store finished.
+func rollupEach(locations []workspace.Location, workers int, rollup func(workspace.Location) projectRollup) []projectRollup {
+	rows := make([]projectRollup, len(locations))
+	// A plain Group, not WithContext: a store's failure is its row, never an
+	// error that should cancel the stores still waiting on their open.
+	var g errgroup.Group
+	g.SetLimit(workers)
+	for i, loc := range locations {
+		g.Go(func() error {
+			rows[i] = rollup(loc)
+			return nil
+		})
+	}
+	_ = g.Wait() // every task returns nil; its failure lands in its row
+	return rows
 }
 
 // rollupLocation opens one discovered store read-only and counts its workable
