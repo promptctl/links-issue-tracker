@@ -17,8 +17,7 @@ import (
 // against the shipped file) accepts; cyclonedx-go defaults a fresh BOM to 1.7,
 // so WriteSBOM must convert down at encode time or a 1.7 document would fail
 // the release workflow's `cyclonedx validate`.
-// [LAW:one-source-of-truth] the emitted spec version lives here only; the
-// encoder call and any validator pin both read this single value.
+// The release workflow separately pins the validator executable.
 const sbomSpecVersion = cdx.SpecVersion1_6
 
 // litModulePath is the subject the SBOM describes: this repository's own
@@ -29,7 +28,7 @@ const sbomSpecVersion = cdx.SpecVersion1_6
 const litModulePath = "github.com/promptctl/links-issue-tracker"
 
 // WriteSBOM renders the linked-module inventory as a CycloneDX SBOM (JSON) to
-// w, identified by serial and stamped with at — the two fields that
+// w, identified by serial and stamped with timestamp — the two fields that
 // legitimately vary run to run. [LAW:effects-at-boundaries] both are handed in,
 // so the bytes written are a deterministic function of the arguments: the run
 // pipeline mints them from the random source and the clock, and a test hands
@@ -37,10 +36,10 @@ const litModulePath = "github.com/promptctl/links-issue-tracker"
 // in-memory 1.7 BOM down to sbomSpecVersion before writing — plain Encode
 // would emit specVersion 1.7 and fail cyclonedx-cli, the validator this file
 // must satisfy.
-func WriteSBOM(w io.Writer, entries []Entry, appVersion string, serial uuid.UUID, at time.Time) error {
+func WriteSBOM(w io.Writer, entries []Entry, appVersion string, serial uuid.UUID, timestamp time.Time) error {
 	enc := cdx.NewBOMEncoder(w, cdx.BOMFileFormatJSON)
 	enc.SetPretty(true)
-	if err := enc.EncodeVersion(buildSBOM(entries, appVersion, serial, at), sbomSpecVersion); err != nil {
+	if err := enc.EncodeVersion(buildSBOM(entries, appVersion, serial, timestamp), sbomSpecVersion); err != nil {
 		return fmt.Errorf("encode CycloneDX SBOM: %w", err)
 	}
 	return nil
@@ -52,8 +51,7 @@ func WriteSBOM(w io.Writer, entries []Entry, appVersion string, serial uuid.UUID
 // module set and its order; this function neither re-resolves nor re-sorts it,
 // so the SBOM provably describes the identical set the license report does.
 //
-// The serial renders as its urn:uuid: URN and the timestamp in UTC, whatever
-// zone it was handed in. [LAW:single-enforcer]
+// Supplying the identity keeps assembly deterministic for a given inventory.
 func buildSBOM(entries []Entry, appVersion string, serial uuid.UUID, timestamp time.Time) *cdx.BOM {
 	components := make([]cdx.Component, 0, len(entries))
 	for _, e := range entries {

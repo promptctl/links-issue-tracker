@@ -107,21 +107,24 @@ var synthEntries = []Entry{
 	{Module: Module{Path: "example.com/mystery", Version: "v1.0.0"}, LicenseName: unclassifiedLicense, PackageURL: goModulePURL("example.com/mystery", "v1.0.0")},
 }
 
-// sbomSerial and sbomInstant are the serial and instant every WriteSBOM call
-// in these tests is handed. The instant is not in UTC, so the wire contract
-// also proves the document renders it in UTC.
-var sbomSerial = uuid.MustParse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b")
-var sbomInstant = time.Date(2026, 8, 1, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
+// A non-UTC input makes UTC normalization observable on the wire.
+func encodedSBOM(t *testing.T, entries []Entry, appVersion string) []byte {
+	t.Helper()
+	serial := uuid.MustParse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b")
+	timestamp := time.Date(2026, 8, 1, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
+	var buf bytes.Buffer
+	if err := WriteSBOM(&buf, entries, appVersion, serial, timestamp); err != nil {
+		t.Fatalf("WriteSBOM: %v", err)
+	}
+	return buf.Bytes()
+}
 
 func decodeSBOM(t *testing.T, entries []Entry, appVersion string) wireBOM {
 	t.Helper()
-	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, appVersion, sbomSerial, sbomInstant); err != nil {
-		t.Fatalf("WriteSBOM: %v", err)
-	}
+	data := encodedSBOM(t, entries, appVersion)
 	var bom wireBOM
-	if err := json.Unmarshal(buf.Bytes(), &bom); err != nil {
-		t.Fatalf("emitted SBOM is not valid JSON: %v\n%s", err, buf.String())
+	if err := json.Unmarshal(data, &bom); err != nil {
+		t.Fatalf("emitted SBOM is not valid JSON: %v\n%s", err, data)
 	}
 	return bom
 }
@@ -212,14 +215,11 @@ func TestWriteSBOMComponentFields(t *testing.T) {
 func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
-	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, "9.9.9", sbomSerial, sbomInstant); err != nil {
-		t.Fatalf("WriteSBOM: %v", err)
-	}
+	data := encodedSBOM(t, entries, "9.9.9")
 	var doc struct {
 		Components []map[string]any `json:"components"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 	}
 
@@ -275,16 +275,13 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 // Go test covers. Decoding the component into a generic map is what lets the
 // test distinguish an absent key from an empty string. [LAW:verifiable-goals]
 func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
-	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, synthEntries, "", sbomSerial, sbomInstant); err != nil {
-		t.Fatalf("WriteSBOM: %v", err)
-	}
+	data := encodedSBOM(t, synthEntries, "")
 	var doc struct {
 		Metadata struct {
 			Component map[string]any `json:"component"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 	}
 	comp := doc.Metadata.Component
@@ -306,11 +303,7 @@ func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
 // a released SBOM diffable across versions. [LAW:effects-at-boundaries]
 func TestWriteSBOMDeterministic(t *testing.T) {
 	encode := func() []byte {
-		var buf bytes.Buffer
-		if err := WriteSBOM(&buf, synthEntries, "1.2.3", sbomSerial, sbomInstant); err != nil {
-			t.Fatalf("WriteSBOM: %v", err)
-		}
-		return buf.Bytes()
+		return encodedSBOM(t, synthEntries, "1.2.3")
 	}
 
 	if !bytes.Equal(encode(), encode()) {
@@ -534,11 +527,8 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 		var doc struct {
 			Components []map[string]any `json:"components"`
 		}
-		var buf bytes.Buffer
-		if err := WriteSBOM(&buf, replacementEntries, "1.2.3", sbomSerial, sbomInstant); err != nil {
-			t.Fatalf("WriteSBOM: %v", err)
-		}
-		if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		data := encodedSBOM(t, replacementEntries, "1.2.3")
+		if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 		}
 		for _, c := range doc.Components {

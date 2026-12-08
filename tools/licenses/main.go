@@ -59,10 +59,13 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	lc "github.com/google/licenseclassifier"
@@ -107,20 +110,12 @@ type Entry struct {
 }
 
 func main() {
-	var (
-		pkg        = flag.String("pkg", "./cmd/lit", "package whose linked dependency set to scan, as passed to `go list -deps`")
-		bundlePath = flag.String("bundle", "THIRD_PARTY_LICENSES", "output path for the third-party attribution bundle")
-		reportPath = flag.String("report", "LICENSE-REPORT.md", "output path for the human-readable license report")
-		sbomPath   = flag.String("sbom", "", "output path for the CycloneDX SBOM (empty: skip SBOM generation)")
-		appVersion = flag.String("app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version)")
-		check      = flag.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
-		graph      = flag.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
-	)
-	flag.Parse()
-
-	op, err := selectMode(*check, *graph)
+	inv, err := parseCommandLine(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return // -h: the flag set has printed the usage, which is the whole answer
+	}
 	if err == nil {
-		err = op.run(*pkg, *bundlePath, *reportPath, *sbomPath, *appVersion, os.Stdout)
+		err = inv.run(os.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
@@ -143,47 +138,111 @@ const (
 	modeGraph                // -graph: the module-graph audit over the whole build list
 )
 
-// selectMode is the boundary that turns the mutually-exclusive mode flags into
-// the one operation to run, failing loudly when more than one is given rather
-// than picking a winner. [LAW:parse-dont-validate] its output is a value that
-// could not have existed before the check, so nothing downstream re-examines
-// the flags or has to decide what two modes at once would mean.
-func selectMode(check, graph bool) (mode, error) {
-	// [LAW:no-silent-failure] `-check -graph` almost certainly means the
-	// operator wanted both audits and will otherwise believe they got them.
-	if check && graph {
-		return 0, fmt.Errorf("-check and -graph select different operations; run the tool once for each")
-	}
-	if check {
-		return modeCheck, nil
-	}
-	if graph {
-		return modeGraph, nil
-	}
-	return modeGenerate, nil
+func (m mode) String() string {
+	return [...]string{"generation", "-check", "-graph"}[m]
 }
 
-// run dispatches the selected mode. Every mode takes the same arguments and
-// ignores what it does not need, so main() holds one call rather than a branch
-// whose arms drift apart. [LAW:dataflow-not-control-flow]
-func (m mode) run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
+// reads names the flags mode m acts on. Every mode reads -check and -graph,
+// which select it; the rest are the operation's inputs.
+func (m mode) reads() []string {
 	switch m {
 	case modeCheck:
-		return runCheck(pkg, stdout)
+		return []string{"check", "graph", "pkg"}
+	case modeGraph:
+		return []string{"check", "graph"}
+	default:
+		return []string{"check", "graph", "pkg", "bundle", "report", "sbom", "app-version"}
+	}
+}
+
+// invocation is one run of the tool: the operation and the flag values it
+// reads. A field the selected mode does not read holds its flag default,
+// because parseCommandLine refuses a command line that sets it.
+type invocation struct {
+	mode                                              mode
+	pkg, bundlePath, reportPath, sbomPath, appVersion string
+}
+
+// parseCommandLine is the boundary that turns the command line into the one
+// invocation to run. It fails loudly on every command line that asks for
+// something the run would not do, rather than picking a winner or dropping a
+// value: two modes at once, a flag the selected mode never reads, an operand,
+// an -sbom with no path, or an -app-version with no SBOM to record it in.
+// usage receives the flag set's own usage and parse errors.
+// [LAW:parse-dont-validate] [LAW:no-silent-failure]
+func parseCommandLine(args []string, usage io.Writer) (invocation, error) {
+	fs := flag.NewFlagSet("licenses", flag.ContinueOnError)
+	fs.SetOutput(usage)
+	var inv invocation
+	fs.StringVar(&inv.pkg, "pkg", "./cmd/lit", "package whose linked dependency set to scan, as passed to `go list -deps`")
+	fs.StringVar(&inv.bundlePath, "bundle", "THIRD_PARTY_LICENSES", "output path for the third-party attribution bundle")
+	fs.StringVar(&inv.reportPath, "report", "LICENSE-REPORT.md", "output path for the human-readable license report")
+	fs.StringVar(&inv.sbomPath, "sbom", "", "output path for the CycloneDX SBOM (omit to skip SBOM generation)")
+	fs.StringVar(&inv.appVersion, "app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version); requires -sbom")
+	check := fs.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
+	graph := fs.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
+	if err := fs.Parse(args); err != nil {
+		return invocation{}, err
+	}
+	if fs.NArg() > 0 {
+		return invocation{}, fmt.Errorf("unexpected argument %q: every input is a flag", fs.Arg(0))
+	}
+	// `-check -graph` almost certainly means the operator wanted both audits
+	// and will otherwise believe they got them.
+	if *check && *graph {
+		return invocation{}, errors.New("-check and -graph select different operations; run the tool once for each")
+	}
+	if *check {
+		inv.mode = modeCheck
+	}
+	if *graph {
+		inv.mode = modeGraph
+	}
+
+	given := map[string]bool{}
+	var ignored []string
+	fs.Visit(func(f *flag.Flag) {
+		given[f.Name] = true
+		if !slices.Contains(inv.mode.reads(), f.Name) {
+			ignored = append(ignored, "-"+f.Name)
+		}
+	})
+	if len(ignored) > 0 {
+		return invocation{}, fmt.Errorf("%s would ignore %s; run the tool once for each operation", inv.mode, strings.Join(ignored, ", "))
+	}
+	if given["sbom"] && inv.sbomPath == "" {
+		return invocation{}, errors.New("-sbom needs a path; omit the flag to skip the SBOM")
+	}
+	if given["app-version"] && !given["sbom"] {
+		return invocation{}, errors.New("-app-version is recorded only in the SBOM, so it needs -sbom")
+	}
+	return inv, nil
+}
+
+// run performs the invocation's operation. Each mode takes what it reads from
+// the one invocation value, so main() holds one call rather than a branch whose
+// arms drift apart. [LAW:dataflow-not-control-flow]
+func (inv invocation) run(stdout io.Writer) error {
+	switch inv.mode {
+	case modeCheck:
+		return runCheck(inv.pkg, stdout)
 	case modeGraph:
 		return runGraph(stdout)
 	default:
-		return run(pkg, bundlePath, reportPath, sbomPath, appVersion, stdout)
+		return run(inv.pkg, inv.bundlePath, inv.reportPath, inv.sbomPath, inv.appVersion, stdout)
 	}
 }
 
 // run performs the full generate-and-write pipeline: resolve linked modules,
-// classify each one's license, and write the bundle + report. Factored out of
-// main so the orchestration — including its error paths (no linked modules,
-// classifier construction failing, an unwritable output path) — is directly
-// testable without spawning a subprocess or parsing flags in the test.
-// [LAW:effects-at-boundaries] main() itself is left holding only flag parsing
-// and the process-exit boundary.
+// classify each one's license, and write the bundle, the report, and — when
+// sbomPath is set — the SBOM. Factored out of main so the orchestration —
+// including its error paths (no linked modules, classifier construction
+// failing, an unwritable output path) — is directly testable without spawning
+// a subprocess or parsing flags in the test.
+// [LAW:effects-at-boundaries] it is the pipeline's effect shell: the one place
+// the SBOM's serial and timestamp are minted, from the random source and the
+// clock, for the pure renderers to record. main() is left holding only the
+// command-line parse and the process-exit boundary.
 func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
 	entries, err := buildEntries(pkg)
 	if err != nil {
@@ -197,7 +256,8 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 		return err
 	}
 
-	// The SBOM is opt-in (empty path = skip) because it ships as a standalone
+	written := []string{bundlePath, reportPath}
+	// The SBOM is opt-in (no -sbom = skip) because it ships as a standalone
 	// release asset rather than inside every archive: only the release
 	// pipeline needs it, whereas the bundle + report always generate. When
 	// requested it renders from the very same entries — no second module
@@ -206,11 +266,10 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 		if err := writeFile(sbomPath, func(f *os.File) error { return WriteSBOM(f, entries, appVersion, uuid.New(), time.Now()) }); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "licenses: wrote %s, %s, and %s for %d components\n", bundlePath, reportPath, sbomPath, len(entries))
-		return nil
+		written = append(written, sbomPath)
 	}
 
-	fmt.Fprintf(stdout, "licenses: wrote %s and %s for %d components\n", bundlePath, reportPath, len(entries))
+	fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(written, ", "), len(entries))
 	return nil
 }
 

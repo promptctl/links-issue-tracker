@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -280,20 +280,38 @@ func TestNativeLibsPassPolicy(t *testing.T) {
 	}
 }
 
-// dockerfileARG returns the value of `ARG NAME=value` in
-// build/Dockerfile.release, failing the test when the file cannot be read or
-// declares no such ARG.
-func dockerfileARG(t *testing.T, name string) string {
+// releaseARGs reads only the requested version pins. Bare stage declarations
+// inherit the global value. An explicit override must agree with it.
+func releaseARGs(t *testing.T, names ...string) map[string]string {
 	t.Helper()
 	data, err := os.ReadFile("../../build/Dockerfile.release")
 	if err != nil {
 		t.Fatalf("read build/Dockerfile.release: %v", err)
 	}
-	m := regexp.MustCompile(`(?m)^ARG ` + regexp.QuoteMeta(name) + `=(\S+)`).FindSubmatch(data)
-	if m == nil {
-		t.Fatalf("build/Dockerfile.release declares no ARG %s", name)
+	values := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "ARG") {
+			continue
+		}
+		name, value, assigned := strings.Cut(fields[1], "=")
+		if !assigned || !slices.Contains(names, name) {
+			continue
+		}
+		if value == "" {
+			t.Fatalf("build/Dockerfile.release sets ARG %s to an empty value", name)
+		}
+		if prev, ok := values[name]; ok && prev != value {
+			t.Fatalf("build/Dockerfile.release sets ARG %s to both %q and %q", name, prev, value)
+		}
+		values[name] = value
 	}
-	return string(m[1])
+	for _, name := range names {
+		if _, ok := values[name]; !ok {
+			t.Fatalf("build/Dockerfile.release has no value for ARG %s", name)
+		}
+	}
+	return values
 }
 
 // TestNativeICUVersionMatchesDockerfile pins the one native version that lives
@@ -302,9 +320,10 @@ func dockerfileARG(t *testing.T, name string) string {
 // the same version for the SBOM/bundle. This makes that coupling checked — bump
 // ICU in the Dockerfile without updating native.go and the build fails here
 // instead of shipping an SBOM that names the wrong ICU version.
-// [LAW:one-source-of-truth]
+// [LAW:single-enforcer]
 func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
-	want := dockerfileARG(t, "ICU_MAJOR") + "." + dockerfileARG(t, "ICU_MINOR")
+	args := releaseARGs(t, "ICU_MAJOR", "ICU_MINOR")
+	want := args["ICU_MAJOR"] + "." + args["ICU_MINOR"]
 	var got string
 	for _, n := range nativeLibs {
 		if n.name == "icu" {
@@ -320,9 +339,9 @@ func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
 // toolchain that provides it: build/Dockerfile.release's ZIG_VERSION is the
 // source of truth, and musl/compiler-rt are what that zig bundles. A zig bump
 // can change the bundled musl/compiler-rt, so at least the zig-versioned
-// compiler-rt component is coupled to it here. [LAW:one-source-of-truth]
+// compiler-rt component is coupled to it here. [LAW:single-enforcer]
 func TestNativeZigVersionMatchesDockerfile(t *testing.T) {
-	zig := strings.TrimPrefix(dockerfileARG(t, "ZIG_VERSION"), "v")
+	zig := strings.TrimPrefix(releaseARGs(t, "ZIG_VERSION")["ZIG_VERSION"], "v")
 	var got string
 	for _, n := range nativeLibs {
 		if n.name == "compiler-rt" {
