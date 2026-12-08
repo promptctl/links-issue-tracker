@@ -53,8 +53,8 @@ type syncSession struct {
 // openSyncSession opens a sync session on the workspace's store. The returned
 // close is the caller's to defer; it releases the workspace lock, so a caller
 // that drops it strands the lock.
-func openSyncSession(ctx context.Context, env environ.Env, engines SyncEngineOpener, stderr io.Writer, ws workspace.Info) (syncSession, func() error, error) {
-	return openSyncSessionAt(ctx, env, engines, stderr, ws.DatabasePath, ws.WorkspaceID)
+func openSyncSession(ctx context.Context, inv Invocation, ws workspace.Info) (syncSession, func() error, error) {
+	return openSyncSessionAt(ctx, inv, ws.DatabasePath, ws.WorkspaceID)
 }
 
 // openSyncSessionAt opens the sync engine on an explicit dolt root rather
@@ -62,8 +62,9 @@ func openSyncSession(ctx context.Context, env environ.Env, engines SyncEngineOpe
 // workspace's store, which is the same database at another path, under the
 // same workspace identity. [LAW:one-type-per-behavior] one opener, the path
 // is data.
-func openSyncSessionAt(ctx context.Context, env environ.Env, engines SyncEngineOpener, stderr io.Writer, databasePath, workspaceID string) (syncSession, func() error, error) {
-	st, syncer, err := openSyncEngineAt(ctx, env, engines, stderr, engine.Sync, databasePath, workspaceID)
+func openSyncSessionAt(ctx context.Context, inv Invocation, databasePath, workspaceID string) (syncSession, func() error, error) {
+	stderr := inv.Stderr
+	st, syncer, err := openSyncEngineAt(ctx, inv, engine.Sync, databasePath, workspaceID)
 	if err != nil {
 		return syncSession{}, nil, err
 	}
@@ -92,7 +93,8 @@ func openSyncSessionAt(ctx context.Context, env environ.Env, engines SyncEngineO
 // session wraps it with the close that reports what the engine did; the
 // backstop wraps it with a close that reports its passes. The mode is the
 // hold the caller needs, and is data.
-func openSyncEngineAt(ctx context.Context, env environ.Env, engines SyncEngineOpener, stderr io.Writer, mode engine.Mode, databasePath, workspaceID string) (storage.Store, storage.Syncer, error) {
+func openSyncEngineAt(ctx context.Context, inv Invocation, mode engine.Mode, databasePath, workspaceID string) (storage.Store, storage.Syncer, error) {
+	stderr, env, engines := inv.Stderr, inv.Env, inv.SyncEngines
 	st, err := engines.open(ctx, env, stderr, mode, databasePath, workspaceID)
 	if err != nil {
 		return nil, nil, err
@@ -216,7 +218,7 @@ func withSyncStore(declare syncLeafFn) wsLeafFn {
 // acquisition, so no command opens a sync session without its close reporting
 // what the engine did.
 func runWithSyncSession(ctx context.Context, inv Invocation, ws workspace.Info, work func(ctx context.Context, session syncSession) error) error {
-	session, closeStore, err := openSyncSession(ctx, inv.Env, inv.SyncEngines, inv.Stderr, ws)
+	session, closeStore, err := openSyncSession(ctx, inv, ws)
 	if err != nil {
 		recordUnopened(ctx, inv, err)
 		// The open boundary stamps holder contention so Run's trace can

@@ -100,7 +100,7 @@ func notifySink(dir string) string { return dir + notifySinkSuffix }
 func syncHeadAndBranch(t *testing.T, dir string) (head, branch string) {
 	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), EmbeddedSyncEngines(), testStderr(t), ws)
+	session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
 	if err != nil {
 		t.Fatalf("open sync session at %s: %v", dir, err)
 	}

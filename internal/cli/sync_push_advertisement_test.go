@@ -79,7 +79,7 @@ func TestAPushRecordsTheAdvertisementItLeft(t *testing.T) {
 	runCLIInDir(t, producer, "new", "--title", "pushed-by-the-peer", "--topic", "demo", "--type", "task", "--parent", epicID)
 	runCLIInDir(t, producer, "sync", "push")
 	resolved := workspacetest.Resolved(t, runEnv(t), consumer)
-	session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), EmbeddedSyncEngines(), testStderr(t), resolved)
+	session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), resolved)
 	if err != nil {
 		t.Fatalf("open consumer sync session: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestAPushRecordsTheAdvertisementItLeft(t *testing.T) {
 		superseded error
 		wantProven bool
 	}{{nil, true}, {errors.New("rejected, remote already carries HEAD"), false}} {
-		session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), EmbeddedSyncEngines(), testStderr(t), resolved)
+		session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), resolved)
 		if err != nil {
 			t.Fatalf("open consumer sync session: %v", err)
 		}
