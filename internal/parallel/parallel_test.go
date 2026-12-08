@@ -148,10 +148,11 @@ func TestMapRaisesACallsPanicOnItsCaller(t *testing.T) {
 		}
 		close(g.release[1])
 		recovered := <-raised
-		p, ok := recovered.(Panic)
-		if !ok {
-			t.Fatalf("Map's caller recovered %T (%v), want a Panic", recovered, recovered)
+		ps, ok := recovered.(Panics)
+		if !ok || len(ps) != 1 {
+			t.Fatalf("Map's caller recovered %T (%v), want Panics of one call", recovered, recovered)
 		}
+		p := ps[0]
 		if p.Value != errExplode {
 			t.Errorf("Panic.Value = %v, want the value the call panicked with", p.Value)
 		}
@@ -167,4 +168,56 @@ func TestMapRaisesACallsPanicOnItsCaller(t *testing.T) {
 			t.Errorf("calls started for inputs %v, want only 0 and 1: none starts after a panic", got)
 		}
 	})
+}
+
+// TestMapRaisesEveryCallsPanic: two calls under way at once both panic, and
+// the Panics Map raises holds both, never only the first.
+func TestMapRaisesEveryCallsPanic(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		underWay := []chan struct{}{make(chan struct{}), make(chan struct{})}
+		f := func(i int) int {
+			close(underWay[i])
+			<-underWay[1-i]
+			return explode(i)
+		}
+		raised := make(chan any, 1)
+		go func() {
+			defer func() { raised <- recover() }()
+			Map(Workers{beyondOne: 1}, inputs(2), f)
+		}()
+		recovered := <-raised
+		ps, ok := recovered.(Panics)
+		if !ok || len(ps) != 2 {
+			t.Fatalf("Map's caller recovered %T (%v), want Panics of both calls", recovered, recovered)
+		}
+		for _, p := range ps {
+			if p.Value != errExplode {
+				t.Errorf("Panic.Value = %v, want %v", p.Value, errExplode)
+			}
+		}
+	})
+}
+
+// TestMapRaisesACallThatEndedItsGoroutine: a call that ends its goroutine
+// (runtime.Goexit) returns no output, so Map raises it as ErrExited rather
+// than return the zero value in its place.
+func TestMapRaisesACallThatEndedItsGoroutine(t *testing.T) {
+	t.Parallel()
+	f := func(i int) int {
+		if i == 1 {
+			runtime.Goexit()
+		}
+		return i
+	}
+	raised := make(chan any, 1)
+	go func() {
+		defer func() { raised <- recover() }()
+		Map(Workers{}, inputs(3), f)
+	}()
+	recovered := <-raised
+	ps, ok := recovered.(Panics)
+	if !ok || len(ps) != 1 || ps[0].Value != ErrExited {
+		t.Fatalf("Map's caller recovered %T (%v), want Panics of one ErrExited", recovered, recovered)
+	}
 }

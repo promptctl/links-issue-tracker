@@ -10,6 +10,7 @@ import (
 
 // lockRecordEntry is one lock.records occurrence, as the event file carries it.
 type lockRecordEntry struct {
+	Store        string  `json:"lock.record.store"`
 	Lock         string  `json:"lock.record.lock"`
 	SweepRetired int     `json:"lock.record.sweep_retired"`
 	SweepError   *string `json:"lock.record.sweep_error"`
@@ -76,6 +77,9 @@ func TestALockAcquisitionPutsItsHolderRecordUpkeepOnTheEvent(t *testing.T) {
 		stderr, records := newEpic("clean")
 		if len(records) != 1 || records[0].SweepRetired != 0 || records[0].SweepError != nil || records[0].PublishError != nil {
 			t.Fatalf("records = %+v, want one with nothing retired and nothing failed", records)
+		}
+		if want := filepath.Dir(lockPath); records[0].Store != want {
+			t.Errorf("lock.record.store = %q, want the store's storage dir %q", records[0].Store, want)
 		}
 		if strings.Contains(stderr, "holder") {
 			t.Errorf("stderr = %q, want no holder notice", stderr)

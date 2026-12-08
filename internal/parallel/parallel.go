@@ -3,9 +3,11 @@
 package parallel
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -21,50 +23,94 @@ func Cores() Workers { return Workers{beyondOne: runtime.GOMAXPROCS(0) - 1} }
 // Count is how many calls run at once.
 func (w Workers) Count() int { return w.beyondOne + 1 }
 
-// Panic is a panic one of Map's calls raised, raised again on Map's caller:
-// the value it panicked with, and the stack it panicked on, which the raise
-// on the caller's goroutine would otherwise lose.
+// ErrExited is the Value of a Panic for a call that ended its goroutine
+// (runtime.Goexit) instead of returning.
+var ErrExited = errors.New("the call ended its goroutine (runtime.Goexit) without returning")
+
+// Panic is one call that did not return: the value it panicked with (or
+// ErrExited), and the stack it ended on, which a raise on another goroutine
+// would otherwise lose.
 type Panic struct {
 	Value any
 	Stack []byte
 }
 
-func (p Panic) Error() string { return fmt.Sprintf("%v\n\n%s", p.Value, p.Stack) }
+// Panics is every call of one Map that did not return, in the order they
+// ended. Map raises it on its caller's goroutine.
+type Panics []Panic
+
+func (ps Panics) Error() string {
+	parts := make([]string, len(ps))
+	for i, p := range ps {
+		parts[i] = fmt.Sprintf("%v\n\n%s", p.Value, p.Stack)
+	}
+	return fmt.Sprintf("%d call(s) did not return:\n\n%s", len(ps), strings.Join(parts, "\n"))
+}
 
 // Map is f of each input, output i for input i, computed by up to w calls at
 // once. [LAW:one-source-of-truth] An output's place is its input's index,
 // never the moment its call returned. f is infallible: a failure it can have
 // belongs in the R it returns.
 //
-// A call that panics stops every call not yet started; once the calls running
-// have returned, Map panics with that Panic on its caller's goroutine, where
-// whatever recovers there (an invocation's event) sees it. [LAW:nothing-unseen]
+// A call that does not return (it panics, or ends its goroutine) stops every
+// call not yet started; once the calls running have ended, Map panics with
+// the Panics of every call that did not return on its caller's goroutine,
+// where whatever recovers there (an invocation's event) sees them all. No
+// output is ever left unwritten without that panic. [LAW:nothing-unseen]
 func Map[T, R any](w Workers, in []T, f func(T) R) []R {
 	out := make([]R, len(in))
 	var next atomic.Int64
-	var panicked atomic.Pointer[Panic]
+	var ended endings
 	var wg sync.WaitGroup
 	for range min(w.Count(), len(in)) {
 		wg.Go(func() {
-			for i := int(next.Add(1) - 1); i < len(in) && panicked.Load() == nil; i = int(next.Add(1) - 1) {
-				out[i] = call(f, in[i], &panicked)
+			for i := int(next.Add(1) - 1); i < len(in) && !ended.any.Load(); i = int(next.Add(1) - 1) {
+				out[i] = call(f, in[i], &ended)
 			}
 		})
 	}
 	wg.Wait()
-	if p := panicked.Load(); p != nil {
-		panic(*p)
+	if len(ended.panics) > 0 {
+		panic(ended.panics)
 	}
 	return out
 }
 
-// call is f(x), with a panic f raises recorded as the first, unless another
-// call's came before it.
-func call[T, R any](f func(T) R, x T, panicked *atomic.Pointer[Panic]) R {
+// endings is the calls of one Map that did not return.
+type endings struct {
+	any    atomic.Bool
+	mu     sync.Mutex
+	panics Panics
+}
+
+func (e *endings) add(p Panic) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.panics = append(e.panics, p)
+	e.any.Store(true)
+}
+
+// call is f(x). A call that ends without returning is added to ended, with
+// what it panicked with, or ErrExited for runtime.Goexit, which recover
+// cannot see.
+func call[T, R any](f func(T) R, x T, ended *endings) R {
+	returned := false
 	defer func() {
-		if v := recover(); v != nil {
-			panicked.CompareAndSwap(nil, &Panic{Value: v, Stack: debug.Stack()})
+		if returned {
+			return
 		}
+		ended.add(Panic{Value: endedWith(recover()), Stack: debug.Stack()})
 	}()
-	return f(x)
+	r := f(x)
+	returned = true
+	return r
+}
+
+// endedWith is what a call that did not return ended with: what recover returned,
+// which is nil only for runtime.Goexit.
+func endedWith(recovered any) any {
+	if recovered == nil {
+		return ErrExited
+	}
+	return recovered
 }

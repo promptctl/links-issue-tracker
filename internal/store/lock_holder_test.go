@@ -1207,7 +1207,7 @@ func TestWaitEndsInTheLockOnceTheQueueDrains(t *testing.T) {
 	}
 	// A fixed patience ignores what the holders state, so no statement
 	// decided the allowance it reports.
-	want := LockWait{Lock: filepath.Base(lockPath), Waited: lastArrival, ProgressSeen: steps, StandStill: wait, Outcome: LockWaitAcquired}
+	want := LockWait{Store: storageDirOf(lockPath), Lock: filepath.Base(lockPath), Waited: lastArrival, ProgressSeen: steps, StandStill: wait, Outcome: LockWaitAcquired}
 	if len(waits) != 1 || waits[0] != want {
 		t.Fatalf("lock waits reported = %+v, want exactly %+v", waits, want)
 	}
@@ -1446,7 +1446,7 @@ func TestAWaiterWaitsOutAHolderForTheAllowanceTheHolderStates(t *testing.T) {
 	if got := clock.elapsed(); got != letGo {
 		t.Fatalf("the waiter took the lock %s in, want %s: the first attempt after the holder let go", got, letGo)
 	}
-	want := LockWait{Lock: filepath.Base(lockPath), Waited: letGo - deadline.LockPollInterval, StandStill: holderRun.HolderWait(), Stated: true, Outcome: LockWaitAcquired}
+	want := LockWait{Store: storageDirOf(lockPath), Lock: filepath.Base(lockPath), Waited: letGo - deadline.LockPollInterval, StandStill: holderRun.HolderWait(), Stated: true, Outcome: LockWaitAcquired}
 	if len(waits) != 1 || waits[0] != want {
 		t.Fatalf("lock waits reported = %+v, want exactly %+v", waits, want)
 	}
@@ -1718,7 +1718,7 @@ func TestAWaiterWaitsOutAHoldStillInsideItsOpen(t *testing.T) {
 	}
 	reports.mu.Lock()
 	defer reports.mu.Unlock()
-	want := LockWait{Lock: filepath.Base(hold.lockPath), Waited: letGo - deadline.LockPollInterval, StandStill: holderRun.HolderWait(), Stated: true, Outcome: LockWaitAcquired}
+	want := LockWait{Store: hold.storageDir, Lock: filepath.Base(hold.lockPath), Waited: letGo - deadline.LockPollInterval, StandStill: holderRun.HolderWait(), Stated: true, Outcome: LockWaitAcquired}
 	if len(reports.waits) != 1 || reports.waits[0] != want {
 		t.Fatalf("lock waits reported = %+v, want exactly %+v", reports.waits, want)
 	}
@@ -1749,7 +1749,7 @@ func TestARefusingContenderReportsNoStatement(t *testing.T) {
 	if !errors.Is(err, ErrWorkspaceBusy) {
 		t.Fatalf("refusing acquireStoreLockOn() error = %v, want ErrWorkspaceBusy", err)
 	}
-	want := LockWait{Lock: filepath.Base(lockPath), Outcome: LockWaitStoodStill}
+	want := LockWait{Store: storageDirOf(lockPath), Lock: filepath.Base(lockPath), Outcome: LockWaitStoodStill}
 	if len(waits) != 1 || waits[0] != want {
 		t.Fatalf("lock waits reported = %+v, want exactly %+v: no allowance, and no statement behind it", waits, want)
 	}

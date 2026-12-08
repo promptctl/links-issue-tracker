@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -98,18 +97,12 @@ func discoverStores(ctx context.Context, env environ.Env, roots []string, worker
 	return found.Locations, nil
 }
 
-// projectRollup is one project's row in the cross-project overview. It carries
-// three outcomes, discriminated by its two error fields:
-//   - Err != nil            → the store could not be read; the counts are unset.
-//   - Err == nil, CloseErr == nil → read cleanly; the counts are valid.
-//   - Err == nil, CloseErr != nil → read cleanly (counts valid) but the read-only
-//     close warned afterward.
-//
-// [LAW:types-are-the-program] Splitting Err from CloseErr keeps "couldn't read the
-// store" distinct from "read fine, cleanup warned" so a close fault never
-// suppresses already-computed counts. rollupLocation sets CloseErr only when Err
-// is nil, so the illegal Err+CloseErr combination is never constructed. StorageDir
-// identifies the project in every outcome; Label is its issue-prefix name.
+// projectRollup is one project's row in the cross-project overview. Err is
+// whether the store was read: when it is set the counts are unset. CloseErr is
+// a separate fact, whether the read-only close that followed an open failed,
+// whatever the read came to, so a close fault never hides counts that stand
+// nor the read error that stands in for them. StorageDir identifies the project
+// in every outcome; Label is its issue-prefix name.
 type projectRollup struct {
 	Label      string // issue prefix from config; falls back to StorageDir
 	StorageDir string
@@ -117,7 +110,7 @@ type projectRollup struct {
 	InFlight   int
 	Blocked    int
 	Err        error // store unreadable — counts unset
-	CloseErr   error // read succeeded (counts valid) but read-only close warned
+	CloseErr   error // the read-only close failed
 	// Migrated is what the open did to the store's shape. It is independent of
 	// both errors above: a migration committed before either could happen.
 	Migrated storage.Migrated
@@ -176,17 +169,9 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 	}
 	row.Migrated = storage.OpenMigration(st)
 	// [LAW:no-silent-failure] A read-only close failure (e.g. the embedded Dolt
-	// engine failing to release its locks) is never discarded. On a store that
-	// read, it is CloseErr, a warning beside counts that stand; on one that did
-	// not, it joins Err, the failure the row already reports, never displacing it.
-	defer func() {
-		cerr := st.Close()
-		if row.Err != nil {
-			row.Err = errors.Join(row.Err, cerr)
-			return
-		}
-		row.CloseErr = cerr
-	}()
+	// engine failing to release its locks) is never discarded, whatever the
+	// read came to.
+	defer func() { row.CloseErr = st.Close() }()
 	// The store's counts run on its own config in force, required_fields
 	// included: the config is the store's, so a store read from anywhere
 	// counts as its own clones count it. [LAW:one-source-of-truth]
@@ -311,10 +296,10 @@ func printCrossProjectRollup(w io.Writer, rows []projectRollup) error {
 			return err
 		}
 	}
-	// A close warning rides after the counts, marked distinctly from a read error
-	// (`~` vs `!`): the store WAS read and its counts above are valid — only the
-	// read-only cleanup warned. [LAW:no-silent-failure]
-	for _, row := range readable {
+	// A close warning rides after the counts and the read errors, marked
+	// distinctly from a read error (`~` vs `!`), for every row whose store
+	// opened: the close came after whatever the read did. [LAW:no-silent-failure]
+	for _, row := range rows {
 		if row.CloseErr != nil {
 			if _, err := fmt.Fprintf(w, "~ %s: close warning: %v\n", row.StorageDir, row.CloseErr); err != nil {
 				return err

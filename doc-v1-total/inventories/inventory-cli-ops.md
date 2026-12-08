@@ -917,10 +917,10 @@ Both forms read `parallel.Cores()` once, a worker per `GOMAXPROCS`, record its c
 
 **Default (path list)**: `workspace.Discover(roots, workers)`; error wrapped `discover stores: %w` (`stores.go`). One canonical `StorageDir` per line, streaming; a write failure stops with non-zero exit after the lines already emitted (`stores.go`). No stores found ⇒ empty output, exit 0.
 
-**`--counts`**: `gatherCrossProjectRollup` (`stores.go`) discovers, then runs `rollupLocation` per store through `parallel.Map` (`internal/parallel/parallel.go`): up to `workers` stores at once, row i for location i, so rows keep discovery's sorted order whatever order the stores finish in. A panic in one store's rollup starts no store after it and is raised again on the command's goroutine, carrying the stack it was raised on, once the stores under way return. The `stores.configs` occurrences are appended after every row is in, in row order (`stores.go`). Per store, `rollupLocation`:
+**`--counts`**: `gatherCrossProjectRollup` (`stores.go`) discovers, then runs `rollupLocation` per store through `parallel.Map` (`internal/parallel/parallel.go`): up to `workers` stores at once, row i for location i, so rows keep discovery's sorted order whatever order the stores finish in. A store's rollup that does not return (a panic, or `runtime.Goexit`) starts no store after it; once the stores under way end, every rollup that did not return is raised again on the command's goroutine as one `parallel.Panics`, each with the stack it ended on. The `stores.configs` occurrences are appended after every row is in, in row order (`stores.go`). Per store, `rollupLocation`:
 - Label = `cfg.IssuePrefix` from `workspace.ReadConfig(loc.ConfigPath)` when non-empty, else the `StorageDir` (`stores.go`).
 - `app.OpenLocationForRead`; failure → `row.Err`, no counts, `row.Config` = `unreadable` (`stores.go`).
-- Read-only close failure → `row.CloseErr` when `row.Err` is nil, else joined into `row.Err` (`stores.go`).
+- Read-only close failure → `row.CloseErr`, whatever the read came to (`stores.go`).
 - `readConfig(ctx, env, st)` — the store's own config in force, `required_fields` included; `row.Config = read.fact()`, and a `read.run()` failure → `row.Err` (`stores.go`).
 - `st.ReadIssueGraph(ctx)`; failure → `row.Err` (`stores.go`).
 - `classifyWorkable(ctx, graph, cfg.Ready.RequiredFields)`, with no focus scope; failure → `row.Err`. Counts come from `partitionWorkable` (`stores.go`).
@@ -929,7 +929,7 @@ Both forms read `parallel.Cores()` once, a worker per `GOMAXPROCS`, record its c
 - Zero rows → `(no stores discovered)` and return (`stores.go`).
 - A tabwriter table (`NewWriter(w, 2, 2, 2, ' ', 0)`) headed `PROJECT  READY  IN-FLIGHT  BLOCKED` with one row per readable store and a `TOTAL` row summing exactly the shown rows; the whole table is omitted when every store errored (`stores.go`).
 - Then `! <storageDir>: <err>` per unreadable store (`stores.go`).
-- Then `~ <storageDir>: close warning: <err>` per readable store with a close warning (`stores.go`).
+- Then `~ <storageDir>: close warning: <err>` per store with a close warning, read or not (`stores.go`).
 
 ---
 

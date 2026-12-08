@@ -293,6 +293,26 @@ func TestPrintCrossProjectRollupCloseWarningKeepsCounts(t *testing.T) {
 	}
 }
 
+// TestPrintCrossProjectRollupCloseWarningOnAnUnreadStore: a store whose read
+// failed and whose close then failed too gets both lines, each marked and each
+// naming the store: the `!` read error and the `~` close warning.
+func TestPrintCrossProjectRollupCloseWarningOnAnUnreadStore(t *testing.T) {
+	t.Parallel()
+	rows := []projectRollup{
+		{Label: "alpha", StorageDir: "/repos/alpha/.git/links",
+			Err: errors.New("read the issue graph: boom"), CloseErr: errors.New("engine failed to release lock")},
+	}
+	var out bytes.Buffer
+	if err := printCrossProjectRollup(&out, rows); err != nil {
+		t.Fatalf("printCrossProjectRollup() error = %v", err)
+	}
+	want := "! /repos/alpha/.git/links: read the issue graph: boom\n" +
+		"~ /repos/alpha/.git/links: close warning: engine failed to release lock\n"
+	if got := out.String(); got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A store whose open migrated it and then could not roll old migration
 // snapshots off gets a `~` note, whether its read went on to succeed or fail:
 // the migration committed before the read, and the count on the event says

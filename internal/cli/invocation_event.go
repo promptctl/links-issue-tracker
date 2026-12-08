@@ -210,6 +210,7 @@ func rankRespaceValue(r store.Respace) map[string]any {
 // lockWaitValue is one lock.waits occurrence.
 func lockWaitValue(w store.LockWait) map[string]any {
 	return map[string]any{
+		"lock.wait.store":              w.Store,
 		"lock.wait.lock":               w.Lock,
 		"lock.wait.waited_ms":          w.Waited.Milliseconds(),
 		"lock.wait.progress_seen":      w.ProgressSeen,
@@ -223,6 +224,7 @@ func lockWaitValue(w store.LockWait) map[string]any {
 // lockRecordValue is one lock.records occurrence.
 func lockRecordValue(r store.LockRecord) map[string]any {
 	return map[string]any{
+		"lock.record.store":         r.Store,
 		"lock.record.lock":          r.Lock,
 		"lock.record.sweep_retired": r.SweepRetired,
 		"lock.record.sweep_error":   telemetry.ErrorText(r.SweepErr),
@@ -233,6 +235,7 @@ func lockRecordValue(r store.LockRecord) map[string]any {
 // lockHoldValue is one lock.holds occurrence.
 func lockHoldValue(h store.LockHold) map[string]any {
 	return map[string]any{
+		"lock.hold.store":              h.Store,
 		"lock.hold.lock":               h.Lock,
 		"lock.hold.routine":            h.Routine,
 		"lock.hold.held_ms":            h.Held.Milliseconds(),
