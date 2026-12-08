@@ -2750,13 +2750,6 @@ func issueTypeChoices() string {
 	return strings.Join(names, "|")
 }
 
-func toSlice[S ~string](s S) []S {
-	if s == "" {
-		return nil
-	}
-	return []S{s}
-}
-
 func splitCSV(input string) []string {
 	if strings.TrimSpace(input) == "" {
 		return nil
