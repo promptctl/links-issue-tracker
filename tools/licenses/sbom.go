@@ -75,10 +75,11 @@ func buildSBOM(entries []Entry, appVersion string, serial uuid.UUID, timestamp t
 	bom.Metadata = &cdx.Metadata{
 		Timestamp: timestamp.UTC().Format(time.RFC3339),
 		Component: &cdx.Component{
-			Type:       cdx.ComponentTypeApplication,
-			Name:       "lit",
-			Version:    appVersion,
-			PackageURL: goModulePURL(litModulePath, appVersion),
+			Type:        cdx.ComponentTypeApplication,
+			Name:        "lit",
+			Description: "The lit release across supported platforms. Native library membership varies by platform.",
+			Version:     appVersion,
+			PackageURL:  goModulePURL(litModulePath, appVersion),
 		},
 	}
 	bom.Components = &components

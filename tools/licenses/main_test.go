@@ -252,6 +252,7 @@ func TestOutputCollisionPreservesBundle(t *testing.T) {
 func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
 	for _, tc := range []struct{ pkg, sbom, want string }{
 		{litPkg, "bundle", "same destination"},
+		{litPkg, filepath.Join(stagingName, "report"), "reserved staging directory"},
 		{litModulePath + "/tools/licenses", "sbom", "release inventory requires"},
 	} {
 		dir := t.TempDir()

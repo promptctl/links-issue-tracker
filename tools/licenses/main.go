@@ -344,7 +344,9 @@ type artifact struct {
 // Stage each directory's artifacts together on that filesystem. Exclusive
 // creation in this private directory uses the destination's own name
 // comparison rules, including case folding. No final path is opened to render.
-func writeArtifacts(outputs []artifact) (err error) {
+const stagingName = ".licenses-staging"
+
+func writeArtifacts(outputs []artifact) (result error) {
 	type staged struct {
 		path, temp, backup string
 		original           os.FileInfo
@@ -368,7 +370,16 @@ func writeArtifacts(outputs []artifact) (err error) {
 		if name == "" || name == "." || name == ".." {
 			return fmt.Errorf("output %q needs a file name", output.path)
 		}
+		parent, err = filepath.Abs(parent)
+		if err != nil {
+			return err
+		}
 		path := filepath.Join(parent, name)
+		for _, part := range strings.Split(path, string(os.PathSeparator)) {
+			if strings.EqualFold(part, stagingName) {
+				return fmt.Errorf("output %q uses the reserved staging directory", output.path)
+			}
+		}
 		info, err := os.Stat(parent)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", output.path, err)
@@ -383,22 +394,27 @@ func writeArtifacts(outputs []artifact) (err error) {
 		if dir == "" {
 			// Exclusive staging also serializes publication and rollback across
 			// overlapping invocations. Fail fast when acquiring multiple parents.
-			dir = filepath.Join(parent, ".licenses-staging")
+			dir = filepath.Join(parent, stagingName)
 			err = os.Mkdir(dir, 0700)
 			if os.IsExist(err) {
-				return fmt.Errorf("output directory %s is busy: %s exists; if generation was interrupted, inspect staged files before removing it", parent, dir)
+				return fmt.Errorf("output directory %s is busy: %s exists; if generation was interrupted, restore previous/<filename> to its parent if needed, then remove the staging directory and regenerate the full set", parent, dir)
 			}
 			if err != nil {
 				return fmt.Errorf("create staging directory: %w", err)
 			}
 			defer func(path string) {
 				if !keepStaging {
-					err = errors.Join(err, os.RemoveAll(path))
+					result = errors.Join(result, os.RemoveAll(path))
 				}
 			}(dir)
+			for _, sub := range []string{"new", "previous"} {
+				if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
+					return err
+				}
+			}
 			dirs = append(dirs, directory{info, dir})
 		}
-		item := staged{path: path, temp: filepath.Join(dir, name)}
+		item := staged{path: path, temp: filepath.Join(dir, "new", name)}
 		item.original, err = os.Lstat(path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
@@ -442,11 +458,7 @@ func writeArtifacts(outputs []artifact) (err error) {
 		if item.original == nil {
 			continue
 		}
-		backupDir, err := os.MkdirTemp(filepath.Dir(item.temp), ".previous-*")
-		if err != nil {
-			return err
-		}
-		item.backup = filepath.Join(backupDir, "original")
+		item.backup = filepath.Join(filepath.Dir(filepath.Dir(item.temp)), "previous", filepath.Base(item.path))
 		if err := os.Link(item.path, item.backup); err != nil {
 			return fmt.Errorf("back up %s: %w", item.path, err)
 		}

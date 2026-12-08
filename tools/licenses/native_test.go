@@ -419,11 +419,8 @@ func TestGoModulesCarryNoDescriptionOrNote(t *testing.T) {
 // TestNativeDescriptionsMakeNoPlatformClaim pins that no native description
 // names a platform. The curated inventory is generated once per release and
 // rendered into artifacts that are not platform-specific — LICENSE-REPORT.md
-// ships inside EVERY archive goreleaser builds, under a preamble asserting the
-// components listed are compiled into this binary, and the SBOM is a single
-// standalone asset covering every platform. A description scoped to one of
-// them ("linked into lit's fully-static Linux builds") is a false sentence in
-// the copies a darwin or windows recipient opens.
+// ships inside every archive and the SBOM covers the release. Platform
+// applicability belongs in the note about the release's use of a library.
 //
 // The check is deliberately a keyword scan, because the mistake it catches is a
 // keyword: a maintainer adds a platform name to a description that ships
