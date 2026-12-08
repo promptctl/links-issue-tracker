@@ -231,7 +231,7 @@ types gets the reason of the earliest one:
 8. `store.RemoteUnreachableError` → `remote_unreachable`
 9. `ownerApprovalRefusalError` → `owner_approval_required`
 10. `storage.ParentCycleError` → `parent_cycle` (also reached through a `CorruptionError` whose `Cause` is one)
-11. `nbs.ErrManifestRootNotHeld` (matched with `errors.Is`) → `store_root_missing`
+11. `store.StoreRootMissingError` → `store_root_missing`
 12. `CorruptionError` → `corruption_detected`
 13. `UnknownCommandError` → `unknown_command`
 14. `RetiredCommandError` → `retired_command`
@@ -285,7 +285,7 @@ empty string means no `remediation:` line is printed:
 - `owner_approval_required`: "" (empty — the refusal message carries the steps)
 - `parent_cycle`: "Do not retry unchanged: the loop stays until one of its parent edges is replaced. Break it the way the message above names, then rerun the command."
 - `store_root_missing`: "Do not retry, and do not run `lit doctor`: the store's journal lost the root its manifest names, and every command that opens the store refuses the same way. `lit snapshots list` names the snapshots this workspace holds, and `lit snapshots restore <name>` sets the damaged store aside and puts that snapshot in its place. \<agent-instructions>A restore discards everything written after the snapshot was taken: restore only when the user directs it, and until then surface this refusal to the user as blocking.\</agent-instructions>"
-- `corruption_detected`: "Run `lit doctor --fix integrity` and retry. \<agent-instructions>This command is idempotent and safe to run without confirmation.\</agent-instructions>"
+- `corruption_detected`: "Run `lit doctor --fix=integrity` and retry. \<agent-instructions>This command is idempotent and safe to run without confirmation.\</agent-instructions>"
 - `transient_gc_contention`: "Retry once: online garbage collection held the store for a moment. If it fails the same way again, surface it to the user as blocking."
 - `migration_failed`: "Retry the command: the next open runs the step the message names again from the state it left, and converges. If it fails the same way again, surface it to the user as blocking."
 - `migration_partially_applied`: "Do not retry, and run no other lit command first: every command opens the store and runs this migration again on top of its partial changes. Run `lit snapshots restore <name>` with the snapshot the message above names — it holds the workspace as it was just before this open migrated it, and restore moves the current store aside rather than deleting it — then rerun the command."

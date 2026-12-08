@@ -96,7 +96,7 @@ func TestDoctorNamesEveryLinkBetweenAPair(t *testing.T) {
 
 // A hierarchy that loops has no walk over it with an answer, so doctor reports
 // the wait-loop check as not run, and its exit names the loop's own repair
-// rather than --fix integrity, which does not touch a loop.
+// rather than --fix=integrity, which does not touch a loop.
 func TestDoctorWaitLoopsUncheckedOnAStoredParentCycle(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)

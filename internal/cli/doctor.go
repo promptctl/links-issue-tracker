@@ -610,7 +610,7 @@ func doctorLeaf() appLeaf {
 }
 
 // parentCycleCause is the typed fault a report that found a parent loop
-// carries, or nothing. The loop's repair is not --fix integrity, so the
+// carries, or nothing. The loop's repair is not --fix=integrity, so the
 // report's exit names the loop's own.
 func parentCycleCause(report storage.HealthReport) error {
 	if len(report.ParentCycle) == 0 {

@@ -117,7 +117,7 @@ func openSync(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDi
 		})
 	}
 	if err != nil {
-		err = wrapEngineOpenContention(err, doltRootDir)
+		err = wrapEngineOpenError(err, doltRootDir)
 		if closeErr := s.closeEngine(); closeErr != nil {
 			err = errors.Join(err, closeErr)
 		}

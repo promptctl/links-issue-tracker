@@ -131,6 +131,36 @@ func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
 	}
 }
 
+// The way out store_root_missing's remediation names works on the store it
+// refuses. `lit snapshots new` copies nothing, since the copy would put the
+// damage back on restore; `lit snapshots list` and `lit snapshots restore` put
+// back a snapshot taken before the damage, with every ticket it held.
+func TestTheSnapshotRestoreAStoreRootRefusalNamesRecoversTheStore(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	newEpicInDir(t, repo, "Kept epic")
+	taken := strings.Fields(runCLIInDir(t, repo, "snapshots", "new", "--label", "before"))[0]
+	emptyJournal(t, nomsDir(t, repo))
+	listed := runCLIInDir(t, repo, "snapshots", "list")
+	if !strings.Contains(listed, taken) {
+		t.Fatalf("lit snapshots list on the damaged store does not name %s:\n%s", taken, listed)
+	}
+
+	out, err := runCLIInDirAllowError(t, repo, "snapshots", "new", "--label", "after")
+	if ev := lastEvent(t); err == nil || ev.ExitCode != ExitCorruption || ev.Reason != reasonStoreRootMissing.String() {
+		t.Errorf("lit snapshots new on the damaged store = %v, event exit %d reason %q (output %q), want reason %q", err, ev.ExitCode, ev.Reason, out, reasonStoreRootMissing)
+	}
+	if after := runCLIInDir(t, repo, "snapshots", "list"); after != listed {
+		t.Errorf("lit snapshots new on the damaged store changed the snapshots:\nbefore:\n%s\nafter:\n%s", listed, after)
+	}
+
+	runCLIInDir(t, repo, "snapshots", "restore", taken)
+	if tickets := runCLIInDir(t, repo, "ls"); !strings.Contains(tickets, "Kept epic") {
+		t.Errorf("lit ls after restoring %s lists no Kept epic:\n%s", taken, tickets)
+	}
+}
+
 // emptyJournal leaves the chunk journal of the store at noms an empty file,
 // creating it where there is none.
 func emptyJournal(t *testing.T, noms string) {

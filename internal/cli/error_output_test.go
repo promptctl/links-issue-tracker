@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dolthub/dolt/go/store/nbs"
-
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/backup"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -271,7 +269,7 @@ func TestCommandErrorReason(t *testing.T) {
 		// A genuine fault reaching the same surface keeps its own reason: the
 		// arms above dispatch on their concrete types, so they shadow nothing.
 		{"genuine fault still classifies", CorruptionError{Message: "integrity_check failed"}, "corruption_detected"},
-		{"a store whose journal lost its manifest's root", errors.Join(fmt.Errorf("chunk journal j holds no root record and %w r", nbs.ErrManifestRootNotHeld)), "store_root_missing"},
+		{"a store whose journal lost its manifest's root", fmt.Errorf("open: %w", store.StoreRootMissingError{Err: errors.New("chunk journal j holds no root record")}), "store_root_missing"},
 		{"a read refuses a parent loop", storage.ParentCycleError{Cycle: []model.ID{"lit-a", "lit-b"}}, "parent_cycle"},
 		{"doctor's corruption caused by a parent loop", CorruptionError{Message: "parent cycle: lit-a -> lit-b", Cause: storage.ParentCycleError{Cycle: []model.ID{"lit-a", "lit-b"}}}, "parent_cycle"},
 		// A container action carries its own split: the request the children
@@ -620,5 +618,32 @@ func TestWriteCommandErrorRemoteUnreachable(t *testing.T) {
 	}
 	if strings.Contains(out, "lit doctor") {
 		t.Fatalf("a network failure must not point at lit doctor (nothing is wrong locally): %q", out)
+	}
+}
+
+// Every command line a remediation names with a flag parses. Run where no
+// workspace exists, a line that parses either needs no workspace and runs
+// (`lit --help`) or reaches the workspace check, which comes after the parse,
+// and is refused there; a line the parse refuses never gets that far. A command
+// named in the prose without a flag (`lit new`) is a name, not a line to run.
+func TestEveryCommandLineARemediationNamesParses(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	nowhere := t.TempDir()
+	commandLine := regexp.MustCompile("`(lit [^`]*--[^`]*)`")
+	placeholder := regexp.MustCompile(`<[^>]+>`)
+	lines := 0
+	for token, code := range reasonCodes {
+		for _, m := range commandLine.FindAllStringSubmatch(commandErrorRemediation(commandReason{token, code}), -1) {
+			lines++
+			args := strings.Fields(placeholder.ReplaceAllString(m[1], "x"))[1:]
+			_, err := runCLIInDirAllowError(t, nowhere, args...)
+			if got := commandErrorReason(err); err != nil && got != reasonOutsideGitWorkspace {
+				t.Errorf("%s's remediation names `%s`, which fails %s: %v", token, m[1], got, err)
+			}
+		}
+	}
+	if lines == 0 {
+		t.Fatal("no remediation names a command line with a flag; the pattern matches nothing")
 	}
 }

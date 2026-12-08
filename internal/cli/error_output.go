@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/dolthub/dolt/go/store/nbs"
-
 	"github.com/promptctl/links-issue-tracker/internal/backup"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -230,7 +228,7 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 		return reasonOwnerApprovalRequired
 	}
 	// A hierarchy that loops is corruption with one known repair, which `lit
-	// doctor --fix integrity` is not, so it precedes the corruption arm: a
+	// doctor --fix=integrity` is not, so it precedes the corruption arm: a
 	// doctor report that found the loop carries it as its cause.
 	// [LAW:one-type-per-behavior]
 	var parentCycle storage.ParentCycleError
@@ -241,7 +239,8 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 	// opens the store refuses the same way, doctor included, so it must reach
 	// neither the default's retry nor corruption_detected's doctor repair.
 	// [LAW:one-type-per-behavior]
-	if errors.Is(err, nbs.ErrManifestRootNotHeld) {
+	var rootMissing store.StoreRootMissingError
+	if errors.As(err, &rootMissing) {
 		return reasonStoreRootMissing
 	}
 	var corruption CorruptionError
@@ -508,7 +507,7 @@ func commandErrorRemediation(reason commandReason) string {
 		// migration_quarantined gates its restore.
 		return "Do not retry, and do not run `lit doctor`: the store's journal lost the root its manifest names, and every command that opens the store refuses the same way. `lit snapshots list` names the snapshots this workspace holds, and `lit snapshots restore <name>` sets the damaged store aside and puts that snapshot in its place. " + agentInstructionsOpen + "A restore discards everything written after the snapshot was taken: restore only when the user directs it, and until then surface this refusal to the user as blocking." + agentInstructionsClose
 	case reasonCorruptionDetected:
-		return "Run `lit doctor --fix integrity` and retry. " + agentInstructionsOpen + "This command is idempotent and safe to run without confirmation." + agentInstructionsClose
+		return "Run `lit doctor --fix=integrity` and retry. " + agentInstructionsOpen + "This command is idempotent and safe to run without confirmation." + agentInstructionsClose
 	case reasonTransientGcContention:
 		// `lit doctor --fix` is not named: doctor opens the store through the
 		// same convergence, and its fixes (integrity, rank) clear neither
