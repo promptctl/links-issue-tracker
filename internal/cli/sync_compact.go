@@ -72,7 +72,8 @@ func compactMarkerPath(ws workspace.Info) string {
 // recorded through the same sync-trace seam every other automatic sync failure
 // uses, so a store that has stopped collecting is discoverable rather than
 // silently growing. [LAW:no-silent-failure]
-func maintainInline(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info) {
+func maintainInline(ctx context.Context, inv Invocation, ws workspace.Info) {
+	stderr, env := inv.Stderr, inv.Env
 	if !shouldRunNow(compactMarkerPath(ws), time.Now(), compactProbeInterval) {
 		return
 	}
@@ -91,7 +92,7 @@ func maintainInline(ctx context.Context, stderr io.Writer, env environ.Env, ws w
 	// spawner's post-spawn tail (parentPostSpawnTail).
 	timeoutCtx, cancel := context.WithTimeout(ctx, env.Deadlines().Compaction())
 	defer cancel()
-	m, closeStore, err := openMaintainer(timeoutCtx, env, stderr, ws)
+	m, closeStore, err := openMaintainer(timeoutCtx, inv, ws)
 	if err != nil {
 		recordBackstopFailure(stderr, env, ws, fmt.Errorf("open store for compaction: %w", err))
 		return
@@ -113,8 +114,8 @@ type maintainer interface {
 // openMaintainer opens the workspace's sync engine for maintenance alone. The
 // returned close is the caller's to defer; it reports the passes and releases
 // the workspace lock.
-func openMaintainer(ctx context.Context, env environ.Env, stderr io.Writer, ws workspace.Info) (maintainer, func() error, error) {
-	st, syncer, err := openSyncEngineAt(ctx, env, stderr, engine.Maintenance, ws.DatabasePath, ws.WorkspaceID)
+func openMaintainer(ctx context.Context, inv Invocation, ws workspace.Info) (maintainer, func() error, error) {
+	st, syncer, err := openSyncEngineAt(ctx, inv, engine.Maintenance, ws.DatabasePath, ws.WorkspaceID)
 	if err != nil {
 		return nil, nil, err
 	}

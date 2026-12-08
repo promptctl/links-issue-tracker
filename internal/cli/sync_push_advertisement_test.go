@@ -3,18 +3,20 @@ package cli
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/storage"
+	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
-// TestAPushRecordsTheAdvertisementItLeft is links-scale-om3r.1tg's DONE-WHEN
-// driven through the real CLI over a real git remote: a push this checkout
-// makes (the explicit `lit sync push`, then the on-change mirror, run
-// in-process) records what it left the remote advertising, so the next lapsed
+// TestAPushRecordsTheAdvertisementItLeft drives the real CLI over a real git
+// remote: a push this checkout makes (the explicit `lit sync push`, then the
+// on-change mirror, run in-process) records what it left the remote
+// advertising, so the next lapsed
 // receive answers "unmoved" and fetches nothing. A push from the other clone
 // still makes the next receive fetch. And the race the proof exists for (a
 // peer pushing after this checkout's push, before the proof asks) yields no
@@ -51,9 +53,18 @@ func TestAPushRecordsTheAdvertisementItLeft(t *testing.T) {
 	}
 
 	// (b) The on-change mirror: it pushes from a clone and records on the
-	// live store, with the same effect.
-	runCLIInDir(t, consumer, "new", "--title", "pushed-by-the-mirror", "--topic", "demo", "--type", "task", "--parent", epicID)
-	runWorkerInDir(t, consumer, backgroundMirrorSubcommand)
+	// live store, with the same effect. The record (a) left is removed, so
+	// only the mirror's proof can write it again. Its clone's push is the
+	// up-to-date push a mirror makes once (a) pushed everything: it lands
+	// the consumer's head, which the consumer's git mirror holds.
+	if err := os.Remove(store.ReceivedRefsPath(ws.DatabasePath)); err != nil {
+		t.Fatalf("remove the received-refs record (a) left: %v", err)
+	}
+	head, _ := syncHeadAndBranch(t, consumer)
+	upToDate := syncScript{push: storage.SyncPushResult{Head: head}, mirrorHolds: true}
+	if out, err := runWorkerOn(t, consumer, scriptedEnginesIn(t, consumer, syncScript{}, upToDate), backgroundMirrorSubcommand); err != nil {
+		t.Fatalf("the consumer's mirror error = %v\noutput:\n%s", err, out)
+	}
 	if got, want := string(readReceivedRefs(testStderr(t), ws)), advertised(); got != want {
 		t.Fatalf("received-refs record after the mirror = %q, want the remote's advertisement %q", got, want)
 	}
@@ -68,7 +79,7 @@ func TestAPushRecordsTheAdvertisementItLeft(t *testing.T) {
 	runCLIInDir(t, producer, "new", "--title", "pushed-by-the-peer", "--topic", "demo", "--type", "task", "--parent", epicID)
 	runCLIInDir(t, producer, "sync", "push")
 	resolved := workspacetest.Resolved(t, runEnv(t), consumer)
-	session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), testStderr(t), resolved)
+	session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), resolved)
 	if err != nil {
 		t.Fatalf("open consumer sync session: %v", err)
 	}
@@ -108,7 +119,7 @@ func TestAPushRecordsTheAdvertisementItLeft(t *testing.T) {
 		superseded error
 		wantProven bool
 	}{{nil, true}, {errors.New("rejected, remote already carries HEAD"), false}} {
-		session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), testStderr(t), resolved)
+		session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), resolved)
 		if err != nil {
 			t.Fatalf("open consumer sync session: %v", err)
 		}

@@ -708,7 +708,7 @@ func TestLandFetchedHeadKeepsTheSyncBranchsForkPointAcrossARePoint(t *testing.T)
 func TestLandFetchedHeadKeepsAFollowTheLiveStoreRanDuringTheClonesFetch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 	cloneRoot := filepath.Join(t.TempDir(), "dolt")
 	if err := dbsnapshot.CloneTree(ctx, r.bravo, cloneRoot); err != nil {
 		t.Fatalf("CloneTree() error = %v", err)

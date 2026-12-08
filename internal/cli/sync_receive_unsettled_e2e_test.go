@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -82,12 +81,12 @@ func TestAReceiveThatFetchedAndKeepsStoppingReachesTheFailureSurface(t *testing.
 			t.Fatalf("takeReceiveClone() error = %v", err)
 		}
 		defer removeReceiveClone(testStderr(t), clone)
-		fetch, err := fetchIntoClone(ctx, testStderr(t), runEnv(t), ws, clone)
+		fetch, err := fetchIntoClone(ctx, workerRun(t, testStderr(t)), ws, clone)
 		if err != nil || fetch.fetchErr != nil {
 			t.Fatalf("fetchIntoClone() = %+v, %v; want a fetch that worked", fetch, err)
 		}
 		unblock := blockTheLanding(t, ws)
-		outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, remoteAdvertisement{}, launcherOf(t, ""))
+		outcome := landAndRecord(ctx, workerRun(t, testStderr(t)), ws, clone, fetch, remoteAdvertisement{}, launcherOf(t, ""))
 		unblock()
 		surfaceReceiveOutcome(ctx, testStderr(t), runEnv(t), ws, outcome, time.Now())
 		return oneOutcome(writtenEvent(t, recorder.Finish(invocationEnd(time.Now(), nil, nil))).Occurrences["receive.outcomes"])
@@ -278,7 +277,7 @@ func unsettlingCheckout(t *testing.T) (context.Context, workspace.Info, liveClon
 		t.Fatalf("takeReceiveClone() error = %v", err)
 	}
 	t.Cleanup(func() { removeReceiveClone(testStderr(t), clone) })
-	fetch, err := fetchIntoClone(ctx, testStderr(t), runEnv(t), ws, clone)
+	fetch, err := fetchIntoClone(ctx, workerRun(t, testStderr(t)), ws, clone)
 	if err != nil || fetch.fetchErr != nil || fetch.target.skip != syncTargetReady {
 		t.Fatalf("fetchIntoClone() = %+v, %v; want a ready target fetched cleanly", fetch, err)
 	}
@@ -292,7 +291,7 @@ func TestTheMirrorsReceiveStartsNoRun(t *testing.T) {
 	t.Parallel()
 	ctx, ws, clone, fetch := unsettlingCheckout(t)
 	blockTheLanding(t, ws)
-	err := receivePushedReRoot(ctx, testStderr(t), runEnv(t), ws, clone, pushedHead{remote: fetch.target.remote, branch: fetch.target.branch}, launcherOf(t, ""))
+	err := receivePushedReRoot(ctx, workerRun(t, testStderr(t)), ws, clone, pushedHead{remote: fetch.target.remote, branch: fetch.target.branch}, launcherOf(t, ""))
 	if err == nil || !strings.Contains(err.Error(), "stopped at land") {
 		t.Fatalf("receivePushedReRoot() error = %v; want the landing's stop", err)
 	}
@@ -313,7 +312,7 @@ func TestAMirrorWhoseLiveStoreReceiveFailsSaysWhere(t *testing.T) {
 	recorder := telemetry.Begin(telemetry.Event{})
 	ctx := telemetry.With(context.Background(), recorder)
 	landed := pushedHead{remote: fetch.target.remote, branch: fetch.target.branch, head: "pushed", followedReRoot: true}
-	liveStoreLearns(ctx, testStderr(t), runEnv(t), io.Discard, ws, clone, landed, launcherOf(t, ""))
+	liveStoreLearns(ctx, workerRun(t, testStderr(t)), ws, clone, landed, launcherOf(t, ""))
 	ev := writtenEvent(t, recorder.Finish(invocationEnd(time.Now(), nil, nil)))
 	outcomes := ev.Occurrences["receive.outcomes"]
 	if len(outcomes) != 1 {
@@ -339,7 +338,7 @@ func TestAReceiveWhoseOpenFailsHasNothingToClose(t *testing.T) {
 	t.Parallel()
 	ctx, ws, clone, fetch := unsettlingCheckout(t)
 	ws.WorkspaceID = "" // the open refuses a store with no workspace identity; the land never reads it
-	outcome, closeLive := performSyncReceive(ctx, testStderr(t), runEnv(t), ws, clone, fetch, leaveUnsettledRun(ws.DatabasePath), launcherOf(t, ""))
+	outcome, closeLive := performSyncReceive(ctx, workerRun(t, testStderr(t)), ws, clone, fetch, leaveUnsettledRun(ws.DatabasePath), launcherOf(t, ""))
 	if outcome.stopped != receiveStepOpen {
 		t.Fatalf("receive stopped at %q (err %v); want the open", outcome.stopped, outcome.err)
 	}

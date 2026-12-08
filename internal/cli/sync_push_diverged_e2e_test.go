@@ -1,23 +1,27 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
-// TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt has alpha and
-// bravo each edit one ticket without syncing. alpha's mirror lands first, so
-// the remote refuses bravo's push, through either push step. With bravo's
-// automatic receive on, its event, push-outcome marker and sync trace all
-// record the refusal as diverged and its owner hears nothing: the receive
-// merges alpha's commits and owes the merge a push. With the receive off,
-// nothing merges them, so the refusal is an error and the owner is paged
-// push_failed.
+// TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt has bravo
+// edit one ticket without syncing while a peer's commits sit on the remote,
+// so the remote refuses bravo's push, through either push step: bravo's
+// engines answer the push with the refusal a store gives over a peer's
+// commits (internal/store's TestAPushRefusedOverAPeersCommitsIsDiverged
+// proves both push verbs give it). With bravo's automatic receive on, its
+// event, push-outcome marker and sync trace all record the refusal as
+// diverged and its owner hears nothing: the receive merges the peer's commits
+// and owes the merge a push. With the receive off, nothing merges them, so
+// the refusal is an error and the owner is paged push_failed.
 func TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt(t *testing.T) {
 	t.Parallel()
 	for _, receive := range []struct {
@@ -30,7 +34,7 @@ func TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt(t *testing.T)
 	} {
 		for _, step := range []struct {
 			name string
-			run  func(t *testing.T, dir string) (string, error)
+			run  func(t *testing.T, dir string, engines SyncEngineOpener) (string, error)
 			// fails is whether the step exits with the refusal: `lit sync push`
 			// answers the terminal, the mirror has no terminal to answer.
 			fails bool
@@ -43,21 +47,20 @@ func TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt(t *testing.T)
 			reason       string
 			failureClass any
 		}{
-			{name: "on-change mirror", run: func(t *testing.T, dir string) (string, error) {
-				return runWorkerInDirAllowError(t, dir, backgroundMirrorSubcommand)
+			{name: "on-change mirror", run: func(t *testing.T, dir string, engines SyncEngineOpener) (string, error) {
+				return runWorkerOn(t, dir, engines, backgroundMirrorSubcommand)
 			}, liveStoreSteps: []string{"wait"}},
-			{name: "lit sync push", run: func(t *testing.T, dir string) (string, error) { return runCLIInDirAllowError(t, dir, "sync", "push") }, fails: true, reason: "sync_divergence", failureClass: "push_diverged"},
+			{name: "lit sync push", run: func(t *testing.T, dir string, engines SyncEngineOpener) (string, error) {
+				return runCLIOn(t, dir, engines, "", "sync", "push")
+			}, fails: true, reason: "sync_divergence", failureClass: "push_diverged"},
 		} {
 			t.Run(receive.name+"/"+step.name, func(t *testing.T) {
 				r, _ := newSharedCheckouts(t)
 				finishSharedCheckouts(t, r, func(sink string) string { return ownerNotifyConfig(sink, receive.on) })
-				runCLIInDir(t, r.alpha, "update", r.ticket, "--description", "alpha-description")
 				runCLIInDir(t, r.bravo, "update", r.ticket, "--title", "bravo-title")
-				runWorkerInDir(t, r.alpha, backgroundMirrorSubcommand)
-				assertPushDecision(t, lastEvent(t), pushDecisionPushed)
-				assertLiveStoreSteps(t, lastEvent(t), "record")
+				refused := syncScript{pushErr: storage.PushDivergedError{Remote: remoteName(t, "origin"), Branch: "master", Refusal: errors.New("! [rejected] master -> master (fetch first)")}}
 
-				if _, err := step.run(t, r.bravo); (err != nil) != step.fails {
+				if _, err := step.run(t, r.bravo, scriptedEnginesIn(t, r.bravo, refused, refused)); (err != nil) != step.fails {
 					t.Fatalf("bravo's %s error = %v; want an error: %t", step.name, err, step.fails)
 				}
 				ev := lastEvent(t)
@@ -83,9 +86,12 @@ func TestAPushRefusedOverAPeersPushNotifiesOnlyWhenNothingMergesIt(t *testing.T)
 					if !os.IsNotExist(err) {
 						t.Fatalf("bravo's owner was notified: %q (err=%v)", payload, err)
 					}
-					// The receive merges alpha's commits and says it owes the
+					// The receive merges the peer's commits and says it owes the
 					// merge a push; on-push cadence spawns no mirror here.
-					runWorkerInDir(t, r.bravo, backgroundReceiveSubcommand)
+					merges := syncScript{settle: storage.SyncReceiveResult{State: storage.SyncReceiveDiverged, Ahead: 1, Behind: 1}, reconcile: storage.SyncReconcileResult{State: storage.SyncReconcileLinearized}}
+					if out, err := runWorkerOn(t, r.bravo, scriptedEnginesIn(t, r.bravo, merges, syncScript{}), backgroundReceiveSubcommand); err != nil {
+						t.Fatalf("bravo's receive error = %v\noutput:\n%s", err, out)
+					}
 					if owed := lastEvent(t).Facts["receive.push_owed"]; owed != true {
 						t.Fatalf("bravo's receive.push_owed = %v; want true: its merge is not on the remote", owed)
 					}

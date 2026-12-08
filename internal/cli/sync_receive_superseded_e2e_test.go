@@ -64,7 +64,7 @@ func TestAReceiveTheLiveStoreSupersededLandsNothingAndTheNextLands(t *testing.T)
 		t.Fatalf("takeReceiveClone() error = %v", err)
 	}
 	defer removeReceiveClone(testStderr(t), clone)
-	fetch, err := fetchIntoClone(ctx, testStderr(t), runEnv(t), ws, clone)
+	fetch, err := fetchIntoClone(ctx, workerRun(t, testStderr(t)), ws, clone)
 	if err != nil || fetch.fetchErr != nil {
 		t.Fatalf("fetchIntoClone() = %+v, %v; want a fetch that worked", fetch, err)
 	}
@@ -77,7 +77,7 @@ func TestAReceiveTheLiveStoreSupersededLandsNothingAndTheNextLands(t *testing.T)
 		t.Fatalf("seed received-refs.last: %v", err)
 	}
 
-	outcome := landAndRecord(ctx, testStderr(t), runEnv(t), ws, clone, fetch, observed, launcherOf(t, ""))
+	outcome := landAndRecord(ctx, workerRun(t, testStderr(t)), ws, clone, fetch, observed, launcherOf(t, ""))
 	if outcome.err != nil || outcome.landed != store.FetchedHeadSuperseded {
 		t.Fatalf("landAndRecord() landed %s, err %v; want superseded by bravo's pull", outcome.landed, outcome.err)
 	}
@@ -113,7 +113,7 @@ func TestAReceiveTheLiveStoreSupersededLandsNothingAndTheNextLands(t *testing.T)
 func assertLevelWithTheRemote(t *testing.T, dir string, target syncTarget) {
 	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), testStderr(t), ws)
+	session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
 	if err != nil {
 		t.Fatalf("open sync session at %s: %v", dir, err)
 	}

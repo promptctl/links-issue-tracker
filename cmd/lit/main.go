@@ -51,7 +51,9 @@ func main() {
 // nowhere below, and the shipped deadlines. They ride the run's Env whole to
 // every store open, and the run hands them to each worker it spawns. The workers are started as this
 // binary, so a process that cannot name its own executable fails here, before
-// the run, rather than at its first spawn.
+// the run, rather than at its first spawn. A sync opens lit's embedded engine,
+// and the mirror's push deadline is real time. [LAW:effects-at-boundaries]
+// this is the one place a run's real engine and real clock are chosen.
 func processInvocation() (cli.Invocation, error) {
 	released, err := version.ReadReleasedSchemaCeiling()
 	if err != nil {
@@ -74,12 +76,14 @@ func processInvocation() (cli.Invocation, error) {
 		return cli.Invocation{}, fmt.Errorf("resolve lit's own executable, which its background workers run as: %w", err)
 	}
 	return cli.Invocation{
-		Dir:     cli.WorkingDirOf(os.Getwd()),
-		Args:    os.Args[1:],
-		Env:     environ.Of(os.Environ()).WithFacts(facts),
-		Stdin:   os.Stdin,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Workers: cli.LaunchWorkersAs(program),
+		Dir:          cli.WorkingDirOf(os.Getwd()),
+		Args:         os.Args[1:],
+		Env:          environ.Of(os.Environ()).WithFacts(facts),
+		Stdin:        os.Stdin,
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
+		Workers:      cli.LaunchWorkersAs(program),
+		SyncEngines:  cli.EmbeddedSyncEngines(),
+		PushDeadline: deadline.WallClock{},
 	}, nil
 }

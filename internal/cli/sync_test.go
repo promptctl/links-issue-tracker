@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -561,34 +562,68 @@ func TestSyncPushTraceMetadataOmitsWhatDidNotHappen(t *testing.T) {
 	}
 }
 
-// recordingSyncer is a Syncer whose remote list is held in memory and whose
-// remote verbs record the order they ran in. Any other method panics, so a
-// reconcile that reaches past the remotes fails the test.
-type recordingSyncer struct {
+// memoryRemotes is a Syncer whose remote list is held in memory: the remote
+// verbs read and write it, and every other verb is the embedded nil Syncer's,
+// so it panics in the test that reached it. A test's Syncer embeds it for
+// the remote reconcile every session runs. [LAW:one-source-of-truth]
+type memoryRemotes struct {
 	storage.Syncer
+
+	mu      sync.Mutex
 	remotes []storage.SyncRemote
-	calls   []string
 }
 
-func (r *recordingSyncer) SyncListRemotes(context.Context) ([]storage.SyncRemote, error) {
-	return slices.Clone(r.remotes), nil
+func (m *memoryRemotes) SyncListRemotes(context.Context) ([]storage.SyncRemote, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.remotes), nil
 }
 
-func (r *recordingSyncer) SyncAddRemote(_ context.Context, name storage.RemoteName, url string) error {
+func (m *memoryRemotes) SyncAddRemote(_ context.Context, name storage.RemoteName, url string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.remotes = append(m.remotes, storage.SyncRemote{Name: name.String(), URL: url})
+	return nil
+}
+
+func (m *memoryRemotes) SyncSetRemoteURL(_ context.Context, name storage.RemoteName, url string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.remotes {
+		if m.remotes[i].Name == name.String() {
+			m.remotes[i].URL = url
+		}
+	}
+	return nil
+}
+
+func (m *memoryRemotes) SyncRemoveRemote(_ context.Context, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.remotes = slices.DeleteFunc(m.remotes, func(r storage.SyncRemote) bool { return r.Name == name })
+	return nil
+}
+
+// recordingSyncer is memoryRemotes whose remote writes record the order they
+// ran in.
+type recordingSyncer struct {
+	memoryRemotes
+	calls []string
+}
+
+func (r *recordingSyncer) SyncAddRemote(ctx context.Context, name storage.RemoteName, url string) error {
 	r.calls = append(r.calls, "add "+name.String())
-	r.remotes = append(r.remotes, storage.SyncRemote{Name: name.String(), URL: url})
-	return nil
+	return r.memoryRemotes.SyncAddRemote(ctx, name, url)
 }
 
-func (r *recordingSyncer) SyncSetRemoteURL(_ context.Context, name storage.RemoteName, url string) error {
+func (r *recordingSyncer) SyncSetRemoteURL(ctx context.Context, name storage.RemoteName, url string) error {
 	r.calls = append(r.calls, "update "+name.String())
-	return nil
+	return r.memoryRemotes.SyncSetRemoteURL(ctx, name, url)
 }
 
-func (r *recordingSyncer) SyncRemoveRemote(_ context.Context, name string) error {
+func (r *recordingSyncer) SyncRemoveRemote(ctx context.Context, name string) error {
 	r.calls = append(r.calls, "remove "+name)
-	r.remotes = slices.DeleteFunc(r.remotes, func(remote storage.SyncRemote) bool { return remote.Name == name })
-	return nil
+	return r.memoryRemotes.SyncRemoveRemote(ctx, name)
 }
 
 // TestTheReconcileRemovesBeforeItAdds: git renamed team/origin, a name an
@@ -600,10 +635,10 @@ func TestTheReconcileRemovesBeforeItAdds(t *testing.T) {
 	runGit(t, dir, "init", "-q")
 	runGit(t, dir, "remote", "add", "team", "https://example.com/team.git")
 	runGit(t, dir, "remote", "add", "fork", "https://example.com/fork-new.git")
-	syncer := &recordingSyncer{remotes: []storage.SyncRemote{
+	syncer := &recordingSyncer{memoryRemotes: memoryRemotes{remotes: []storage.SyncRemote{
 		{Name: "team/origin", URL: "git+https://example.com/team.git"},
 		{Name: "fork", URL: "git+https://example.com/fork-old.git"},
-	}}
+	}}}
 	ctx := telemetry.With(context.Background(), telemetry.Begin(telemetry.Event{}))
 	if err := syncDoltRemotesFromGit(ctx, syncSession{syncer: syncer}, workspacetest.Resolved(t, runEnv(t), dir)); err != nil {
 		t.Fatalf("syncDoltRemotesFromGit() error = %v", err)

@@ -7,35 +7,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
+	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
-// reRootedCheckouts is two checkouts over one git remote after alpha re-rooted
-// the shared history at cut, the head bravo adopted, and force-pushed it.
-// bravo has edited the ticket's title without pushing; when concurrent, alpha
-// edited its description and pushed before the re-root.
+// reRootedCheckouts is two checkouts over one git remote, alpha's epic holding
+// the ticket. Once alpha re-roots, cut is where it cut the shared history.
 type reRootedCheckouts struct {
 	alpha, bravo string
 	epic, ticket string
 	cut          string
-	root         string
 	sink         string
-}
-
-func newReRootedCheckouts(t *testing.T, concurrent bool) reRootedCheckouts {
-	t.Helper()
-	r, _ := newSharedCheckouts(t)
-	r.cut, _ = syncHeadAndBranch(t, r.bravo)
-	runCLIInDir(t, r.bravo, "update", r.ticket, "--title", "bravo-title")
-	if concurrent {
-		runCLIInDir(t, r.alpha, "update", r.ticket, "--description", "alpha-description")
-		runCLIInDir(t, r.alpha, "sync", "push")
-	}
-	r.root = reRootAlphaAndForcePush(t, r, r.cut)
-	finishSharedCheckouts(t, r, receivingNotifyConfig)
-	return r
 }
 
 // newSharedCheckouts is the start every re-rooted pair shares: alpha seeded
@@ -73,18 +58,15 @@ func newSharedCheckouts(t *testing.T) (reRootedCheckouts, string) {
 	return r, base
 }
 
-// reRootAlphaAndForcePush cuts alpha's history at cut, force-pushes it, and
-// returns the re-root's parentless root.
-func reRootAlphaAndForcePush(t *testing.T, r reRootedCheckouts, cut string) string {
+// reRootAlphaAndForcePush cuts alpha's history at cut and force-pushes it.
+func reRootAlphaAndForcePush(t *testing.T, r reRootedCheckouts, cut string) {
 	t.Helper()
 	alphaWS := workspacetest.Resolved(t, runEnv(t), r.alpha)
 	_, branch := syncHeadAndBranch(t, r.alpha)
-	reRooted, err := store.ReRoot(context.Background(), testStderr(t), suiteenv.Deadlines(), alphaWS.DatabasePath, branch, cut)
-	if err != nil {
+	if _, err := store.ReRoot(context.Background(), testStderr(t), suiteenv.Deadlines(), alphaWS.DatabasePath, branch, cut); err != nil {
 		t.Fatalf("ReRoot(alpha) error = %v", err)
 	}
 	runCLIInDir(t, r.alpha, "sync", "push", "--force")
-	return reRooted.Root
 }
 
 // receivingNotifyConfig is the shared checkouts' usual config: on-push
@@ -118,7 +100,7 @@ func notifySink(dir string) string { return dir + notifySinkSuffix }
 func syncHeadAndBranch(t *testing.T, dir string) (head, branch string) {
 	t.Helper()
 	ws := workspacetest.Resolved(t, runEnv(t), dir)
-	session, closeStore, err := openSyncSession(underInvocation(context.Background()), runEnv(t), testStderr(t), ws)
+	session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
 	if err != nil {
 		t.Fatalf("open sync session at %s: %v", dir, err)
 	}
@@ -130,95 +112,137 @@ func syncHeadAndBranch(t *testing.T, dir string) (head, branch string) {
 	return status.HeadCommit, status.Branch
 }
 
-// assertFollowedCleanly checks what an entry point left behind once it
-// followed: its event carries every follow it made, in order, bravo holds
-// both edits, nothing surfaced the remote as unrelated or notified the owner,
-// and lit doctor exits clean.
-func (r reRootedCheckouts) assertFollowedCleanly(t *testing.T, entries []string, wantDescription bool) {
+// assertMergedCleanly checks what a merge across a fork below the cut left
+// behind: its event follows no re-root, since the fork point already sits on
+// the re-rooted history, bravo holds alpha's description and its own title,
+// nothing surfaced, and lit doctor reads nothing unrelated or diverged.
+func (r reRootedCheckouts) assertMergedCleanly(t *testing.T) {
 	t.Helper()
 	ev := lastEvent(t)
-	follows := ev.Occurrences["reroot.follows"]
-	if len(follows) != len(entries) {
-		t.Fatalf("event %q reroot.follows = %v; want one follow for each of %v", ev.Event, ev.Occurrences["reroot.follows"], entries)
-	}
-	for i, entry := range entries {
-		follow, _ := follows[i].(map[string]any)
-		if kept, _ := follow["reroot.kept"].(float64); follow["reroot.follow"] != entry || follow["reroot.cut"] != r.cut || follow["reroot.root"] != r.root || kept < 2 {
-			t.Fatalf("event %q follow %d = %v; want follow=%s at %s to %s keeping the cut and bravo's edit", ev.Event, i, follow, entry, r.cut, r.root)
-		}
+	if follows := ev.Occurrences["reroot.follows"]; len(follows) != 0 {
+		t.Fatalf("event %q reroot.follows = %v; want none: the fork point sits below the cut", ev.Event, follows)
 	}
 	show := runCLIInDir(t, r.bravo, "show", r.ticket)
-	if !strings.Contains(show, "bravo-title") || strings.Contains(show, "alpha-description") != wantDescription {
-		t.Fatalf("bravo's ticket after the follow (alpha's description expected: %v):\n%s", wantDescription, show)
+	if !strings.Contains(show, "bravo-title") || !strings.Contains(show, "alpha-description") {
+		t.Fatalf("bravo's ticket after the merge lacks an edit:\n%s", show)
 	}
-	ws := workspacetest.Resolved(t, runEnv(t), r.bravo)
-	if _, err := os.Stat(receiveBlockPendingPath(ws)); !os.IsNotExist(err) {
-		t.Fatalf("a receive block is pending after the follow (stat err=%v)", err)
-	}
-	if payload, err := os.ReadFile(r.sink); !os.IsNotExist(err) {
-		t.Fatalf("the owner was notified after the follow: %q (err=%v)", payload, err)
-	}
+	r.assertNothingSurfaced(t)
 	if doctor := runCLIInDir(t, r.bravo, "doctor"); strings.Contains(doctor, "unrelated") || strings.Contains(doctor, "diverged") {
-		t.Fatalf("lit doctor after the follow:\n%s", doctor)
+		t.Fatalf("lit doctor after the merge:\n%s", doctor)
 	}
 }
 
+// assertNothingSurfaced checks bravo has no receive block pending and paged
+// no owner.
+func (r reRootedCheckouts) assertNothingSurfaced(t *testing.T) {
+	t.Helper()
+	ws := workspacetest.Resolved(t, runEnv(t), r.bravo)
+	if _, err := os.Stat(receiveBlockPendingPath(ws)); !os.IsNotExist(err) {
+		t.Fatalf("a receive block is pending (stat err=%v)", err)
+	}
+	if payload, err := os.ReadFile(r.sink); !os.IsNotExist(err) {
+		t.Fatalf("the owner was notified: %q (err=%v)", payload, err)
+	}
+}
+
+// scriptedReRoot is the re-root every scripted follow follows: kept two
+// commits, so its event carries a kept count a real follow could.
+var scriptedReRoot = storage.ReRooted{
+	Cut:       "c0ffee0000000000000000000000000000000000",
+	Root:      "decaf00000000000000000000000000000000000",
+	Head:      "beef000000000000000000000000000000000000",
+	Rewritten: map[string]string{"old-cut": "new-cut", "old-head": "new-head"},
+}
+
 // TestEverySyncEntryPointFollowsAReRootedRemote drives each sync entry point
-// in bravo against the remote alpha re-rooted. Each follows the re-root and
-// leaves bravo holding both checkouts' edits — or, for a push with no write
-// on the remote since bravo forked, lands bravo's — with the follow on the
-// command's event and nothing reporting unrelated histories.
+// in bravo on engines whose sync follows a re-root of the remote. Each asks
+// every sync of origin/master and puts every follow its engines made on its
+// command's event, in order, under its own entry (internal/store's re-root
+// follow tests prove each verb's store follows, and what the follow keeps),
+// with no receive block left pending and no owner paged.
+// The on-change mirror follows twice: the clone's push, then the live store's
+// receive of what the clone pushed, the step the cycle chose for a clone that
+// followed.
 func TestEverySyncEntryPointFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
-	t.Run("pull", func(t *testing.T) {
-		r := newReRootedCheckouts(t, true)
-		runCLIInDir(t, r.bravo, "sync", "pull")
-		r.assertFollowedCleanly(t, []string{"pull"}, true)
-	})
-	t.Run("receive", func(t *testing.T) {
-		r := newReRootedCheckouts(t, true)
-		runWorkerInDir(t, r.bravo, backgroundReceiveSubcommand)
-		r.assertFollowedCleanly(t, []string{"receive"}, true)
-	})
-	t.Run("reconcile", func(t *testing.T) {
-		r := newReRootedCheckouts(t, true)
-		runCLIInDir(t, r.bravo, "sync", "reconcile")
-		r.assertFollowedCleanly(t, []string{"reconcile"}, true)
-	})
-	t.Run("fetch", func(t *testing.T) {
-		// A fetch settles nothing. With no write on the remote since bravo
-		// forked, the follow leaves bravo only ahead; what it must not leave
-		// is a freshness that reports the re-root as a divergence, which lit
-		// doctor refuses on.
-		r := newReRootedCheckouts(t, false)
-		runCLIInDir(t, r.bravo, "sync", "fetch")
-		r.assertFollowedCleanly(t, []string{"fetch"}, false)
-	})
-	t.Run("push", func(t *testing.T) {
-		r := newReRootedCheckouts(t, false)
-		runCLIInDir(t, r.bravo, "sync", "push")
-		r.assertFollowedCleanly(t, []string{"push"}, false)
-		runCLIInDir(t, r.alpha, "sync", "pull")
-		if show := runCLIInDir(t, r.alpha, "show", r.ticket); !strings.Contains(show, "bravo-title") {
-			t.Fatalf("alpha missing bravo's pushed edit:\n%s", show)
+	cli := func(args ...string) func(*testing.T, string, SyncEngineOpener) (string, error) {
+		return func(t *testing.T, dir string, engines SyncEngineOpener) (string, error) {
+			return runCLIOn(t, dir, engines, "", args...)
 		}
-	})
-	t.Run("on-change mirror", func(t *testing.T) {
-		r := newReRootedCheckouts(t, false)
-		runWorkerInDir(t, r.bravo, backgroundMirrorSubcommand)
-		assertLiveStoreSteps(t, lastEvent(t), "receive")
-		// The clone follows and pushes, and the live store receives that
-		// push by following the same re-root: the event carries both.
-		r.assertFollowedCleanly(t, []string{"push", "receive"}, false)
-		if bravoHead, _ := syncHeadAndBranch(t, r.bravo); bravoHead == r.cut {
-			t.Fatalf("bravo's head is still the cut %s", r.cut)
+	}
+	worker := func(subcommand string) func(*testing.T, string, SyncEngineOpener) (string, error) {
+		return func(t *testing.T, dir string, engines SyncEngineOpener) (string, error) {
+			return runWorkerOn(t, dir, engines, subcommand)
 		}
-		runCLIInDir(t, r.alpha, "sync", "pull")
-		alphaHead, _ := syncHeadAndBranch(t, r.alpha)
-		if bravoHead, _ := syncHeadAndBranch(t, r.bravo); alphaHead != bravoHead {
-			t.Fatalf("after the mirror's push alpha is at %s and bravo at %s", alphaHead, bravoHead)
+	}
+	for _, tc := range []struct {
+		name string
+		// scripts builds the live and clone scripts from bravo's head, which
+		// a landed push reports.
+		scripts func(head string) (live, clone syncScript)
+		run     func(*testing.T, string, SyncEngineOpener) (string, error)
+		follows []string
+		// steps is the mirror's live-store step; nil for every other entry.
+		steps []string
+	}{
+		{name: "pull", scripts: func(string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot, pull: storage.SyncPullResult{State: storage.SyncPullLinearized}}, syncScript{}
+		}, run: cli("sync", "pull"), follows: []string{"pull"}},
+		{name: "receive", scripts: func(string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot, settle: storage.SyncReceiveResult{State: storage.SyncReceiveDiverged, Ahead: 1, Behind: 1}, reconcile: storage.SyncReconcileResult{State: storage.SyncReconcileLinearized}}, syncScript{}
+		}, run: worker(backgroundReceiveSubcommand), follows: []string{"receive"}},
+		{name: "reconcile", scripts: func(string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot, reconcile: storage.SyncReconcileResult{State: storage.SyncReconcileLinearized}}, syncScript{}
+		}, run: cli("sync", "reconcile"), follows: []string{"reconcile"}},
+		{name: "fetch", scripts: func(string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot}, syncScript{}
+		}, run: cli("sync", "fetch"), follows: []string{"fetch"}},
+		{name: "push", scripts: func(head string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot, push: storage.SyncPushResult{Head: head}}, syncScript{}
+		}, run: cli("sync", "push"), follows: []string{"push"}},
+		{name: "on-change mirror", scripts: func(head string) (syncScript, syncScript) {
+			return syncScript{reRoot: scriptedReRoot, collects: true, settle: storage.SyncReceiveResult{State: storage.SyncReceiveUpToDate}},
+				syncScript{reRoot: scriptedReRoot, push: storage.SyncPushResult{Head: head}}
+		}, run: worker(backgroundMirrorSubcommand), follows: []string{"push", "receive"}, steps: []string{"receive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newSharedCheckouts(t)
+			finishSharedCheckouts(t, r, receivingNotifyConfig)
+			head, _ := syncHeadAndBranch(t, r.bravo)
+			live, clone := tc.scripts(head)
+			engines := scriptedEnginesIn(t, r.bravo, live, clone)
+			if out, err := tc.run(t, r.bravo, engines); err != nil {
+				t.Fatalf("bravo's %s error = %v\noutput:\n%s", tc.name, err, out)
+			}
+			ev := lastEvent(t)
+			if tc.steps != nil {
+				assertLiveStoreSteps(t, ev, tc.steps...)
+			}
+			assertScriptedFollows(t, ev, tc.follows)
+			for _, call := range engines.calls() {
+				if call.remote != "origin" || (call.verb != "fetch" && call.branch != "master") {
+					t.Fatalf("bravo's %s asked %s of %s/%s; want origin/master", tc.name, call.verb, call.remote, call.branch)
+				}
+			}
+			r.assertNothingSurfaced(t)
+		})
+	}
+}
+
+// assertScriptedFollows checks ev carries one follow of scriptedReRoot for
+// each of entries, in order.
+func assertScriptedFollows(t *testing.T, ev telemetry.Event, entries []string) {
+	t.Helper()
+	follows := ev.Occurrences["reroot.follows"]
+	if len(follows) != len(entries) {
+		t.Fatalf("event %q reroot.follows = %v; want one follow for each of %v", ev.Event, follows, entries)
+	}
+	for i, entry := range entries {
+		follow, _ := follows[i].(map[string]any)
+		if kept, _ := follow["reroot.kept"].(float64); follow["reroot.follow"] != entry || follow["reroot.cut"] != scriptedReRoot.Cut || follow["reroot.root"] != scriptedReRoot.Root || int(kept) != scriptedReRoot.Kept() {
+			t.Fatalf("event %q follow %d = %v; want follow=%s of the scripted re-root", ev.Event, i, follow, entry)
 		}
-	})
+	}
 }
 
 // `lit sync fetch` follows only for the freshness reads, which never ask the

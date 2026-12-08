@@ -66,7 +66,7 @@ func workerArgv(t testing.TB, dir, subcommand string) []string {
 // spawns.
 func runWorkerInDirAllowError(t *testing.T, dir, subcommand string) (string, error) {
 	t.Helper()
-	return runCLIInDirWithStdin(t, dir, workerHandoffStdin(t, dir), workerArgv(t, dir, subcommand)...)
+	return runWorkerOn(t, dir, EmbeddedSyncEngines(), subcommand)
 }
 
 func runWorkerInDir(t *testing.T, dir, subcommand string) string {

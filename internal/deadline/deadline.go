@@ -175,22 +175,14 @@ const (
 	mirrorPushStallFactor = 2
 
 	// mirrorPushDeadline is the shipped deadline the mirror's push runs under
-	// (Deadlines.MirrorPush).
+	// (Deadlines.MirrorPush). A push it cuts keeps its engine (the clone's)
+	// a while after it fires: cancellation reaches the transport, but the
+	// push does not unwind instantly. Measured 2026-09-12 over the 44 cut
+	// cycles in mirror.log as elapsed-minus-budget: p50 1.3s, but 21.4s at
+	// the tail. No store wait is sized against that lag: the push holds
+	// nothing on the live store, so it is the mirror process's own lifetime
+	// and nobody else's.
 	mirrorPushDeadline = mirrorPushObservedTail * mirrorPushStallFactor
-
-	// MirrorPushCancelLagObserved is how much longer a cut push keeps its
-	// engine (the clone's) after its deadline has already fired:
-	// cancellation reaches the transport, but the push does not unwind
-	// instantly. Measured 2026-09-12 over the 44 cut cycles in mirror.log as
-	// elapsed-minus-budget: p50 1.3s, but 21.4s at the tail.
-	//
-	// Exported because the cli's push-deadline regression tests assert where
-	// a cut push ENDS, and restating that bound there would be a second,
-	// unattributed copy of this figure that a re-measurement here leaves
-	// behind. [LAW:one-source-of-truth] No store wait is sized against it: the
-	// push holds nothing on the live store, so its lag is the mirror process's
-	// own lifetime and nobody else's.
-	MirrorPushCancelLagObserved = 22 * time.Second
 )
 
 // receiveDeadline is the shipped deadline the automatic receive runs under

@@ -28,6 +28,7 @@ import (
 func TestAWorkersHoldEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	t.Parallel()
 	maskGlobalConfig(t)
+	lit := realLit(t)
 	rig := setupMirrorDeadlineRepo(t)
 
 	// The notifier outlives the join's patience below, so a hold it inherited
@@ -68,7 +69,7 @@ func TestAWorkersHoldEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	// the one run it hands the real launcher.
 	mirror := workerRun(t, testStderr(t))
 	mirror = mirror.withEnv(mirror.Env.With(DisableAutoSyncEnvVar + "=0"))
-	mirror.Workers = LaunchWorkersAs(rig.lit)
+	mirror.Workers = LaunchWorkersAs(lit)
 	if err := spawnBackgroundMirror(underInvocation(t.Context()), mirror, ws, launcherOf(t, ""), exitedSpawner(t)); err != nil {
 		t.Fatalf("spawnBackgroundMirror: %v", err)
 	}

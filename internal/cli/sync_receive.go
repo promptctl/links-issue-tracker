@@ -352,7 +352,7 @@ func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 			fmt.Fprintf(stderr, "lit: automatic receive lock not released: %v\n", err)
 		}
 	}()
-	outcome, err := receiveAndRecord(timeoutCtx, stderr, env, ws, observed, handed)
+	outcome, err := receiveAndRecord(timeoutCtx, inv, ws, observed, handed)
 	if err != nil {
 		// Could-not-attempt (the clone, or the clone's own target): record and stop.
 		recordReceiveError(ctx, stderr, env, ws, observed.remote, err)
@@ -376,24 +376,26 @@ func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 // and the settle — none of them on the network. The error
 // is a could-not-attempt failure; a receive that ran and failed is in the
 // outcome, its trace already written.
-func receiveAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, observed remoteAdvertisement, handed configRead) (syncReceiveOutcome, error) {
+func receiveAndRecord(ctx context.Context, inv Invocation, ws workspace.Info, observed remoteAdvertisement, handed configRead) (syncReceiveOutcome, error) {
+	stderr, env := inv.Stderr, inv.Env
 	clone, err := takeReceiveClone(ctx, stderr, env, ws)
 	if err != nil {
 		return syncReceiveOutcome{}, err
 	}
 	defer removeReceiveClone(stderr, clone)
-	fetch, err := fetchIntoClone(ctx, stderr, env, ws, clone)
+	fetch, err := fetchIntoClone(ctx, inv, ws, clone)
 	if err != nil {
 		return syncReceiveOutcome{}, err
 	}
-	return landAndRecord(ctx, stderr, env, ws, clone, fetch, observed, handed), nil
+	return landAndRecord(ctx, inv, ws, clone, fetch, observed, handed), nil
 }
 
 // landAndRecord is the receive after its fetch: land the fetch on the live
 // store, settle there, and record what that established. Every step from
 // here touches the live store; nothing before it did.
-func landAndRecord(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observed remoteAdvertisement, handed configRead) syncReceiveOutcome {
-	outcome, closeLive := performSyncReceive(ctx, stderr, env, ws, clone, fetch, ownUnsettledRun(ws.DatabasePath), handed)
+func landAndRecord(ctx context.Context, inv Invocation, ws workspace.Info, clone liveClone, fetch receiveFetch, observed remoteAdvertisement, handed configRead) syncReceiveOutcome {
+	stderr := inv.Stderr
+	outcome, closeLive := performSyncReceive(ctx, inv, ws, clone, fetch, ownUnsettledRun(ws.DatabasePath), handed)
 	// The live store stays open through the record below, so its workspace
 	// hold keeps a rotation of the Dolt directory from landing between the
 	// settle and the record that describes it.
@@ -698,7 +700,8 @@ type reconcileOutcome struct {
 //
 // closeLive closes the live store when the settle opened it and is a no-op
 // otherwise; it is the caller's to run once it has recorded the outcome.
-func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, fetch receiveFetch, observeRun observeUnsettledRun, handed configRead) (outcome syncReceiveOutcome, closeLive func() error) {
+func performSyncReceive(ctx context.Context, inv Invocation, ws workspace.Info, clone liveClone, fetch receiveFetch, observeRun observeUnsettledRun, handed configRead) (outcome syncReceiveOutcome, closeLive func() error) {
+	stderr, env := inv.Stderr, inv.Env
 	closeLive = func() error { return nil }
 	target := fetch.target
 	if target.skip != syncTargetReady {
@@ -732,7 +735,7 @@ func performSyncReceive(ctx context.Context, stderr io.Writer, env environ.Env, 
 	if stopped == receiveStepNone {
 		var close func() error
 		var err error
-		session, close, err = openSyncSession(ctx, env, stderr, ws)
+		session, close, err = openSyncSession(ctx, inv, ws)
 		if err != nil {
 			err = fmt.Errorf("open sync store: %w", err)
 		}

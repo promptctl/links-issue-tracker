@@ -5,9 +5,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,7 +13,6 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
-	"github.com/promptctl/links-issue-tracker/internal/shellquote"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
@@ -41,61 +38,44 @@ func (l *lockedBuffer) String() string {
 }
 
 // TestMirrorPushHoldsNothingOnTheLiveStore is the contract in test form: the
-// background mirror's push runs from a clone, so while the push is mid-flight —
-// wedged, here, in a git shim that never returns — a foreground mutation on the
-// live store opens, commits and returns. A mirror pushing under the live
-// store's one read-write engine (and its journal lock) would make the same
-// `lit new` wait out the whole hold.
+// background mirror's push runs from a clone, so while the push is mid-flight
+// — held, here, at the remote, which never answers the push's first request —
+// a foreground mutation on the live store opens, commits and returns. A mirror
+// pushing under the live store's one read-write engine (and its journal lock)
+// would make the same `lit new` wait out the whole hold.
 //
-// The same run pins the deadline: the wedged push is cut at the push
-// deadline the mirror was handed, the cycle log says so, and the attempt's own trace
-// record names the deadline — the single-flight mirror must not sit on a
-// stalled transport forever, or every mirror spawned meanwhile loses the race
-// and pushes stop silently.
+// The same run pins the deadline: the test expires the push deadline once the
+// push is held and the mutation has returned, and the cut reaches the push's
+// git, which hangs up on the remote; the cycle log says so, and the attempt's
+// own trace record names the deadline — the single-flight mirror must not sit
+// on a stalled transport forever, or every mirror spawned meanwhile loses the
+// race and pushes stop silently.
 //
-// The test reproduces the exact field topology with no network: a git shim on
-// PATH wedges `git push` (the engine-side subprocess DOLT_PUSH spawns) in an
-// indefinite sleep, and the mirror's hidden subcommand runs in-process against
-// a seeded git+file remote with a real unpushed commit. A wedge marker written
-// by the shim pins that the push was genuinely mid-hang when the mutation ran,
-// so the pass cannot come from a push that short-circuited before touching git.
+// The test reproduces the field topology with no network: a real git remote
+// served over HTTP (remoteWedge), and the mirror's hidden subcommand run
+// in-process against a real unpushed commit. The remote holding the push's
+// request is the proof the push was genuinely mid-flight when the mutation
+// ran, so the pass cannot come from a push that short-circuited before
+// reaching the remote.
 func TestMirrorPushHoldsNothingOnTheLiveStore(t *testing.T) {
 	t.Parallel()
-	rig := setupMirrorDeadlineRepo(t)
-	healthyCycle := measureHealthyMirrorCycle(t, rig)
-	wedgedDeadline := shrinkMirrorPushDeadline(t, rig, healthyCycle)
-	wedgeMarker := installGitWedge(t, rig, "push")
+	rig, remote := setupWedgedRemoteRepo(t)
+	mirror := rig.holdMirror(remote, "git-receive-pack", "the mirror's push reached the remote")
 
-	// The mirror's own entrypoint, in the foreground of its own goroutine:
-	// handed a spawner that has exited it waits for no parent, then the cycle clones,
-	// releases, and pushes into the wedge.
-	mirror := rig.start(unboundedRunTripwire(healthyCycle, wedgedDeadline), workerArgv(t, rig.root, backgroundMirrorSubcommand)...)
-	wedgedAt := awaitWedge(t, wedgeMarker, unboundedRunTripwire(healthyCycle, wedgedDeadline), mirror)
-
-	// The proof: with the push genuinely mid-hang, a foreground mutation on
-	// the live store completes. Its own timeout is the tripwire — a `lit new`
-	// that waits out the wedged push is the defect, and it fails here instead
-	// of passing after the cut.
-	mutationStart := time.Now()
-	if out, err := rig.run(wedgedDeadline, "new", "--type", "epic", "--title", "mid-push probe", "--topic", "demo"); err != nil {
-		t.Fatalf("foreground mutation during the wedged push failed — the live store is still held across the push: %v\noutput:\n%s", err, out.String())
+	// The proof: with the push held at the remote, a foreground mutation on
+	// the live store completes.
+	if out, err := rig.run("new", "--type", "epic", "--title", "mid-push probe", "--topic", "demo"); err != nil {
+		t.Fatalf("foreground mutation during the held push failed — the live store is still held across the push: %v\noutput:\n%s", err, out)
 	}
-	mutationElapsed := time.Since(mutationStart)
 	select {
-	case res := <-mirror.done:
-		t.Fatalf("the mirror had already finished when the mutation returned (%s), so nothing was proven about a push in flight:\noutput:\n%s", mutationElapsed, res.out.String())
+	case <-mirror.done:
+		t.Fatalf("the mirror had already finished when the mutation returned, so nothing was proven about a push in flight:\noutput:\n%s", mirror.out.String())
+	case <-mirror.released:
+		t.Fatalf("the push hung up on the remote before its deadline expired, so nothing was proven about a push in flight")
 	default:
 	}
 
-	res := mirror.wait(t)
-	cycleEnded := time.Now()
-	if res.err != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", res.err, res.out.String())
-	}
-	assertPushEndedWithinItsCeiling(t, wedgedAt, cycleEnded, wedgedDeadline, res.out)
-	if !strings.Contains(res.out.String(), "push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the deadline cut:\noutput:\n%s", res.out.String())
-	}
+	rig.cut(mirror, "the cut push hung up on the remote")
 	// The clone the push ran from is gone with the cycle — success or cut.
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
@@ -104,23 +84,8 @@ func TestMirrorPushHoldsNothingOnTheLiveStore(t *testing.T) {
 	// attributable: a sync trace naming the push deadline, folded into the
 	// push attempt's own record (the one carrying the push metadata), never as
 	// a second stand-alone record beside it.
-	entries, err := os.ReadDir(syncTraceDir(ws))
-	if err != nil {
-		t.Fatalf("read sync trace dir: %v", err)
-	}
-	found := false
-	for _, entry := range entries {
-		content, readErr := os.ReadFile(filepath.Join(syncTraceDir(ws), entry.Name()))
-		if readErr != nil {
-			continue
-		}
-		if strings.Contains(string(content), "deadline") && strings.Contains(string(content), "sync_branch") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("no push-attempt sync trace names the deadline cut; the episode is as unattributable as the field incident")
+	if records := traceRecordsNaming(t, ws, "deadline"); len(records) != 1 || !strings.Contains(records[0], "sync_branch") {
+		t.Fatalf("sync traces naming the deadline = %q; want the push attempt's one record, carrying its push metadata", records)
 	}
 	assertOutcomeRecordsTheCut(t, ws)
 }
@@ -139,58 +104,35 @@ func assertOutcomeRecordsTheCut(t *testing.T, ws workspace.Info) {
 	}
 }
 
-// TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace pins the could-not-attempt
-// arm of the deadline cut: the clone's session opens, but the pre-push remote
-// resolution (git ls-remote) hangs and the push deadline kills it, so
-// performSyncPush records no trace of its own and mirrorOnce's out-of-band
-// record is the event's one owner — the deadline explanation joined onto the
-// resolve failure where the resolve returned. Exactly one record must carry
-// the deadline text, it must be the join, not a push record, and the
-// push-outcome record must read the same verdict.
+// TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace pins the
+// could-not-attempt arm of the deadline cut: the clone's session opens, but
+// the pre-push remote resolution (git ls-remote) is held at the remote and
+// the test expires the push deadline inside it, so performSyncPush records no
+// trace of its own and mirrorOnce's out-of-band record is the event's one
+// owner — the deadline explanation joined onto the resolve failure where the
+// resolve returned. Exactly one record must carry the deadline text, it must
+// be the join, not a push record, and the push-outcome record must read the
+// same verdict.
 func TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace(t *testing.T) {
 	t.Parallel()
-	rig := setupMirrorDeadlineRepo(t)
-	healthyCycle := measureHealthyMirrorCycle(t, rig)
-	wedgedDeadline := shrinkMirrorPushDeadline(t, rig, healthyCycle)
-	wedgeMarker := installGitWedge(t, rig, "ls-remote")
-
-	mirrorOut, mirrorErr := rig.run(unboundedRunTripwire(healthyCycle, wedgedDeadline), workerArgv(t, rig.root, backgroundMirrorSubcommand)...)
-	cycleEnded := time.Now()
-	if mirrorErr != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", mirrorErr, mirrorOut.String())
-	}
-	assertPushEndedWithinItsCeiling(t, wedgeEngagedAt(t, wedgeMarker, "resolve", mirrorOut), cycleEnded, wedgedDeadline, mirrorOut)
-	if !strings.Contains(mirrorOut.String(), "push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the deadline cut:\noutput:\n%s", mirrorOut.String())
-	}
+	rig, remote := setupWedgedRemoteRepo(t)
+	mirror := rig.holdMirror(remote, "git-upload-pack", "the mirror's remote resolution reached the remote")
+	rig.cut(mirror, "the cut resolution hung up on the remote")
 
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
-	entries, err := os.ReadDir(syncTraceDir(ws))
-	if err != nil {
-		t.Fatalf("read sync trace dir: %v", err)
-	}
-	var deadlineRecords []string
-	for _, entry := range entries {
-		content, readErr := os.ReadFile(filepath.Join(syncTraceDir(ws), entry.Name()))
-		if readErr != nil {
-			continue
-		}
-		if strings.Contains(string(content), "deadline") {
-			deadlineRecords = append(deadlineRecords, string(content))
-		}
-	}
-	if len(deadlineRecords) != 1 {
-		t.Fatalf("want exactly one trace record owning the deadline cut, got %d — the could-not-attempt arm is double- or under-recording", len(deadlineRecords))
+	records := traceRecordsNaming(t, ws, "deadline")
+	if len(records) != 1 {
+		t.Fatalf("want exactly one trace record owning the deadline cut, got %d — the could-not-attempt arm is double- or under-recording", len(records))
 	}
 	// The join, not a push record: the resolve failure rides in the same
 	// record as the deadline explanation, and no push metadata exists because
 	// no push was attempted.
-	if !strings.Contains(deadlineRecords[0], "check remote refs") {
-		t.Fatalf("the deadline record does not carry the joined resolve failure:\n%s", deadlineRecords[0])
+	if !strings.Contains(records[0], "check remote refs") {
+		t.Fatalf("the deadline record does not carry the joined resolve failure:\n%s", records[0])
 	}
-	if strings.Contains(deadlineRecords[0], "sync_branch") {
-		t.Fatalf("the deadline record carries push metadata for a push that never ran:\n%s", deadlineRecords[0])
+	if strings.Contains(records[0], "sync_branch") {
+		t.Fatalf("the deadline record carries push metadata for a push that never ran:\n%s", records[0])
 	}
 	assertOutcomeRecordsTheCut(t, ws)
 }
@@ -199,19 +141,19 @@ func TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace(t *testing.T) {
 // clone's session opens under the push deadline, so a deadline already spent
 // when the open begins ends the attempt there, before any transport. The
 // cycle log, the push-outcome record and its reason all read the one verdict.
-// The deadline is spent before the open starts, so the cut is certain, not a
-// race against the open's cost.
+// The deadline has expired by the time it starts, so the cut is certain, not
+// a race against the open's cost.
 func TestMirrorPushDeadlineCutsTheOpen(t *testing.T) {
 	t.Parallel()
 	rig := setupMirrorDeadlineRepo(t)
-	rig.pushUnder(time.Nanosecond)
-
-	out, err := rig.run(unboundedRunTripwire(0, rig.deadlines.MirrorPush()), workerArgv(t, rig.root, backgroundMirrorSubcommand)...)
-	if err != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", err, out.String())
+	push := deadlineSpentAtStart(t)
+	mirror := rig.startMirror(push)
+	if err := mirror.wait(t); err != nil {
+		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", err, mirror.out.String())
 	}
-	if !strings.Contains(out.String(), "attempted=false push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the open the deadline cut:\noutput:\n%s", out.String())
+	rig.startedAtTheRunsFigure(push)
+	if !strings.Contains(mirror.out.String(), "attempted=false push_deadline_cut=true") {
+		t.Fatalf("cycle log does not report the open the deadline cut:\noutput:\n%s", mirror.out.String())
 	}
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
@@ -222,209 +164,184 @@ func TestMirrorPushDeadlineCutsTheOpen(t *testing.T) {
 	}
 }
 
-// TestMirrorCycleSweepsADeadMirrorsClone pins the residue contract: a clone a
-// crashed mirror left behind is collected by the next cycle before it takes
-// its own, and nothing of either survives the cycle — the next mirror trips on
-// nothing. It also pins the healthy cycle's log shape, which is the record a
-// field check reads: each hold on the live store reports its own
-// elapsed time, and the cycle end carries the phases apart.
-func TestMirrorCycleSweepsADeadMirrorsClone(t *testing.T) {
-	t.Parallel()
-	rig := setupMirrorDeadlineRepo(t)
-	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
-	corpse := filepath.Join(mirrorCloneBase(ws), "1", "dolt")
-	if err := os.MkdirAll(corpse, 0o755); err != nil {
-		t.Fatalf("plant a dead mirror's clone: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(corpse, "residue"), []byte("x"), 0o644); err != nil {
-		t.Fatalf("plant residue: %v", err)
-	}
-
-	out, err := rig.run(unboundedRunTripwire(0, rig.deadlines.MirrorPush()), workerArgv(t, rig.root, backgroundMirrorSubcommand)...)
-	if err != nil {
-		t.Fatalf("mirror cycle: %v\noutput:\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "attempted=true push_deadline_cut=false") {
-		t.Fatalf("the cycle did not push healthily:\noutput:\n%s", out.String())
-	}
-	assertNoMirrorClone(t, ws)
-	for _, want := range []string{
-		"mirror hold released step=clone elapsed=",
-		"mirror hold released step=record elapsed=",
-		" hold=", " record=", " open=", " push=", " elapsed=",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("cycle log lacks %q — the field check reads the holds' elapsed= off this log:\noutput:\n%s", want, out.String())
-		}
-	}
-	// open= is the clone engine's open and push= the whole span that holds
-	// it and the push after it, so the open is a real share of push= and a
-	// strictly smaller one: the push to the remote is the rest.
-	open, push := cycleEndDuration(t, out.String(), "open"), cycleEndDuration(t, out.String(), "push")
-	if open <= 0 || open >= push {
-		t.Fatalf("open=%s is not a nonzero share of push=%s:\noutput:\n%s", open, push, out.String())
-	}
-}
-
-// cycleEndDuration reads one duration field off the log's cycle-end line.
-func cycleEndDuration(t *testing.T, log, field string) time.Duration {
+// traceRecordsNaming is every durable sync trace in ws whose text holds
+// text. A record that cannot be read fails the test: a count that skipped it
+// would read as fewer records than there are.
+func traceRecordsNaming(t *testing.T, ws workspace.Info, text string) []string {
 	t.Helper()
-	for _, line := range strings.Split(log, "\n") {
-		if !strings.Contains(line, "mirror cycle end ") {
-			continue
-		}
-		for _, tok := range strings.Fields(line) {
-			if value, ok := strings.CutPrefix(tok, field+"="); ok {
-				d, err := time.ParseDuration(value)
-				if err != nil {
-					t.Fatalf("cycle end %s=%q is not a duration: %v", field, value, err)
-				}
-				return d
-			}
-		}
-	}
-	t.Fatalf("no cycle-end line carries %s=:\n%s", field, log)
-	return 0
-}
-
-// assertNoMirrorClone pins that no clone survives a cycle: the base directory
-// is absent or holds nothing.
-func assertNoMirrorClone(t *testing.T, ws workspace.Info) {
-	t.Helper()
-	entries, err := os.ReadDir(mirrorCloneBase(ws))
-	if err != nil && os.IsNotExist(err) {
-		return
-	}
+	entries, err := os.ReadDir(syncTraceDir(ws))
 	if err != nil {
-		t.Fatalf("read mirror clone base: %v", err)
+		t.Fatalf("read sync trace dir: %v", err)
 	}
-	if len(entries) != 0 {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			names = append(names, e.Name())
+	var records []string
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(syncTraceDir(ws), entry.Name()))
+		if err != nil {
+			t.Fatalf("read sync trace %s: %v", entry.Name(), err)
 		}
-		t.Fatalf("a mirror clone survived the cycle: %v", names)
+		if strings.Contains(string(content), text) {
+			records = append(records, string(content))
+		}
 	}
+	return records
 }
 
-// mirrorRun is a run started on its own goroutine, so a test can act on the
-// live store while the mirror's push is in flight.
+// mirrorRun is a run in-process on its own goroutine, so a test can act on
+// the live store while the mirror's push is in flight. done carries the
+// run's error when it ends; out is everything it wrote.
 type mirrorRun struct {
-	done chan mirrorResult
+	done chan error
+	out  *lockedBuffer
 }
 
-type mirrorResult struct {
-	out *lockedBuffer
-	err error
-}
-
-// wait blocks for the run's result; the run's own tripwire is what bounds it.
-func (r mirrorRun) wait(t *testing.T) mirrorResult {
+// wait is the run's error. A run still going at the suite's stall bound is
+// hung, and fails the test.
+func (r mirrorRun) wait(t *testing.T) error {
 	t.Helper()
-	return <-r.done
+	select {
+	case err := <-r.done:
+		return err
+	case <-time.After(suiteenv.StallBound):
+		t.Fatalf("the run was still going after %s:\noutput:\n%s", suiteenv.StallBound, r.out.String())
+		return nil
+	}
 }
 
-// mirrorRig is the field topology of the mirror deadline tests and the two
-// knobs a test turns on the mirror runs it starts: the deadlines they run
-// under and the git shim they resolve git through.
-//
-// The mirror runs as lit itself (realLit), a process of its own, the shape
-// production gives it: Dolt resolves git through the process PATH, so the
-// shim reaches that process and no other test. The push deadline reaches it
-// as production's does, in the handoff its spawner hands it.
-// Every other command runs in-process, in root, with the test's environment.
+// heldMirror is a mirror run whose request to the remote is held, with the
+// push deadline it started and the held request's hang-up.
+type heldMirror struct {
+	mirrorRun
+	deadline cuedStart
+	released <-chan struct{}
+}
+
+// mirrorRig is the field topology of the mirror deadline tests: a workspace
+// at root, under base, with a real git remote and one real unpushed commit.
+// Its mirror runs in-process, as the run's own hidden subcommand, and so does
+// every command; each is handed the test's environment.
 type mirrorRig struct {
-	t                   *testing.T
-	base, root, gitPath string
-	// lit is the real lit the mirror runs as, built before the rig times
-	// anything.
-	lit string
-	// deadlines is what the mirror runs are handed: the suite's, until a
-	// test whose subject is the push deadline sets its own (pushUnder).
-	deadlines deadline.Deadlines
-	// gitShim is a directory put ahead of PATH for the mirror runs; empty
-	// puts nothing there.
-	gitShim string
+	t          *testing.T
+	base, root string
 }
 
-// start starts args on its own goroutine under timeout, the unbounded-run
-// tripwire: a run still going at timeout returns an error that says so.
-func (r *mirrorRig) start(timeout time.Duration, args ...string) mirrorRun {
+// startMirror starts the mirror's hidden subcommand, handed what a command in
+// root hands the mirror it spawns, with its push deadline started on timer.
+func (r *mirrorRig) startMirror(timer deadline.Timer) mirrorRun {
 	out := &lockedBuffer{}
-	done := make(chan mirrorResult, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := r.runUnder(ctx, out, args)
-		if err != nil && ctx.Err() != nil {
-			err = fmt.Errorf("Run(%v) still blocked after %s — the run is unbounded", args, timeout)
-		}
-		done <- mirrorResult{out: out, err: err}
-	}()
-	return mirrorRun{done: done}
+	inv := dirInvocation(r.t, r.root, out, out, workerArgv(r.t, r.root, backgroundMirrorSubcommand))
+	inv.Stdin = strings.NewReader(workerHandoffStdin(r.t, r.root))
+	inv.PushDeadline = timer
+	return r.start(inv, out)
 }
 
-// run is start's result, failing the test on a run the tripwire cut.
-func (r *mirrorRig) run(timeout time.Duration, args ...string) (*lockedBuffer, error) {
-	res := <-r.start(timeout, args...).done
-	if res.err != nil && strings.Contains(res.err.Error(), "the run is unbounded") {
-		r.t.Fatalf("%v:\noutput:\n%s", res.err, res.out.String())
-	}
-	return res.out, res.err
-}
-
-// pushUnder hands the rig's mirror runs push as their push deadline, and the
-// suite's for every other figure.
-func (r *mirrorRig) pushUnder(push time.Duration) {
+// run runs args in root to its end. A run still going at the suite's stall
+// bound is hung, and fails the test.
+func (r *mirrorRig) run(args ...string) (string, error) {
 	r.t.Helper()
-	figures := suiteenv.Deadlines().Figures()
-	figures.MirrorPush = push
-	d, err := deadline.Of(figures)
-	if err != nil {
-		r.t.Fatalf("hand the mirror runs a push deadline of %s: %v", push, err)
-	}
-	r.deadlines = d
+	out := &lockedBuffer{}
+	err := r.start(dirInvocation(r.t, r.root, out, out, args), out).wait(r.t)
+	return out.String(), err
 }
 
-func (r *mirrorRig) runUnder(ctx context.Context, out *lockedBuffer, args []string) error {
-	if len(args) == 0 || args[0] != backgroundMirrorSubcommand {
-		errCh := make(chan error, 1)
-		go func() { errCh <- Run(ctx, dirInvocation(r.t, r.root, out, out, args)) }()
+// start runs inv in-process on its own goroutine, writing to out. The run is
+// cancelled when the test ends and waited for, so no run outlives the test
+// that started it; one still going the stall bound after that fails it.
+func (r *mirrorRig) start(inv Invocation, out *lockedBuffer) mirrorRun {
+	ctx, cancel := context.WithCancel(context.Background())
+	done, finished := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- Run(ctx, inv)
+	}()
+	r.t.Cleanup(func() {
+		cancel()
 		select {
-		case err := <-errCh:
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-finished:
+		case <-time.After(suiteenv.StallBound):
+			r.t.Errorf("Run(%v) outlived its test by %s", inv.Args, suiteenv.StallBound)
 		}
-	}
-	env := runEnv(r.t)
-	if r.gitShim != "" {
-		env = env.With("PATH=" + r.gitShim + string(os.PathListSeparator) + env.Get("PATH"))
-	}
-	cmd := exec.CommandContext(ctx, r.lit, args...)
-	cmd.Dir, cmd.Env = r.root, env.List()
-	cmd.Stdin = strings.NewReader(workerHandoffStdinUnder(r.t, r.root, r.deadlines))
-	cmd.Stdout, cmd.Stderr = out, out
-	// A descendant that outlives the kill holds the output pipes open; without
-	// a bound on that, Run never returns and the tripwire never fires.
-	cmd.WaitDelay = 5 * time.Second
-	return cmd.Run()
+	})
+	return mirrorRun{done: done, out: out}
 }
 
-// setupMirrorDeadlineRepo seeds the shared field topology of the mirror
-// deadline tests: a workspace with a real git+file remote, lit initialized,
-// the remote's dolt ref established with real git, and one real unpushed
-// commit so a mirror cycle has work to reach the wedged subprocess. The real
-// lit the mirror runs as is built first, before the rig or its test times
-// anything (realLit).
+// await waits for signal, the moment what happened. A mirror run that ends
+// first, or a signal that does not come by the stall bound, fails the test;
+// the zero mirrorRun ends never.
+func (r *mirrorRig) await(signal <-chan struct{}, mirror mirrorRun, what string) {
+	r.t.Helper()
+	select {
+	case <-signal:
+	case <-mirror.done:
+		r.t.Fatalf("the mirror finished before %s:\noutput:\n%s", what, mirror.out.String())
+	case <-time.After(suiteenv.StallBound):
+		r.t.Fatalf("%s did not happen within %s", what, suiteenv.StallBound)
+	}
+}
+
+// holdMirror starts the mirror on a deadline the test expires, with the
+// remote holding the mirror's first request for service, and returns once
+// that request is held (what) and the push deadline has started at the run's
+// figure.
+func (r *mirrorRig) holdMirror(remote *remoteWedge, service, what string) heldMirror {
+	r.t.Helper()
+	engaged, released := remote.hold(service)
+	push := deadlineOnCue(r.t)
+	mirror := r.startMirror(push)
+	r.await(engaged, mirror, what)
+	return heldMirror{mirrorRun: mirror, deadline: r.startedAtTheRunsFigure(push), released: released}
+}
+
+// cut expires a held mirror's push deadline and waits for the cut to reach
+// the remote (what) and the run to end. The mirror is best-effort and exits
+// 0, and its cycle log reports the attempted push the deadline cut: the
+// held request came after the clone's session opened.
+func (r *mirrorRig) cut(mirror heldMirror, what string) {
+	r.t.Helper()
+	mirror.deadline.expire()
+	r.await(mirror.released, mirrorRun{}, what)
+	if err := mirror.wait(r.t); err != nil {
+		r.t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", err, mirror.out.String())
+	}
+	if !strings.Contains(mirror.out.String(), "attempted=true push_deadline_cut=true") {
+		r.t.Fatalf("cycle log does not report the attempted push the deadline cut:\noutput:\n%s", mirror.out.String())
+	}
+}
+
+// startedAtTheRunsFigure is push's one start, which must be at the push
+// deadline the rig's runs are handed: the suite's.
+func (r *mirrorRig) startedAtTheRunsFigure(push *cuedDeadline) cuedStart {
+	r.t.Helper()
+	start := push.started(r.t)
+	if want := runEnv(r.t).Deadlines().MirrorPush(); start.d != want {
+		r.t.Fatalf("the mirror started its push deadline at %s; want the run's %s", start.d, want)
+	}
+	return start
+}
+
+// setupMirrorDeadlineRepo seeds the rig over a file remote.
 func setupMirrorDeadlineRepo(t *testing.T) *mirrorRig {
 	t.Helper()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not available")
-	}
-	lit := realLit(t)
+	return seedMirrorRepo(t, func(bare string) string { return bare })
+}
 
+// setupWedgedRemoteRepo seeds the rig over a remote served by remoteWedge,
+// which every request of the seeding passes through.
+func setupWedgedRemoteRepo(t *testing.T) (*mirrorRig, *remoteWedge) {
+	t.Helper()
+	var remote *remoteWedge
+	rig := seedMirrorRepo(t, func(bare string) string {
+		remote = serveRemote(t, bare)
+		return remote.url
+	})
+	return rig, remote
+}
+
+// seedMirrorRepo seeds the field topology of the mirror deadline tests: a
+// workspace whose origin is the bare repository at the URL origin gives for
+// it, lit initialized, the remote's dolt ref established with real git, and
+// one real unpushed commit so a mirror cycle has work to push.
+func seedMirrorRepo(t *testing.T, origin func(bare string) string) *mirrorRig {
+	t.Helper()
 	base := t.TempDir()
 	root := filepath.Join(base, "workspace")
 	if err := os.Mkdir(root, 0o755); err != nil {
@@ -439,200 +356,26 @@ func setupMirrorDeadlineRepo(t *testing.T) *mirrorRig {
 	runGit(t, root, "add", "-A")
 	runGit(t, root, "commit", "-m", "seed")
 
-	remoteGit := filepath.Join(base, "remote.git")
 	runGit(t, base, "init", "--bare", "remote.git")
-	runGit(t, root, "remote", "add", "origin", remoteGit)
+	runGit(t, root, "remote", "add", "origin", origin(filepath.Join(base, "remote.git")))
 	runGit(t, root, "push", "-u", "origin", "HEAD")
 	setRunEnv(t, "HOME", base)
 
-	rig := &mirrorRig{t: t, base: base, root: root, gitPath: gitPath, lit: lit, deadlines: suiteenv.Deadlines()}
-	if out, err := rig.run(60*time.Second, "init", "--skip-hooks"); err != nil {
-		t.Fatalf("lit init: %v\noutput:\n%s", err, out.String())
+	rig := &mirrorRig{t: t, base: base, root: root}
+	if out, err := rig.run("init", "--skip-hooks"); err != nil {
+		t.Fatalf("lit init: %v\noutput:\n%s", err, out)
 	}
-	// First dolt push establishes the remote's dolt ref and upstream, with real
-	// git, so the wedged run is the mirror's ordinary incremental push.
-	if out, err := rig.run(60*time.Second, "sync", "push", "--set-upstream"); err != nil {
-		t.Fatalf("bootstrap lit sync push: %v\noutput:\n%s", err, out.String())
+	// First dolt push establishes the remote's dolt ref and upstream, so the
+	// mirror's is the ordinary incremental push.
+	if out, err := rig.run("sync", "push", "--set-upstream"); err != nil {
+		t.Fatalf("bootstrap lit sync push: %v\noutput:\n%s", err, out)
 	}
 	// A real unpushed commit, so the mirror's push has work and must reach the
-	// wedged git subprocess rather than short-circuiting as up-to-date.
-	if out, err := rig.run(60*time.Second, "new", "--type", "epic", "--title", "hold-budget probe", "--topic", "demo"); err != nil {
-		t.Fatalf("lit new (pre-wedge): %v\noutput:\n%s", err, out.String())
+	// remote rather than short-circuiting as up-to-date.
+	if out, err := rig.run("new", "--type", "epic", "--title", "hold-budget probe", "--topic", "demo"); err != nil {
+		t.Fatalf("lit new: %v\noutput:\n%s", err, out)
 	}
 	return rig
-}
-
-// installGitWedge gives the rig's mirror runs a git shim wedging the named git
-// subcommand in an indefinite sleep — every other git call passes through to
-// the real binary — and stamps a marker first, so a test can prove the deadline
-// cut a genuinely hung subprocess rather than a call that never ran. Returns
-// the marker path.
-func installGitWedge(t *testing.T, rig *mirrorRig, subcommand string) (wedgeMarker string) {
-	t.Helper()
-	wedgeMarker = filepath.Join(rig.base, "wedge-engaged")
-	shimDir := filepath.Join(rig.base, "git-shim")
-	if err := os.Mkdir(shimDir, 0o755); err != nil {
-		t.Fatalf("mkdir shim dir: %v", err)
-	}
-	shim := fmt.Sprintf(`#!/bin/sh
-for a in "$@"; do
-  case "$a" in
-    %s)
-      : > %s
-      exec /bin/sleep 600
-      ;;
-  esac
-done
-exec %s "$@"
-`, subcommand, shellquote.Quote(wedgeMarker), shellquote.Quote(rig.gitPath))
-	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
-		t.Fatalf("write git shim: %v", err)
-	}
-	rig.gitShim = shimDir
-	return wedgeMarker
-}
-
-// shrinkMirrorPushDeadline sets the rig's mirror runs' push deadline to the
-// wedged run's — margin over the healthy cycle measured on this machine — so a
-// wedged push cuts in seconds.
-//
-// It is the one home of that derivation, and handing the deadline back is
-// what keeps it one: the tripwire and the ceiling below take the deadline as
-// data, so neither reads it back out of the rig it would then have to be
-// called after. The ordering is a data dependency rather than a line of prose
-// asking for it. [LAW:one-source-of-truth] [LAW:no-ambient-temporal-coupling]
-func shrinkMirrorPushDeadline(t *testing.T, rig *mirrorRig, healthyCycle time.Duration) time.Duration {
-	t.Helper()
-	wedged := wedgeDeadlineMargin * healthyCycle
-	rig.pushUnder(wedged)
-	t.Logf("healthy mirror cycle measured at %s; wedged run's push deadline %s",
-		healthyCycle.Round(time.Millisecond), wedged.Round(time.Millisecond))
-	return wedged
-}
-
-// wedgeDeadlineMargin is how far above a measured healthy cycle the shrunk
-// deadline sits, and why these tests name no duration at all.
-//
-// A deadline is a stall detector: its whole claim is that work still running
-// at the deadline has stopped making progress, and that claim is false the
-// moment the deadline lands inside the cost of healthy work. A flat shrink
-// makes the same mistake one level down: it is a wall-clock bet against setup
-// this test does not own. Under heavy load a cycle can spend longer than any
-// named figure between opening its engine and spawning git push, so the budget
-// fires before the wedge can engage and the run reports the invariant broken
-// when it has only failed to reach it. Raising the number moves that threshold
-// without removing the bet.
-//
-// So the base is measured rather than named, and this is the margin over it.
-// One whole healthy cycle is already a strict over-estimate of what has to fit
-// under the deadline — it includes a completed push and the close, while only
-// the work BEFORE the wedge engages must fit — and the factor covers load
-// moving between the sample and the wedged run. It is deliberately this test's
-// own number and not store's mirrorPushStallFactor, which is margin over a
-// recorded tail rather than over a single sample; sharing the value would claim
-// a derivation that is not there. [LAW:no-ambient-temporal-coupling]
-const wedgeDeadlineMargin = 2
-
-// measureHealthyMirrorCycle runs one unwedged mirror cycle and reports what a
-// healthy cycle costs on THIS machine right now — the figure the wedged run's
-// deadline and tripwire are both derived from. It leaves behind the unpushed
-// commit the timed cycle consumed, so it hands back the fixture it was given.
-//
-// It must run BEFORE installGitWedge (a cycle timed through the shim would be
-// timing the wedge). Running before the shrink needs no saying: the shrink
-// takes this function's result. A sample that was itself cut is censored — the
-// deadline standing in for the work — so a cut sample is a failure here rather
-// than a smaller number. So is a sample whose push failed fast: the mirror is
-// best-effort and exits clean either way, and a rejected push is cheaper than
-// a landed one. Whether the push landed is read from the
-// push-outcome marker, the one record of that fact, and the marker must be
-// this sample's rather than the bootstrap push's. [LAW:no-silent-failure]
-// [LAW:one-source-of-truth]
-func measureHealthyMirrorCycle(t *testing.T, rig *mirrorRig) time.Duration {
-	t.Helper()
-	started := time.Now()
-	// The sample runs under the production deadline, so its hung bound is that
-	// deadline's, not a figure of this test's choosing. [LAW:one-source-of-truth]
-	out, err := rig.run(unboundedRunTripwire(0, rig.deadlines.MirrorPush()), workerArgv(t, rig.root, backgroundMirrorSubcommand)...)
-	healthyCycle := time.Since(started)
-	if err != nil {
-		t.Fatalf("unwedged mirror cycle failed, so there is no healthy cost to size the wedged run against: %v\noutput:\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "attempted=true push_deadline_cut=false") {
-		t.Fatalf("the sample cycle was cut or never attempted under the production deadline, so its cost is not the cost of a healthy cycle:\noutput:\n%s", out.String())
-	}
-	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
-	now := time.Now()
-	outcome, age, recorded := lastPushOutcome(testStderr(t), ws, now)
-	if !recorded || outcome.Decision != pushDecisionPushed || age > now.Sub(started) {
-		t.Fatalf("the sample cycle did not land a push (outcome %+v, recorded %t, %s old against a %s sample), so its cost is not the cost of a healthy cycle:\noutput:\n%s",
-			outcome, recorded, age, now.Sub(started), out.String())
-	}
-	if probe, probeErr := rig.run(90*time.Second, "new", "--type", "epic", "--title", "post-measurement probe", "--topic", "demo"); probeErr != nil {
-		t.Fatalf("re-seed the unpushed commit the sample cycle pushed: %v\noutput:\n%s", probeErr, probe.String())
-	}
-	return healthyCycle
-}
-
-// unboundedRunTripwire is when a mirror run is hung rather than working: the
-// measured work ahead of the wedge (none for the sample, which has no measure
-// yet and no wedge), the deadline in force for this run, and the lag a cut
-// takes to unwind — then the same margin again, because a tripwire that lands
-// on legal work reports the wrong failure.
-func unboundedRunTripwire(healthyCycle, wedgedDeadline time.Duration) time.Duration {
-	return wedgeDeadlineMargin * (healthyCycle + wedgedDeadline + deadline.MirrorPushCancelLagObserved)
-}
-
-// awaitWedge waits for the shim to stamp its marker — the instant the wedged
-// push began — or for the mirror to finish first, which proves nothing about a
-// push in flight and says so. Polling is the only way to observe another
-// process's file write; the bound is the run's own tripwire.
-func awaitWedge(t *testing.T, wedgeMarker string, tripwire time.Duration, mirror mirrorRun) time.Time {
-	t.Helper()
-	deadline := time.Now().Add(tripwire)
-	for {
-		if marker, err := os.Stat(wedgeMarker); err == nil {
-			return marker.ModTime()
-		}
-		select {
-		case res := <-mirror.done:
-			t.Fatalf("the mirror finished before its push engaged the wedge, so the mutation would have raced nothing:\noutput:\n%s", res.out.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the wedge never engaged within %s", tripwire)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-// wedgeEngagedAt is the vacuous-pass guard and the push's clock in one. The
-// shim stamps its marker before it sleeps, so the marker exists only if the
-// wedged git subcommand genuinely ran, and its timestamp is the instant the
-// hang began. A run whose deadline fired first proves nothing and says so.
-func wedgeEngagedAt(t *testing.T, wedgeMarker, wedged string, out *lockedBuffer) time.Time {
-	t.Helper()
-	marker, err := os.Stat(wedgeMarker)
-	if err != nil {
-		t.Fatalf("the wedge never engaged (marker missing: %v) — the %s short-circuited and the test proved nothing:\noutput:\n%s", err, wedged, out.String())
-	}
-	return marker.ModTime()
-}
-
-// assertPushEndedWithinItsCeiling pins where a cut push ends, measured from
-// the wedge and not from the cycle's start: everything before the wedge engaged
-// is work whose cost this test does not own, and folding it into the bound
-// would be a wall-clock bet.
-//
-// The bound is the deadline plus the lag cancellation takes to unwind — the
-// deadline package's own MirrorPushCancelLagObserved. [LAW:one-source-of-truth]
-func assertPushEndedWithinItsCeiling(t *testing.T, wedgedAt, cycleEnded time.Time, wedgedDeadline time.Duration, out *lockedBuffer) {
-	t.Helper()
-	ceiling := wedgedDeadline + deadline.MirrorPushCancelLagObserved
-	if held := cycleEnded.Sub(wedgedAt); held > ceiling {
-		t.Fatalf("the mirror's push ran %s past the wedge (deadline %s, ceiling %s) — the deadline is not working:\noutput:\n%s",
-			held.Round(time.Millisecond), wedgedDeadline, ceiling, out.String())
-	}
 }
 
 // TestDeadlineCutFramingSurvivesTheBanner pins the claim the two cut
