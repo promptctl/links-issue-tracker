@@ -450,13 +450,16 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 	for _, tc := range []struct {
 		name, through, want string
 	}{
+		// The gitdir's own ".." after a symlink, which cleaning before the walk
+		// would apply to the link's name.
+		{"relative, climbing out of a symlink in the gitdir itself", "S/../N", filepath.Join(walk, "real", "N", "wt")},
 		{"relative, through a link whose target climbs out of a symlink", "L", filepath.Join(walk, "real", "N", "wt")},
 		{"relative, through a dangling link with an absolute target", "A", filepath.Join(walk, "abs", "missing", "wt")},
 		{"relative, through as many links as git follows", "c1", filepath.Join(walk, "chainreal", "wt")},
 		{"relative, through one link more than git follows", "c0", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			privateGitDir := filepath.Join(walk, "common", "worktrees", tc.through)
+			privateGitDir := filepath.Join(walk, "common", "worktrees", strings.ReplaceAll(tc.through, "/", "-"))
 			if err := os.MkdirAll(privateGitDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
