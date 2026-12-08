@@ -131,6 +131,7 @@ var (
 
 	reasonCorruptionDetected = commandReason{"corruption_detected", ExitCorruption}
 	reasonParentCycle        = commandReason{"parent_cycle", ExitCorruption}
+	reasonStoreRootMissing   = commandReason{"store_root_missing", ExitCorruption}
 )
 
 // commandErrorReason maps a typed error to its reason, and so to its exit code.
@@ -227,12 +228,20 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 		return reasonOwnerApprovalRequired
 	}
 	// A hierarchy that loops is corruption with one known repair, which `lit
-	// doctor --fix integrity` is not, so it precedes the corruption arm: a
+	// doctor --fix=integrity` is not, so it precedes the corruption arm: a
 	// doctor report that found the loop carries it as its cause.
 	// [LAW:one-type-per-behavior]
 	var parentCycle storage.ParentCycleError
 	if errors.As(err, &parentCycle) {
 		return reasonParentCycle
+	}
+	// A store whose manifest names a root its journal lost. Every command that
+	// opens the store refuses the same way, doctor included, so it must reach
+	// neither the default's retry nor corruption_detected's doctor repair.
+	// [LAW:one-type-per-behavior]
+	var rootMissing store.StoreRootMissingError
+	if errors.As(err, &rootMissing) {
+		return reasonStoreRootMissing
 	}
 	var corruption CorruptionError
 	if errors.As(err, &corruption) {
@@ -491,8 +500,14 @@ func commandErrorRemediation(reason commandReason) string {
 		// The message names the loop and the repair; this line says only that
 		// nothing else will clear it. [LAW:one-source-of-truth]
 		return "Do not retry unchanged: the loop stays until one of its parent edges is replaced. Break it the way the message above names, then rerun the command."
+	case reasonStoreRootMissing:
+		// `lit snapshots` reads the snapshot directory, not the store, so it
+		// runs where every other command refuses. A restore discards what was
+		// written after the snapshot, so it is gated the way
+		// migration_quarantined gates its restore.
+		return "Do not retry, and do not run `lit doctor`: the store's journal lost the root its manifest names, and every command that opens the store refuses the same way. `lit snapshots list` names the snapshots this workspace holds, and `lit snapshots restore <name>` sets the damaged store aside and puts that snapshot in its place. " + agentInstructionsOpen + "A restore discards everything written after the snapshot was taken: restore only when the user directs it, and until then surface this refusal to the user as blocking." + agentInstructionsClose
 	case reasonCorruptionDetected:
-		return "Run `lit doctor --fix integrity` and retry. " + agentInstructionsOpen + "This command is idempotent and safe to run without confirmation." + agentInstructionsClose
+		return "Run `lit doctor --fix=integrity` and retry. " + agentInstructionsOpen + "This command is idempotent and safe to run without confirmation." + agentInstructionsClose
 	case reasonTransientGcContention:
 		// `lit doctor --fix` is not named: doctor opens the store through the
 		// same convergence, and its fixes (integrity, rank) clear neither

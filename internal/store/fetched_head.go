@@ -585,10 +585,51 @@ func loadDoltDB(ctx context.Context, url string, params map[string]any) (*doltdb
 // out and no holder record to leave: the open is dolt's loader with the
 // journal on and the singleton cache off, and nothing else.
 func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB, error) {
-	nomsDir := filepath.Join(cloneRoot, doltDatabaseName, dbfactory.DoltDataDir)
-	ddb, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
+	return openStoreCopy(ctx, cloneRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
+}
+
+// RefuseCopyWithoutRoot is the one decision of which copies a snapshot never
+// lists, and dbsnapshot.Take asks it of every copy before listing it: a copy
+// of a store whose journal lost its manifest's root, refused as a
+// StoreRootMissingError. Every other copy is listed, damaged or not. A
+// snapshot preserves a store for a repair, so damage a repair cuts, a journal
+// with records past a gap above all, is what one exists to keep. A store whose
+// journal lost its root has no repair: no command opens it, and a restore sets
+// it aside rather than deleting it, so a copy of it would keep nothing and list
+// the damage as a recovery point. An open that fails for any other reason lists
+// the copy, as every snapshot was listed before this refusal: whether the root
+// is held is the fork's one check (requireManifestRootHeld), which answers the
+// same for a read-only open as for a writable one, journal file or none. It
+// opens the copy read-only, so asking changes nothing in it.
+// [LAW:one-source-of-truth] [LAW:single-enforcer]
+func RefuseCopyWithoutRoot(ctx context.Context, copyRoot string) error {
+	ddb, err := openStoreCopy(ctx, copyRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}, dbfactory.JournalReadOnlyParam: struct{}{}})
+	var rootMissing StoreRootMissingError
+	switch {
+	case errors.As(err, &rootMissing):
+		return err
+	case err != nil:
+		return nil
+	}
+	return ddb.Close()
+}
+
+// openStoreCopy opens the Dolt database of a copy of a workspace's store,
+// rooted at copyRoot, without a SQL engine. Dolt's loader reads no chunk, so
+// the open reads the copy's branches, which reads its root chunk: a copy whose
+// journal lost its manifest's root fails here, as a StoreRootMissingError,
+// rather than at whichever read reaches the root first.
+// [LAW:no-silent-failure]
+func openStoreCopy(ctx context.Context, copyRoot string, params map[string]any) (_ *doltdb.DoltDB, err error) {
+	nomsDir := filepath.Join(copyRoot, doltDatabaseName, dbfactory.DoltDataDir)
+	ddb, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), params)
+	if err == nil {
+		if _, err = ddb.GetBranches(ctx); err != nil {
+			err = errors.Join(err, ddb.Close())
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("open the clone's chunk store at %s: %w", nomsDir, err)
+		return nil, fmt.Errorf("open the chunk store copied to %s: %w", nomsDir, wrapStoreRootMissing(err))
 	}
 	return ddb, nil
 }

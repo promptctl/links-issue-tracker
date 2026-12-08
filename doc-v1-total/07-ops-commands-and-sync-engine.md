@@ -244,7 +244,7 @@ Rows and access: `create` (read), `list` (read), `restore` (write) (`backup.go`)
 
 Rows: `new`, `list`, `restore`; snapshot dir `<StorageDir>/snapshots` (`snapshots.go`).
 
-- **`new [--label <text>]`**: any positional is a usage error (the likely `snapshots new nightly` typo). Takes three holds in order — workspace shared, Dolt journal exclusive, commit lock — released LIFO with release failures joined into the error; refuses when a pending-adopt marker exists; prints `<name> <path>` **the moment the snapshot exists**, before pruning and even beside a later failure. Retention pruning (config `snapshot.retention_budget`, default 5, must be >0) runs after the workspace hold is released, under the commit lock only, and only over *user* snapshots — migration/downgrade/reconcile snapshots are excluded (`snapshots.go`; `config.go`).
+- **`new [--label <text>]`**: any positional is a usage error (the likely `snapshots new nightly` typo). Takes three holds in order — workspace shared, Dolt journal exclusive, commit lock — released LIFO with release failures joined into the error; refuses when a pending-adopt marker exists; lists no snapshot of a store whose journal lost the root its manifest names (`store_root_missing`), and lists one of any other damaged store, which a repair would cut; prints `<name> <path>` **the moment the snapshot exists**, before pruning and even beside a later failure. Retention pruning (config `snapshot.retention_budget`, default 5, must be >0) runs after the workspace hold is released, under the commit lock only, and only over *user* snapshots — migration/downgrade/reconcile snapshots are excluded (`snapshots.go`; `config.go`).
 - **`list`**: `<name> <created RFC3339> <path>` per snapshot (`snapshots.go`).
 - **`restore <name>`**: exactly one positional. Holds the workspace exclusively for the whole restore; the swap runs under the commit lock. If the restore failed after the live database directory was rotated aside, the error names the rotated path holding the workspace's data. Success prints `restored <name>` (plus `rotated_to=<path>` when a rotation happened) (`snapshots.go`).
 
@@ -325,6 +325,7 @@ The eight embedded assets (all also ejectable):
 | Persistent divergence | `doctor` | `SyncFailureError` | 5 |
 | Store corruption | `doctor` | `CorruptionError` (reason `parent_cycle` when the report names a parent loop) | 7 |
 | Parent loop | `ls` and any read that hydrates the loop's epics; a rank verb whose walk up the parent chain meets a loop | `storage.ParentCycleError`, reason `parent_cycle` | 7 |
+| Store's journal lost the root its manifest names | any command that opens the store, and `snapshots new`, which lists no snapshot; `snapshots list` and `snapshots restore` still run | `store.StoreRootMissingError`, reason `store_root_missing` | 7 |
 | Changes since the last restore | `backup restore` without `--force` | `RestoreOverwriteError` (reason `restore_would_overwrite`) | 5 |
 | `--latest` + `--path` | `backup restore` | `UsageError` | 2 |
 | Existing override without `--force` | `quickstart --eject` | `MergeConflictError`, nothing written | 5 |

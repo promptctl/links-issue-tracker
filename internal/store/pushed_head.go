@@ -364,7 +364,7 @@ func openChunkStoreForRefWrite(ctx context.Context, root string, hold *lockHold)
 	}
 	openErr := backoff.Retry(open, backoff.WithContext(hold.wait, ctx))
 	hold.reportWait(ctx, openErr)
-	if err := wrapEngineOpenContention(openErr, root); err != nil {
+	if err := wrapEngineOpenError(openErr, root); err != nil {
 		hold.end()
 		return nil, nil, fmt.Errorf("open dolt chunk store at %s: %w", nomsDir, err)
 	}

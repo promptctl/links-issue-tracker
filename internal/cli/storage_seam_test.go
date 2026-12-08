@@ -113,6 +113,10 @@ var doltWorkspaceMachinery = map[string][]string{
 	},
 	// Reading a snapshot's provenance out of its name, for the snapshots listing.
 	"snapshot naming": {"IsAutomaticSnapshotName", "IsMigrationSnapshotName"},
+	// The store's one decision of which copies a snapshot never lists, asked of
+	// a user snapshot's copy under the copy's holds, with no engine open, before
+	// dbsnapshot.Take lists it.
+	"snapshot refusal": {"RefuseCopyWithoutRoot"},
 	// Lifeboat: raw-table recovery for a workspace the engine will not open, so
 	// by definition it cannot go through the contract.
 	"lifeboat recovery": {
@@ -227,7 +231,7 @@ var doltWorkspaceMachinery = map[string][]string{
 		"UnsupportedSchemaVersionError", "QuarantineBlockError", "RemoteSchemaAheadError", "SchemaCeilingPushError",
 		"SchemaCeilingLiftError", "SchemaCeilingError", "RaiseLift",
 		"SchemaRaiseRequiresReleaseError", "SchemaLoweringRequiresHoldError", "DowngradeTargetAheadError",
-		"OwnerApprovalRequiredError",
+		"OwnerApprovalRequiredError", "StoreRootMissingError",
 		"SchemaConvergenceError", "ConvergenceStep", "ConvergenceSteps",
 		"ActClearCause", "ActRestoreSnapshot", "ActEscalate",
 	},

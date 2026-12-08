@@ -61,7 +61,7 @@ func TestMigrateSnapshotNoOpOpenTakesNoSnapshot(t *testing.T) {
 	// The copy carries no snapshots, so give it the one its creating Open
 	// took: a no-op Open that removed or pruned it must change the count.
 	label := formatMigrationSnapshotLabel(time.Now())
-	if _, err := dbsnapshot.Take(ctx, testStderr(), doltRoot, label); err != nil {
+	if _, err := dbsnapshot.Take(ctx, testStderr(), doltRoot, label, RefuseCopyWithoutRoot); err != nil {
 		t.Fatalf("Take migration snapshot error = %v", err)
 	}
 	snapsBefore, err := dbsnapshot.List(doltRoot)
@@ -215,7 +215,7 @@ func TestMigrateSnapshotPruneEnforcesRetention(t *testing.T) {
 	// touch them at all.
 	for i := 0; i < automaticSnapshotsPerKind+5; i++ {
 		label := formatMigrationSnapshotLabel(time.Now().Add(time.Duration(i) * time.Nanosecond))
-		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, label); err != nil {
+		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, label, RefuseCopyWithoutRoot); err != nil {
 			t.Fatalf("Take migration-shaped snapshot %d error = %v", i, err)
 		}
 	}
@@ -354,13 +354,13 @@ func TestMigrationPruneSparesUserSnapshots(t *testing.T) {
 	// plus several extra migration snapshots beyond the migration retention.
 	const userSnaps = 25
 	for i := 0; i < userSnaps; i++ {
-		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, "user"); err != nil {
+		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, "user", RefuseCopyWithoutRoot); err != nil {
 			t.Fatalf("Take user snapshot %d: %v", i, err)
 		}
 	}
 	for i := 0; i < automaticSnapshotsPerKind+5; i++ {
 		label := formatMigrationSnapshotLabel(time.Now().Add(time.Duration(i) * time.Nanosecond))
-		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, label); err != nil {
+		if _, err := dbsnapshot.Take(context.Background(), testStderr(), doltRoot, label, RefuseCopyWithoutRoot); err != nil {
 			t.Fatalf("Take migration snapshot %d: %v", i, err)
 		}
 	}

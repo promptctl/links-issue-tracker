@@ -189,7 +189,7 @@ with its code (`error_output.go`):
 - 4: `entity_not_found`, `version_not_found`
 - 5: `merge_conflict`, `owner_approval_required`, `restore_would_overwrite`, `sync_divergence`
 - 6: `no_ready_work`, `scope_exhausted`, `scope_narrowed`, `state_already_holds`
-- 7: `corruption_detected`, `parent_cycle`
+- 7: `corruption_detected`, `parent_cycle`, `store_root_missing`
 
 Error types defined in `errors.go`: `RestoreOverwriteError`, `MergeConflictError`,
 `CorruptionError{Message string; Cause error}` — `Error()` is `Message`,
@@ -231,39 +231,40 @@ types gets the reason of the earliest one:
 8. `store.RemoteUnreachableError` → `remote_unreachable`
 9. `ownerApprovalRefusalError` → `owner_approval_required`
 10. `storage.ParentCycleError` → `parent_cycle` (also reached through a `CorruptionError` whose `Cause` is one)
-11. `CorruptionError` → `corruption_detected`
-12. `UnknownCommandError` → `unknown_command`
-13. `RetiredCommandError` → `retired_command`
-14. `UsageError` → `usage_error`
-15. any error implementing `model.Refusal` → `validation_refused`
-16. `templateShapeError` → `template_shape_refused`
-17. `model.StateRequestError` → `state_already_holds` when its `Satisfied()`
+11. `store.StoreRootMissingError` → `store_root_missing`
+12. `CorruptionError` → `corruption_detected`
+13. `UnknownCommandError` → `unknown_command`
+14. `RetiredCommandError` → `retired_command`
+15. `UsageError` → `usage_error`
+16. any error implementing `model.Refusal` → `validation_refused`
+17. `templateShapeError` → `template_shape_refused`
+18. `model.StateRequestError` → `state_already_holds` when its `Satisfied()`
     is true (for `ContainerActionError`: the epic has at least one child, its
     derived state already equals the requested one, and no child remains
     unfinished; for `RetentionError`: the `Retain` cell says so), otherwise
     `validation_refused`
-18. `Exhausted` → `scope_exhausted`
-19. `Narrowed` → `scope_narrowed`
-20. `NoWork` → `no_ready_work`
-21. `UnsupportedError` → `unsupported_flag`
-22. `takeoverUnconfirmedError` → `takeover_unconfirmed`
-23. `purgeUnconfirmedError` → `purge_unconfirmed`
-24. `OutsideWorkspaceError` → `outside_git_workspace`
-25. `errors.Is(err, store.ErrWorkspaceNotInitialized)` → `workspace_not_initialized`
-26. `*store.QuarantineBlockError` → `migration_quarantined`
-27. `workspace.StoredPrefixError` → `stored_prefix_refused`
-28. `errors.Is(err, workspace.ErrIssuePrefixRefused)` → `validation_refused`
-    (`StoredPrefixError` unwraps to this sentinel; step 27 catches it first)
-29. `BulkError` → `bulkReason`: the reason every item the run ran classifies
+19. `Exhausted` → `scope_exhausted`
+20. `Narrowed` → `scope_narrowed`
+21. `NoWork` → `no_ready_work`
+22. `UnsupportedError` → `unsupported_flag`
+23. `takeoverUnconfirmedError` → `takeover_unconfirmed`
+24. `purgeUnconfirmedError` → `purge_unconfirmed`
+25. `OutsideWorkspaceError` → `outside_git_workspace`
+26. `errors.Is(err, store.ErrWorkspaceNotInitialized)` → `workspace_not_initialized`
+27. `*store.QuarantineBlockError` → `migration_quarantined`
+28. `workspace.StoredPrefixError` → `stored_prefix_refused`
+29. `errors.Is(err, workspace.ErrIssuePrefixRefused)` → `validation_refused`
+    (`StoredPrefixError` unwraps to this sentinel; step 28 catches it first)
+30. `BulkError` → `bulkReason`: the reason every item the run ran classifies
     as (by this same classifier) when they all share one — so only when no
     item landed — else `bulk_partial_failure`
-30. `store.WorkspaceWriteBlockedError` → `workspace_write_blocked` (it unwraps
+31. `store.WorkspaceWriteBlockedError` → `workspace_write_blocked` (it unwraps
     to `store.ErrTransientGCContention`; this step catches it first)
-31. `errors.Is(err, store.ErrWorkspaceBusy)`,
+32. `errors.Is(err, store.ErrWorkspaceBusy)`,
     `errors.Is(err, workspace.ErrConfigBusy)` or `errors.Is(err, backup.ErrBusy)`
     → `workspace_busy`
-32. `errors.Is(err, store.ErrTransientGCContention)` → `transient_gc_contention`
-33. anything else → `command_failed`
+33. `errors.Is(err, store.ErrTransientGCContention)` → `transient_gc_contention`
+34. anything else → `command_failed`
 
 `commandErrorRemediation(reason)` (`error_output.go`), verbatim strings. An
 empty string means no `remediation:` line is printed:
@@ -283,7 +284,8 @@ empty string means no `remediation:` line is printed:
 - `workspace_busy`: "" (empty — each wrapping message carries its own retry guidance)
 - `owner_approval_required`: "" (empty — the refusal message carries the steps)
 - `parent_cycle`: "Do not retry unchanged: the loop stays until one of its parent edges is replaced. Break it the way the message above names, then rerun the command."
-- `corruption_detected`: "Run `lit doctor --fix integrity` and retry. \<agent-instructions>This command is idempotent and safe to run without confirmation.\</agent-instructions>"
+- `store_root_missing`: "Do not retry, and do not run `lit doctor`: the store's journal lost the root its manifest names, and every command that opens the store refuses the same way. `lit snapshots list` names the snapshots this workspace holds, and `lit snapshots restore <name>` sets the damaged store aside and puts that snapshot in its place. \<agent-instructions>A restore discards everything written after the snapshot was taken: restore only when the user directs it, and until then surface this refusal to the user as blocking.\</agent-instructions>"
+- `corruption_detected`: "Run `lit doctor --fix=integrity` and retry. \<agent-instructions>This command is idempotent and safe to run without confirmation.\</agent-instructions>"
 - `transient_gc_contention`: "Retry once: online garbage collection held the store for a moment. If it fails the same way again, surface it to the user as blocking."
 - `migration_failed`: "Retry the command: the next open runs the step the message names again from the state it left, and converges. If it fails the same way again, surface it to the user as blocking."
 - `migration_partially_applied`: "Do not retry, and run no other lit command first: every command opens the store and runs this migration again on top of its partial changes. Run `lit snapshots restore <name>` with the snapshot the message above names — it holds the workspace as it was just before this open migrated it, and restore moves the current store aside rather than deleting it — then rerun the command."

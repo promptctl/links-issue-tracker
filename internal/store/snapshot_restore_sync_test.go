@@ -40,7 +40,7 @@ func TestASnapshotLeavesOutTheRemoteCacheAndStillSyncsOnceRestored(t *testing.T)
 	// second checkout of the same remote holds one.
 	peerRoot := cloneStoreTree(t, ctx, root, t.TempDir())
 
-	snap, err := dbsnapshot.Take(ctx, testStderr(), root, "test")
+	snap, err := dbsnapshot.Take(ctx, testStderr(), root, "test", RefuseCopyWithoutRoot)
 	if err != nil {
 		t.Fatalf("Take() error = %v", err)
 	}

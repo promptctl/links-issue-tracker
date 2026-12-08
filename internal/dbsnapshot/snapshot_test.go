@@ -15,7 +15,7 @@ import (
 func TestTake_RejectsMissingSource(t *testing.T) {
 	t.Parallel()
 	db := filepath.Join(t.TempDir(), "nonexistent")
-	_, err := Take(context.Background(), os.Stderr, db, "")
+	_, err := Take(context.Background(), os.Stderr, db, "", listEveryCopy)
 	if err == nil {
 		t.Fatalf("Take against missing source should error")
 	}
@@ -47,7 +47,7 @@ func TestTakeAndList_NewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := Take(context.Background(), os.Stderr, src, ""); err != nil {
+		if _, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy); err != nil {
 			t.Fatalf("Take %d: %v", i, err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestRestore_RoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "sub", "deep.txt"), []byte("deep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := Take(context.Background(), os.Stderr, src, "")
+	snap, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestRestore_TrailingSeparatorRotatesToSibling(t *testing.T) {
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := Take(context.Background(), os.Stderr, src, "")
+	snap, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestRestore_SurvivesMissingDatabaseDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := Take(context.Background(), os.Stderr, src, "")
+	snap, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestPrune_KeepsExactlyN(t *testing.T) {
 	}
 	snapshotsDir := DirFor(src)
 	for i := 0; i < 7; i++ {
-		if _, err := Take(context.Background(), os.Stderr, src, ""); err != nil {
+		if _, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -379,12 +379,12 @@ func TestPruneMatching_KindAwareRetention(t *testing.T) {
 	// (label="kind-b"). With keep=2 against an "a" matcher, only "a"
 	// snapshots should be pruned, leaving 2 of them; every "b" must remain.
 	for i := 0; i < 6; i++ {
-		if _, err := Take(context.Background(), os.Stderr, src, "kind-a"); err != nil {
+		if _, err := Take(context.Background(), os.Stderr, src, "kind-a", listEveryCopy); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := Take(context.Background(), os.Stderr, src, "kind-b"); err != nil {
+		if _, err := Take(context.Background(), os.Stderr, src, "kind-b", listEveryCopy); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -427,7 +427,7 @@ func TestPruneMatching_NilMatchPrunesAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := Take(context.Background(), os.Stderr, src, ""); err != nil {
+		if _, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -450,7 +450,7 @@ func TestTake_LabelAppearsInName(t *testing.T) {
 	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := Take(context.Background(), os.Stderr, src, "pre-migration #5 / foo!")
+	snap, err := Take(context.Background(), os.Stderr, src, "pre-migration #5 / foo!", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestTake_HandlesRapidConsecutive(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for i := 0; i < 50; i++ {
-		s, err := Take(context.Background(), os.Stderr, src, "")
+		s, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 		if err != nil {
 			t.Fatalf("Take %d: %v", i, err)
 		}
@@ -549,7 +549,7 @@ func TestTake_ConcurrentNoCollisions(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s, err := Take(context.Background(), os.Stderr, src, "")
+			s, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 			if err != nil {
 				errs <- err
 				return
@@ -707,5 +707,51 @@ func TestSanitizeLabel_BoundsWorstCaseMintedName(t *testing.T) {
 	}
 	if _, ok := parseName(name); !ok {
 		t.Fatalf("truncated-label name must still parse: %q", name)
+	}
+}
+
+// listEveryCopy is Take's refusal for a test whose source is not a lit store:
+// it lists every copy. The store package's tests ask store.RefuseCopyWithoutRoot,
+// the refusal every caller passes, of real stores.
+func listEveryCopy(context.Context, string) error { return nil }
+
+// A copy its check refuses is never listed: the take fails with the check's
+// error, and the copy and its reservation are gone.
+func TestTakeListsNoCopyItsCheckRefuses(t *testing.T) {
+	t.Parallel()
+	src := filepath.Join(t.TempDir(), "src")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("the copy does not open")
+	var checked string
+	_, err := Take(context.Background(), os.Stderr, src, "", func(_ context.Context, copyRoot string) error {
+		checked = copyRoot
+		if _, statErr := os.Stat(filepath.Join(copyRoot, "a.txt")); statErr != nil {
+			t.Errorf("the check ran on %s before the copy was whole: %v", copyRoot, statErr)
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) {
+		t.Fatalf("Take = %v, want the check's refusal", err)
+	}
+	list, err := List(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Errorf("List after a refused copy = %v, want none", list)
+	}
+	entries, err := os.ReadDir(DirFor(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != producerBeaconName {
+			t.Errorf("a refused copy left %s in the snapshots directory (the check ran on %s)", e.Name(), checked)
+		}
 	}
 }

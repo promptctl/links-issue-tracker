@@ -29,7 +29,7 @@ func newTakenSource(t *testing.T) string {
 // subtree wherever the snapshot has been renamed to.
 func takeUndeletable(t *testing.T, src string) Snapshot {
 	t.Helper()
-	taken, err := Take(context.Background(), os.Stderr, src, "")
+	taken, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestRemove_PartialRemovalIsNeitherListedNorRestorable(t *testing.T) {
 func TestRemove_AnAlreadyAbsentSnapshotIsRemoved(t *testing.T) {
 	t.Parallel()
 	src := newTakenSource(t)
-	taken, err := Take(context.Background(), os.Stderr, src, "")
+	taken, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,12 +104,12 @@ func TestRemove_AnAlreadyAbsentSnapshotIsRemoved(t *testing.T) {
 func TestPruneMatching_GoesOnPastASnapshotThatWillNotGo(t *testing.T) {
 	t.Parallel()
 	src := newTakenSource(t)
-	oldest, err := Take(context.Background(), os.Stderr, src, "")
+	oldest, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stuck := takeUndeletable(t, src)
-	newest, err := Take(context.Background(), os.Stderr, src, "")
+	newest, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestTake_CollectsAHalfDeletedSnapshotOnceItCanBeDeleted(t *testing.T) {
 	}
 	restoreCondemnedPerms(t, DirFor(src))
 
-	if _, err := Take(context.Background(), os.Stderr, src, ""); err != nil {
+	if _, err := Take(context.Background(), os.Stderr, src, "", listEveryCopy); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(DirFor(src))

@@ -338,7 +338,7 @@ func openWrite(ctx context.Context, env environ.Env, stderr io.Writer, doltRootD
 	// unconditional; on an already-normalized store it reads and does nothing.
 	if err = s.withCommitLock(ctx, func(ctx context.Context) error {
 		if err := ensureMasterDefaultBranch(ctx, s.db); err != nil {
-			return wrapEngineOpenContention(err, doltRootDir)
+			return wrapEngineOpenError(err, doltRootDir)
 		}
 		migrated, err := s.migrate(ctx)
 		migrated.Bootstrap = bootstrap
@@ -682,7 +682,7 @@ func openEngine(ctx context.Context, env environ.Env, stderr io.Writer, doltRoot
 // a clone's alike. A pool opened with no database ("") takes LOCK only in the
 // statement that creates one, which its caller runs under the same hold
 // (lockHold.under). A contended open fails naming the holder
-// (wrapEngineOpenContention).
+// (wrapEngineOpenError).
 func openHeldPool(ctx context.Context, env environ.Env, stderr io.Writer, doltRootDir, workspaceID, database string, access engineAccess, phase *longPhase) (*sql.DB, *lockHold, error) {
 	hold := newLockHold(ctx, stderr, env.Deadlines(), doltRootDir, access, phase)
 	db, err := openDoltPool(env, doltRootDir, workspaceID, database, hold)
@@ -691,7 +691,7 @@ func openHeldPool(ctx context.Context, env environ.Env, stderr io.Writer, doltRo
 	}
 	pingErr := db.PingContext(ctx)
 	hold.reportWait(ctx, pingErr)
-	if err := wrapEngineOpenContention(pingErr, doltRootDir); err != nil {
+	if err := wrapEngineOpenError(pingErr, doltRootDir); err != nil {
 		closeErr := db.Close()
 		hold.end()
 		return nil, nil, errors.Join(err, closeErr)
@@ -721,7 +721,7 @@ func openHeldPool(ctx context.Context, env environ.Env, stderr io.Writer, doltRo
 // as this site's tolerated deviation. It cannot wedge, and the reason is two
 // bounds and not one. Per call, the re-open fails the mutation loudly once
 // the holders in front of it have stood still for HolderWait
-// (holdWait) — with wrapEngineOpenContention's holder account, from the ping
+// (holdWait) — with wrapEngineOpenError's holder account, from the ping
 // that makes the open (and its contention) surface here rather than at
 // whichever query runs next. Holders cannot keep arriving while this
 // mutation holds the commit lock: a write open, a snapshot copy and a
@@ -760,7 +760,7 @@ func (s *Store) reconnect(ctx context.Context) error {
 	}
 	pingErr := next.PingContext(ctx)
 	hold.reportWait(ctx, pingErr)
-	if err := wrapEngineOpenContention(pingErr, s.doltRootDir); err != nil {
+	if err := wrapEngineOpenError(pingErr, s.doltRootDir); err != nil {
 		return fmt.Errorf("reopen dolt: %w", err)
 	}
 	s.releaseEngineRecord = hold.retire
@@ -3348,7 +3348,7 @@ func buildDoltRoot(ctx context.Context, env environ.Env, stderr io.Writer, stagi
 			// So a foreign journal-lock holder surfaces here, not at the
 			// ping; the wrapper names it, and passes every other failure
 			// through untouched.
-			return wrapEngineOpenContention(fmt.Errorf("create dolt database: %w", err), staging)
+			return wrapEngineOpenError(fmt.Errorf("create dolt database: %w", err), staging)
 		}
 		return nil
 	}(); err != nil {
@@ -3445,24 +3445,52 @@ func ensureMasterDefaultBranch(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// wrapEngineOpenContention attaches operator guidance to an engine open that
-// exhausted its wait against a held Dolt journal lock, naming who holds it;
-// every other error passes through untouched. The wrap carries BOTH
+// StoreRootMissingError is a store whose manifest names a root its chunk
+// journal lost (nbs.ErrManifestRootNotHeld): every open refuses it, read or
+// write, until a snapshot replaces the store. Its message is the engine's,
+// which names the journal and the root. [LAW:types-are-the-program]
+type StoreRootMissingError struct{ Err error }
+
+func (e StoreRootMissingError) Error() string { return e.Err.Error() }
+func (e StoreRootMissingError) Unwrap() error { return e.Err }
+
+// wrapStoreRootMissing is err as a StoreRootMissingError when the engine
+// refused the store because its journal lost its manifest's root, and err
+// otherwise. [LAW:single-enforcer] The one place that refusal becomes lit's.
+// Every open of the workspace's store or of a copy of it calls it: the engine
+// opens through wrapEngineOpenError, and the engine-free ones through
+// openStoreCopy. A remote's open does not: a remote's damage is not this
+// store's, and store_root_missing's way out restores this store.
+func wrapStoreRootMissing(err error) error {
+	if errors.Is(err, nbs.ErrManifestRootNotHeld) {
+		return StoreRootMissingError{Err: err}
+	}
+	return err
+}
+
+// wrapEngineOpenError gives an engine open's outcomes lit's meaning; every
+// other error passes through untouched. [LAW:single-enforcer] The one place an
+// engine open's sentinels become lit's, so no caller above the store names an
+// engine error.
+//
+// An open that exhausted its wait against a held Dolt journal lock gets
+// operator guidance naming who holds it. The wrap carries BOTH
 // discriminators: ErrWorkspaceBusy, the one contention sentinel every store
 // lock stamps — which is what keeps the mirror's push outcome recording a
 // busy workspace as workspace_busy rather than a failure that pages the
-// owner — and the underlying nbs.ErrDatabaseLocked classification.
-// [LAW:single-enforcer] The one place the raw "database is locked" outcome
-// becomes a holder-naming, actionable message. It takes the dolt root and
-// not a prepared account so the account is read at the moment of failure,
-// naming the holder that is there now rather than the one that was there
-// when the wait began.
-func wrapEngineOpenContention(err error, doltRootDir string) error {
-	if err != nil && errors.Is(err, nbs.ErrDatabaseLocked) {
+// owner — and the underlying nbs.ErrDatabaseLocked classification. It takes
+// the dolt root and not a prepared account so the account is read at the
+// moment of failure, naming the holder that is there now rather than the one
+// that was there when the wait began.
+//
+// An open the engine refused because the store's journal lost its manifest's
+// root becomes a StoreRootMissingError (wrapStoreRootMissing).
+func wrapEngineOpenError(err error, doltRootDir string) error {
+	if errors.Is(err, nbs.ErrDatabaseLocked) {
 		return fmt.Errorf("another process is holding this workspace's Dolt store open, %s; retry after it completes: %w (%w)",
 			describeLockHolders(workspaceStorageDir(doltRootDir), DoltJournalLockPath(doltRootDir)), ErrWorkspaceBusy, err)
 	}
-	return err
+	return wrapStoreRootMissing(err)
 }
 
 // newDoltConnector assembles the embedded-driver connector every store

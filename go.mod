@@ -174,7 +174,7 @@ require (
 // newer upstream without silently restoring a copyleft import. Deliberately not
 // summarized here: the summary this replaced had gone stale.
 // [LAW:one-source-of-truth]
-replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14
+replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261208041923-4c8dc0850901
 
 replace github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430
 
