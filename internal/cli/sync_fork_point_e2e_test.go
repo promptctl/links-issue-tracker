@@ -33,7 +33,7 @@ func newForkedBelowTheCutAfter(t *testing.T, bravoWrites func(reRootedCheckouts)
 	}
 	runCLIInDir(t, r.alpha, "sync", "push")
 	r.cut, _ = syncHeadAndBranch(t, r.alpha)
-	r.root = reRootAlphaAndForcePush(t, r, r.cut)
+	reRootAlphaAndForcePush(t, r, r.cut)
 	runCLIInDir(t, r.alpha, "update", r.ticket, "--description", "alpha-description")
 	runCLIInDir(t, r.alpha, "sync", "push")
 	finishSharedCheckouts(t, r, receivingNotifyConfig)
@@ -79,7 +79,7 @@ func TestEverySettlingEntryPointMergesAForkBelowTheCut(t *testing.T) {
 			if base["reconcile.base"] != "fork_point" || base["reconcile.base_commit"] != adopted || base["reconcile.fork_point"] != adopted {
 				t.Fatalf("event %q base = %v; want fork_point at the adopted head %s", ev.Event, base, adopted)
 			}
-			r.assertFollowedCleanly(t, nil, true)
+			r.assertMergedCleanly(t)
 		})
 	}
 }
@@ -110,7 +110,7 @@ func TestAGitRemoteWithANewURLKeepsItsForkPoint(t *testing.T) {
 	if base, _ := bases[0].(map[string]any); base["reconcile.base"] != "fork_point" || base["reconcile.fork_point"] != adopted {
 		t.Fatalf("base = %v; want fork_point at the adopted head %s", base, adopted)
 	}
-	r.assertFollowedCleanly(t, nil, true)
+	r.assertMergedCleanly(t)
 }
 
 // assertForkPointRecorded checks the last command's event recorded the fork

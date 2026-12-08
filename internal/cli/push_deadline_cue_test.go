@@ -12,12 +12,14 @@ import (
 // is the push deadline hands its mirror, so the deadline expires at the step
 // the test chose however fast or slow the steps before it ran. A mirror cycle
 // starts its push deadline once; a second start fails the test.
+// [LAW:no-ambient-temporal-coupling]
 type cuedDeadline struct {
 	t testing.TB
-	// spentAtStart expires each deadline as it starts, before any step it
-	// bounds can run.
-	spentAtStart bool
-	starts       chan cuedStart
+	// atStart is what a start does before Start returns: nothing, for a
+	// deadline the test expires later, or the expiry, for one spent before
+	// any step it bounds can run.
+	atStart func(cuedStart)
+	starts  chan cuedStart
 }
 
 // cuedStart is one start of the deadline: the figure the run asked for, and
@@ -30,25 +32,24 @@ type cuedStart struct {
 // deadlineOnCue is a timer whose deadline expires when the test calls the
 // start's expire.
 func deadlineOnCue(t testing.TB) *cuedDeadline {
-	return &cuedDeadline{t: t, starts: make(chan cuedStart, 1)}
+	return &cuedDeadline{t: t, atStart: func(cuedStart) {}, starts: make(chan cuedStart, 1)}
 }
 
 // deadlineSpentAtStart is a timer whose deadline has expired by the time it
 // is started.
 func deadlineSpentAtStart(t testing.TB) *cuedDeadline {
-	return &cuedDeadline{t: t, spentAtStart: true, starts: make(chan cuedStart, 1)}
+	return &cuedDeadline{t: t, atStart: func(s cuedStart) { s.expire() }, starts: make(chan cuedStart, 1)}
 }
 
 func (c *cuedDeadline) Start(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx := newCuedContext(parent)
-	if c.spentAtStart {
-		ctx.end(context.DeadlineExceeded)
-	}
+	start := cuedStart{d: d, expire: func() { ctx.end(context.DeadlineExceeded) }}
+	c.atStart(start)
 	select {
-	case c.starts <- cuedStart{d: d, expire: func() { ctx.end(context.DeadlineExceeded) }}:
+	case c.starts <- start:
 	default:
 		c.t.Errorf("the push deadline started twice")
-		ctx.end(context.DeadlineExceeded)
+		start.expire()
 	}
 	return ctx, func() { ctx.end(context.Canceled) }
 }
@@ -76,19 +77,23 @@ type cuedContext struct {
 	once   sync.Once
 	mu     sync.Mutex
 	err    error
-	stop   func() bool
 }
 
+// newCuedContext is a cued context under parent. The parent's end reaches it
+// through context.AfterFunc, whose callback runs at once, possibly before
+// this returns, when the parent has already ended; end is once-guarded, so
+// whichever end comes first is the context's, and nothing the callback reads
+// is assigned after it is registered. The registration lasts until the parent
+// ends, which every test run's cleanup cancels.
 func newCuedContext(parent context.Context) *cuedContext {
 	c := &cuedContext{parent: parent, done: make(chan struct{})}
-	c.stop = context.AfterFunc(parent, func() { c.end(parent.Err()) })
+	context.AfterFunc(parent, func() { c.end(parent.Err()) })
 	return c
 }
 
 // end ends the context with err, if nothing has ended it yet.
 func (c *cuedContext) end(err error) {
 	c.once.Do(func() {
-		c.stop()
 		c.mu.Lock()
 		c.err = err
 		c.mu.Unlock()

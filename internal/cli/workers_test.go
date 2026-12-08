@@ -116,11 +116,11 @@ func workerRun(t testing.TB, stderr io.Writer) Invocation {
 // An invocation built without a worker launcher, a sync engine opener or a
 // push-deadline timer, or with an environment that carries no run facts, is
 // refused, where the same invocation given all four runs.
-func TestRunRefusesAnInvocationGivenNoWorkersOrRunFacts(t *testing.T) {
+func TestRunRefusesAnInvocationMissingWhatAProcessHandsIt(t *testing.T) {
 	t.Parallel()
 	inv := dirInvocation(t, t.TempDir(), io.Discard, io.Discard, []string{"version"})
 	if err := Run(context.Background(), inv); err != nil {
-		t.Fatalf("lit version with workers and run facts: %v", err)
+		t.Fatalf("lit version given all four: %v", err)
 	}
 	for name, drop := range map[string]func(*Invocation){
 		"worker launcher":     func(inv *Invocation) { inv.Workers = nil },

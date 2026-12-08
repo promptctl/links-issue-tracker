@@ -14,12 +14,15 @@ import (
 // TestTheMirrorAloneKeepsTheHistoryBound runs alpha's on-change mirror, the
 // only push, on engines whose clone's push reaches the bound alpha's config
 // applies. The mirror hands its push that window and puts the bound on its
-// event; when the bound fired and published its re-root, the clone follows
-// it under bound and the live store, which receives the push rather than
-// records it, follows it under receive and alone collects below the cut. A
-// mirror whose bound sat short of the window records the head it pushed.
-// internal/store's TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished
-// proves what that receive keeps and frees.
+// event. When the bound fired and published its re-root, the cycle has the
+// live store receive the push rather than record it, and the event carries
+// both sessions' follows, the clone's under bound and the live store's under
+// receive, and the collection the live store's receive reported. A mirror
+// whose bound sat short of the window records the head it pushed. Which
+// store collects is the store's to decide: internal/store's
+// TestABoundKeptOnTheMirrorsCloneCollectsNothing and
+// TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished prove the clone
+// collects nothing and the live store's receive keeps and frees.
 func TestTheMirrorAloneKeepsTheHistoryBound(t *testing.T) {
 	t.Parallel()
 	r, _ := newSharedCheckouts(t)
@@ -57,8 +60,8 @@ func TestTheMirrorAloneKeepsTheHistoryBound(t *testing.T) {
 			t.Fatalf("follow %d = %v; want follow=%s onto the published head %v", i, follow, entry, bound["reroot.head"])
 		}
 	}
-	// Only the live store collects below the cut: the clone the bound ran on
-	// is deleted when the mirror's cycle ends.
+	// The live store's receive reported its collection, and the event
+	// carries it.
 	collections := ev.Occurrences["collection.records"]
 	if len(collections) != 1 {
 		t.Fatalf("collection.records = %v; want the live store's receive alone", collections)

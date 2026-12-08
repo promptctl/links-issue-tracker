@@ -91,12 +91,17 @@ func (s *scriptedSyncEngines) calls() []syncCall {
 }
 
 // syncScript is what one engine's sync answers. reRoot is the re-root the
-// first follow-bearing verb an engine answers follows, as a store does once
-// it has moved onto the re-root: the zero value follows nothing. A push
-// follows under bound when its own bound published the re-root, as the
-// store's bound follows its own, and under push otherwise. collects is
-// whether the follow collects below the cut, as a live store's does and a
-// clone's never does.
+// first follow-bearing verb an engine answers follows: the zero value follows
+// nothing. A push follows under bound when its own bound published the
+// re-root, and under push otherwise. collects is whether the follow collects
+// below the cut. Each rule is the store's, and internal/store's tests pin it,
+// so a script that broke one would describe no store: a session follows a
+// re-root once (reroot_follow_test.go's assertFollowed, after a settle and a
+// reconcile in TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone), a
+// clone's bound follows under bound and collects nothing
+// (TestABoundKeptOnTheMirrorsCloneCollectsNothing), and the live store's
+// receive collects (TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed,
+// TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished).
 type syncScript struct {
 	reRoot   storage.ReRooted
 	collects bool
@@ -118,19 +123,19 @@ type syncCall struct {
 }
 
 // scriptedEngine is one open engine: the real store, with sync and reconcile
-// scripted. The embedded Syncer and Reconciler are nil, so a verb the script
-// does not answer panics in the test that reached it rather than answering
-// something nobody scripted. [LAW:no-silent-failure]
+// scripted and its remotes held in memory. The Syncer under memoryRemotes and
+// the embedded Reconciler are nil, so a verb the script does not answer
+// panics in the test that reached it rather than answering something nobody
+// scripted. [LAW:no-silent-failure]
 type scriptedEngine struct {
 	storage.Store
-	storage.Syncer
+	memoryRemotes
 	storage.Reconciler
 
 	script syncScript
 
 	mu          sync.Mutex
 	calls       []syncCall
-	remotes     []storage.SyncRemote
 	followed    []storage.FollowedReRoot
 	collections []storage.Collection
 	bounds      []storage.HistoryBound
@@ -159,37 +164,6 @@ func (e *scriptedEngine) follow(entry storage.SyncEntry) {
 	if e.script.collects {
 		e.collections = append(e.collections, storage.Collection{Entry: entry, Ran: true, BytesBefore: 2 << 20, BytesAfter: 1 << 20})
 	}
-}
-
-func (e *scriptedEngine) SyncListRemotes(context.Context) ([]storage.SyncRemote, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.remotes), nil
-}
-
-func (e *scriptedEngine) SyncAddRemote(_ context.Context, name storage.RemoteName, url string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.remotes = append(e.remotes, storage.SyncRemote{Name: name.String(), URL: url})
-	return nil
-}
-
-func (e *scriptedEngine) SyncSetRemoteURL(_ context.Context, name storage.RemoteName, url string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for i := range e.remotes {
-		if e.remotes[i].Name == name.String() {
-			e.remotes[i].URL = url
-		}
-	}
-	return nil
-}
-
-func (e *scriptedEngine) SyncRemoveRemote(_ context.Context, name string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.remotes = slices.DeleteFunc(e.remotes, func(r storage.SyncRemote) bool { return r.Name == name })
-	return nil
 }
 
 func (e *scriptedEngine) SyncFetch(_ context.Context, remote storage.RemoteName) error {

@@ -22,18 +22,24 @@ import (
 // git push Dolt runs — and a mirror run in-process meets it with no change to
 // the process's PATH. Every request the gate does not hold is served.
 type remoteWedge struct {
+	t   testing.TB
 	url string
 
 	mu sync.Mutex
-	// service is the git service the gate holds the next request for; ""
-	// holds none.
-	service string
-	// engaged closes when the held request arrives, and released when its
-	// client hung up.
-	engaged, released chan struct{}
+	// gate is the hold armed for the next request of its service; nil holds
+	// none.
+	gate *wedgeGate
 	// shutdown ends a held request whose client never hangs up, so the
 	// server can close after a test that failed before cutting it.
 	shutdown chan struct{}
+}
+
+// wedgeGate is one armed hold: the git service it holds the next request
+// for, and that request's arrival (engaged) and its client's hang-up
+// (released).
+type wedgeGate struct {
+	service           string
+	engaged, released chan struct{}
 }
 
 // serveRemote serves the bare repository at bare, whose directory names it in
@@ -46,7 +52,7 @@ func serveRemote(t *testing.T, bare string) *remoteWedge {
 	}
 	runGit(t, bare, "config", "http.receivepack", "true")
 	backend := &cgi.Handler{Path: gitPath, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}}
-	w := &remoteWedge{shutdown: make(chan struct{})}
+	w := &remoteWedge{t: t, shutdown: make(chan struct{})}
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if released, held := w.holds(serviceOf(r)); held {
 			select {
@@ -83,12 +89,18 @@ func serviceOf(r *http.Request) string {
 }
 
 // hold arms the gate: the next request for service is held until its client
-// hangs up. It returns the request's arrival and its client's hang-up.
+// hangs up. It returns the request's arrival and its client's hang-up. A gate
+// armed while an earlier arm still waits for its request fails the test: the
+// earlier arm's arrival would never come. [LAW:no-silent-failure]
 func (w *remoteWedge) hold(service string) (engaged, released <-chan struct{}) {
+	w.t.Helper()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.service, w.engaged, w.released = service, make(chan struct{}), make(chan struct{})
-	return w.engaged, w.released
+	if w.gate != nil {
+		w.t.Fatalf("the remote's gate is armed for %s and still waiting; it cannot also hold %s", w.gate.service, service)
+	}
+	w.gate = &wedgeGate{service: service, engaged: make(chan struct{}), released: make(chan struct{})}
+	return w.gate.engaged, w.gate.released
 }
 
 // holds reports whether a request for service is the one the gate holds, and
@@ -96,10 +108,11 @@ func (w *remoteWedge) hold(service string) (engaged, released <-chan struct{}) {
 func (w *remoteWedge) holds(service string) (released chan struct{}, held bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.service == "" || service != w.service {
+	gate := w.gate
+	if gate == nil || service != gate.service {
 		return nil, false
 	}
-	w.service = ""
-	close(w.engaged)
-	return w.released, true
+	w.gate = nil
+	close(gate.engaged)
+	return gate.released, true
 }

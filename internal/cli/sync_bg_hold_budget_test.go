@@ -60,14 +60,7 @@ func (l *lockedBuffer) String() string {
 func TestMirrorPushHoldsNothingOnTheLiveStore(t *testing.T) {
 	t.Parallel()
 	rig, remote := setupWedgedRemoteRepo(t)
-	engaged, released := remote.hold("git-receive-pack")
-	push := deadlineOnCue(t)
-	mirror := rig.startMirror(push)
-	rig.await(engaged, mirror, "the mirror's push reached the remote")
-	cut := push.started(t)
-	if want := rig.pushDeadline(); cut.d != want {
-		t.Fatalf("the mirror started its push deadline at %s; want the run's %s", cut.d, want)
-	}
+	mirror := rig.holdMirror(remote, "git-receive-pack", "the mirror's push reached the remote")
 
 	// The proof: with the push held at the remote, a foreground mutation on
 	// the live store completes.
@@ -75,22 +68,14 @@ func TestMirrorPushHoldsNothingOnTheLiveStore(t *testing.T) {
 		t.Fatalf("foreground mutation during the held push failed — the live store is still held across the push: %v\noutput:\n%s", err, out)
 	}
 	select {
-	case res := <-mirror.done:
-		t.Fatalf("the mirror had already finished when the mutation returned, so nothing was proven about a push in flight:\noutput:\n%s", res.out.String())
-	case <-released:
+	case <-mirror.done:
+		t.Fatalf("the mirror had already finished when the mutation returned, so nothing was proven about a push in flight:\noutput:\n%s", mirror.out.String())
+	case <-mirror.released:
 		t.Fatalf("the push hung up on the remote before its deadline expired, so nothing was proven about a push in flight")
 	default:
 	}
 
-	cut.expire()
-	rig.await(released, mirrorRun{}, "the cut push hung up on the remote")
-	res := mirror.wait(t)
-	if res.err != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", res.err, res.out.String())
-	}
-	if !strings.Contains(res.out.String(), "attempted=true push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the attempted push the deadline cut:\noutput:\n%s", res.out.String())
-	}
+	rig.cut(mirror, "the cut push hung up on the remote")
 	// The clone the push ran from is gone with the cycle — success or cut.
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
@@ -131,23 +116,8 @@ func assertOutcomeRecordsTheCut(t *testing.T, ws workspace.Info) {
 func TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace(t *testing.T) {
 	t.Parallel()
 	rig, remote := setupWedgedRemoteRepo(t)
-	engaged, released := remote.hold("git-upload-pack")
-	push := deadlineOnCue(t)
-	mirror := rig.startMirror(push)
-	rig.await(engaged, mirror, "the mirror's remote resolution reached the remote")
-	cut := push.started(t)
-	if want := rig.pushDeadline(); cut.d != want {
-		t.Fatalf("the mirror started its push deadline at %s; want the run's %s", cut.d, want)
-	}
-	cut.expire()
-	rig.await(released, mirrorRun{}, "the cut resolution hung up on the remote")
-	res := mirror.wait(t)
-	if res.err != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", res.err, res.out.String())
-	}
-	if !strings.Contains(res.out.String(), "push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the deadline cut:\noutput:\n%s", res.out.String())
-	}
+	mirror := rig.holdMirror(remote, "git-upload-pack", "the mirror's remote resolution reached the remote")
+	rig.cut(mirror, "the cut resolution hung up on the remote")
 
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
@@ -177,15 +147,13 @@ func TestMirrorPushDeadlineCutsTheOpen(t *testing.T) {
 	t.Parallel()
 	rig := setupMirrorDeadlineRepo(t)
 	push := deadlineSpentAtStart(t)
-	res := rig.startMirror(push).wait(t)
-	if res.err != nil {
-		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", res.err, res.out.String())
+	mirror := rig.startMirror(push)
+	if err := mirror.wait(t); err != nil {
+		t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", err, mirror.out.String())
 	}
-	if want := rig.pushDeadline(); push.started(t).d != want {
-		t.Fatalf("the mirror's push deadline started at another figure; want the run's %s", want)
-	}
-	if !strings.Contains(res.out.String(), "attempted=false push_deadline_cut=true") {
-		t.Fatalf("cycle log does not report the open the deadline cut:\noutput:\n%s", res.out.String())
+	rig.startedAtTheRunsFigure(push)
+	if !strings.Contains(mirror.out.String(), "attempted=false push_deadline_cut=true") {
+		t.Fatalf("cycle log does not report the open the deadline cut:\noutput:\n%s", mirror.out.String())
 	}
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
@@ -219,28 +187,32 @@ func traceRecordsNaming(t *testing.T, ws workspace.Info, text string) []string {
 }
 
 // mirrorRun is a run in-process on its own goroutine, so a test can act on
-// the live store while the mirror's push is in flight.
+// the live store while the mirror's push is in flight. done carries the
+// run's error when it ends; out is everything it wrote.
 type mirrorRun struct {
-	done chan mirrorResult
+	done chan error
 	out  *lockedBuffer
 }
 
-type mirrorResult struct {
-	out *lockedBuffer
-	err error
-}
-
-// wait is the run's result. A run still going at the suite's stall bound is
+// wait is the run's error. A run still going at the suite's stall bound is
 // hung, and fails the test.
-func (r mirrorRun) wait(t *testing.T) mirrorResult {
+func (r mirrorRun) wait(t *testing.T) error {
 	t.Helper()
 	select {
-	case res := <-r.done:
-		return res
+	case err := <-r.done:
+		return err
 	case <-time.After(suiteenv.StallBound):
 		t.Fatalf("the run was still going after %s:\noutput:\n%s", suiteenv.StallBound, r.out.String())
-		return mirrorResult{}
+		return nil
 	}
+}
+
+// heldMirror is a mirror run whose request to the remote is held, with the
+// push deadline it started and the held request's hang-up.
+type heldMirror struct {
+	mirrorRun
+	deadline cuedStart
+	released <-chan struct{}
 }
 
 // mirrorRig is the field topology of the mirror deadline tests: a workspace
@@ -267,8 +239,8 @@ func (r *mirrorRig) startMirror(timer deadline.Timer) mirrorRun {
 func (r *mirrorRig) run(args ...string) (string, error) {
 	r.t.Helper()
 	out := &lockedBuffer{}
-	res := r.start(dirInvocation(r.t, r.root, out, out, args), out).wait(r.t)
-	return res.out.String(), res.err
+	err := r.start(dirInvocation(r.t, r.root, out, out, args), out).wait(r.t)
+	return out.String(), err
 }
 
 // start runs inv in-process on its own goroutine, writing to out. The run is
@@ -276,10 +248,10 @@ func (r *mirrorRig) run(args ...string) (string, error) {
 // that started it; one still going the stall bound after that fails it.
 func (r *mirrorRig) start(inv Invocation, out *lockedBuffer) mirrorRun {
 	ctx, cancel := context.WithCancel(context.Background())
-	done, finished := make(chan mirrorResult, 1), make(chan struct{})
+	done, finished := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(finished)
-		done <- mirrorResult{out: out, err: Run(ctx, inv)}
+		done <- Run(ctx, inv)
 	}()
 	r.t.Cleanup(func() {
 		cancel()
@@ -299,17 +271,51 @@ func (r *mirrorRig) await(signal <-chan struct{}, mirror mirrorRun, what string)
 	r.t.Helper()
 	select {
 	case <-signal:
-	case res := <-mirror.done:
-		r.t.Fatalf("the mirror finished before %s:\noutput:\n%s", what, res.out.String())
+	case <-mirror.done:
+		r.t.Fatalf("the mirror finished before %s:\noutput:\n%s", what, mirror.out.String())
 	case <-time.After(suiteenv.StallBound):
 		r.t.Fatalf("%s did not happen within %s", what, suiteenv.StallBound)
 	}
 }
 
-// pushDeadline is the push deadline the rig's mirror runs are handed: the
-// suite's.
-func (r *mirrorRig) pushDeadline() time.Duration {
-	return runEnv(r.t).Deadlines().MirrorPush()
+// holdMirror starts the mirror on a deadline the test expires, with the
+// remote holding the mirror's first request for service, and returns once
+// that request is held (what) and the push deadline has started at the run's
+// figure.
+func (r *mirrorRig) holdMirror(remote *remoteWedge, service, what string) heldMirror {
+	r.t.Helper()
+	engaged, released := remote.hold(service)
+	push := deadlineOnCue(r.t)
+	mirror := r.startMirror(push)
+	r.await(engaged, mirror, what)
+	return heldMirror{mirrorRun: mirror, deadline: r.startedAtTheRunsFigure(push), released: released}
+}
+
+// cut expires a held mirror's push deadline and waits for the cut to reach
+// the remote (what) and the run to end. The mirror is best-effort and exits
+// 0, and its cycle log reports the attempted push the deadline cut: the
+// held request came after the clone's session opened.
+func (r *mirrorRig) cut(mirror heldMirror, what string) {
+	r.t.Helper()
+	mirror.deadline.expire()
+	r.await(mirror.released, mirrorRun{}, what)
+	if err := mirror.wait(r.t); err != nil {
+		r.t.Fatalf("mirror run returned error (the mirror is best-effort and must exit 0): %v\noutput:\n%s", err, mirror.out.String())
+	}
+	if !strings.Contains(mirror.out.String(), "attempted=true push_deadline_cut=true") {
+		r.t.Fatalf("cycle log does not report the attempted push the deadline cut:\noutput:\n%s", mirror.out.String())
+	}
+}
+
+// startedAtTheRunsFigure is push's one start, which must be at the push
+// deadline the rig's runs are handed: the suite's.
+func (r *mirrorRig) startedAtTheRunsFigure(push *cuedDeadline) cuedStart {
+	r.t.Helper()
+	start := push.started(r.t)
+	if want := runEnv(r.t).Deadlines().MirrorPush(); start.d != want {
+		r.t.Fatalf("the mirror started its push deadline at %s; want the run's %s", start.d, want)
+	}
+	return start
 }
 
 // setupMirrorDeadlineRepo seeds the rig over a file remote.
