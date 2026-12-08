@@ -15,17 +15,17 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/process"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
-	"github.com/promptctl/links-issue-tracker/internal/workerlock"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock/workerlocktest"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
-// TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren pins that a worker's
+// TestAWorkersHoldEndsWithTheWorkerNotItsChildren pins that a worker's
 // hold is its own, in the production shape that needs it: a mirror whose push
 // fails runs the owner-notify hook, the hook backgrounds a notifier and
 // returns, and the mirror exits. The join then ends with the mirror, though
 // the notifier still runs.
-func TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren(t *testing.T) {
+func TestAWorkersHoldEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	t.Parallel()
 	maskGlobalConfig(t)
 	rig := setupMirrorDeadlineRepo(t)
@@ -72,8 +72,8 @@ func TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	if err := spawnBackgroundMirror(underInvocation(t.Context()), mirror, ws, launcherOf(t, ""), exitedSpawner(t)); err != nil {
 		t.Fatalf("spawnBackgroundMirror: %v", err)
 	}
-	if err := workerlock.Join(ws.StorageDir, suiteenv.StallBound); err != nil {
-		t.Fatalf("workerlock.Join() with only the mirror's notifier alive = %v; want nil\n%s", err, workerLog(ws, mirrorLogName))
+	if err := workerlocktest.Join(ws.StorageDir, suiteenv.StallBound); err != nil {
+		t.Fatalf("workerlocktest.Join() with only the mirror's notifier alive = %v; want nil\n%s", err, workerLog(ws, mirrorLogName))
 	}
 	notifierPID, err := notifier()
 	if err != nil {

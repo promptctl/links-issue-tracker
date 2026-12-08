@@ -176,7 +176,7 @@ func detachedWorkerLeaf(subcommand, parentPIDUsage string, work func(ctx context
 			return UsageError{Message: fmt.Sprintf("lit %s: %v", subcommand, err)}
 		}
 		loc := workspace.LocationFromStorageDir(*storageDir)
-		keepWorkerHoldFromChildren()
+		workerlock.KeepFromChildren()
 		built := buildWorkerWorkspace(ctx, inv.Stderr, inv.Env, loc, inv.Stdin)
 		err = work(ctx, built.runOf(inv), built, from)
 		// The workspace's store, once, after the worker's own closes: the clones
@@ -217,19 +217,17 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	// and unheld. A worker nobody can join is the race the hold exists to
 	// close, so a hold that cannot be taken fails the spawn.
 	// [LAW:no-ambient-temporal-coupling]
-	holds, err := workerlock.HoldShared(ws.StorageDir)
+	hold, err := workerlock.HoldShared(ws.StorageDir)
 	if err != nil {
 		return err
 	}
-	// The child shares each hold's open file description, so closing the
+	// The child shares the hold's open file description, so closing the
 	// parent's copy once the worker is started leaves the lock held by the
-	// worker; after a failed start it is the release.
-	defer func() {
-		for _, hold := range holds {
-			_ = hold.Close()
-		}
-	}()
-	worker.holds = holds
+	// worker; after a failed start it is the release. A close frees the
+	// descriptor even when it reports an error, so the hold is released
+	// either way.
+	defer func() { _ = hold.Close() }()
+	worker.hold = hold
 	log, err := openWorkerLog(stderr, filepath.Join(ws.StorageDir, logName), logName)
 	if err != nil {
 		return err
