@@ -79,7 +79,8 @@ func landExport(export model.Export) (model.Export, storage.Landing, error) {
 // among: every one not deleted, the set Doctor counts too (loadRankOrder). A
 // deleted issue lists nowhere, so the verbs' neighbour lookups step past it
 // (`deleted_at IS NULL`, ranking.go) and can mint its key again; its key
-// orders nothing.
+// orders nothing until a restore returns it, with a fresh key when its own
+// was taken (rejoinKeyTx).
 func placedIssues(export model.Export) []rankedIssue {
 	placed := make([]rankedIssue, 0, len(export.Issues))
 	for _, issue := range export.Issues {

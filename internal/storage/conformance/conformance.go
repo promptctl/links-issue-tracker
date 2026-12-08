@@ -201,6 +201,9 @@ var cases = []engineCase{
 	{"rank_intents_resolve_across_frames", rankIntentsResolveAcrossFrames},
 	{"rank_to_edge_stays_inside_its_frame", rankToEdgeStaysInsideItsFrame},
 	{"rank_to_edge_ignores_a_deleted_frame_mate", rankToEdgeIgnoresADeletedFrameMate},
+	{"a_restore_sorts_just_before_a_create_that_took_its_place", aRestoreSortsJustBeforeACreateThatTookItsPlace},
+	{"restores_in_turn_each_sort_just_before_what_took_their_place", restoresInTurnEachSortJustBeforeWhatTookTheirPlace},
+	{"a_restore_whose_place_is_free_returns_to_it", aRestoreWhosePlaceIsFreeReturnsToIt},
 	{"create_at_top_files_inside_its_frame", createAtTopFilesInsideItsFrame},
 	{"create_at_top_of_an_empty_frame_takes_a_distinct_key", createAtTopOfAnEmptyFrameTakesADistinctKey},
 	{"placing_at_a_frame_edge_keeps_the_key_beside_its_frame", placingAtAFrameEdgeKeepsTheKeyBesideItsFrame},
@@ -1923,6 +1926,57 @@ func rankToEdgeIgnoresADeletedFrameMate(t *testing.T, ctx context.Context, st st
 		t.Errorf("RankToTop reported frame %q, want the epic %q", end.Frame, epic.ID)
 	}
 	assertPrecedes(t, mustList(t, ctx, st, storage.ListIssuesFilter{}), lead.ID, tail.ID)
+}
+
+// The restore cases pin where a deleted issue lands when it comes back. Rank
+// counts only live issues, so while one is deleted a create filed after it
+// takes its place in the order. The restored issue then sorts directly before
+// that create, and no two issues share a rank. A restore whose place nobody
+// took puts the issue back where it was.
+
+func aRestoreSortsJustBeforeACreateThatTookItsPlace(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	a, b, c := bottomEpic(t, ctx, st, "a"), bottomEpic(t, ctx, st, "b"), bottomEpic(t, ctx, st, "c")
+	mustRetain(t, ctx, st, c.ID, model.Delete{})
+	d := bottomEpic(t, ctx, st, "d")
+	mustRetain(t, ctx, st, c.ID, model.Restore{})
+
+	assertDistinctRanks(t, mustList(t, ctx, st, storage.ListIssuesFilter{}))
+	assertOrder(t, ctx, st, "after restoring c, which d was filed after", a.ID, b.ID, c.ID, d.ID)
+}
+
+func restoresInTurnEachSortJustBeforeWhatTookTheirPlace(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	a, b, c := bottomEpic(t, ctx, st, "a"), bottomEpic(t, ctx, st, "b"), bottomEpic(t, ctx, st, "c")
+	mustRetain(t, ctx, st, c.ID, model.Delete{})
+	d := bottomEpic(t, ctx, st, "d")
+	mustRetain(t, ctx, st, d.ID, model.Delete{})
+	e := bottomEpic(t, ctx, st, "e")
+	mustRetain(t, ctx, st, c.ID, model.Restore{})
+	mustRetain(t, ctx, st, d.ID, model.Restore{})
+
+	assertDistinctRanks(t, mustList(t, ctx, st, storage.ListIssuesFilter{}))
+	assertOrder(t, ctx, st, "after restoring c then d, each filed over by the next", a.ID, b.ID, c.ID, d.ID, e.ID)
+}
+
+func aRestoreWhosePlaceIsFreeReturnsToIt(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	a, b, c := bottomEpic(t, ctx, st, "a"), bottomEpic(t, ctx, st, "b"), bottomEpic(t, ctx, st, "c")
+	mustRetain(t, ctx, st, b.ID, model.Delete{})
+	d := bottomEpic(t, ctx, st, "d")
+	mustRetain(t, ctx, st, b.ID, model.Restore{})
+
+	assertDistinctRanks(t, mustList(t, ctx, st, storage.ListIssuesFilter{}))
+	assertOrder(t, ctx, st, "after restoring b, whose place nobody took", a.ID, b.ID, c.ID, d.ID)
+}
+
+func bottomEpic(t *testing.T, ctx context.Context, st storage.Store, title string) model.Issue {
+	t.Helper()
+	return mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Placement: storage.RankBottom})
+}
+
+func mustRetain(t *testing.T, ctx context.Context, st storage.Store, id model.ID, action model.RetentionAction) {
+	t.Helper()
+	if _, err := st.Apply(ctx, id, storage.Change{Action: action, Actor: "tester"}); err != nil {
+		t.Fatalf("%s %s: %v", action.Name(), id, err)
+	}
 }
 
 // createAtTopFilesInsideItsFrame is rankToEdgeStaysInsideItsFrame's creation

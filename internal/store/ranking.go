@@ -924,9 +924,10 @@ type rankWrite struct {
 // write grows by round trips per chunk, never per row. updated_at rides in the
 // same statement: a touched issue takes now, and an untouched one is handed
 // NULL, which COALESCE turns back into the stamp it already held. Every key
-// write a rank verb, a respace, or the inversion repair makes goes through
-// here, so the liveness predicate on the UPDATE is the one enforcement of "a
-// rank never lands on a deleted issue" (see writeRankTx).
+// write a rank verb, a respace, the inversion repair, or a restore whose key
+// was taken makes goes through here, so the liveness predicate on the UPDATE
+// is the one enforcement of "a rank never lands on a deleted issue" (see
+// writeRankTx).
 func writeRanksTx(ctx context.Context, tx *sql.Tx, writes []rankWrite, now string) error {
 	byID := make(map[model.ID]rankWrite, len(writes))
 	ids := make([]model.ID, len(writes))
@@ -1125,6 +1126,47 @@ func ranksBetweenTx(ctx context.Context, tx *sql.Tx, n int, bounds func() (lower
 	return between, nil
 }
 
+// rankAboveTx mints the key directly before anchorID's: strictly between the
+// anchor's key and the nearest key the workspace holds below it, leaving out
+// vacating, the issue that will hold the new key. The anchor's key is read by
+// id inside the bounds, not once up front, because a pair with no room between
+// it is respaced and read again (ranksBetweenTx), and the respace rewrites the
+// anchor's key too.
+//
+// [LAW:single-enforcer] The one way to place an issue directly before another:
+// a rank-above move and a restore whose key a live issue took both land here.
+func rankAboveTx(ctx context.Context, tx *sql.Tx, anchorID, vacating model.ID) (string, error) {
+	return rankBetweenTx(ctx, tx, func() (string, string, error) {
+		anchorRank, err := anchorRankTx(ctx, tx, anchorID)
+		if err != nil {
+			return "", "", err
+		}
+		return topEdge.roomBesideTx(ctx, tx, anchorRank, vacating)
+	})
+}
+
+// rejoinKeyTx is the key an issue restored from the trash holds in the order:
+// its own while no live issue holds it, and otherwise a fresh key directly
+// before the live holder that lists first. Rank reads count only live rows, so
+// a create, a respace or a move can mint a deleted issue's key, and the holder
+// has held it in the order while this one was gone.
+//
+// It reads while the restored issue is still deleted, so no read here — the
+// holder lookup, the room beside the holder, a respace that makes room — counts
+// the stale key. A restore is the one move that returns a deleted row to the
+// order, so this is where two issues sharing a key is prevented rather than
+// repaired. [LAW:single-enforcer]
+func rejoinKeyTx(ctx context.Context, tx *sql.Tx, restored rankedIssue) (string, error) {
+	holders, err := rankRows(ctx, tx, atRankQuery, restored.rank)
+	if err != nil {
+		return "", fmt.Errorf("live holders of %s's key %q: %w", restored.id, restored.rank, err)
+	}
+	if len(holders) == 0 {
+		return restored.rank, nil
+	}
+	return rankAboveTx(ctx, tx, slices.MinFunc(holders, compareRankedIssues).id, restored.id)
+}
+
 // RankAbove moves an issue to rank immediately above the target issue,
 // after resolving both to their comparable frame (see resolveComparableFrame).
 func (s *Store) RankAbove(ctx context.Context, issueID, targetID model.ID) (storage.RankMove, error) {
@@ -1153,13 +1195,7 @@ func (s *Store) RankAbove(ctx context.Context, issueID, targetID model.ID) (stor
 		// either, and the two engines are checked against each other.
 		// Excluding the moved issue's subtree would put the store at odds with
 		// the memory engine. Tracked as links-rank-omey.
-		newRank, err := rankBetweenTx(ctx, tx, func() (string, string, error) {
-			anchorRank, err := anchorRankTx(ctx, tx, move.AnchorID)
-			if err != nil {
-				return "", "", err
-			}
-			return topEdge.roomBesideTx(ctx, tx, anchorRank, move.MovedID)
-		})
+		newRank, err := rankAboveTx(ctx, tx, move.AnchorID, move.MovedID)
 		if err != nil {
 			return storage.RankMove{}, fmt.Errorf("rank-above: %w", err)
 		}

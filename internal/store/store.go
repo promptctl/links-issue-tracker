@@ -2020,6 +2020,10 @@ type retentionWrite struct {
 	actor        string
 	changes      []model.FieldChange
 	post         model.Issue
+	// rejoin is the keyed issue this write returns to the rank order: set by a
+	// restore of an issue holding a key, nil for every other write. An unranked
+	// issue holds no key to collide on.
+	rejoin *rankedIssue
 }
 
 func (w retentionWrite) postIssue() model.Issue     { return w.post }
@@ -2049,6 +2053,12 @@ func planRetentionTransition(issue model.Issue, actor string, reason string, act
 	post.UpdatedAt = now
 	nextArchived, nextDeleted := retentionColumns(post)
 	changes := storage.RetentionChanges(issue.Retention(), next)
+	// Retain's one legal move out of Deleted is the restore to Live, so a
+	// deleted prior is an issue returning to the rank order.
+	var rejoin *rankedIssue
+	if _, deleted := issue.Retention().(model.Deleted); deleted && issue.Rank != "" {
+		rejoin = &rankedIssue{id: issue.ID, rank: issue.Rank}
+	}
 	return retentionWrite{
 		issueID:      issue.ID,
 		now:          now,
@@ -2059,16 +2069,39 @@ func planRetentionTransition(issue model.Issue, actor string, reason string, act
 		actor:        actor,
 		changes:      changes,
 		post:         post,
+		rejoin:       rejoin,
 	}, nil
 }
 
 // applyTx writes a planned retention transition against tx. The UPDATE sets
 // only the columns the retention axis owns — updated_at plus the pair — so a
 // retention write restates no status column. [LAW:one-source-of-truth]
+//
+// A restore's key is decided before the UPDATE, while the row is still deleted
+// and no rank read counts it (rejoinKeyTx), and a fresh one is written after,
+// once the row is live: writeRankTx puts every key on a live row and is the one
+// place that rule is kept. [LAW:single-enforcer] A key nobody took is neither
+// rewritten nor respaced, so the restored issue returns to its old place.
 func (w retentionWrite) applyTx(ctx context.Context, s *Store, tx *sql.Tx) error {
+	now := w.now.Format(time.RFC3339Nano)
+	var key string
+	if w.rejoin != nil {
+		var err error
+		if key, err = rejoinKeyTx(ctx, tx, *w.rejoin); err != nil {
+			return fmt.Errorf("restore %s to the rank order: %w", w.issueID, err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at = ?, archived_at = ?, deleted_at = ? WHERE id = ?`,
-		w.now.Format(time.RFC3339Nano), w.nextArchived, w.nextDeleted, w.issueID); err != nil {
+		now, w.nextArchived, w.nextDeleted, w.issueID); err != nil {
 		return fmt.Errorf("update issue retention: %w", err)
+	}
+	if w.rejoin != nil && key != w.rejoin.rank {
+		if err := writeRankTx(ctx, tx, w.issueID, key, now); err != nil {
+			return err
+		}
+		if err := smoothRanksIfNeededTx(ctx, tx, key); err != nil {
+			return err
+		}
 	}
 	return s.recordEvent(ctx, tx, w.issueID, string(w.action), w.reason, w.actor, w.now, w.changes)
 }
