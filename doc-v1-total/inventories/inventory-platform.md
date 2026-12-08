@@ -464,11 +464,12 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   `<common-dir>/worktrees/` (no such directory ⇒ an empty index) and keys each private git dir
   by `listedPath`, the path `git worktree list` prints for it, computed as git's
   `get_linked_worktree` does: the `gitdir` file with trailing ` \t\n\r` trimmed and `/.git`
-  stripped, taken as written when absolute; when relative, anchored at the private git dir by
-  `anchorGitPath`, resolved by `forgivingRealpath` (git's `strbuf_realpath_forgiving`:
-  symlinks followed, even one whose target is missing, at most 32 of those per path as git's
-  `MAXSYMLINKS` allows, and a missing component kept as written with the rest after it), and
-  given `/` separators. A `gitdir` that is missing or unreadable
+  stripped, taken as written when absolute; when relative, appended to the private git dir
+  uncleaned, resolved by `forgivingRealpath` (a port of git's `strbuf_realpath_forgiving` walk:
+  one component at a time, `..` dropping the last resolved component, every symlink followed —
+  one whose target is missing too — with 33 resolving and one more refused as a loop, as git's
+  `MAXSYMLINKS` test allows, and a missing component kept as written with the rest after it),
+  and given `/` separators. A `gitdir` that is missing or unreadable
   ⇒ `read the path of a linked worktree from %q: %w`; empty ⇒
   `%q, which holds the path of a linked worktree, is empty`. Such an entry, or a stray file,
   takes git's prune judgment via `locked` (a `locked` file stats): unlocked ⇒ left out;

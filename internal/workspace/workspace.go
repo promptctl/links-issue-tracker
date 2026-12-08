@@ -539,21 +539,20 @@ func LocationFromGitCommonDir(gitCommonDir string) Location {
 
 // anchorGitPath makes a path git wrote absolute against the directory it is
 // relative to. rev-parse answers relative to the invocation cwd (e.g. "../.git"
-// from a subdirectory), a relative `gitdir` file is relative to its private git
-// dir, and a symlink's target to the link's directory, so the caller names that
-// base. Anchoring by hand rather than asking git for absolute paths keeps this
-// working on every git version: the --path-format=absolute flag that would do
-// it is recent, and older git rejects it with a misleading "not a git
-// repository".
+// from a subdirectory), so the caller names that base. Anchoring by hand rather
+// than asking git for absolute paths keeps this working on every git version:
+// the --path-format=absolute flag that would do it is recent, and older git
+// rejects it with a misleading "not a git repository".
 //
-// [LAW:single-enforcer] Every relative path lit takes from git — the geometry's
-// three answers, a relative `gitdir`, and a symlink forgivingRealpath follows —
-// anchors through here, so none of them can drift into resolving a relative
-// path differently. An absolute `gitdir` does not pass through: git lists it as
-// written, uncleaned, and listedPath keeps it that way to match.
+// [LAW:single-enforcer] The geometry's three answers anchor through here, so
+// none of them can drift into resolving a relative path differently. A
+// linked worktree's `gitdir` does not: git lists an absolute one as written,
+// uncleaned, and resolves a relative one through realpath, which applies each
+// ".." after the symlinks ahead of it, where Clean would apply it first —
+// listedPath reproduces both through forgivingRealpath instead.
 //
 // base is absolute: it is the directory gitOutput already ran git in, which
-// gitOutput refuses unless absolute, or a private git dir under the common dir.
+// gitOutput refuses unless absolute.
 func anchorGitPath(base string, gitPath string) string {
 	if filepath.IsAbs(gitPath) {
 		return filepath.Clean(gitPath)

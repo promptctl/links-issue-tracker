@@ -249,7 +249,9 @@ func listedPath(privateGitDir string) (string, error) {
 	if filepath.IsAbs(named) {
 		return named, nil
 	}
-	resolved, err := forgivingRealpath(anchorGitPath(privateGitDir, named))
+	// Joined as git joins it, by concatenation: cleaning the ".." out first
+	// would apply it before the walk follows the symlinks ahead of it.
+	resolved, err := forgivingRealpath(privateGitDir + string(filepath.Separator) + named)
 	if err != nil {
 		return "", err
 	}
@@ -277,60 +279,85 @@ func (index privateGitDirIndex) privateGitDirOf(listed string) (string, error) {
 	}
 }
 
-// forgivingRealpath is git's strbuf_realpath_forgiving (abspath.c): name with
-// every symlink along it followed, and a component that does not exist kept as
-// written, with the rest after it. A locked worktree's directory can be
-// missing while git still lists it. A symlink whose target is missing is
-// followed all the same, since git reads the link before it looks for the
-// target, so a worktree behind a symlink left pointing at an unplugged disk is
-// listed at the target's path, not the link's.
-func forgivingRealpath(name string) (string, error) {
-	var walk realpathWalk
-	return walk.resolve(name)
-}
-
 // maxSymlinks is git's MAXSYMLINKS (abspath.c): the symlinks one resolution
-// follows before git calls the path a loop. A dangling link can lead back to
-// itself through a missing directory (L -> M/../L with no M) where
-// EvalSymlinks only ever says "does not exist", so this bound is what ends it.
+// follows before git calls the path a loop.
 const maxSymlinks = 32
 
-// realpathWalk is one forgivingRealpath resolution and the dangling links it
-// has followed so far.
-type realpathWalk struct{ follows int }
-
-func (walk *realpathWalk) resolve(name string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(name)
-	if err == nil {
-		return resolved, nil
+// forgivingRealpath is git's strbuf_realpath_forgiving (abspath.c), walked as
+// git walks it: one component at a time from the root, "." skipped, ".."
+// dropping the last component resolved so far, a symlink's target spliced in
+// ahead of what remains — from the root when absolute, from the link's own
+// directory when relative — with every link counted against MAXSYMLINKS, and a
+// component that does not exist kept as written, as is everything after it.
+//
+// [LAW:one-source-of-truth] A port rather than EvalSymlinks plus repairs,
+// because the listed path is whatever this walk produces in git: ".." after a
+// symlink applies to the link's target, a link to a missing target is still
+// followed, and a locked worktree's missing directory is kept as written, and
+// a library walk that agrees on most of these is a second answer to the same
+// question.
+func forgivingRealpath(name string) (string, error) {
+	volume := filepath.VolumeName(name)
+	remaining := name[len(volume):]
+	if remaining == "" || !os.IsPathSeparator(remaining[0]) {
+		return "", fmt.Errorf("resolve %q: the path is not absolute", name)
 	}
-	// Only a missing component is forgiven. Any other failure — a symlink loop,
-	// a permission, a stale mount — is git's error too.
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("resolve %q: %w", name, err)
-	}
-	if target, err := os.Readlink(name); err == nil {
-		walk.follows++
-		if walk.follows > maxSymlinks {
-			return "", fmt.Errorf("resolve %q: more than %d symbolic links followed, so they loop", name, maxSymlinks)
+	resolved := volume + string(filepath.Separator)
+	follows := 0
+	for remaining != "" {
+		var component string
+		component, remaining = nextPathComponent(remaining)
+		switch component {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
 		}
-		// A relative target is relative to the directory the link is in, as
-		// resolved: git has already followed every link above it.
-		dir, err := walk.resolve(filepath.Dir(name))
+		resolved = filepath.Join(resolved, component)
+		info, err := os.Lstat(resolved)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return "", fmt.Errorf("resolve %q: %w", name, err)
+		case info.Mode()&fs.ModeSymlink == 0:
+			continue
+		}
+		// git's test is num_symlinks++ > MAXSYMLINKS: the count before this
+		// link, so MAXSYMLINKS+1 links resolve and one more is a loop.
+		if follows > maxSymlinks {
+			return "", fmt.Errorf("resolve %q: more than %d symbolic links followed, so they loop", name, maxSymlinks+1)
+		}
+		follows++
+		target, err := os.Readlink(resolved)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("resolve %q: %w", name, err)
 		}
-		return walk.resolve(anchorGitPath(dir, target))
+		if filepath.IsAbs(target) {
+			volume = filepath.VolumeName(target)
+			resolved = volume + string(filepath.Separator)
+			target = target[len(volume):]
+		} else {
+			resolved = filepath.Dir(resolved)
+		}
+		remaining = target + string(filepath.Separator) + remaining
 	}
-	parent := filepath.Dir(name)
-	if parent == name {
-		return "", fmt.Errorf("resolve %q: no part of it exists", name)
+	return resolved, nil
+}
+
+// nextPathComponent splits the first component off path, past any leading
+// separators, and returns it with the rest.
+func nextPathComponent(path string) (component string, rest string) {
+	start := 0
+	for start < len(path) && os.IsPathSeparator(path[start]) {
+		start++
 	}
-	head, err := walk.resolve(parent)
-	if err != nil {
-		return "", err
+	end := start
+	for end < len(path) && !os.IsPathSeparator(path[end]) {
+		end++
 	}
-	return filepath.Join(head, filepath.Base(name)), nil
+	return path[start:end], path[end:]
 }
 
 // parseWorktreeList reads `git worktree list --porcelain -z`. Records are groups

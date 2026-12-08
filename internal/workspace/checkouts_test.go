@@ -423,6 +423,58 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 			t.Fatalf("listedPath() = %q, %v; want the error for more symbolic links than git follows", got, err)
 		}
 	})
+	// The rest of git's realpath walk, each expected path the one git 2.52
+	// lists for the same `gitdir` under a locked worktree.
+	walk := physicalPath(t, t.TempDir())
+	for _, dir := range []string{"real/sub", "chainreal"} {
+		if err := os.MkdirAll(filepath.Join(walk, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		// ".." after a symlink applies to the link's target, not its name.
+		"S": filepath.FromSlash("real/sub"), "L": filepath.FromSlash("S/../N"),
+		// An absolute target is followed from the root.
+		"A": filepath.Join(walk, "abs", "missing"),
+		// c0 -> c1 -> ... -> c33 -> chainreal: 34 links from c0, 33 from c1.
+		"c33": "chainreal",
+	}
+	for i := range 33 {
+		links[fmt.Sprintf("c%d", i)] = fmt.Sprintf("c%d", i+1)
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(walk, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, through, want string
+	}{
+		{"relative, through a link whose target climbs out of a symlink", "L", filepath.Join(walk, "real", "N", "wt")},
+		{"relative, through a dangling link with an absolute target", "A", filepath.Join(walk, "abs", "missing", "wt")},
+		{"relative, through as many links as git follows", "c1", filepath.Join(walk, "chainreal", "wt")},
+		{"relative, through one link more than git follows", "c0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			privateGitDir := filepath.Join(walk, "common", "worktrees", tc.through)
+			if err := os.MkdirAll(privateGitDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(privateGitDir, "gitdir"), []byte("../../../"+tc.through+"/wt/.git\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := listedPath(privateGitDir)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "symbolic links followed") {
+					t.Fatalf("listedPath() = %q, %v; want the error for more symbolic links than git follows", got, err)
+				}
+				return
+			}
+			if want := filepath.ToSlash(tc.want); err != nil || got != want {
+				t.Fatalf("listedPath() = %q, %v; want %q, the path git lists", got, err, want)
+			}
+		})
+	}
 	t.Run("a stray file under worktrees/", func(t *testing.T) {
 		stray := filepath.Join(base, "common", "worktrees", ".DS_Store")
 		if err := os.WriteFile(stray, nil, 0o644); err != nil {
