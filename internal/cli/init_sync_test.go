@@ -594,9 +594,5 @@ func runCLIInDirSplit(t *testing.T, dir string, args ...string) (stdout, stderr 
 // reads from its standard input.
 func runCLIInDirWithStdin(t *testing.T, dir, stdin string, args ...string) (string, error) {
 	t.Helper()
-	var out bytes.Buffer
-	inv := dirInvocation(t, dir, &out, &out, args)
-	inv.Stdin = strings.NewReader(stdin)
-	runErr := Run(context.Background(), inv)
-	return out.String(), runErr
+	return runCLIOn(t, dir, EmbeddedSyncEngines(), stdin, args...)
 }
