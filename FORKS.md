@@ -569,9 +569,8 @@ falls to 230-310ms for seconds at a time, those flushes put a single write past
 a second.
 
 - `trueUpBackingManifest` never writes: when the journal holds a root, the
-  in-memory contents take it and the manifest file is left as it is. A
-  rootless journal serves the manifest's root and, when writable, commits it to
-  the journal, as upstream does.
+  in-memory contents take it and the manifest file is left as it is. A journal
+  holding no root record is Patch 27's.
 - `ChunkJournal.Close` goes through `closeBackingManifest`, which writes the
   manifest only when it is missing or names other table files. `Update`'s and
   `UpdateGCGen`'s manifest writes are untouched, so conjoin and GC record the
@@ -832,6 +831,48 @@ and no warning names a copy the snapshot's rename retires.
 **Retire it when** upstream exports a way to cut a journal file after its
 last record, and the `require` line moves past it. Dropping it without that
 leaves lit no way to cut the padding but to parse the record format itself.
+
+#### Patch 27 — a rootless journal serves its manifest's root only when the store holds its chunk
+
+`go/store/nbs/journal.go`, plus `go/store/nbs/journal_root_test.go`
+(`TestRootlessJournalKeepsAManifestRootTheStoreHolds`,
+`TestRootlessJournalOpensEmptyWhenItsManifestRootIsLost`) and the `EmptyJournal`
+case of `TestChunkJournalBootstrapMissingRootRecord` in
+`go/store/nbs/journal_test.go`.
+
+A journal holding no root record is left by a process that died before the
+journal's first root record reached the file. Upstream serves the manifest's
+root for it, and a writable open records that root in the journal. `Update`
+writes the manifest with a commit's root before `commitRootHash` writes out the
+journal's buffered chunk records, so a commit killed between the two leaves a
+manifest root naming a chunk the store never received: upstream serves it,
+records it for good, and every open after fails "root hash doesn't exist".
+
+- `bootstrapJournalWriter` asks whether the store holds the chunk of the
+  manifest's root, among the journal's records or in a table file the manifest
+  names (`ChunkJournal.holdsChunk`). Held (a `DOLT_GC`'s table file, or chunk
+  records that reached the journal): served and recorded, as upstream does. Not
+  held: the store opens at the empty root, and the next commit records its root.
+  A journal is created holding no root only for a new store, so no caller was
+  told that commit landed.
+- `ChunkJournal.ParseIfExists` forwards to the backing manifest only when no
+  manifest is loaded (its lock is empty, the test `Close` makes), so the empty
+  root is not answered from the file's lost root.
+- A writable rootless open reports once through the store's warnings callback,
+  naming the root it served; lit puts it on the command event
+  (`dolt.journal_warnings`, Patch 16), and
+  `TestAWriteThatMetARootlessJournalSaysSoOnItsEvent` in `internal/cli` fails
+  without the patch. A read-only open reports nothing: it can meet a live
+  writer's journal between its manifest write and its first root record.
+
+lit itself never meets the lost-root shape at its database path, because it
+builds a database in staging and installs it by rename; the shape it meets is
+the `DOLT_GC` one. None of this has run against a real power cut.
+
+**Retire it when** upstream serves a rootless journal's manifest root only when
+the store holds its chunk, and reports the open, and the `require` line moves
+past that change. Dropping it without that brings back a store that a killed
+first commit leaves unopenable, and a rootless open nothing reports.
 
 ### promptctl/go-mysql-server
 

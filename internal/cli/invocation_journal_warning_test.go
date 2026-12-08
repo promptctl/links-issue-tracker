@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,51 @@ func TestAWriteThatRecoveredAJournalTailSaysSoOnItsEvent(t *testing.T) {
 	out := runCLIInDir(t, repo, "new", "--title", "after the tear", "--topic", "demo", "--type", "task", "--parent", epic)
 
 	requireJournalWarning(t, "lit new", noms, "invalid journal record length", logged, out)
+}
+
+// A write whose store's journal holds no root record, the journal a process
+// left when it died after a DOLT_GC between recreating the journal and
+// recording the store's root in it, keeps every ticket the store held and says
+// so on its event. [LAW:nothing-unseen]
+func TestAWriteThatMetARootlessJournalSaysSoOnItsEvent(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	epic := newEpicInDir(t, repo, "Compacted epic")
+	runCLIInDir(t, repo, "sync", "compact")
+	noms := nomsDir(t, repo)
+	leaveRootlessJournal(t, noms)
+	logged := captureDoltLogger(t)
+
+	out := runCLIInDir(t, repo, "new", "--title", "after the crash", "--topic", "demo", "--type", "task", "--parent", epic)
+
+	requireJournalWarning(t, "lit new", noms, "holds no root record: the store opens at its manifest's root", logged, out)
+	listed := runCLIInDir(t, repo, "ls")
+	for _, title := range []string{"Compacted epic", "after the crash"} {
+		if !strings.Contains(listed, title) {
+			t.Errorf("lit ls after the rootless open lists no %q:\n%s", title, listed)
+		}
+	}
+}
+
+// leaveRootlessJournal leaves the store at noms as a process that died after a
+// DOLT_GC leaves it: a manifest naming no journal, whose root its table files
+// hold, beside a journal holding no record.
+func leaveRootlessJournal(t *testing.T, noms string) {
+	t.Helper()
+	manifest, err := os.ReadFile(filepath.Join(noms, "manifest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(manifest, []byte(chunks.JournalFileID)) {
+		t.Fatalf("the manifest after lit sync compact names the journal; the test needs one a DOLT_GC left:\n%s", manifest)
+	}
+	if err := os.WriteFile(filepath.Join(noms, chunks.JournalFileID), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(noms, "journal.idx")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 }
 
 // nomsDir is the noms directory of the workspace store at repo, where Dolt
