@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261207023622-a5934100bb14` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208021403-c6364a3f55ea` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20261206064633-0be54331e430` |
 | `github.com/dolthub/driver/v2` | [dolthub/driver](https://github.com/dolthub/driver) | [`./internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v2.4.2-0.20261202085344-278c39ebc005` |
 
@@ -853,8 +853,10 @@ records it for good, and every open after fails "root hash doesn't exist".
   names (`ChunkJournal.holdsChunk`). Held (a `DOLT_GC`'s table file, or chunk
   records that reached the journal): served and recorded, as upstream does. Not
   held: the store opens at the empty root, and the next commit records its root.
-  A journal is created holding no root only for a new store, so no caller was
-  told that commit landed.
+  A journal created under a manifest records that manifest's root, whose chunk
+  the store already holds, right after it is created, so a manifest root the
+  store lacks can only be a new store's first commit, which no caller was told
+  landed.
 - `ChunkJournal.ParseIfExists` forwards to the backing manifest only when no
   manifest is loaded (its lock is empty, the test `Close` makes), so the empty
   root is not answered from the file's lost root.
