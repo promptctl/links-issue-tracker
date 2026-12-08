@@ -207,7 +207,7 @@ func indexPrivateGitDirs(commonDir string) (privateGitDirIndex, error) {
 		case err == nil:
 			index.byPath[listed] = append(index.byPath[listed], privateGitDir)
 		case locked(privateGitDir):
-			return privateGitDirIndex{}, fmt.Errorf("the locked worktree whose private git dir is %q has no path git can list, so its identity cannot be placed (a `git worktree add` still writing it is in this state for an instant): %w", privateGitDir, err)
+			return privateGitDirIndex{}, fmt.Errorf("the locked worktree whose private git dir is %q has no path git can list, so its claims cannot be tied to a checkout (a `git worktree add` still writing it is in this state for an instant): %w", privateGitDir, err)
 		}
 		// Otherwise git lists nothing from the entry and prunes it, so it is
 		// dead; a stray file under worktrees/ is the same case.
@@ -295,7 +295,13 @@ func forgivingRealpath(name string) (string, error) {
 		return "", fmt.Errorf("resolve %q: %w", name, err)
 	}
 	if target, err := os.Readlink(name); err == nil {
-		return forgivingRealpath(anchorGitPath(filepath.Dir(name), target))
+		// A relative target is relative to the directory the link is in, as
+		// resolved: git has already followed every link above it.
+		dir, err := forgivingRealpath(filepath.Dir(name))
+		if err != nil {
+			return "", err
+		}
+		return forgivingRealpath(anchorGitPath(dir, target))
 	}
 	parent := filepath.Dir(name)
 	if parent == name {

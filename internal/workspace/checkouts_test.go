@@ -376,6 +376,32 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 			}
 		})
 	}
+	// git follows a dangling link from the directory it sits in as resolved, so
+	// a ".." in its target climbs out of the symlinked parent's target, not out
+	// of the parent's name.
+	t.Run("relative, through a dangling link under a symlinked parent", func(t *testing.T) {
+		dir := physicalPath(t, t.TempDir())
+		if err := os.MkdirAll(filepath.Join(dir, "data", "work"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("data", "work"), filepath.Join(dir, "work")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "real", "missing"), filepath.Join(dir, "data", "work", "link")); err != nil {
+			t.Fatal(err)
+		}
+		privateGitDir := filepath.Join(dir, "common", "worktrees", "linked")
+		if err := os.MkdirAll(privateGitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(privateGitDir, "gitdir"), []byte("../../../work/link/wt/.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.ToSlash(filepath.Join(dir, "data", "real", "missing", "wt"))
+		if got, err := listedPath(privateGitDir); err != nil || got != want {
+			t.Fatalf("listedPath() = %q, %v; want %q, the path git lists", got, err, want)
+		}
+	})
 	t.Run("a stray file under worktrees/", func(t *testing.T) {
 		stray := filepath.Join(base, "common", "worktrees", ".DS_Store")
 		if err := os.WriteFile(stray, nil, 0o644); err != nil {

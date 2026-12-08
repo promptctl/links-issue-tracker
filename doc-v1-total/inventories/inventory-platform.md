@@ -472,7 +472,7 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   `%q, which holds the path of a linked worktree, is empty`. Such an entry, or a stray file,
   takes git's prune judgment via `locked` (a `locked` file stats): unlocked ⇒ left out;
   locked ⇒ ``the locked worktree whose private git dir is %q has no path git can list, so its
-  identity cannot be placed (a `git worktree add` still writing it is in this state for an
+  claims cannot be tied to a checkout (a `git worktree add` still writing it is in this state for an
   instant): %w``, failing the enumeration (`internal/workspace/checkouts.go`).
 - For each remaining record: `record.gitDir(ws.GitCommonDir, privateGitDirs)`. The main worktree
   (the first record) is the common dir — git lists it at the git dir itself in a submodule or
