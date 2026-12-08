@@ -64,7 +64,7 @@ func Map[T, R any](w Workers, in []T, f func(T) R) []R {
 	var wg sync.WaitGroup
 	for range min(w.Count(), len(in)) {
 		wg.Go(func() {
-			for i := int(next.Add(1) - 1); i < len(in) && !ended.any.Load(); i = int(next.Add(1) - 1) {
+			for i := int(next.Add(1) - 1); i < len(in) && !ended.any(); i = int(next.Add(1) - 1) {
 				out[i] = call(f, in[i], &ended)
 			}
 		})
@@ -78,7 +78,6 @@ func Map[T, R any](w Workers, in []T, f func(T) R) []R {
 
 // endings is the calls of one Map that did not return.
 type endings struct {
-	any    atomic.Bool
 	mu     sync.Mutex
 	panics Panics
 }
@@ -87,7 +86,13 @@ func (e *endings) add(p Panic) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.panics = append(e.panics, p)
-	e.any.Store(true)
+}
+
+// any is whether a call has ended without returning.
+func (e *endings) any() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.panics) > 0
 }
 
 // call is f(x). A call that ends without returning is added to ended, with
