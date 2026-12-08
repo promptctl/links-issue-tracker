@@ -440,6 +440,25 @@ func TestGraphModeWritesNoArtifacts(t *testing.T) {
 	}
 }
 
+func TestReleaseBuildFlagsSelectDependencies(t *testing.T) {
+	build := releaseBuild{Env: []string{"CGO_ENABLED=1", "GOFLAGS=-tags=icu_static"}, Flags: []string{"-tags=icu_static,vtprotobuf"}}
+	cmd, err := build.listCommand(litPkg, releaseTarget{"linux", "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mods, err := parseModuleList(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(mods, func(m Module) bool { return m.Path == "github.com/planetscale/vtprotobuf" }) {
+		t.Fatal("release build tag failed to select vtprotobuf")
+	}
+}
+
 // TestLinkedModulesDeterministic pins the "deterministic output for a fixed
 // dependency set" acceptance criterion: two independent runs against the same
 // package must resolve to byte-identical module lists.
