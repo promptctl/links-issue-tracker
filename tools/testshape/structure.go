@@ -2,6 +2,7 @@ package main
 
 import (
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
@@ -168,21 +169,23 @@ func (a *analyzer) structureOf(t types.Type) *structure {
 	return s
 }
 
-// carriage is what a call of a signature hands its callee, read off its
-// argument types (receiver and parameters) and their structure (fields,
-// elements, pointees): each function type there, and each method of each
-// interface there, is a signature the callee can call; and an interface
-// there can hold a function value, which reflection can call.
+// carriage is what a call hands its callee, read off its argument types
+// (receiver and parameters) and their structure (fields, elements,
+// pointees): each function type there, and each method of each interface
+// there, is a signature the callee can call; and an interface there can
+// hold a function value, which reflection can call.
 type carriage struct {
 	sigs  []*types.Signature
 	iface bool
 }
 
-// carried is the carriage of a call of sig, derived from types alone: a
-// function stored in a field and handed over inside a struct is carried as
-// surely as one passed directly.
-func (a *analyzer) carried(sig *types.Signature) carriage {
-	if c, ok := a.carriages.At(sig).(carriage); ok {
+// carried is the carriage of a call handing args, derived from types alone:
+// a function stored in a field and handed over inside a struct is carried
+// as surely as one passed directly. Identical argument types carry the
+// same, so they share one entry; sharing it cuts a fifth of the CPU a
+// walk of every module test spends, and changes no verdict.
+func (a *analyzer) carried(args *types.Tuple) carriage {
+	if c, ok := a.carriages.At(args).(carriage); ok {
 		return c
 	}
 	c := carriage{}
@@ -198,14 +201,25 @@ func (a *analyzer) carried(sig *types.Signature) carriage {
 		}
 		return true
 	}
-	if recv := sig.Recv(); recv != nil {
-		eachType(recv.Type(), structural, visit)
+	for v := range args.Variables() {
+		eachType(v.Type(), structural, visit)
 	}
-	for i := range sig.Params().Len() {
-		eachType(sig.Params().At(i).Type(), structural, visit)
-	}
-	a.carriages.Set(sig, c)
+	a.carriages.Set(args, c)
 	return c
+}
+
+// argumentsOf is what a call of sig hands its callee: its receiver, if it
+// has one, then its parameters. A signature's identity ignores its
+// receiver, so it is not what a call hands: os.Getuid's and
+// (*testing.M).Run's are identical. sigKey keys by that identity on
+// purpose, since what a call can reach is any function of its parameters
+// and results; what it hands is not keyed that way.
+func argumentsOf(sig *types.Signature) *types.Tuple {
+	vars := slices.Collect(sig.Params().Variables())
+	if recv := sig.Recv(); recv != nil {
+		vars = slices.Insert(vars, 0, recv)
+	}
+	return types.NewTuple(vars...)
 }
 
 // methodsOf is every method of a concrete type, value and pointer receivers

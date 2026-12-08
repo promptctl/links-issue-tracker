@@ -23,7 +23,7 @@ type analyzer struct {
 	summaries  map[*ssa.Function]*summary
 	structures typeutil.Map // types.Type -> *structure
 	methods    typeutil.Map // types.Type -> []*ssa.Function
-	carriages  typeutil.Map // *types.Signature -> carriage
+	carriages  typeutil.Map // *types.Tuple of a call's arguments -> carriage
 	typeKeys   typeutil.Map // types.Type -> int
 	owners     map[*ssa.Function]owner
 	generics   *genericSource
@@ -304,7 +304,7 @@ func (w *walker) typeArguments(in instance, at *ssa.Function) {
 // their structure) can carry; and, handed an interface, any function
 // converted to one, which reflection can call.
 func (w *walker) unfollowed(sig *types.Signature, at *ssa.Function, how string) {
-	c := w.a.carried(sig)
+	c := w.a.carried(argumentsOf(sig))
 	for _, s := range c.sigs {
 		w.call(s, at, how)
 	}
