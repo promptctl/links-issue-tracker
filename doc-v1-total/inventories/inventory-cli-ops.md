@@ -915,7 +915,7 @@ Positional args are the roots, each resolved against the invocation's directory 
 
 **Default (path list)**: `workspace.Discover(roots)`; error wrapped `discover stores: %w` (`stores.go`). One canonical `StorageDir` per line, streaming; a write failure stops with non-zero exit after the lines already emitted (`stores.go`). No stores found ⇒ empty output, exit 0.
 
-**`--counts`**: `gatherCrossProjectRollup` (`stores.go`) discovers, then `rollupLocation` per store (`stores.go`):
+**`--counts`**: `gatherCrossProjectRollup` (`stores.go`) discovers, records `stores.rollup_workers` = `runtime.GOMAXPROCS(0)`, and runs `rollupLocation` per store through `rollupEach`: up to that many stores at once on a plain `errgroup.Group`, row i written for location i, so rows keep discovery's sorted order whatever order the stores finish in. The `stores.configs` occurrences are appended after every row is in, in row order (`stores.go`). Per store, `rollupLocation`:
 - Label = `cfg.IssuePrefix` from `workspace.ReadConfig(loc.ConfigPath)` when non-empty, else the `StorageDir` (`stores.go`).
 - `app.OpenLocationForRead`; failure → `row.Err`, no counts (`stores.go`).
 - Read-only close failure → `row.CloseErr`, set only when `row.Err` is nil (`stores.go`).
