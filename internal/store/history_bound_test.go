@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/dolthub/dolt/go/store/datas"
 	"github.com/dolthub/dolt/go/store/hash"
 
-	"github.com/promptctl/links-issue-tracker/internal/dbsnapshot"
 	"github.com/promptctl/links-issue-tracker/internal/historywindow"
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
@@ -252,44 +250,17 @@ func TestAPushPastTheBoundReRootsWithNoCommandRun(t *testing.T) {
 // re-root and follows it, moving the clone's fork point across the cut, and
 // collects nothing: no GC is spent on a store about to be removed, and its
 // checkpoints still stand. The live store collects when it receives the
-// push (TestAPushPastTheBoundReRootsWithNoCommandRun is the live store's own
-// bound).
+// push (TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished).
 func TestABoundKeptOnTheMirrorsCloneCollectsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	remoteURL, _ := gitRemote(t)
-	alpha := migratedDoltDir(t)
-	epic := seedReconcileRemote(t, ctx, alpha, remoteURL)
-	st, err := Open(ctx, testEnv(), testStderr(), alpha, "ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("past"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: epic}); err != nil {
-		t.Fatal(err)
-	}
-	seeded := heightOf(t, ctx, st, "HEAD")
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	clone := filepath.Join(t.TempDir(), "dolt")
-	if err := dbsnapshot.CloneTree(ctx, alpha, clone); err != nil {
-		t.Fatalf("CloneTree(alpha) error = %v", err)
-	}
-
-	sync := openSyncOrFatal(t, ctx, clone)
+	m := newBoundMirror(t, ctx)
+	sync := openSyncOrFatal(t, ctx, m.clone)
 	defer func() { _ = sync.Close() }()
 	if len(branchesUnder(t, ctx, sync, migrationCheckpointPrefix+"-")) == 0 {
 		t.Fatalf("the clone holds no %s checkpoint, so the test cannot show it left standing", migrationCheckpointPrefix)
 	}
-	bound := windowOf(t, seeded, 3)
-	pushed, err := sync.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(bound, nil), false, false)
-	if err != nil {
-		t.Fatalf("SyncPushFromClone error = %v", err)
-	}
-	b := pushed.Bound
-	if b.Err != nil || !b.Fired() || b.Lease != storage.LeaseHeld || b.Publication != storage.ReRootPublished {
-		t.Fatalf("the clone's bound = %+v; want it fired, held and published", b)
-	}
+	pushed, b := m.pushPastTheBound(t, ctx, sync)
 	follows := sync.FollowedReRoots()
 	if len(follows) != 1 || follows[0].Entry != storage.SyncEntryBound || follows[0].Head != b.ReRooted.Head {
 		t.Fatalf("the clone's follows = %+v; want the bound's one follow onto the re-root %s", follows, b.ReRooted.Head)
@@ -302,6 +273,115 @@ func TestABoundKeptOnTheMirrorsCloneCollectsNothing(t *testing.T) {
 	}
 	if forkPoint := branchesUnder(t, ctx, sync, forkPointPrefix)["origin/master"]; forkPoint != b.ReRooted.Head {
 		t.Fatalf("the clone's fork point is %q; want the follow to move it across the cut onto the re-root %s", forkPoint, b.ReRooted.Head)
+	}
+}
+
+// boundMirror is the on-change mirror's start, past a history bound: a live
+// store holding one write above what its seeding pushed, and a clone of it,
+// taken, whose push under window fires the bound.
+type boundMirror struct {
+	live, clone string
+	taken       TakenClone
+	// head is the live store's head the clone was taken at.
+	head   string
+	epic   model.ID
+	window historywindow.Window
+}
+
+func newBoundMirror(t *testing.T, ctx context.Context) boundMirror {
+	t.Helper()
+	remoteURL, _ := gitRemote(t)
+	m := boundMirror{live: migratedDoltDir(t)}
+	m.epic = seedReconcileRemote(t, ctx, m.live, remoteURL)
+	st, err := Open(ctx, testEnv(), testStderr(), m.live, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("past"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
+		t.Fatal(err)
+	}
+	m.window = windowOf(t, heightOf(t, ctx, st, "HEAD"), 3)
+	if m.head, err = headCommitHash(ctx, st); err != nil {
+		t.Fatalf("read the live head: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m.clone, m.taken = cloneOf(t, ctx, m.live)
+	return m
+}
+
+// pushPastTheBound pushes from the clone's open session under the window,
+// and requires the bound fired, held its lease and published its re-root.
+func (m boundMirror) pushPastTheBound(t *testing.T, ctx context.Context, clone *Store) (storage.SyncPushResult, storage.HistoryBound) {
+	t.Helper()
+	pushed, err := clone.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(m.window, nil), false, false)
+	if err != nil {
+		t.Fatalf("SyncPushFromClone error = %v", err)
+	}
+	b := pushed.Bound
+	if b.Err != nil || !b.Fired() || b.Lease != storage.LeaseHeld || b.Publication != storage.ReRootPublished {
+		t.Fatalf("the clone's bound = %+v; want it fired, held and published", b)
+	}
+	return pushed, b
+}
+
+// TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished lands, on the
+// live store, the push of a mirror's clone whose bound fired. The live
+// store's settle follows the bound's re-root onto the re-root's head and
+// collects below the cut once, under the receive: the store shrinks and the
+// head the clone was taken at no longer resolves. A write after it, pushed
+// from a fresh clone under the same window, sits one commit above the kept
+// history and leaves the bound unfired.
+func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := newBoundMirror(t, ctx)
+	clone := openSyncOrFatal(t, ctx, m.clone)
+	_, b := m.pushPastTheBound(t, ctx, clone)
+	pruned := clone.PrunedRefs()
+	if err := clone.Close(); err != nil {
+		t.Fatalf("Close(clone) error = %v", err)
+	}
+	land(t, ctx, m.live, m.taken, pruned)
+
+	live := openSyncOrFatal(t, ctx, m.live)
+	if _, err := live.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
+		t.Fatalf("SyncSettleReceived(live) error = %v", err)
+	}
+	if follows := live.FollowedReRoots(); len(follows) != 1 || follows[0].Entry != storage.SyncEntryReceive || follows[0].Head != b.ReRooted.Head {
+		t.Fatalf("the live store's follows = %+v; want the receive's one follow onto the bound's re-root %s", follows, b.ReRooted.Head)
+	}
+	if head := headCommit(t, ctx, live); head != b.ReRooted.Head {
+		t.Fatalf("the live head after the receive is %s; want the bound's re-root %s", head, b.ReRooted.Head)
+	}
+	if c := live.Collections(); len(c) != 1 || c[0].Entry != storage.SyncEntryReceive || !c[0].Ran || c[0].BytesAfter >= c[0].BytesBefore {
+		t.Fatalf("Collections() = %+v; want the receive's one collection, shrinking the store", c)
+	}
+	assertCollected(t, ctx, live, m.head)
+	if err := live.Close(); err != nil {
+		t.Fatalf("Close(live) error = %v", err)
+	}
+
+	st, err := Open(ctx, testEnv(), testStderr(), m.live, "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("after"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := cloneOf(t, ctx, m.live)
+	again := openSyncOrFatal(t, ctx, next)
+	defer func() { _ = again.Close() }()
+	pushed, err := again.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(m.window, nil), false, false)
+	if err != nil {
+		t.Fatalf("SyncPushFromClone (after the re-root) error = %v", err)
+	}
+	if nb := pushed.Bound; nb.Err != nil || nb.Fired() || nb.Height != uint64(b.ReRooted.Kept())+1 || nb.Publication != storage.ReRootNotPushed {
+		t.Fatalf("the next push's bound = %+v; want it unfired at height %d, one above the kept history, with nothing published", nb, b.ReRooted.Kept()+1)
 	}
 }
 
