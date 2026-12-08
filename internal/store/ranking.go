@@ -1166,10 +1166,17 @@ func (r rankRestore) aroundTx(ctx context.Context, tx *sql.Tx, now string, updat
 	if err != nil {
 		return fmt.Errorf("live holders of %s's key %q: %w", r.issue.id, r.issue.rank, err)
 	}
+	slices.SortFunc(holders, compareRankedIssues)
+	decided := RankRestore{Issue: r.issue.id, Holders: make([]model.ID, len(holders))}
+	for i, holder := range holders {
+		decided.Holders[i] = holder.id
+	}
+	observer := rankObserverFrom(ctx)
+	hear(ctx, func() { observer.Restored(decided) })
 	if len(holders) == 0 {
 		return update()
 	}
-	key, err := topEdge.rankBesideTx(ctx, tx, slices.MinFunc(holders, compareRankedIssues).id, r.issue.id)
+	key, err := topEdge.rankBesideTx(ctx, tx, holders[0].id, r.issue.id)
 	if err != nil {
 		return fmt.Errorf("restore %s to the rank order: %w", r.issue.id, err)
 	}

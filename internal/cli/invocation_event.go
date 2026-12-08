@@ -135,6 +135,7 @@ func invocationContext(ctx context.Context, recorder *telemetry.Recorder) contex
 			telemetry.Set(event, "rank_set.touched", account.Touched)
 			telemetry.Set(event, "rank_set.minted", account.Minted)
 		},
+		Restored: func(restore store.RankRestore) { telemetry.Append(event, "rank.restores", rankRestoreValue(restore)) },
 	})
 	ctx = nbs.WithJournalWarningObserver(ctx, func(warning nbs.JournalWarning) {
 		telemetry.Append(event, "dolt.journal_warnings", journalWarningValue(warning))
@@ -204,6 +205,18 @@ func rankRespaceValue(r store.Respace) map[string]any {
 		"rank.respace.rewritten":   r.Rewritten,
 		"rank.respace.longest_key": r.LongestKey,
 		"rank.respace.ceiling":     r.Ceiling,
+	}
+}
+
+// rankRestoreValue is one rank.restores occurrence.
+func rankRestoreValue(r store.RankRestore) map[string]any {
+	holders := make([]string, len(r.Holders))
+	for i, id := range r.Holders {
+		holders[i] = id.Raw()
+	}
+	return map[string]any{
+		"rank.restore.issue":   r.Issue.Raw(),
+		"rank.restore.holders": holders,
 	}
 }
 

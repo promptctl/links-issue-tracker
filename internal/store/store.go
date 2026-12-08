@@ -2037,12 +2037,14 @@ func (rankUntouched) aroundTx(_ context.Context, _ *sql.Tx, _ string, update fun
 	return update()
 }
 
-// retentionRankOf is the rank work a retention write from prior owes. Retain's
-// one legal move out of Deleted is the restore to Live, so a deleted prior is
-// an issue returning to the rank order; an unranked one holds no key to return
-// to, as placedIssues reads "".
-func retentionRankOf(prior model.Issue) retentionRank {
-	if _, deleted := prior.Retention().(model.Deleted); deleted && prior.Rank != "" {
+// retentionRankOf is the rank work a retention write from prior to next owes.
+// Rank space excludes a deleted issue, so a move from Deleted to Live returns
+// one to the rank order; an unranked one holds no key to return to, as
+// placedIssues reads "".
+func retentionRankOf(prior model.Issue, next model.Retention) retentionRank {
+	_, wasDeleted := prior.Retention().(model.Deleted)
+	_, isLive := next.(model.Live)
+	if wasDeleted && isLive && prior.Rank != "" {
 		return rankRestore{rankedIssue{id: prior.ID, rank: prior.Rank}}
 	}
 	return rankUntouched{}
@@ -2085,7 +2087,7 @@ func planRetentionTransition(issue model.Issue, actor string, reason string, act
 		actor:        actor,
 		changes:      changes,
 		post:         post,
-		rank:         retentionRankOf(issue),
+		rank:         retentionRankOf(issue, next),
 	}, nil
 }
 

@@ -80,6 +80,9 @@ func TestARestoreWithNoRoomBeforeTheHolderRespacesAndStillSortsJustBeforeIt(t *t
 	if len(watch.respaces) == 0 {
 		t.Error("the restore made no respace; there is no room between V and V0, so it had to")
 	}
+	if want := []RankRestore{{Issue: gone, Holders: []model.ID{holder}}}; !slices.EqualFunc(watch.restores, want, sameRestore) {
+		t.Errorf("observer heard %v, want %v", watch.restores, want)
+	}
 	assertSortsJustBefore(t, base, st, gone, holder)
 	assertNoDuplicateRanks(t, base, st)
 }
@@ -109,13 +112,21 @@ func TestARestoreWhoseKeyNobodyTookKeepsIt(t *testing.T) {
 	key := storedKey(t, ctx, st, gone)
 	mustRetain(t, ctx, st, gone, model.Delete{})
 	mustRankBelow(t, ctx, st, ids[2], ids[0])
+	watch := &rankWatch{}
 
-	mustRetain(t, ctx, st, gone, model.Restore{})
+	mustRetain(t, watch.on(ctx), st, gone, model.Restore{})
 
+	if want := []RankRestore{{Issue: gone, Holders: []model.ID{}}}; !slices.EqualFunc(watch.restores, want, sameRestore) {
+		t.Errorf("observer heard %v, want %v", watch.restores, want)
+	}
 	if got := storedKey(t, ctx, st, gone); got != key {
 		t.Errorf("restored key = %q, want %q: no live issue held it", got, key)
 	}
 	assertNoDuplicateRanks(t, ctx, st)
+}
+
+func sameRestore(a, b RankRestore) bool {
+	return a.Issue == b.Issue && slices.Equal(a.Holders, b.Holders)
 }
 
 func mustRankBelow(t *testing.T, ctx context.Context, st *Store, id, target model.ID) {

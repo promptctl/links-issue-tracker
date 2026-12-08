@@ -98,6 +98,7 @@ func TestAGroupOfOneClimbsNothing(t *testing.T) {
 		},
 		Ancestry: func(storage.AncestryShape) {},
 		RankSet:  func(RankSetAccount) {},
+		Restored: func(RankRestore) {},
 	})
 	st := openIssueStore(t, ctx)
 	first := parentChain(t, ctx, st, "first", "first child")
