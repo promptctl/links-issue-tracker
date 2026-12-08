@@ -229,6 +229,12 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 		return err
 	}
 
+	return publishInventory(entries, bundlePath, reportPath, sbomPath, appVersion, stdout)
+}
+
+// publishInventory writes the artifacts from one resolved inventory and mints
+// the identity of each requested SBOM at publication.
+func publishInventory(entries []Entry, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
 	outputs := []artifact{
 		{bundlePath, func(f *os.File) error { return WriteBundle(f, entries) }},
 		{reportPath, func(f *os.File) error { return WriteReport(f, entries) }},
@@ -245,7 +251,7 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 	for _, output := range outputs {
 		paths = append(paths, output.path)
 	}
-	_, err = fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(paths, ", "), len(entries))
+	_, err := fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(paths, ", "), len(entries))
 	return err
 }
 

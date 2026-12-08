@@ -147,7 +147,7 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("metadata.timestamp = %q, want a UTC RFC 3339 time within the run [%s, %s] (parse error: %v)",
 			bom.Metadata.Timestamp, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), err)
 	}
-	if err := run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
+	if err := publishInventory(synthEntries, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	second, err := os.ReadFile(sbomPath)
@@ -177,7 +177,7 @@ func TestRunWithoutSBOM(t *testing.T) {
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
-	if err := run(litPkg, bundlePath, reportPath, "", "", &stdout); err != nil {
+	if err := publishInventory(synthEntries, bundlePath, reportPath, "", "", &stdout); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
@@ -210,14 +210,14 @@ func TestRunEmptyModulesGuard(t *testing.T) {
 }
 
 // TestRunUnwritableBundlePath pins writeFile's create-error path as surfaced
-// through run(): a bundle path inside a directory that doesn't exist.
+// through publication: a bundle path inside a directory that doesn't exist.
 func TestRunUnwritableBundlePath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bundlePath := filepath.Join(dir, "no-such-subdir", "THIRD_PARTY_LICENSES")
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 
-	err := run(litPkg, bundlePath, reportPath, "", "", &strings.Builder{})
+	err := publishInventory(synthEntries, bundlePath, reportPath, "", "", &strings.Builder{})
 	if err == nil {
 		t.Fatal("want error: bundle path's parent directory doesn't exist")
 	}
@@ -238,7 +238,7 @@ func TestOutputCollisionPreservesBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, other := range []string{bundle, alias} {
-		err := run(litPkg, bundle, filepath.Join(dir, "report"), other, "", io.Discard)
+		err := publishInventory(synthEntries, bundle, filepath.Join(dir, "report"), other, "", io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "same destination") {
 			t.Fatalf("collision with %s: %v", other, err)
 		}
@@ -250,13 +250,12 @@ func TestOutputCollisionPreservesBundle(t *testing.T) {
 }
 
 func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
-	for _, tc := range []struct{ pkg, sbom, want string }{
-		{litPkg, "bundle", "same destination"},
-		{litPkg, filepath.Join(stagingName, "report"), "reserved staging directory"},
-		{litModulePath + "/tools/licenses", "sbom", "release inventory requires"},
+	for _, tc := range []struct{ sbom, want string }{
+		{"bundle", "same destination"},
+		{filepath.Join(stagingName, "report"), "reserved staging directory"},
 	} {
 		dir := t.TempDir()
-		err := run(tc.pkg, filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, tc.sbom), "", io.Discard)
+		err := publishInventory(synthEntries, filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, tc.sbom), "", io.Discard)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("generation: %v, want %s", err, tc.want)
 		}
@@ -264,6 +263,18 @@ func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
 		if err != nil || len(items) != 0 {
 			t.Fatalf("rejected generation left %v, %v", items, err)
 		}
+	}
+}
+
+func TestWrongReleaseTargetLeavesDirectoryEmpty(t *testing.T) {
+	dir := t.TempDir()
+	err := run(litModulePath+"/tools/licenses", filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, "sbom"), "", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "release inventory requires") {
+		t.Fatalf("wrong release target: %v", err)
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("rejected generation left %v, %v", items, err)
 	}
 }
 
