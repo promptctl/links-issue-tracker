@@ -35,7 +35,7 @@ type detachedWorker struct {
 	env  environ.Env
 	// handoff is what it reads on its stdin before EOF (workerHandoff).
 	handoff []byte
-	// holds are the files it inherits from fd 3 on (holdWorkerLock).
+	// holds are the files it inherits from fd 3 on (workerlock.HoldShared).
 	holds []*os.File
 	// log receives its stdout and stderr: the worker's log file, or the null
 	// device when none could be opened. A file, never another io.Writer: os/exec

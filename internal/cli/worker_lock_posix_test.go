@@ -12,46 +12,13 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/process"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
-
-// TestJoinDetachedWorkersWaitsForEveryHoldToBeReleased pins the join's meaning:
-// while any spawn's shared hold is open the join does not return, and once
-// the last one is released it does.
-func TestJoinDetachedWorkersWaitsForEveryHoldToBeReleased(t *testing.T) {
-	t.Parallel()
-	storageDir := t.TempDir()
-	holds, err := holdWorkerLock(storageDir)
-	if err != nil {
-		t.Fatalf("holdWorkerLock() = %v", err)
-	}
-
-	err = JoinDetachedWorkers(storageDir, 100*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), workerLockName) {
-		t.Fatalf("JoinDetachedWorkers() with a hold open = %v; want an error naming %s", err, workerLockName)
-	}
-
-	if err := holds[0].Close(); err != nil {
-		t.Fatalf("release the hold: %v", err)
-	}
-	if err := JoinDetachedWorkers(storageDir, 100*time.Millisecond); err != nil {
-		t.Fatalf("JoinDetachedWorkers() with every hold released = %v; want nil", err)
-	}
-}
-
-// TestJoinDetachedWorkersOfAStoreNoWorkerWasSpawnedForReturns pins that a store
-// with no worker lock answers at once: no spawn ever took a hold there.
-func TestJoinDetachedWorkersOfAStoreNoWorkerWasSpawnedForReturns(t *testing.T) {
-	t.Parallel()
-	if err := JoinDetachedWorkers(t.TempDir(), time.Minute); err != nil {
-		t.Fatalf("JoinDetachedWorkers(store with no lock) = %v; want nil", err)
-	}
-}
 
 // TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren pins that a worker's
 // hold is its own, in the production shape that needs it: a mirror whose push
@@ -105,8 +72,8 @@ func TestJoinDetachedWorkersEndsWithTheWorkerNotItsChildren(t *testing.T) {
 	if err := spawnBackgroundMirror(underInvocation(t.Context()), mirror, ws, launcherOf(t, ""), exitedSpawner(t)); err != nil {
 		t.Fatalf("spawnBackgroundMirror: %v", err)
 	}
-	if err := JoinDetachedWorkers(ws.StorageDir, suiteenv.StallBound); err != nil {
-		t.Fatalf("JoinDetachedWorkers() with only the mirror's notifier alive = %v; want nil\n%s", err, workerLog(ws, mirrorLogName))
+	if err := workerlock.Join(ws.StorageDir, suiteenv.StallBound); err != nil {
+		t.Fatalf("workerlock.Join() with only the mirror's notifier alive = %v; want nil\n%s", err, workerLog(ws, mirrorLogName))
 	}
 	notifierPID, err := notifier()
 	if err != nil {

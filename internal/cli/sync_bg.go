@@ -17,6 +17,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/primitives/filelock"
 )
@@ -216,7 +217,7 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	// and unheld. A worker nobody can join is the race the hold exists to
 	// close, so a hold that cannot be taken fails the spawn.
 	// [LAW:no-ambient-temporal-coupling]
-	holds, err := holdWorkerLock(ws.StorageDir)
+	holds, err := workerlock.HoldShared(ws.StorageDir)
 	if err != nil {
 		return err
 	}
