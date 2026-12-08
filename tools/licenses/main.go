@@ -17,9 +17,9 @@
 // uses for the release manifest, generated outside goreleaser because
 // goreleaser v2 has no hook point that fits.
 //
-// The set of modules covered is exactly what `go list -deps ./cmd/lit`
-// resolves to — the modules the compiler actually links into the shipped
-// binary — not the full go.mod graph (which includes modules only reachable
+// The set of modules covered is the union of `go list -deps ./cmd/lit`
+// across the shipped targets in .goreleaser.yml — the modules linked into
+// at least one release binary — not the full go.mod graph (which includes modules only reachable
 // via other build tags, other packages in this repo, or test-only paths).
 // That wider graph is not unexamined — it is what -graph below measures — but
 // it is deliberately not what the bundle, report, and SBOM describe, because

@@ -449,6 +449,9 @@ func TestLinkedModulesDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LinkedModules: %v", err)
 	}
+	if !slices.ContainsFunc(first, func(m Module) bool { return m.Path == "github.com/inconshreveable/mousetrap" }) {
+		t.Error("release inventory omits Cobra's Windows-only mousetrap dependency")
+	}
 	second, err := LinkedModules(litPkg)
 	if err != nil {
 		t.Fatalf("LinkedModules: %v", err)
