@@ -3454,7 +3454,21 @@ type StoreRootMissingError struct{ Err error }
 func (e StoreRootMissingError) Error() string { return e.Err.Error() }
 func (e StoreRootMissingError) Unwrap() error { return e.Err }
 
-// wrapEngineOpenError gives the engine's open outcomes lit's meaning; every
+// wrapStoreRootMissing is err as a StoreRootMissingError when the engine
+// refused the store because its journal lost its manifest's root, and err
+// otherwise. [LAW:single-enforcer] The one place that refusal becomes lit's.
+// Every open of the workspace's store or of a copy of it calls it: the engine
+// opens through wrapEngineOpenError, and the engine-free ones through
+// openStoreCopy. A remote's open does not: a remote's damage is not this
+// store's, and store_root_missing's way out restores this store.
+func wrapStoreRootMissing(err error) error {
+	if errors.Is(err, nbs.ErrManifestRootNotHeld) {
+		return StoreRootMissingError{Err: err}
+	}
+	return err
+}
+
+// wrapEngineOpenError gives an engine open's outcomes lit's meaning; every
 // other error passes through untouched. [LAW:single-enforcer] The one place an
 // engine open's sentinels become lit's, so no caller above the store names an
 // engine error.
@@ -3470,16 +3484,13 @@ func (e StoreRootMissingError) Unwrap() error { return e.Err }
 // that was there when the wait began.
 //
 // An open the engine refused because the store's journal lost its manifest's
-// root becomes a StoreRootMissingError.
+// root becomes a StoreRootMissingError (wrapStoreRootMissing).
 func wrapEngineOpenError(err error, doltRootDir string) error {
-	switch {
-	case errors.Is(err, nbs.ErrDatabaseLocked):
+	if errors.Is(err, nbs.ErrDatabaseLocked) {
 		return fmt.Errorf("another process is holding this workspace's Dolt store open, %s; retry after it completes: %w (%w)",
 			describeLockHolders(workspaceStorageDir(doltRootDir), DoltJournalLockPath(doltRootDir)), ErrWorkspaceBusy, err)
-	case errors.Is(err, nbs.ErrManifestRootNotHeld):
-		return StoreRootMissingError{Err: err}
 	}
-	return err
+	return wrapStoreRootMissing(err)
 }
 
 // newDoltConnector assembles the embedded-driver connector every store

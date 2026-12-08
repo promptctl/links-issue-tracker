@@ -117,7 +117,7 @@ func (g *snapshotGuard) ensure(ctx context.Context) (dbsnapshot.Taken, error) {
 	if g.taken != nil {
 		return *g.taken, nil
 	}
-	snap, err := dbsnapshot.Take(ctx, g.stderr, g.databaseDir, g.label)
+	snap, err := dbsnapshot.Take(ctx, g.stderr, g.databaseDir, g.label, RequireCopyOpens)
 	if err != nil {
 		return dbsnapshot.Taken{}, fmt.Errorf("snapshot before migration: %w", err)
 	}

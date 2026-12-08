@@ -73,23 +73,6 @@ func snapshotsNewLeaf() wsLeaf {
 	// v1 specification quotes this exact message, and the docclaims gate holds
 	// the code to what the chapter says ships. [LAW:one-source-of-truth]
 	return wsLeaf{fs: fs, positionals: 0, usage: "usage: lit snapshots new [--label <text>]", work: func(ctx context.Context, inv Invocation, ws workspace.Info, positional []string) error {
-		// The config is read before the take, from the store without migrating
-		// it or waiting on its hold, so neither the read nor the prune waits
-		// behind a holder rebuilding the store. The read opens the store, and
-		// the open is the one check that knows the store holds its manifest's
-		// root. A snapshot is a recovery point: a copy of a store whose journal
-		// lost that root would list as the newest one and put the damage back
-		// on restore, so that store is refused and nothing is copied. Any
-		// other failure to read the config leaves the copy a good recovery
-		// point, and only the prune, which decides on the config, is skipped.
-		// [LAW:no-ambient-temporal-coupling] [LAW:no-silent-failure]
-		read := peekConfig(ctx, inv, ws)
-		recordConfig(ctx, inv.Stderr, inv.Env, read)
-		cfg, cfgErr := read.run()
-		var rootMissing store.StoreRootMissingError
-		if errors.As(cfgErr, &rootMissing) {
-			return cfgErr
-		}
 		snap, err := takeUserSnapshot(ctx, inv.Stderr, inv.Env.Deadlines(), ws, strings.TrimSpace(*label))
 		// The record prints the moment it exists — before the prune, and even
 		// beside a failure that landed after the take (a lock release, the
@@ -106,8 +89,16 @@ func snapshotsNewLeaf() wsLeaf {
 		if err != nil {
 			return err
 		}
-		if cfgErr != nil {
-			return fmt.Errorf("%s was taken; snapshots were not pruned: %w", snap.Name, cfgErr)
+		// The snapshot is taken before the config is read: the take needs no
+		// config, and only the retention prune decides on one, read from the
+		// store without migrating it or waiting on its hold, so a prune never
+		// waits behind a holder rebuilding the store.
+		// [LAW:no-ambient-temporal-coupling]
+		read := peekConfig(ctx, inv, ws)
+		recordConfig(ctx, inv.Stderr, inv.Env, read)
+		cfg, err := read.run()
+		if err != nil {
+			return fmt.Errorf("%s was taken; snapshots were not pruned: %w", snap.Name, err)
 		}
 		// Prune runs after the workspace hold is released: it deletes only aged
 		// snapshot directories under the storage dir and never reads the Dolt
@@ -132,7 +123,7 @@ func snapshotsNewLeaf() wsLeaf {
 // extends the exclusion window past the last directory read.
 func takeUserSnapshot(ctx context.Context, stderr io.Writer, d deadline.Deadlines, ws workspace.Info, label string) (snap dbsnapshot.Taken, err error) {
 	err = withDoltDirectoryHeld(ctx, stderr, d, ws, func() error {
-		s, err := dbsnapshot.Take(ctx, stderr, ws.DatabasePath, label)
+		s, err := dbsnapshot.Take(ctx, stderr, ws.DatabasePath, label, store.RequireCopyOpens)
 		if err != nil {
 			return err
 		}

@@ -585,10 +585,39 @@ func loadDoltDB(ctx context.Context, url string, params map[string]any) (*doltdb
 // out and no holder record to leave: the open is dolt's loader with the
 // journal on and the singleton cache off, and nothing else.
 func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB, error) {
-	nomsDir := filepath.Join(cloneRoot, doltDatabaseName, dbfactory.DoltDataDir)
-	ddb, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
+	return openStoreCopy(ctx, cloneRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
+}
+
+// RequireCopyOpens opens the store copied to copyRoot read-only, without a SQL
+// engine, and closes it. A snapshot is a recovery point, so dbsnapshot.Take
+// runs it on every copy before the copy is listed: a copy of a store whose
+// journal lost its manifest's root fails with StoreRootMissingError, and is
+// never listed to be restored. Read-only, so the check changes nothing in the
+// copy. [LAW:single-enforcer]
+func RequireCopyOpens(ctx context.Context, copyRoot string) error {
+	ddb, err := openStoreCopy(ctx, copyRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}, dbfactory.JournalReadOnlyParam: struct{}{}})
 	if err != nil {
-		return nil, fmt.Errorf("open the clone's chunk store at %s: %w", nomsDir, err)
+		return err
+	}
+	return ddb.Close()
+}
+
+// openStoreCopy opens the Dolt database of a copy of a workspace's store,
+// rooted at copyRoot, without a SQL engine. Dolt's loader reads no chunk, so
+// the open reads the copy's branches, which reads its root chunk: a copy whose
+// journal lost its manifest's root fails here, as a StoreRootMissingError,
+// rather than at whichever read reaches the root first.
+// [LAW:no-silent-failure]
+func openStoreCopy(ctx context.Context, copyRoot string, params map[string]any) (_ *doltdb.DoltDB, err error) {
+	nomsDir := filepath.Join(copyRoot, doltDatabaseName, dbfactory.DoltDataDir)
+	ddb, err := loadDoltDB(ctx, "file://"+filepath.ToSlash(nomsDir), params)
+	if err == nil {
+		if _, err = ddb.GetBranches(ctx); err != nil {
+			err = errors.Join(err, ddb.Close())
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open the chunk store copied to %s: %w", nomsDir, wrapStoreRootMissing(err))
 	}
 	return ddb, nil
 }

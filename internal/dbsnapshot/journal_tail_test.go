@@ -85,9 +85,9 @@ func TestTake_CutsTheJournalPaddingAWriterHolds(t *testing.T) {
 	db, noms, closed := journaledStore(t)
 	appendToJournal(t, noms, make([]byte, 1<<20))
 
-	taken, err := Take(context.Background(), os.Stderr, db, "")
+	taken, err := Take(context.Background(), os.Stderr, db, "", anyCopyOpens)
 	if err != nil {
-		t.Fatalf("Take(): %v", err)
+		t.Fatalf("Take(, anyCopyOpens): %v", err)
 	}
 	if copied := snapshotJournal(t, taken); !bytes.Equal(copied, closed) {
 		t.Fatalf("the snapshot's journal holds %d bytes; want the %d its writer left at close", len(copied), len(closed))
@@ -112,9 +112,9 @@ func TestTake_KeepsAJournalWithRecordsPastAGapAsCopied(t *testing.T) {
 		warnings = append(warnings, w)
 	})
 
-	taken, err := Take(ctx, os.Stderr, db, "")
+	taken, err := Take(ctx, os.Stderr, db, "", anyCopyOpens)
 	if err != nil {
-		t.Fatalf("Take() = %v; want the snapshot taken with the journal as copied", err)
+		t.Fatalf("Take(, anyCopyOpens) = %v; want the snapshot taken with the journal as copied", err)
 	}
 	if copied := snapshotJournal(t, taken); !bytes.Equal(copied, live) {
 		t.Fatalf("the snapshot's journal holds %d bytes; want the live journal's %d", len(copied), len(live))
@@ -142,8 +142,8 @@ func TestTake_NamesTheLiveStoreInEveryJournalWarning(t *testing.T) {
 		warnings = append(warnings, w)
 	})
 
-	if _, err := Take(ctx, os.Stderr, db, ""); err != nil {
-		t.Fatalf("Take(): %v", err)
+	if _, err := Take(ctx, os.Stderr, db, "", anyCopyOpens); err != nil {
+		t.Fatalf("Take(, anyCopyOpens): %v", err)
 	}
 	if len(warnings) == 0 {
 		t.Fatal("no journal warning; want Dolt's warning for the torn record")

@@ -102,7 +102,7 @@ Both hooks are per-`Store` instance state, not package globals (`store.go`).
 fmt.Errorf("another process is holding this workspace's Dolt store open, %s; retry after it completes: %w (%w)", describeLockHolders(workspaceStorageDir(doltRootDir), DoltJournalLockPath(doltRootDir)), ErrWorkspaceBusy, err)
 ```
 
-so the result satisfies both `errors.Is(err, ErrWorkspaceBusy)` and `errors.Is(err, nbs.ErrDatabaseLocked)`. If `errors.Is(err, nbs.ErrManifestRootNotHeld)` (the fork's refusal of a store whose journal lost its manifest's root), returns `StoreRootMissingError{Err: err}`, whose `Error()` is `err`'s message and which unwraps to `err`. Every other error passes through unchanged. `ErrWorkspaceBusy` is defined at `internal/store/workspace_lock.go` as `errors.New("workspace busy")`.
+so the result satisfies both `errors.Is(err, ErrWorkspaceBusy)` and `errors.Is(err, nbs.ErrDatabaseLocked)`. Every other error goes through `wrapStoreRootMissing` (`store.go`): if `errors.Is(err, nbs.ErrManifestRootNotHeld)` (the fork's refusal of a store whose journal lost its manifest's root) it returns `StoreRootMissingError{Err: err}`, whose `Error()` is `err`'s message and which unwraps to `err`, and otherwise `err` unchanged. `wrapStoreRootMissing` is also what `openStoreCopy` (`fetched_head.go`), the engine-free open of a copy of the store, applies; a remote's open does not. `ErrWorkspaceBusy` is defined at `internal/store/workspace_lock.go` as `errors.New("workspace busy")`.
 
 Call sites: `store.go` (eager write ping), `store.go` (reconnect ping), `store.go` (`ensureMasterDefaultBranch` inside Open), `store.go` (bootstrap CREATE DATABASE), `store.go` (bootstrap branch normalization).
 
