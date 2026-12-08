@@ -1028,7 +1028,7 @@ func resolveComparableFrame(issueChain, targetChain []model.ID) (movedID, anchor
 // inside a transaction. What it cannot do is keep the answer true: the row can
 // be deleted between here and the write. So this gate decides the message, and
 // never the invariant — writeRankTx re-establishes liveness under the lock and
-// owns "a rank never lands on a deleted issue", exactly as rankPairTx owns the
+// owns "a placement never lands on a deleted issue", exactly as rankPairTx owns the
 // frame for the same reason. [LAW:parse-dont-validate]
 func (s *Store) checkRankPair(ctx context.Context, issueID, targetID model.ID) error {
 	if issueID == targetID {

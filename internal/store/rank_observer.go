@@ -46,9 +46,8 @@ type RankSetAccount struct {
 // cost a read: each query of parent edges, by the edges it returned, which is
 // one a level for a climb and one for the whole read — and the shape of each
 // ancestry built from them. And it is told what each rank set and each restore
-// to the order decided. The
-// store reports these as
-// values and never records them itself, as with LockObserver.
+// to the order decided. The store reports these as values and never records
+// them itself, as with LockObserver.
 // [LAW:effects-at-boundaries]
 type RankObserver struct {
 	Wrote           func(longestKey int)
