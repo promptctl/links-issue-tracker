@@ -84,8 +84,13 @@ func TestJoinRefusesOnceItsPatienceRunsOut(t *testing.T) {
 	<-l.attempted
 	fire(t, deadline, l, done, "its deadline")
 
-	if err := <-done; !errors.Is(err, errStillHeld) {
-		t.Fatalf("join() past its deadline with a hold open = %v; want errStillHeld", err)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errStillHeld) {
+			t.Fatalf("join() past its deadline with a hold open = %v; want errStillHeld", err)
+		}
+	case <-l.attempted:
+		t.Fatalf("join tried again after its deadline")
 	}
 }
 
