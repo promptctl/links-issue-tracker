@@ -39,6 +39,11 @@ func TestASnapshotRefusesOnlyAStoreWhoseJournalLostItsRoot(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
+		{"a journal file that is gone", func(t *testing.T, journal string) {
+			if err := os.Remove(journal); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

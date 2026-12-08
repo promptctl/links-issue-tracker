@@ -596,8 +596,12 @@ func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB,
 // with records past a gap above all, is what one exists to keep. A store whose
 // journal lost its root has no repair: no command opens it, and a restore sets
 // it aside rather than deleting it, so a copy of it would keep nothing and list
-// the damage as a recovery point. It opens the copy read-only, so asking
-// changes nothing in it. [LAW:one-source-of-truth] [LAW:single-enforcer]
+// the damage as a recovery point. An open that fails for any other reason lists
+// the copy, as every snapshot was listed before this refusal: whether the root
+// is held is the fork's one check (requireManifestRootHeld), which answers the
+// same for a read-only open as for a writable one, journal file or none. It
+// opens the copy read-only, so asking changes nothing in it.
+// [LAW:one-source-of-truth] [LAW:single-enforcer]
 func RefuseCopyWithoutRoot(ctx context.Context, copyRoot string) error {
 	ddb, err := openStoreCopy(ctx, copyRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}, dbfactory.JournalReadOnlyParam: struct{}{}})
 	var rootMissing StoreRootMissingError

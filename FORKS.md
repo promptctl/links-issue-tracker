@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208033047-6e57e8aa4a49` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208041923-4c8dc0850901` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20261206064633-0be54331e430` |
 | `github.com/dolthub/driver/v2` | [dolthub/driver](https://github.com/dolthub/driver) | [`./internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v2.4.2-0.20261202085344-278c39ebc005` |
 
@@ -856,8 +856,9 @@ exist".
   write takes the same path. The writer's own `Close` closes its files when its
   flush fails, so a failed manifest write leaves no descriptor open.
 - `requireManifestRootHeld` runs before an open serves the root of a manifest
-  naming the journal, for a journal holding no root record, or records it into
-  a journal it creates. The root's chunk must be among the journal's records or
+  naming the journal, for a journal holding no root record, records it into a
+  journal it creates, or, read-only, reports the journal file missing; a missing
+  file holds no chunk. The root's chunk must be among the journal's records or
   in a table file the manifest names; otherwise the open fails with
   `ErrManifestRootNotHeld`, naming the journal and the root, writable or
   read-only. lit gives it the reason `store_root_missing`, exit 7, whose

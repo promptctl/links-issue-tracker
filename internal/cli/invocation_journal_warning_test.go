@@ -91,43 +91,59 @@ func TestAWriteThatMetAJournalHoldingNoRootRecordSaysSoOnItsEvent(t *testing.T) 
 	}
 }
 
-// A store whose journal lost every record while its manifest still names the
-// journal holds no chunk for the manifest's root: a read and a write each fail
-// naming the journal, on store_root_missing's exit, and leave the manifest as
-// it was. [LAW:no-silent-failure]
+// A store whose journal lost every record, or whose journal file is gone,
+// while its manifest still names the journal holds no chunk for the manifest's
+// root: a read and a write each fail naming the journal, on
+// store_root_missing's exit, and leave the manifest as it was.
+// [LAW:no-silent-failure]
 func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
 	t.Parallel()
-	isolateEvents(t)
-	repo := newInitTestRepo(t)
-	newEpicInDir(t, repo, "Lost epic")
-	noms := nomsDir(t, repo)
-	if !manifestNamesJournal(t, noms) {
-		t.Fatal("the manifest names no journal; the test needs one whose root only the journal holds")
-	}
-	emptyJournal(t, noms)
-	manifest := filepath.Join(noms, "manifest")
-	before, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name string
+		lose func(t *testing.T, noms string)
+	}{
+		{"emptied", emptyJournal},
+		{"deleted", func(t *testing.T, noms string) {
+			if err := os.Remove(filepath.Join(noms, chunks.JournalFileID)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			isolateEvents(t)
+			repo := newInitTestRepo(t)
+			newEpicInDir(t, repo, "Lost epic")
+			noms := nomsDir(t, repo)
+			if !manifestNamesJournal(t, noms) {
+				t.Fatal("the manifest names no journal; the test needs one whose root only the journal holds")
+			}
+			tc.lose(t, noms)
+			manifest := filepath.Join(noms, "manifest")
+			before, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	journal := filepath.Join(noms, chunks.JournalFileID)
-	for _, args := range [][]string{{"ls"}, {"new", "--title", "never lands", "--topic", "demo", "--type", "task"}} {
-		out, err := runCLIInDirAllowError(t, repo, args...)
-		if err == nil || !strings.Contains(err.Error(), "chunk journal "+journal+" holds no root record and the store holds no chunk for its manifest's root") {
-			t.Errorf("lit %s = %v (output %q), want the refusal naming %s", args[0], err, out, journal)
-		}
-		ev := lastEvent(t)
-		if ev.ExitCode != ExitCorruption || ev.Reason != reasonStoreRootMissing.String() {
-			t.Errorf("lit %s event = exit %d reason %q, want exit %d reason %q", args[0], ev.ExitCode, ev.Reason, ExitCorruption, reasonStoreRootMissing)
-		}
-		after, err := os.ReadFile(manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(before, after) {
-			t.Errorf("lit %s rewrote the manifest", args[0])
-		}
+			journal := filepath.Join(noms, chunks.JournalFileID)
+			for _, args := range [][]string{{"ls"}, {"new", "--title", "never lands", "--topic", "demo", "--type", "task"}} {
+				out, err := runCLIInDirAllowError(t, repo, args...)
+				if err == nil || !strings.Contains(err.Error(), "chunk journal "+journal+" holds no root record and the store holds no chunk for its manifest's root") {
+					t.Errorf("lit %s = %v (output %q), want the refusal naming %s", args[0], err, out, journal)
+				}
+				ev := lastEvent(t)
+				if ev.ExitCode != ExitCorruption || ev.Reason != reasonStoreRootMissing.String() {
+					t.Errorf("lit %s event = exit %d reason %q, want exit %d reason %q", args[0], ev.ExitCode, ev.Reason, ExitCorruption, reasonStoreRootMissing)
+				}
+				after, err := os.ReadFile(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(before, after) {
+					t.Errorf("lit %s rewrote the manifest", args[0])
+				}
+			}
+		})
 	}
 }
 

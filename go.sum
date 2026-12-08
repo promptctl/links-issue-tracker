@@ -754,8 +754,8 @@ github.com/prometheus/common v0.66.1 h1:h5E0h5/Y8niHc5DlaLlWLArTQI7tMrsfQjHV+d9Z
 github.com/prometheus/common v0.66.1/go.mod h1:gcaUsgf3KfRSwHY4dIMXLPV0K/Wg1oZ8+SbZk/HH/dA=
 github.com/prometheus/procfs v0.22.0 h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0oics=
 github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyWMQLHCHab58=
-github.com/promptctl/dolt/go v0.40.5-0.20261208033047-6e57e8aa4a49 h1:49KVOa+8HwqNox9855hjcsF5tM5eaiDuFOXk1LL/85g=
-github.com/promptctl/dolt/go v0.40.5-0.20261208033047-6e57e8aa4a49/go.mod h1:O1Tssrsq/k7+QqjsQZXTQv3NtQK2J7B1YuuAN9n07UQ=
+github.com/promptctl/dolt/go v0.40.5-0.20261208041923-4c8dc0850901 h1:w2nX1n80nEMYC7IV8ixa9zEE6nwYQusuRetP6gh3B5E=
+github.com/promptctl/dolt/go v0.40.5-0.20261208041923-4c8dc0850901/go.mod h1:O1Tssrsq/k7+QqjsQZXTQv3NtQK2J7B1YuuAN9n07UQ=
 github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430 h1:FZpEV7BACpZq2aCdZVs3cWnilQ9/9yixwYaBCtH3G6k=
 github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430/go.mod h1:JvSuoXEQl/kOnvPHTwhydt4AZEDF9XFV8CXnwxqCHDQ=
 github.com/promptctl/primitives v0.2.1 h1:o1uH9tDtr5EFxr16fH2sXrI8aCXDZPTd8+chk7X8zIU=
