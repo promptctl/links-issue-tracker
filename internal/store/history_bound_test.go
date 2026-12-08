@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -58,7 +60,7 @@ func compactPush(t *testing.T, ctx context.Context, root string, epic model.ID, 
 		t.Fatalf("Close(%s) error = %v", root, err)
 	}
 	sync := openSyncOrFatal(t, ctx, root)
-	defer func() { _ = sync.Close() }()
+	defer closeOrFail(t, sync)
 	kept, err := sync.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(bound, nil), false, false)
 	if err != nil {
 		t.Fatalf("SyncCompactAndPush(%s) error = %v", title, err)
@@ -186,7 +188,7 @@ func TestAPushPastTheBoundReRootsWithNoCommandRun(t *testing.T) {
 	}
 
 	st = openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	head := headCommit(t, ctx, st)
 	if forkPoints := branchesUnder(t, ctx, st, forkPointPrefix); forkPoints["origin/master"] != head {
 		t.Fatalf("fork points = %v; want origin/master's on the re-rooted head %s", forkPoints, head)
@@ -256,7 +258,7 @@ func TestABoundKeptOnTheMirrorsCloneCollectsNothing(t *testing.T) {
 	ctx := context.Background()
 	m := newBoundMirror(t, ctx)
 	sync := openSyncOrFatal(t, ctx, m.clone)
-	defer func() { _ = sync.Close() }()
+	defer closeOrFail(t, sync)
 	if len(branchesUnder(t, ctx, sync, migrationCheckpointPrefix+"-")) == 0 {
 		t.Fatalf("the clone holds no %s checkpoint, so the test cannot show it left standing", migrationCheckpointPrefix)
 	}
@@ -274,6 +276,27 @@ func TestABoundKeptOnTheMirrorsCloneCollectsNothing(t *testing.T) {
 	if forkPoint := branchesUnder(t, ctx, sync, forkPointPrefix)["origin/master"]; forkPoint != b.ReRooted.Head {
 		t.Fatalf("the clone's fork point is %q; want the follow to move it across the cut onto the re-root %s", forkPoint, b.ReRooted.Head)
 	}
+}
+
+// treeBytes is the size of every file under root, walked on disk: a measure
+// the store's own ChunkStoreBytes takes no part in.
+func treeBytes(t *testing.T, root string) int64 {
+	t.Helper()
+	var total int64
+	if err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	}); err != nil {
+		t.Fatalf("measure %s on disk: %v", root, err)
+	}
+	return total
 }
 
 // boundMirror is the on-change mirror's start, past a history bound: a live
@@ -329,8 +352,9 @@ func (m boundMirror) pushPastTheBound(t *testing.T, ctx context.Context, clone *
 // TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished lands, on the
 // live store, the push of a mirror's clone whose bound fired. The live
 // store's settle follows the bound's re-root onto the re-root's head and
-// collects below the cut once, under the receive: the store shrinks and the
-// head the clone was taken at no longer resolves. A write after it, pushed
+// collects below the cut once, under the receive: the store shrinks, by its
+// own account and on disk, and the head the clone was taken at no longer
+// resolves. A write after it, pushed
 // from a fresh clone under the same window, sits one commit above the kept
 // history and leaves the bound unfired.
 func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
@@ -339,13 +363,8 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
 	m := newBoundMirror(t, ctx)
 	clone := openSyncOrFatal(t, ctx, m.clone)
 	_, b := m.pushPastTheBound(t, ctx, clone)
-	pruned := clone.PrunedRefs()
-	if err := clone.Close(); err != nil {
-		t.Fatalf("Close(clone) error = %v", err)
-	}
-	land(t, ctx, m.live, m.taken, pruned)
-
-	live := openSyncOrFatal(t, ctx, m.live)
+	before := treeBytes(t, m.live)
+	live := landClone(t, ctx, m.live, m.taken, clone)
 	if _, err := live.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
 		t.Fatalf("SyncSettleReceived(live) error = %v", err)
 	}
@@ -362,6 +381,9 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
 	if err := live.Close(); err != nil {
 		t.Fatalf("Close(live) error = %v", err)
 	}
+	if after := treeBytes(t, m.live); after >= before {
+		t.Fatalf("the live store is %d bytes on disk after the receive, %d before the landing; want it smaller", after, before)
+	}
 
 	st, err := Open(ctx, testEnv(), testStderr(), m.live, "ws")
 	if err != nil {
@@ -375,7 +397,7 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
 	}
 	next, _ := cloneOf(t, ctx, m.live)
 	again := openSyncOrFatal(t, ctx, next)
-	defer func() { _ = again.Close() }()
+	defer closeOrFail(t, again)
 	pushed, err := again.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(m.window, nil), false, false)
 	if err != nil {
 		t.Fatalf("SyncPushFromClone (after the re-root) error = %v", err)
@@ -413,7 +435,7 @@ func backlogGrewBy(before, after model.Export, title string) bool {
 func boundAt(t *testing.T, ctx context.Context, alpha, head string, window historywindow.Window) (storage.HistoryBound, []storage.FollowedReRoot) {
 	t.Helper()
 	st := openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	b := storage.HistoryBound{Remote: "origin", Branch: "master", Head: head, Window: window}
 	b.Err = st.publishBound(ctx, remoteName(t, "origin"), &b)
 	return b, st.FollowedReRoots()
@@ -451,7 +473,7 @@ func TestAStaleLeaseLeavesTheBranchOnItsHistory(t *testing.T) {
 		t.Fatalf("the bound's maintenance account = %q; want the re-root reported not carried", report)
 	}
 	st = openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if head := headCommit(t, ctx, st); head != alphaHead {
 		t.Fatalf("alpha's head moved to %s; want it left at %s", head, alphaHead)
 	}
@@ -510,7 +532,7 @@ func TestAStaleLeaseOverTheLandedReRootStillFollowsIt(t *testing.T) {
 		t.Fatalf("the bound after a stale lease over its own landed re-root = %+v, follows %+v; want it read as published, and alpha to follow", b, follows)
 	}
 	st = openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	var root string
 	if err := st.db.QueryRowContext(ctx, `SELECT commit_hash FROM dolt_log() ORDER BY commit_order LIMIT 1`).Scan(&root); err != nil {
 		t.Fatal(err)
@@ -573,7 +595,7 @@ func TestAHeldLeaseTheBranchCannotFollowIsTheBoundsError(t *testing.T) {
 		t.Fatalf("the bound's error = %v; want the branch left unrelated to the remote reported", b.Err)
 	}
 	st := openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if remote, err := commitHashOfRef(ctx, st.db, "remotes/origin/master"); err != nil || remote != b.ReRooted.Head {
 		t.Fatalf("the remote's head is %s (%v); want the re-root %s", remote, err, b.ReRooted.Head)
 	}
@@ -637,7 +659,7 @@ func bubbleHeadOf(t *testing.T, ctx context.Context, alpha string) (map[string]h
 	seedReconcileRemote(t, ctx, alpha, remoteURL)
 	head := headAt(t, ctx, alpha)
 	st := openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if height := heightOf(t, ctx, st, head); height != 8 {
 		t.Fatalf("the seeded head's height = %d; want 8, one above X", height)
 	}
@@ -741,7 +763,7 @@ func TestAReRootPushWithNoVerdictLeavesNoScratch(t *testing.T) {
 		t.Fatalf("the bound's error = %v; want the fetch that would settle the unsettled push to have run", b.Err)
 	}
 	st := openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if left := branchesUnder(t, ctx, st, reRootScratchPrefix); len(left) != 0 {
 		t.Fatalf("the re-root's scratch branch was left behind: %v", left)
 	}
@@ -811,7 +833,7 @@ func TestAReRootOfAHeadAtANewerSchemaPublishes(t *testing.T) {
 		t.Fatalf("the bound over a head at a newer schema = %+v; want its re-root published: the rewrite keeps every table, so the push sends a head at the remote's own schema", b)
 	}
 	st = openSyncOrFatal(t, ctx, alpha)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if head := trackingSchema(t, ctx, st); head.head != b.ReRooted.Head || head.version != registryMax+1 {
 		t.Fatalf("remote head after the re-root = %+v; want the re-rooted head %s at schema %d", head, b.ReRooted.Head, registryMax+1)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -25,9 +26,9 @@ import (
 
 // reRootedRemote is two checkouts sharing a remote after one of them re-rooted
 // it. bravo adopted the remote, then edited the ticket's title without
-// pushing; alpha, when concurrent, edited the same ticket's description and
-// pushed it, then cut its history at cut — a commit bravo holds — and
-// force-pushed the re-rooted history.
+// pushing; alpha, when it edits concurrently, edited the same ticket's
+// description and pushed it, then cut its history at cut — a commit bravo
+// holds — and force-pushed the re-rooted history.
 type reRootedRemote struct {
 	alpha, bravo string
 	remoteURL    string
@@ -45,7 +46,19 @@ const (
 	alphaDescription = "alpha-description"
 )
 
-func newReRootedRemote(t *testing.T, ctx context.Context, concurrent bool) reRootedRemote {
+// alphaBefore is what alpha does before its re-root, beside bravo's
+// unpushed title edit.
+type alphaBefore uint8
+
+const (
+	// alphaOnlyReRoots leaves bravo's edit the only one above the cut.
+	alphaOnlyReRoots alphaBefore = iota
+	// alphaEditsConcurrently edits the ticket's description and pushes it,
+	// so both sides hold an edit the other lacks.
+	alphaEditsConcurrently
+)
+
+func newReRootedRemote(t *testing.T, ctx context.Context, before alphaBefore) reRootedRemote {
 	t.Helper()
 	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
 	r := reRootedRemote{alpha: migratedDoltDir(t), bravo: migratedDoltDir(t), remoteURL: remoteURL}
@@ -80,7 +93,7 @@ func newReRootedRemote(t *testing.T, ctx context.Context, concurrent bool) reRoo
 	})
 	updateLocal(t, ctx, r.bravo, r.ticket, storage.UpdateIssueInput{Title: strptr(bravoTitle)})
 	r.bravoKept = logLength(t, ctx, r.bravo, "HEAD") - logLength(t, ctx, r.bravo, r.cut) + 1
-	if concurrent {
+	if before == alphaEditsConcurrently {
 		updateAndPush(t, ctx, r.alpha, r.ticket, storage.UpdateIssueInput{Description: strptr(alphaDescription)})
 	}
 
@@ -141,10 +154,10 @@ func (r reRootedRemote) assertMerged(t *testing.T, ctx context.Context, st *Stor
 func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	pulled, err := bravo.SyncPull(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncPull(bravo) error = %v", err)
@@ -159,7 +172,7 @@ func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 	}
 
 	alpha := openSyncOrFatal(t, ctx, r.alpha)
-	defer func() { _ = alpha.Close() }()
+	defer closeOrFail(t, alpha)
 	back, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncPull(alpha) error = %v", err)
@@ -183,10 +196,10 @@ func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 func TestAFollowCollectsTheHistoryBelowTheCut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	oldHead := headCommit(t, ctx, bravo)
 	if err := execProcedureDiscard(ctx, bravo.db, "DOLT_BRANCH", reRootScratchPrefix+"killed", r.cut); err != nil {
 		t.Fatal(err)
@@ -235,7 +248,7 @@ func TestAFollowCollectsTheHistoryBelowTheCut(t *testing.T) {
 func TestAFollowCarriesAFailedCollection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 	unreadable := filepath.Join(nomsDir(r.bravo), "unreadable")
 	if err := os.Mkdir(unreadable, 0o755); err != nil {
 		t.Fatal(err)
@@ -243,7 +256,7 @@ func TestAFollowCarriesAFailedCollection(t *testing.T) {
 	fsperm.Deny(t, unreadable, fsperm.Read)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -273,10 +286,10 @@ func TestAFollowCarriesAFailedCollection(t *testing.T) {
 func TestAFollowWhoseForkPointsDoNotMoveFailsAndCollectsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -305,10 +318,10 @@ func TestAFollowWhoseForkPointsDoNotMoveFailsAndCollectsNothing(t *testing.T) {
 func TestAFailedForkPointMoveKeepsAnEarlierDebt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -357,10 +370,10 @@ func TestACollectionIsReportedWhole(t *testing.T) {
 func TestSyncReceiveFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	received, err := bravo.SyncReceive(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncReceive(bravo) error = %v", err)
@@ -387,10 +400,10 @@ func TestSyncReceiveFollowsAReRootedRemote(t *testing.T) {
 func TestSyncReconcileFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -414,9 +427,9 @@ func TestSyncReconcileFollowsAReRootedRemote(t *testing.T) {
 func TestACompactingPushReportsItsFollowsCollection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 
 	pushed, err := bravo.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
 	if err != nil {
@@ -432,20 +445,7 @@ func TestACompactingPushReportsItsFollowsCollection(t *testing.T) {
 		t.Fatalf("the push's maintenance = %q; want the push's collection %+v reported as %q", pushed.Maintenance, c, want)
 	}
 	assertNotDiverged(t, ctx, bravo)
-
-	alpha := openSyncOrFatal(t, ctx, r.alpha)
-	defer func() { _ = alpha.Close() }()
-	pulled, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
-	if err != nil {
-		t.Fatalf("SyncPull(alpha) error = %v", err)
-	}
-	if pulled.State != storage.SyncPullFastForwarded || headCommit(t, ctx, alpha) != pushed.Head {
-		t.Fatalf("alpha's pull = %q to %s; want a fast-forward to bravo's pushed head %s", pulled.State, headCommit(t, ctx, alpha), pushed.Head)
-	}
-	if issue := getIssueOrFatal(t, ctx, alpha, r.ticket); issue.Title != bravoTitle {
-		t.Fatalf("alpha's ticket title after the pull = %q; want bravo's %q", issue.Title, bravoTitle)
-	}
-	assertNotDiverged(t, ctx, alpha)
+	r.assertAlphaFastForwardsTo(t, ctx, pushed.Head)
 }
 
 // TestACompactingPushCollectsOnceForItsRetryAndItsBound has `lit sync push`
@@ -456,9 +456,9 @@ func TestACompactingPushReportsItsFollowsCollection(t *testing.T) {
 func TestACompactingPushCollectsOnceForItsRetryAndItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 
 	pushed, err := bravo.SyncCompactAndPush(ctx, ctx, remoteName(t, "origin"), "master", storage.BoundWindowRead(windowOf(t, 2, 1), nil), false, false)
 	if err != nil {
@@ -490,9 +490,9 @@ func TestSyncPushFollowsAReRootedRemote(t *testing.T) {
 
 	t.Run("lands", func(t *testing.T) {
 		t.Parallel()
-		r := newReRootedRemote(t, ctx, false)
+		r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 		bravo := openSyncOrFatal(t, ctx, r.bravo)
-		defer func() { _ = bravo.Close() }()
+		defer closeOrFail(t, bravo)
 		pushed, err := bravo.SyncPush(ctx, remoteName(t, "origin"), "master", false, false)
 		if err != nil {
 			t.Fatalf("SyncPush(bravo) error = %v", err)
@@ -502,7 +502,7 @@ func TestSyncPushFollowsAReRootedRemote(t *testing.T) {
 			t.Fatalf("pushed head %s, want bravo's re-rooted head %s", pushed.Head, head)
 		}
 		alpha := openSyncOrFatal(t, ctx, r.alpha)
-		defer func() { _ = alpha.Close() }()
+		defer closeOrFail(t, alpha)
 		back, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
 		if err != nil {
 			t.Fatalf("SyncPull(alpha) error = %v", err)
@@ -517,9 +517,9 @@ func TestSyncPushFollowsAReRootedRemote(t *testing.T) {
 
 	t.Run("refused as divergence", func(t *testing.T) {
 		t.Parallel()
-		r := newReRootedRemote(t, ctx, true)
+		r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 		bravo := openSyncOrFatal(t, ctx, r.bravo)
-		defer func() { _ = bravo.Close() }()
+		defer closeOrFail(t, bravo)
 		_, err := bravo.SyncPush(ctx, remoteName(t, "origin"), "master", false, false)
 		if err == nil {
 			t.Fatalf("SyncPush(bravo) landed over alpha's concurrent edit")
@@ -547,14 +547,14 @@ func TestSyncPushFollowsAReRootedRemote(t *testing.T) {
 func TestSyncPushFromCloneFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	clone := filepath.Join(t.TempDir(), "dolt")
 	if err := dbsnapshot.CloneTree(ctx, r.bravo, clone); err != nil {
 		t.Fatalf("CloneTree(bravo) error = %v", err)
 	}
 	r.bravo = clone
 	st := openSyncOrFatal(t, ctx, clone)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	pushed, err := st.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
 	if err != nil {
 		t.Fatalf("SyncPushFromClone error = %v", err)
@@ -583,9 +583,9 @@ func TestSyncPushFromCloneFollowsAReRootedRemote(t *testing.T) {
 func TestARefusedPushIsRetriedWithNothingCollected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	origin := remoteName(t, "origin")
 
 	pushed, pushErr := bravo.pushMutation(ctx, origin, "master", false, false)
@@ -610,9 +610,9 @@ func TestARefusedPushIsRetriedWithNothingCollected(t *testing.T) {
 func TestTakeFollowsAReRootedRemoteBeforeItCanDiscardASide(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -685,7 +685,7 @@ func TestSyncFollowsARemoteReRootedAboveItsOwnCut(t *testing.T) {
 	}
 
 	st = openSyncOrFatal(t, ctx, bravo)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	pulled, err := st.SyncPull(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncPull(bravo) error = %v", err)
@@ -708,7 +708,7 @@ func TestSyncFollowsARemoteReRootedAboveItsOwnCut(t *testing.T) {
 func TestSyncDoesNotFollowARemoteRootMatchedByMetadataAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	stranger := unrelatedDoltDir(t)
 	forkUnrelatedClone(t, ctx, stranger, r.remoteURL)
 
@@ -740,7 +740,7 @@ func TestSyncDoesNotFollowARemoteRootMatchedByMetadataAlone(t *testing.T) {
 	})
 
 	st := openSyncOrFatal(t, ctx, stranger)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch error = %v", err)
 	}
@@ -761,7 +761,7 @@ func probeThenGap(t *testing.T, ctx context.Context, r reRootedRemote, gap func(
 	t.Helper()
 	origin := remoteName(t, "origin")
 	first := openSyncOrFatal(t, ctx, r.bravo)
-	t.Cleanup(func() { _ = first.Close() })
+	t.Cleanup(func() { closeOrFail(t, first) })
 	if err := first.SyncFetch(ctx, origin); err != nil {
 		t.Fatalf("SyncFetch error = %v", err)
 	}
@@ -806,7 +806,7 @@ func assertCutNotFound(t *testing.T, st *Store, followed storage.FollowedReRoot,
 func TestAFollowReadsTheRelationUnderItsHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	first, followed, acrossTheCut := followInTheGap(t, ctx, r)
 	assertCutNotFound(t, first, followed, storage.CutNotFoundSharedHistory)
 	if head := headCommit(t, ctx, first); head != acrossTheCut {
@@ -821,7 +821,7 @@ func followInTheGap(t *testing.T, ctx context.Context, r reRootedRemote) (*Store
 	var acrossTheCut string
 	first, followed := probeThenGap(t, ctx, r, func() {
 		second := openSyncOrFatal(t, ctx, r.bravo)
-		defer func() { _ = second.Close() }()
+		defer closeOrFail(t, second)
 		if err := second.SyncFollowReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryFetch); err != nil {
 			t.Fatalf("the second follow error = %v", err)
 		}
@@ -838,7 +838,7 @@ func followInTheGap(t *testing.T, ctx context.Context, r reRootedRemote) (*Store
 func TestARefusedPushIsRetriedWhenAnotherFollowCrossedInTheGap(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	origin := remoteName(t, "origin")
 	refused := openSyncOrFatal(t, ctx, r.bravo)
 	_, pushErr := refused.pushMutation(ctx, origin, "master", false, false)
@@ -875,12 +875,12 @@ func TestAFollowReadsARemoteWithTwoRootsAsNoCut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			r := newReRootedRemote(t, ctx, false)
+			r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 			first, followed := probeThenGap(t, ctx, r, func() {
 				if tc.followFirst {
 					func() {
 						second := openSyncOrFatal(t, ctx, r.bravo)
-						defer func() { _ = second.Close() }()
+						defer closeOrFail(t, second)
 						if err := second.SyncFollowReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryFetch); err != nil {
 							t.Fatalf("the second follow error = %v", err)
 						}
@@ -931,7 +931,7 @@ func mergeASecondRoot(t *testing.T, ctx context.Context, ddb *doltdb.DoltDB, tra
 func TestAFollowWhoseTrackingRefIsPrunedUnderItsHoldFollowsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	var before string
 	first, followed := probeThenGap(t, ctx, r, func() {
 		withChunkStore(t, r.bravo, func(ddb *doltdb.DoltDB) {
@@ -964,7 +964,7 @@ func TestAFollowWhoseTrackingRefIsPrunedUnderItsHoldFollowsNothing(t *testing.T)
 func TestSyncDoesNotFollowWhenTwoLocalCommitsRebuildToTheRoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	withChunkStore(t, r.bravo, func(ddb *doltdb.DoltDB) {
 		branch := ref.NewBranchRef("master")
 		head, err := ddb.ResolveCommitRef(ctx, branch)
@@ -985,7 +985,7 @@ func TestSyncDoesNotFollowWhenTwoLocalCommitsRebuildToTheRoot(t *testing.T) {
 	})
 
 	st := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch error = %v", err)
 	}
@@ -1011,7 +1011,7 @@ func TestSyncDoesNotFollowWhenTwoLocalCommitsRebuildToTheRoot(t *testing.T) {
 func TestADeclinedFollowRecordsItsCutAndReason(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	var sideLine, head hash.Hash
 	withChunkStore(t, r.bravo, func(ddb *doltdb.DoltDB) {
 		branch := ref.NewBranchRef("master")
@@ -1050,7 +1050,7 @@ func TestADeclinedFollowRecordsItsCutAndReason(t *testing.T) {
 	})
 
 	st := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	if err := st.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch error = %v", err)
 	}
@@ -1079,7 +1079,7 @@ func TestFollowAndBoundRefuseUnderTheCommitLockOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openSyncOrFatal(t, ctx, migratedDoltDir(t))
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	err := st.withCommitLock(ctx, func(ctx context.Context) error {
 		return st.followRemoteReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryPull)
 	})
@@ -1107,7 +1107,7 @@ func TestWithEngineClosedRefusesUnderTheCommitLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openSyncOrFatal(t, ctx, migratedDoltDir(t))
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	engine := st.db
 	wrote := false
 	err := st.withCommitLock(ctx, func(ctx context.Context) error {
@@ -1131,7 +1131,7 @@ func TestAHoldCutByItsDeadlineLeavesTheStoreUsable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openSyncOrFatal(t, ctx, migratedDoltDir(t))
-	defer func() { _ = st.Close() }()
+	defer closeOrFail(t, st)
 	holdCtx, cut := context.WithCancel(ctx)
 	err := st.withEngineClosed(holdCtx, func(holdCtx context.Context, _ *doltdb.DoltDB) error {
 		cut()
@@ -1157,12 +1157,49 @@ func cloneOf(t *testing.T, ctx context.Context, root string) (string, TakenClone
 	return clone, takenClone(t, ctx, clone)
 }
 
-// land carries a clone's fetch of origin/master to the live store at root,
-// with the refs the clone's session pruned.
-func land(t *testing.T, ctx context.Context, root string, taken TakenClone, pruned []storage.PrunedRef) {
+// landClone ends the clone's session and carries its fetch of origin/master
+// to the live store at root, with the refs the session pruned, as the receive
+// and the mirror do once the clone's session ends. It returns the live
+// store, open for its settle; the caller closes it.
+func landClone(t *testing.T, ctx context.Context, root string, taken TakenClone, clone *Store) *Store {
 	t.Helper()
+	pruned := clone.PrunedRefs()
+	if err := clone.Close(); err != nil {
+		t.Fatalf("Close(clone) error = %v", err)
+	}
 	if _, err := LandFetchedHead(ctx, testEnv(), testStderr(), root, taken, remoteName(t, "origin"), "master", pruned); err != nil {
 		t.Fatalf("LandFetchedHead(%s) error = %v", root, err)
+	}
+	return openSyncOrFatal(t, ctx, root)
+}
+
+// assertAlphaFastForwardsTo checks alpha's pull fast-forwards to head, the
+// head bravo pushed, and shows bravo's title, with nothing lit doctor would
+// report as diverged.
+func (r reRootedRemote) assertAlphaFastForwardsTo(t *testing.T, ctx context.Context, head string) {
+	t.Helper()
+	alpha := openSyncOrFatal(t, ctx, r.alpha)
+	defer closeOrFail(t, alpha)
+	pulled, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncPull(alpha) error = %v", err)
+	}
+	if pulled.State != storage.SyncPullFastForwarded || headCommit(t, ctx, alpha) != head {
+		t.Fatalf("alpha's pull = %q to %s; want a fast-forward to bravo's pushed head %s", pulled.State, headCommit(t, ctx, alpha), head)
+	}
+	if issue := getIssueOrFatal(t, ctx, alpha, r.ticket); issue.Title != bravoTitle {
+		t.Fatalf("alpha's ticket title after the pull = %q; want bravo's %q", issue.Title, bravoTitle)
+	}
+	assertNotDiverged(t, ctx, alpha)
+}
+
+// closeOrFail closes c, failing the test if the close does: a store that did
+// not release its lock or flush its journal would fail the next test on its
+// path for a reason that test cannot see. [LAW:no-silent-failure]
+func closeOrFail(t testing.TB, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("Close() error = %v", err)
 	}
 }
 
@@ -1189,7 +1226,7 @@ func assertNotDiverged(t *testing.T, ctx context.Context, st *Store) {
 func TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, true)
+	r := newReRootedRemote(t, ctx, alphaEditsConcurrently)
 	clone, taken := cloneOf(t, ctx, r.bravo)
 	fetcher := openSyncOrFatal(t, ctx, clone)
 	if err := fetcher.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
@@ -1198,14 +1235,8 @@ func TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone(t *testing.T) {
 	if follows := fetcher.FollowedReRoots(); len(follows) != 0 {
 		t.Fatalf("the clone's fetch followed %+v; want a fetch that only fetches", follows)
 	}
-	pruned := fetcher.PrunedRefs()
-	if err := fetcher.Close(); err != nil {
-		t.Fatalf("Close(clone) error = %v", err)
-	}
-	land(t, ctx, r.bravo, taken, pruned)
-
-	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	bravo := landClone(t, ctx, r.bravo, taken, fetcher)
+	defer closeOrFail(t, bravo)
 	settled, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master")
 	if err != nil {
 		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
@@ -1234,9 +1265,9 @@ func TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone(t *testing.T) {
 func TestAFetchThatFollowsLeavesNoDivergenceToReport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	defer closeOrFail(t, bravo)
 	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
 		t.Fatalf("SyncFetch(bravo) error = %v", err)
 	}
@@ -1268,7 +1299,7 @@ func TestAFetchThatFollowsLeavesNoDivergenceToReport(t *testing.T) {
 func TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	r := newReRootedRemote(t, ctx, false)
+	r := newReRootedRemote(t, ctx, alphaOnlyReRoots)
 	clone, taken := cloneOf(t, ctx, r.bravo)
 	pusher := openSyncOrFatal(t, ctx, clone)
 	pushed, err := pusher.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
@@ -1279,14 +1310,8 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed(t *testing.T) {
 		t.Fatalf("push = %+v, want the clone's re-rooted head landed", pushed)
 	}
 	r.assertFollowed(t, pusher, storage.SyncEntryPush)
-	pruned := pusher.PrunedRefs()
-	if err := pusher.Close(); err != nil {
-		t.Fatalf("Close(clone) error = %v", err)
-	}
-	land(t, ctx, r.bravo, taken, pruned)
-
-	bravo := openSyncOrFatal(t, ctx, r.bravo)
-	defer func() { _ = bravo.Close() }()
+	bravo := landClone(t, ctx, r.bravo, taken, pusher)
+	defer closeOrFail(t, bravo)
 	if _, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
 		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
 	}
@@ -1301,17 +1326,5 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed(t *testing.T) {
 		t.Fatalf("bravo's ticket title = %q; want its own %q", issue.Title, bravoTitle)
 	}
 	assertNotDiverged(t, ctx, bravo)
-
-	alpha := openSyncOrFatal(t, ctx, r.alpha)
-	defer func() { _ = alpha.Close() }()
-	pulled, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
-	if err != nil {
-		t.Fatalf("SyncPull(alpha) error = %v", err)
-	}
-	if pulled.State != storage.SyncPullFastForwarded || headCommit(t, ctx, alpha) != pushed.Head {
-		t.Fatalf("alpha's pull = %q to %s; want a fast-forward to bravo's pushed head %s", pulled.State, headCommit(t, ctx, alpha), pushed.Head)
-	}
-	if issue := getIssueOrFatal(t, ctx, alpha, r.ticket); issue.Title != bravoTitle {
-		t.Fatalf("alpha's ticket title after the pull = %q; want bravo's %q", issue.Title, bravoTitle)
-	}
+	r.assertAlphaFastForwardsTo(t, ctx, pushed.Head)
 }
