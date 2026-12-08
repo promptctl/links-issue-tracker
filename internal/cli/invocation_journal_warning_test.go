@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dolthub/dolt/go/store/chunks"
+	"github.com/dolthub/dolt/go/store/nbs"
 	"github.com/sirupsen/logrus"
 
 	"github.com/promptctl/links-issue-tracker/internal/store"
@@ -30,7 +32,6 @@ type journalWarning struct {
 // warning Dolt reported is a dolt.journal_warnings occurrence, and it does not
 // reach stderr through Dolt's logger. [LAW:nothing-unseen]
 func TestAReadThatPassedOverTheJournalIndexSaysSoOnItsEvent(t *testing.T) {
-	t.Parallel()
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
 	newEpicInDir(t, repo, "Indexed epic")
@@ -46,7 +47,6 @@ func TestAReadThatPassedOverTheJournalIndexSaysSoOnItsEvent(t *testing.T) {
 // A write whose store recovered a journal tail an interrupted write left, one
 // no record parser accepts, says so on its event the same way.
 func TestAWriteThatRecoveredAJournalTailSaysSoOnItsEvent(t *testing.T) {
-	t.Parallel()
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
 	epic := newEpicInDir(t, repo, "Torn epic")
@@ -59,6 +59,102 @@ func TestAWriteThatRecoveredAJournalTailSaysSoOnItsEvent(t *testing.T) {
 	requireJournalWarning(t, "lit new", noms, "invalid journal record length", logged, out)
 }
 
+// A write whose store's journal holds no root record, the journal a process
+// left when it died after a DOLT_GC between recreating the journal and recording
+// the store's root in it, keeps every ticket the store held and says so on its
+// event.
+func TestAWriteThatMetARootlessJournalSaysSoOnItsEvent(t *testing.T) {
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	epic := newEpicInDir(t, repo, "Compacted epic")
+	runCLIInDir(t, repo, "sync", "compact")
+	noms := nomsDir(t, repo)
+	if names := manifestNamesJournal(t, noms); names {
+		t.Fatal("the manifest lit sync compact left names the journal; the test needs a DOLT_GC's, which names none")
+	}
+	for _, name := range []string{chunks.JournalFileID, "journal.idx"} {
+		if _, err := os.Stat(filepath.Join(noms, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s after lit sync compact: %v; a DOLT_GC deletes it", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(noms, chunks.JournalFileID), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logged := captureDoltLogger(t)
+
+	out := runCLIInDir(t, repo, "new", "--title", "after the crash", "--topic", "demo", "--type", "task", "--parent", epic)
+
+	requireJournalWarning(t, "lit new", noms, "holds no root record: the store opens at its manifest's root", logged, out)
+	listed := runCLIInDir(t, repo, "ls")
+	for _, title := range []string{"Compacted epic", "after the crash"} {
+		if !strings.Contains(listed, title) {
+			t.Errorf("lit ls after the rootless open lists no %q:\n%s", title, listed)
+		}
+	}
+}
+
+// A store whose journal lost every record while its manifest still names the
+// journal holds no chunk for the manifest's root: every command, read or
+// write, fails naming the journal, and leaves the manifest as it was.
+// [LAW:no-silent-failure]
+func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	newEpicInDir(t, repo, "Lost epic")
+	noms := nomsDir(t, repo)
+	if !manifestNamesJournal(t, noms) {
+		t.Fatal("the manifest names no journal; the test needs one whose root only the journal holds")
+	}
+	journal := filepath.Join(noms, chunks.JournalFileID)
+	if err := os.Truncate(journal, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(noms, "journal.idx")); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(noms, "manifest")
+	before, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{{"ls"}, {"new", "--title", "never lands", "--topic", "demo", "--type", "task"}} {
+		out, err := runCLIInDirAllowError(t, repo, args...)
+		if err == nil || !strings.Contains(err.Error(), "chunk journal "+journal+" holds no root record and the store holds no chunk for its manifest's root") {
+			t.Errorf("lit %s = %v (output %q), want the refusal naming %s", args[0], err, out, journal)
+		}
+		after, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("lit %s rewrote the manifest", args[0])
+		}
+	}
+}
+
+// manifestNamesJournal reports whether the manifest of the store at noms names
+// the chunk journal among its table files.
+func manifestNamesJournal(t *testing.T, noms string) bool {
+	t.Helper()
+	f, err := os.Open(filepath.Join(noms, "manifest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := nbs.ParseManifest(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < info.NumTableSpecs(); i++ {
+		if info.GetTableSpecInfo(i).GetName() == chunks.JournalFileID {
+			return true
+		}
+	}
+	return false
+}
+
 // nomsDir is the noms directory of the workspace store at repo, where Dolt
 // keeps its chunk journal and journal.idx.
 func nomsDir(t *testing.T, repo string) string {
@@ -68,7 +164,9 @@ func nomsDir(t *testing.T, repo string) string {
 }
 
 // captureDoltLogger sends Dolt's logger, logrus's standard one, to a buffer
-// for the rest of the test.
+// for the rest of the test. The logger is the process's, so a test that calls
+// it does not run in parallel: Go runs every sequential top-level test before
+// it resumes the parallel ones, and no other test logs into the buffer.
 func captureDoltLogger(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logged bytes.Buffer

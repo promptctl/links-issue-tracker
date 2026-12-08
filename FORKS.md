@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261207023622-a5934100bb14` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208030143-3b9d9fc493c6` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20261206064633-0be54331e430` |
 | `github.com/dolthub/driver/v2` | [dolthub/driver](https://github.com/dolthub/driver) | [`./internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v2.4.2-0.20261202085344-278c39ebc005` |
 
@@ -569,9 +569,8 @@ falls to 230-310ms for seconds at a time, those flushes put a single write past
 a second.
 
 - `trueUpBackingManifest` never writes: when the journal holds a root, the
-  in-memory contents take it and the manifest file is left as it is. A
-  rootless journal serves the manifest's root and, when writable, commits it to
-  the journal, as upstream does.
+  in-memory contents take it and the manifest file is left as it is. It runs
+  only for a journal holding a root record; Patch 27 opens one holding none.
 - `ChunkJournal.Close` goes through `closeBackingManifest`, which writes the
   manifest only when it is missing or names other table files. `Update`'s and
   `UpdateGCGen`'s manifest writes are untouched, so conjoin and GC record the
@@ -832,6 +831,52 @@ and no warning names a copy the snapshot's rename retires.
 **Retire it when** upstream exports a way to cut a journal file after its
 last record, and the `require` line moves past it. Dropping it without that
 leaves lit no way to cut the padding but to parse the record format itself.
+
+#### Patch 27 — a manifest names a root only after the journal's chunk records are on disk
+
+`go/store/nbs/journal.go`, `go/store/nbs/journal_writer.go`, plus
+`go/store/nbs/journal_root_test.go` and the `EmptyJournal` case of
+`TestChunkJournalBootstrapMissingRootRecord` in `go/store/nbs/journal_test.go`.
+
+`Update` wrote the manifest naming a commit's root before `commitRootHash` wrote
+out the journal's buffered chunk records. A new store's first commit, killed
+between the two, left a manifest naming the journal and a root no file held.
+The open of that journal, which holds no root record, served the root, a
+writable one recorded it, and every open after failed "root hash doesn't
+exist".
+
+- `flushToBackingManifest`, the one path by which the journal writes the
+  manifest, first syncs the journal's unsynced chunk records
+  (`journalWriter.syncChunks`). `Close` writes the manifest before it closes the
+  writer, so its write takes the same path. A write with nothing unsynced syncs
+  nothing.
+- `requireManifestRootHeld` runs before an open serves the root of a manifest
+  naming the journal, for a journal holding no root record, or records it into
+  a journal it creates. The root's chunk must be among the journal's records or
+  in a table file the manifest names; otherwise the open fails with
+  `errManifestRootNotHeld`, naming the journal and the root, writable or
+  read-only. A manifest naming no journal, a `DOLT_GC`'s, keeps its root in table
+  files, of an older generation after `newgen-to-oldgen`, and is served.
+- The open reads the manifest before the journal, so a reader that sees a
+  manifest's root finds the chunks the writer synced before writing it.
+- A writable open of a journal holding no root record reports once through the
+  store's warnings callback; lit puts it on the command event
+  (`dolt.journal_warnings`, Patch 16). A read-only open reports nothing: a live
+  writer's first commit shows it the same shape.
+- `bootstrapJournal` writes no index batch for a journal holding no root record,
+  since a batch ends at one.
+
+lit builds every database in staging and installs it by rename, so a first
+commit lit kills never reaches its database path; the shape lit meets is the
+`DOLT_GC` one. The tests copy the files a kill leaves, which reads the page
+cache, so the syncs themselves are untested, and none has run against a real
+power cut.
+
+**Retire it when** upstream writes the journal's chunk records before a
+manifest names their root and refuses a manifest root that a journal the
+manifest names does not hold, and the `require` line moves past that change.
+Dropping it without that brings back a store a killed first commit leaves
+unopenable.
 
 ### promptctl/go-mysql-server
 

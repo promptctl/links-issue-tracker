@@ -161,6 +161,6 @@ require (
 // forks removed lingers in this module's own require graph. Each pin follows
 // the top-level go.mod's when the forks move; TestVendoredDriverMirrorsForkReplaces
 // (tools/licenses) checks it.
-replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261207023622-a5934100bb14
+replace github.com/dolthub/dolt/go => github.com/promptctl/dolt/go v0.40.5-0.20261208030143-3b9d9fc493c6
 
 replace github.com/dolthub/go-mysql-server => github.com/promptctl/go-mysql-server v0.20.1-0.20261206064633-0be54331e430
