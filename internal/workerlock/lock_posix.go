@@ -24,9 +24,12 @@ const joinPoll = 20 * time.Millisecond
 func pathOf(storageDir string) string { return filepath.Join(storageDir, name) }
 
 // HoldShared takes the shared hold a spawner hands to a detached worker as an
-// inherited fd. An flock belongs to the open file description, which the
-// child shares from the moment it exists, so the kernel releases the hold
-// only once every process sharing it has closed it or exec'd past it.
+// inherited fd. An flock belongs to the open file description, so the kernel
+// releases the hold only once every copy of it is closed. The worker's copy
+// is its fd 3, which outlives exec and closes when the worker exits (cli's
+// keepWorkerHoldFromChildren keeps it from the worker's own children). The
+// spawner's copy is close-on-exec, so a child anything else in the spawner
+// forks shares it until that child execs.
 func HoldShared(storageDir string) ([]*os.File, error) {
 	file, err := os.OpenFile(pathOf(storageDir), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -40,8 +43,8 @@ func HoldShared(storageDir string) ([]*os.File, error) {
 
 // Join waits up to patience until no detached worker spawned for the store at
 // storageDir is alive. The exclusive hold is granted only once every shared
-// hold a spawn handed out is released, and the kernel releases one only at
-// process exit, so the answer is read from the kernel, never from a worker
+// hold a spawn handed out is released, and a worker's is released only when
+// the worker exits, so the answer is read from the kernel, never from a worker
 // that looks finished. A store no worker was ever spawned for has no lock and
 // nothing to wait for.
 func Join(storageDir string, patience time.Duration) error {
