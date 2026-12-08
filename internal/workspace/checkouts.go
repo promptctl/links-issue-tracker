@@ -285,6 +285,21 @@ func (index privateGitDirIndex) privateGitDirOf(listed string) (string, error) {
 // target, so a worktree behind a symlink left pointing at an unplugged disk is
 // listed at the target's path, not the link's.
 func forgivingRealpath(name string) (string, error) {
+	var walk realpathWalk
+	return walk.resolve(name)
+}
+
+// maxSymlinks is git's MAXSYMLINKS (abspath.c): the symlinks one resolution
+// follows before git calls the path a loop. A dangling link can lead back to
+// itself through a missing directory (L -> M/../L with no M) where
+// EvalSymlinks only ever says "does not exist", so this bound is what ends it.
+const maxSymlinks = 32
+
+// realpathWalk is one forgivingRealpath resolution and the dangling links it
+// has followed so far.
+type realpathWalk struct{ follows int }
+
+func (walk *realpathWalk) resolve(name string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(name)
 	if err == nil {
 		return resolved, nil
@@ -295,19 +310,23 @@ func forgivingRealpath(name string) (string, error) {
 		return "", fmt.Errorf("resolve %q: %w", name, err)
 	}
 	if target, err := os.Readlink(name); err == nil {
+		walk.follows++
+		if walk.follows > maxSymlinks {
+			return "", fmt.Errorf("resolve %q: more than %d symbolic links followed, so they loop", name, maxSymlinks)
+		}
 		// A relative target is relative to the directory the link is in, as
 		// resolved: git has already followed every link above it.
-		dir, err := forgivingRealpath(filepath.Dir(name))
+		dir, err := walk.resolve(filepath.Dir(name))
 		if err != nil {
 			return "", err
 		}
-		return forgivingRealpath(anchorGitPath(dir, target))
+		return walk.resolve(anchorGitPath(dir, target))
 	}
 	parent := filepath.Dir(name)
 	if parent == name {
 		return "", fmt.Errorf("resolve %q: no part of it exists", name)
 	}
-	head, err := forgivingRealpath(parent)
+	head, err := walk.resolve(parent)
 	if err != nil {
 		return "", err
 	}

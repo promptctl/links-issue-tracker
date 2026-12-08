@@ -402,6 +402,27 @@ func TestListedPathComputesThePathGitLists(t *testing.T) {
 			t.Fatalf("listedPath() = %q, %v; want %q, the path git lists", got, err, want)
 		}
 	})
+	// A dangling link that leads back to itself through a missing directory is
+	// never reported as a loop by the filesystem, only as missing; git stops it
+	// at MAXSYMLINKS, and so must this, with an error rather than a crash.
+	t.Run("relative, through a dangling link that loops", func(t *testing.T) {
+		dir := physicalPath(t, t.TempDir())
+		// Written raw: filepath.Join would clean "missing/.." away and leave a
+		// plain self-loop, which EvalSymlinks already reports.
+		if err := os.Symlink(filepath.FromSlash("missing/../cycle"), filepath.Join(dir, "cycle")); err != nil {
+			t.Fatal(err)
+		}
+		privateGitDir := filepath.Join(dir, "common", "worktrees", "looped")
+		if err := os.MkdirAll(privateGitDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(privateGitDir, "gitdir"), []byte("../../../cycle/wt/.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := listedPath(privateGitDir); err == nil || !strings.Contains(err.Error(), "symbolic links followed") {
+			t.Fatalf("listedPath() = %q, %v; want the error for more symbolic links than git follows", got, err)
+		}
+	})
 	t.Run("a stray file under worktrees/", func(t *testing.T) {
 		stray := filepath.Join(base, "common", "worktrees", ".DS_Store")
 		if err := os.WriteFile(stray, nil, 0o644); err != nil {
