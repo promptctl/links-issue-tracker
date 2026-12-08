@@ -1,0 +1,105 @@
+//go:build !windows
+
+package cli
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sync"
+	"testing"
+)
+
+// remoteWedge is a bare git repository served over smart HTTP by git
+// http-backend, with a gate that can hold one request for a git service until
+// the client hangs up. The hold is on the remote's side, so it reaches every
+// git a run starts against the remote by URL — lit's own ls-remote and the
+// git push Dolt runs — and a mirror run in-process meets it with no change to
+// the process's PATH. Every request the gate does not hold is served.
+type remoteWedge struct {
+	url string
+
+	mu sync.Mutex
+	// service is the git service the gate holds the next request for; ""
+	// holds none.
+	service string
+	// engaged closes when the held request arrives, and released when its
+	// client hung up.
+	engaged, released chan struct{}
+	// shutdown ends a held request whose client never hangs up, so the
+	// server can close after a test that failed before cutting it.
+	shutdown chan struct{}
+}
+
+// serveRemote serves the bare repository at bare, whose directory names it in
+// the URL, and pushes to it are accepted.
+func serveRemote(t *testing.T, bare string) *remoteWedge {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git is needed to serve the remote: %v", err)
+	}
+	runGit(t, bare, "config", "http.receivepack", "true")
+	backend := &cgi.Handler{Path: gitPath, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}}
+	w := &remoteWedge{shutdown: make(chan struct{})}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if released, held := w.holds(serviceOf(r)); held {
+			select {
+			case <-r.Context().Done():
+			case <-w.shutdown:
+			}
+			close(released)
+			return
+		}
+		// http-backend reads a request body by its length; a chunked body
+		// would reach it with none.
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+		backend.ServeHTTP(rw, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(w.shutdown) })
+	w.url = srv.URL + "/" + filepath.Base(bare)
+	return w
+}
+
+// serviceOf is the git service a smart-HTTP request is for: named in the
+// query of the ref advertisement, and as the last path element of the
+// exchange that follows it.
+func serviceOf(r *http.Request) string {
+	if service := r.URL.Query().Get("service"); service != "" {
+		return service
+	}
+	return path.Base(r.URL.Path)
+}
+
+// hold arms the gate: the next request for service is held until its client
+// hangs up. It returns the request's arrival and its client's hang-up.
+func (w *remoteWedge) hold(service string) (engaged, released <-chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.service, w.engaged, w.released = service, make(chan struct{}), make(chan struct{})
+	return w.engaged, w.released
+}
+
+// holds reports whether a request for service is the one the gate holds, and
+// disarms the gate if it is, so only that one request waits.
+func (w *remoteWedge) holds(service string) (released chan struct{}, held bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.service == "" || service != w.service {
+		return nil, false
+	}
+	w.service = ""
+	close(w.engaged)
+	return w.released, true
+}
