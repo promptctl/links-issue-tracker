@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/promptctl/links-issue-tracker/internal/cli"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock/workerlocktest"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
 
@@ -52,7 +52,7 @@ func joinDetachedWorkers(t *testing.T, dir string) {
 // and mirror logs, where what it was doing is written.
 func workersJoined(t *testing.T, storageDir string) error {
 	t.Helper()
-	if err := cli.JoinDetachedWorkers(storageDir, workerJoinPatience); err != nil {
+	if err := workerlocktest.Join(storageDir, workerJoinPatience); err != nil {
 		return fmt.Errorf("%w\nreceive log:\n%s\n%s", err, receiveLog(t, storageDir), dumpMirrorLog(storageDir))
 	}
 	return nil

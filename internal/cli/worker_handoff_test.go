@@ -292,9 +292,6 @@ func TestTheWorkerSpecIsTheSpawnsDecision(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(decoded, handoff) {
 		t.Fatalf("spec handoff decodes to %+v, %v; want %+v", decoded, err, handoff)
 	}
-	if spec.holds != nil || spec.log != nil {
-		t.Fatalf("spec carries holds %v and log %v; the spawner takes those", spec.holds, spec.log)
-	}
 }
 
 // A handed workspace's remotes are the repository's, and its upstream is the

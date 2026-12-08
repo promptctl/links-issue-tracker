@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 )
 
 // WorkerLauncher starts the detached workers a run spawns: the mirror that
@@ -20,11 +21,13 @@ import (
 // method is unexported, so every launcher is this package's.
 // [LAW:effects-at-boundaries]
 type WorkerLauncher interface {
-	start(w detachedWorker) error
+	start(w detachedWorker, hold workerlock.Hold, log *os.File) error
 }
 
-// detachedWorker is one detached worker to start: everything
-// spawnDetachedWorker decided about it, as values.
+// detachedWorker is one detached worker to start: what it runs and how,
+// decided as values (workerSpecOf). What it inherits is no part of it: the
+// spawner hands start the hold it took and the log it opened, so no worker
+// can be started without them.
 type detachedWorker struct {
 	// dir is the directory it runs in: its store's, which lives exactly as
 	// long as the store.
@@ -35,14 +38,6 @@ type detachedWorker struct {
 	env  environ.Env
 	// handoff is what it reads on its stdin before EOF (workerHandoff).
 	handoff []byte
-	// holds are the files it inherits from fd 3 on (holdWorkerLock).
-	holds []*os.File
-	// log receives its stdout and stderr: the worker's log file, or the null
-	// device when none could be opened. A file, never another io.Writer: os/exec
-	// copies any other writer through a pipe that only Wait drains, and a
-	// detached worker's spawner never waits, so the worker would write into a
-	// pipe nobody reads once its spawner exits. [LAW:types-are-the-program]
-	log *os.File
 }
 
 // LaunchWorkersAs is the launcher that starts every worker as program: lit's
@@ -55,7 +50,13 @@ func LaunchWorkersAs(program string) WorkerLauncher {
 // detached from the spawner's session.
 type programLauncher struct{ program string }
 
-func (l programLauncher) start(w detachedWorker) error {
+// start starts w holding hold, the worker lock's shared hold, with its
+// stdout and stderr on log: the worker's log file, or the null device when
+// none could be opened. A file, never another io.Writer: os/exec copies any
+// other writer through a pipe that only Wait drains, and a detached worker's
+// spawner never waits, so the worker would write into a pipe nobody reads
+// once its spawner exits. [LAW:types-are-the-program]
+func (l programLauncher) start(w detachedWorker, hold workerlock.Hold, log *os.File) error {
 	handoffRead, handoffWrite, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("open the worker's handoff pipe: %w", err)
@@ -65,8 +66,8 @@ func (l programLauncher) start(w detachedWorker) error {
 	defer func() { _ = handoffRead.Close(); _ = handoffWrite.Close() }()
 	cmd := w.env.Command(w.dir, l.program, w.args...)
 	cmd.Stdin = handoffRead
-	cmd.ExtraFiles = w.holds
-	cmd.Stdout, cmd.Stderr = w.log, w.log
+	cmd.ExtraFiles = hold.ExtraFiles()
+	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = detachSysProcAttr()
 	startErr := cmd.Start()
 	// The child holds its own copy of the read end from exec on. Closing ours
@@ -102,7 +103,7 @@ type refusingLauncher struct {
 	refused func(error)
 }
 
-func (r refusingLauncher) start(w detachedWorker) error {
+func (r refusingLauncher) start(w detachedWorker, _ workerlock.Hold, _ *os.File) error {
 	err := fmt.Errorf("lit %s was not started: %s", strings.Join(w.args, " "), r.reason)
 	r.refused(err)
 	return err

@@ -17,6 +17,7 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/store"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
+	"github.com/promptctl/links-issue-tracker/internal/workerlock"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/primitives/filelock"
 )
@@ -175,7 +176,7 @@ func detachedWorkerLeaf(subcommand, parentPIDUsage string, work func(ctx context
 			return UsageError{Message: fmt.Sprintf("lit %s: %v", subcommand, err)}
 		}
 		loc := workspace.LocationFromStorageDir(*storageDir)
-		keepWorkerHoldFromChildren()
+		workerlock.KeepFromChildren()
 		built := buildWorkerWorkspace(ctx, inv.Stderr, inv.Env, loc, inv.Stdin)
 		err = work(ctx, built.runOf(inv), built, from)
 		// The workspace's store, once, after the worker's own closes: the clones
@@ -198,7 +199,7 @@ func detachedWorkerLeaf(subcommand, parentPIDUsage string, work func(ctx context
 //
 // What it starts is workerSpecOf's to decide, from the handoff; the effects
 // are here, at the spawn: the reads the handoff is made of (handoffOf), the
-// holds the worker inherits, the log it writes, and the start, which
+// hold the worker inherits, the log it writes, and the start, which
 // inv.Workers performs, so which program it runs as is the run's composition
 // root's to say. [LAW:effects-at-boundaries]
 func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info, launch configRead, subcommand, logName string, from spawner) error {
@@ -216,19 +217,17 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	// and unheld. A worker nobody can join is the race the hold exists to
 	// close, so a hold that cannot be taken fails the spawn.
 	// [LAW:no-ambient-temporal-coupling]
-	holds, err := holdWorkerLock(ws.StorageDir)
+	hold, err := workerlock.HoldShared(ws.StorageDir)
 	if err != nil {
 		return err
 	}
-	// The child shares each hold's open file description, so closing the
+	// The child shares the hold's open file description, so closing the
 	// parent's copy once the worker is started leaves the lock held by the
 	// worker; after a failed start it is the release.
-	defer func() {
-		for _, hold := range holds {
-			_ = hold.Close()
-		}
-	}()
-	worker.holds = holds
+	// [LAW:no-silent-failure] exception: a close frees the descriptor even
+	// when it reports an error, so the hold is released either way, and the
+	// worker is already running or already failed to start.
+	defer func() { _ = hold.Close() }()
 	log, err := openWorkerLog(stderr, filepath.Join(ws.StorageDir, logName), logName)
 	if err != nil {
 		return err
@@ -236,8 +235,7 @@ func spawnDetachedWorker(ctx context.Context, inv Invocation, ws workspace.Info,
 	// The child inherits its own dup of the fd at exec; the parent's copy is
 	// not needed past the start. Closing it cannot affect the child's logging.
 	defer func() { _ = log.Close() }()
-	worker.log = log
-	return inv.Workers.start(worker)
+	return inv.Workers.start(worker, hold, log)
 }
 
 // openWorkerLog opens the detached worker's durable log at path, rotated
