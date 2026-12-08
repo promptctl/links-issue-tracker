@@ -79,6 +79,9 @@ const (
 // unstated), and how it ended. An acquisition that found its lock free waited
 // for nothing and reports nothing.
 type LockWait struct {
+	// Store is the storage dir of the store whose lock it is: one command
+	// can open several stores at once. [LAW:nothing-unseen]
+	Store        string
 	Lock         string
 	Waited       time.Duration
 	ProgressSeen int
@@ -94,6 +97,7 @@ type LockWait struct {
 // executing (the figure that says when a routine hold's non-engine work came
 // near the wait), and the heartbeats it wrote and failed to write.
 type LockHold struct {
+	Store             string // as LockWait's
 	Lock              string
 	Routine           bool
 	Held              time.Duration
@@ -110,6 +114,7 @@ type LockHold struct {
 // diagnostic is short (recordLockHolder). Lock is the file name, as on every
 // lock report.
 type LockRecord struct {
+	Store        string // as LockWait's
 	Lock         string
 	SweepRetired int
 	SweepErr     error
@@ -455,7 +460,7 @@ func (h *lockHold) end() {
 	wasHeld := h.state == holdHeld
 	h.state = holdEnded
 	now := h.now()
-	report := LockHold{Lock: filepath.Base(h.lockPath), Routine: h.access.routine()}
+	report := LockHold{Store: h.storageDir, Lock: filepath.Base(h.lockPath), Routine: h.access.routine()}
 	if wasHeld {
 		if h.executing > 0 {
 			h.execTotal += now.Sub(h.execFrom)

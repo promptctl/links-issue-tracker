@@ -243,7 +243,7 @@ func recordLockHolder(stderr io.Writer, command string, recorded func(LockRecord
 	if publishErr != nil {
 		fmt.Fprintf(stderr, "lit: could not record this process as the holder of %s (the lock is held; only the diagnostic naming this holder is missing): %v\n", lockPath, publishErr)
 	}
-	recorded(LockRecord{Lock: filepath.Base(lockPath), SweepRetired: retired, SweepErr: sweepErr, PublishErr: publishErr})
+	recorded(LockRecord{Store: storageDir, Lock: filepath.Base(lockPath), SweepRetired: retired, SweepErr: sweepErr, PublishErr: publishErr})
 	if publishErr != nil {
 		return lockRelease
 	}
@@ -1025,6 +1025,7 @@ func (w *holdWait) report(ctx context.Context, acquireErr error) (LockWait, bool
 	}
 	allowance, fromStatement := w.patience(w.stated, w.statedOK)
 	return LockWait{
+		Store:        w.storageDir,
 		Lock:         filepath.Base(w.lockPath),
 		Waited:       w.heldAt.Sub(w.started),
 		ProgressSeen: w.progress,

@@ -3,11 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
 // lockHoldEntry is one lock.holds occurrence, as the event file carries it.
 type lockHoldEntry struct {
+	Store             string `json:"lock.hold.store"`
 	Lock              string `json:"lock.hold.lock"`
 	Routine           bool   `json:"lock.hold.routine"`
 	HeldMS            int64  `json:"lock.hold.held_ms"`
@@ -56,6 +58,13 @@ func TestEachWriteSaysWhetherItsLockHoldWasRoutine(t *testing.T) {
 	epic := newEpicInDir(t, repo, "Holds")
 	first := extractTicketID(t, runCLIInDir(t, repo, "new", "--title", "first", "--topic", "demo", "--type", "task", "--parent", epic))
 	second := extractTicketID(t, runCLIInDir(t, repo, "new", "--title", "second", "--topic", "demo", "--type", "task", "--parent", epic))
+	// The store's storage dir as the store names it: through the temp dir's
+	// symlinks.
+	resolved, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storageDir := filepath.Join(resolved, ".git", "links")
 
 	for _, c := range []struct {
 		event   string
@@ -76,6 +85,9 @@ func TestEachWriteSaysWhetherItsLockHoldWasRoutine(t *testing.T) {
 			t.Fatalf("%s: lock.holds = %+v, want the one LOCK hold of its write engine", c.event, holds)
 		}
 		hold := holds[0]
+		if hold.Store != storageDir {
+			t.Errorf("%s: lock.hold.store = %q, want the store's storage dir %q", c.event, hold.Store, storageDir)
+		}
 		if hold.Routine != c.routine {
 			t.Errorf("%s: lock.hold.routine = %t, want %t", c.event, hold.Routine, c.routine)
 		}

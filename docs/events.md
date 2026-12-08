@@ -294,6 +294,7 @@ command took without waiting has no entry.
 
 | Key | Meaning |
 | --- | --- |
+| `lock.wait.store` | The storage dir of the store whose lock it is, as `stores.storage_dir` names it: one command can open several stores, `lit stores --counts` several at once. |
 | `lock.wait.lock` | The lock's file name. |
 | `lock.wait.waited_ms` | How long the command kept finding the lock held: from its first attempt to the last poll that found the lock held. A wait that ended in `acquired` took the lock within one poll after. |
 | `lock.wait.progress_seen` | How many times the wait saw the holders in front of it make progress: each new holder taking the lock, and each heartbeat of a holder still working. A wait restarts its clock on each one, so a large number explains a long wait that ended in `acquired`. |
@@ -322,6 +323,7 @@ naming the holder.
 
 | Key | Meaning |
 | --- | --- |
+| `lock.hold.store` | The storage dir of the store whose `LOCK` it is, as for `lock.wait.store`. |
 | `lock.hold.lock` | `LOCK`. |
 | `lock.hold.routine` | Whether the hold was routine. |
 | `lock.hold.held_ms` | How long the command held `LOCK`. |
@@ -340,6 +342,7 @@ the command its lock: the failure is on the entry, and lit prints it on stderr.
 
 | Key | Meaning |
 | --- | --- |
+| `lock.record.store` | The storage dir of the store whose lock it is, as for `lock.wait.store`. |
 | `lock.record.lock` | The lock's file name. |
 | `lock.record.sweep_retired` | How many records of holders that were gone it retired. |
 | `lock.record.sweep_error` | Why records of gone holders could not all be retired; null when none failed. Every later acquisition tries again. |
@@ -411,6 +414,10 @@ key, naming the key and where it is set.
 | `config.settled_moves` | Beside `config.settled`: each ticket the apply carried, as `<id> moved <from> -> <to>`, comma-separated, empty for none. |
 | `config.standing` | On `lit config status` and `lit backlog`: how `.lit/config.toml` stands against the config in force: `agrees`, `not_applied` (the committed file is not in force), `uncommitted` (the working file differs from HEAD, new and deleted files included), or `no_file` (an apply is in force and the checkout has no file). |
 | `config.standing_error` | On `lit backlog`: why git could not say how `.lit/config.toml` stands, or `null`. The backlog still prints, with a `config: could not tell how` line naming the reason. |
+
+`lit stores` records the fact `stores.workers`, with or without `--counts`:
+how many of the search's git queries, and of `--counts`' store reads, run at
+once, one per core the Go scheduler runs goroutines on (`GOMAXPROCS`).
 
 `lit stores --counts` records `stores.configs`: one entry per store it counted,
 with `stores.storage_dir` and `stores.config`, the config in force the store's

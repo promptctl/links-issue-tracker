@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/storage/storagetest"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -112,6 +114,9 @@ func TestRunStoresRecordsWhatDiscoveryVisited(t *testing.T) {
 		if got, ok := ev.Counts[key]; !ok || got != n {
 			t.Errorf("event counts[%q] = %d (recorded %v), want %d", key, got, ok, n)
 		}
+	}
+	if got := ev.Facts["stores.workers"]; got != runtime.GOMAXPROCS(0) {
+		t.Errorf("event facts[stores.workers] = %v, want a worker per core (%d)", got, runtime.GOMAXPROCS(0))
 	}
 }
 
@@ -288,6 +293,26 @@ func TestPrintCrossProjectRollupCloseWarningKeepsCounts(t *testing.T) {
 	}
 }
 
+// TestPrintCrossProjectRollupCloseWarningOnAnUnreadStore: a store whose read
+// failed and whose close then failed too gets both lines, each marked and each
+// naming the store: the `!` read error and the `~` close warning.
+func TestPrintCrossProjectRollupCloseWarningOnAnUnreadStore(t *testing.T) {
+	t.Parallel()
+	rows := []projectRollup{
+		{Label: "alpha", StorageDir: "/repos/alpha/.git/links",
+			Err: errors.New("read the issue graph: boom"), CloseErr: errors.New("engine failed to release lock")},
+	}
+	var out bytes.Buffer
+	if err := printCrossProjectRollup(&out, rows); err != nil {
+		t.Fatalf("printCrossProjectRollup() error = %v", err)
+	}
+	want := "! /repos/alpha/.git/links: read the issue graph: boom\n" +
+		"~ /repos/alpha/.git/links: close warning: engine failed to release lock\n"
+	if got := out.String(); got != want {
+		t.Fatalf("output =\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A store whose open migrated it and then could not roll old migration
 // snapshots off gets a `~` note, whether its read went on to succeed or fail:
 // the migration committed before the read, and the count on the event says
@@ -351,16 +376,22 @@ func TestGatherCrossProjectRollupUnreadableStoreIsErrorRow(t *testing.T) {
 		addLitStore(t, repo) // a store DIRECTORY exists but holds no real dolt data
 	}
 
-	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v; want error rows, not a fatal error", err)
 	}
 	if len(rows) != 2 {
 		t.Fatalf("gatherCrossProjectRollup() returned %d rows, want 2:\n%+v", len(rows), rows)
 	}
-	for _, row := range rows {
-		if row.Err == nil {
-			t.Fatalf("row %q has nil Err; an empty store dir must not open cleanly", row.StorageDir)
+	for i, name := range []string{"repoA", "repoB"} {
+		if !strings.Contains(rows[i].StorageDir, string(filepath.Separator)+name+string(filepath.Separator)) {
+			t.Errorf("row %d is %q; want %s's store, in discovery order", i, rows[i].StorageDir, name)
+		}
+		if rows[i].Err == nil {
+			t.Fatalf("row %q has nil Err; an empty store dir must not open cleanly", rows[i].StorageDir)
+		}
+		if rows[i].Config != unreadableConfig {
+			t.Errorf("row %q ran on config %q; a store that never opened had its config in force unread, want %q", rows[i].StorageDir, rows[i].Config, unreadableConfig)
 		}
 	}
 }
@@ -450,7 +481,7 @@ func TestGatherCrossProjectRollupCountsWorkable(t *testing.T) {
 	gitInit(t, repo)
 	_, wantPrefix := seedDiscoverableStore(t, repo, "real", "real-workspace-id")
 
-	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v", err)
 	}
@@ -528,7 +559,7 @@ func TestGatherCrossProjectRollupCountsIgnoreTheFocusScope(t *testing.T) {
 		t.Fatalf("store.Close() error = %v", err)
 	}
 
-	rows, err := gatherCrossProjectRollup(underInvocation(ctx), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(ctx), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v", err)
 	}

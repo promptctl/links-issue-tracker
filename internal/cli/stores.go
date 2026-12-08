@@ -8,6 +8,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -51,15 +52,20 @@ func runStores(ctx context.Context, inv Invocation, args []string) error {
 		}
 		roots = append(roots, abs)
 	}
+	// One bound for both forms: the search's git queries and the counts'
+	// store reads each run a core's worth at once, and the event names it.
+	// [LAW:one-source-of-truth] [LAW:nothing-unseen]
+	workers := parallel.Cores()
+	telemetry.Set(ctx, "stores.workers", workers.Count())
 	if *counts {
-		rows, err := gatherCrossProjectRollup(ctx, inv.Env, inv.Stderr, roots)
+		rows, err := gatherCrossProjectRollup(ctx, inv.Env, inv.Stderr, roots, workers)
 		if err != nil {
 			return err
 		}
 		telemetry.Record(ctx, nil, rollupMigrationCounts(rows))
 		return printCrossProjectRollup(stdout, rows)
 	}
-	locations, err := discoverStores(ctx, inv.Env, roots)
+	locations, err := discoverStores(ctx, inv.Env, roots, workers)
 	if err != nil {
 		return err
 	}
@@ -74,8 +80,8 @@ func runStores(ctx context.Context, inv Invocation, args []string) error {
 // discoverStores is the one discovery both forms of `lit stores` run: it finds
 // the stores beneath roots and records on the invocation's event what the scan
 // visited, so a slow scan says whether it was the walk or the stores.
-func discoverStores(ctx context.Context, env environ.Env, roots []string) ([]workspace.Location, error) {
-	found, err := workspace.Discover(env, roots)
+func discoverStores(ctx context.Context, env environ.Env, roots []string, workers parallel.Workers) ([]workspace.Location, error) {
+	found, err := workspace.Discover(env, roots, workers)
 	// [LAW:nothing-unseen] What the scan visited lands whether or not it
 	// failed; a scan that failed has no store count, which is not a count of 0.
 	telemetry.Record(ctx, nil, map[string]int{
@@ -91,18 +97,12 @@ func discoverStores(ctx context.Context, env environ.Env, roots []string) ([]wor
 	return found.Locations, nil
 }
 
-// projectRollup is one project's row in the cross-project overview. It carries
-// three outcomes, discriminated by its two error fields:
-//   - Err != nil            → the store could not be read; the counts are unset.
-//   - Err == nil, CloseErr == nil → read cleanly; the counts are valid.
-//   - Err == nil, CloseErr != nil → read cleanly (counts valid) but the read-only
-//     close warned afterward.
-//
-// [LAW:types-are-the-program] Splitting Err from CloseErr keeps "couldn't read the
-// store" distinct from "read fine, cleanup warned" so a close fault never
-// suppresses already-computed counts. rollupLocation sets CloseErr only when Err
-// is nil, so the illegal Err+CloseErr combination is never constructed. StorageDir
-// identifies the project in every outcome; Label is its issue-prefix name.
+// projectRollup is one project's row in the cross-project overview. Err is
+// whether the store was read: when it is set the counts are unset. CloseErr is
+// a separate fact, whether the read-only close that followed an open failed,
+// whatever the read came to, so a close fault never hides counts that stand
+// nor the read error that stands in for them. StorageDir identifies the project
+// in every outcome; Label is its issue-prefix name.
 type projectRollup struct {
 	Label      string // issue prefix from config; falls back to StorageDir
 	StorageDir string
@@ -110,7 +110,7 @@ type projectRollup struct {
 	InFlight   int
 	Blocked    int
 	Err        error // store unreadable — counts unset
-	CloseErr   error // read succeeded (counts valid) but read-only close warned
+	CloseErr   error // the read-only close failed
 	// Migrated is what the open did to the store's shape. It is independent of
 	// both errors above: a migration committed before either could happen.
 	Migrated storage.Migrated
@@ -119,24 +119,30 @@ type projectRollup struct {
 }
 
 // gatherCrossProjectRollup discovers every lit store beneath roots and rolls each
-// up read-only into its workable counts. [LAW:effects-at-boundaries] The discovery
-// walk and the per-store opens/reads are the IO; each row's counts are a pure
-// partition over that store's already-listed workable leaves. Discovery failure is
-// fatal and loud, but a single store that fails to open or read becomes an error
-// row [LAW:no-silent-failure] — surfaced, never skipped — so one broken store can
-// never hide the projects that read cleanly.
-func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Writer, roots []string) ([]projectRollup, error) {
-	locations, err := discoverStores(ctx, env, roots)
+// up read-only into its workable counts, up to workers stores at a time.
+// [LAW:effects-at-boundaries] The discovery walk and the per-store opens/reads are
+// the IO; each row's counts are a pure partition over that store's already-listed
+// workable leaves. Discovery failure is fatal and loud, but a single store that
+// fails to open or read becomes an error row [LAW:no-silent-failure] — surfaced,
+// never skipped — so one broken store can never hide the projects that read
+// cleanly.
+func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Writer, roots []string, workers parallel.Workers) ([]projectRollup, error) {
+	locations, err := discoverStores(ctx, env, roots, workers)
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]projectRollup, 0, len(locations))
-	for _, loc := range locations {
-		row := rollupLocation(ctx, env, stderr, loc)
+	// The driver builds one embedded engine at a time process-wide; what a
+	// store pays after its engine exists (the read's queries, classification,
+	// the close) is CPU, so a core each overlaps one store's open with the
+	// others' reads.
+	rows := parallel.Map(workers, locations, func(loc workspace.Location) projectRollup {
+		return rollupLocation(ctx, env, stderr, loc)
+	})
+	for _, row := range rows {
 		// Each store's counts ran on that store's own config in force, one
-		// entry per store: one command reads many. [LAW:nothing-unseen]
+		// entry per store, in row order: one command reads many.
+		// [LAW:nothing-unseen]
 		telemetry.Append(ctx, "stores.configs", map[string]any{"stores.storage_dir": row.StorageDir, "stores.config": row.Config})
-		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -158,18 +164,14 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 	st, err := app.OpenLocationForRead(ctx, env, stderr, loc)
 	if err != nil {
 		row.Err = err
+		row.Config = unreadableConfig
 		return row
 	}
 	row.Migrated = storage.OpenMigration(st)
 	// [LAW:no-silent-failure] A read-only close failure (e.g. the embedded Dolt
-	// engine failing to release its locks) surfaces as CloseErr rather than being
-	// discarded — and only when no substantive error already occurred, so it never
-	// displaces an open/classify failure nor suppresses already-computed counts.
-	defer func() {
-		if cerr := st.Close(); cerr != nil && row.Err == nil {
-			row.CloseErr = cerr
-		}
-	}()
+	// engine failing to release its locks) is never discarded, whatever the
+	// read came to.
+	defer func() { row.CloseErr = st.Close() }()
 	// The store's counts run on its own config in force, required_fields
 	// included: the config is the store's, so a store read from anywhere
 	// counts as its own clones count it. [LAW:one-source-of-truth]
@@ -294,10 +296,10 @@ func printCrossProjectRollup(w io.Writer, rows []projectRollup) error {
 			return err
 		}
 	}
-	// A close warning rides after the counts, marked distinctly from a read error
-	// (`~` vs `!`): the store WAS read and its counts above are valid — only the
-	// read-only cleanup warned. [LAW:no-silent-failure]
-	for _, row := range readable {
+	// A close warning rides after the counts and the read errors, marked
+	// distinctly from a read error (`~` vs `!`), for every row whose store
+	// opened: the close came after whatever the read did. [LAW:no-silent-failure]
+	for _, row := range rows {
 		if row.CloseErr != nil {
 			if _, err := fmt.Fprintf(w, "~ %s: close warning: %v\n", row.StorageDir, row.CloseErr); err != nil {
 				return err
