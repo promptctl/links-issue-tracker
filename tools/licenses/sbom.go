@@ -15,7 +15,7 @@ import (
 // sbomSpecVersion is the CycloneDX spec version the SBOM is emitted at. 1.6 is
 // the newest version cyclonedx-cli (the validator the release workflow runs
 // against the shipped file) accepts; cyclonedx-go defaults a fresh BOM to 1.7,
-// so buildSBOM must convert down at encode time or a 1.7 document would fail
+// so WriteSBOM must convert down at encode time or a 1.7 document would fail
 // the release workflow's `cyclonedx validate`.
 // [LAW:one-source-of-truth] the emitted spec version lives here only; the
 // encoder call and any validator pin both read this single value.
@@ -29,27 +29,18 @@ const sbomSpecVersion = cdx.SpecVersion1_6
 const litModulePath = "github.com/promptctl/links-issue-tracker"
 
 // WriteSBOM renders the linked-module inventory as a CycloneDX SBOM (JSON) to
-// w, stamped with the instant at. It mints the per-document serial number and
-// hands it, with at, to the pure buildSBOM, so the document's *structure* stays
-// a deterministic function of entries. [LAW:effects-at-boundaries] the clock
-// is read by the caller that runs the pipeline, not here, so a test hands a
-// fixed instant and can assert the timestamp it gets back.
-func WriteSBOM(w io.Writer, entries []Entry, appVersion string, at time.Time) error {
-	serial := "urn:uuid:" + uuid.NewString()
-	bom := buildSBOM(entries, appVersion, serial, at)
-	return encodeSBOM(w, bom)
-}
-
-// encodeSBOM writes bom as pretty CycloneDX JSON at sbomSpecVersion. It is the
-// single home for the encoder settings so WriteSBOM (production) and the
-// determinism test encode identically. EncodeVersion converts the in-memory
-// 1.7 BOM down to sbomSpecVersion before writing — plain Encode would emit
-// specVersion 1.7 and fail cyclonedx-cli, the validator this file must satisfy.
-// [LAW:one-source-of-truth]
-func encodeSBOM(w io.Writer, bom *cdx.BOM) error {
+// w, identified by serial and stamped with at — the two fields that
+// legitimately vary run to run. [LAW:effects-at-boundaries] both are handed in,
+// so the bytes written are a deterministic function of the arguments: the run
+// pipeline mints them from the random source and the clock, and a test hands
+// fixed values and asserts what comes back. EncodeVersion converts the
+// in-memory 1.7 BOM down to sbomSpecVersion before writing — plain Encode
+// would emit specVersion 1.7 and fail cyclonedx-cli, the validator this file
+// must satisfy.
+func WriteSBOM(w io.Writer, entries []Entry, appVersion string, serial uuid.UUID, at time.Time) error {
 	enc := cdx.NewBOMEncoder(w, cdx.BOMFileFormatJSON)
 	enc.SetPretty(true)
-	if err := enc.EncodeVersion(bom, sbomSpecVersion); err != nil {
+	if err := enc.EncodeVersion(buildSBOM(entries, appVersion, serial, at), sbomSpecVersion); err != nil {
 		return fmt.Errorf("encode CycloneDX SBOM: %w", err)
 	}
 	return nil
@@ -61,11 +52,9 @@ func encodeSBOM(w io.Writer, bom *cdx.BOM) error {
 // module set and its order; this function neither re-resolves nor re-sorts it,
 // so the SBOM provably describes the identical set the license report does.
 //
-// serialNumber and timestamp are parameters, not computed here, so the whole
-// function is pure and its output is byte-deterministic for a given inventory
-// — the property sbom_test.go asserts against. The timestamp renders in UTC
-// whatever zone it was handed in. [LAW:single-enforcer]
-func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.Time) *cdx.BOM {
+// The serial renders as its urn:uuid: URN and the timestamp in UTC, whatever
+// zone it was handed in. [LAW:single-enforcer]
+func buildSBOM(entries []Entry, appVersion string, serial uuid.UUID, timestamp time.Time) *cdx.BOM {
 	components := make([]cdx.Component, 0, len(entries))
 	for _, e := range entries {
 		components = append(components, cdx.Component{
@@ -84,7 +73,7 @@ func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.
 	}
 
 	bom := cdx.NewBOM()
-	bom.SerialNumber = serialNumber
+	bom.SerialNumber = serial.URN()
 	bom.Metadata = &cdx.Metadata{
 		Timestamp: timestamp.UTC().Format(time.RFC3339),
 		Component: &cdx.Component{

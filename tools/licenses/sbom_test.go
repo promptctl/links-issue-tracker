@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // wireBOM is a consumer's-eye view of the encoded SBOM: only the fields a
@@ -105,15 +107,16 @@ var synthEntries = []Entry{
 	{Module: Module{Path: "example.com/mystery", Version: "v1.0.0"}, LicenseName: unclassifiedLicense, PackageURL: goModulePURL("example.com/mystery", "v1.0.0")},
 }
 
-// sbomInstant is the instant every WriteSBOM call in these tests is handed. It
-// is not in UTC, so the wire contract also proves the document renders it in
-// UTC.
+// sbomSerial and sbomInstant are the serial and instant every WriteSBOM call
+// in these tests is handed. The instant is not in UTC, so the wire contract
+// also proves the document renders it in UTC.
+var sbomSerial = uuid.MustParse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b")
 var sbomInstant = time.Date(2026, 8, 1, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 
 func decodeSBOM(t *testing.T, entries []Entry, appVersion string) wireBOM {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, appVersion, sbomInstant); err != nil {
+	if err := WriteSBOM(&buf, entries, appVersion, sbomSerial, sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var bom wireBOM
@@ -137,8 +140,8 @@ func TestWriteSBOMWireContract(t *testing.T) {
 	if bom.SpecVersion != "1.6" {
 		t.Errorf("specVersion = %q, want 1.6 (the version cyclonedx-cli validates)", bom.SpecVersion)
 	}
-	if !strings.HasPrefix(bom.SerialNumber, "urn:uuid:") {
-		t.Errorf("serialNumber = %q, want a urn:uuid:", bom.SerialNumber)
+	if want := "urn:uuid:6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"; bom.SerialNumber != want {
+		t.Errorf("serialNumber = %q, want %q (the serial WriteSBOM was handed, as a URN)", bom.SerialNumber, want)
 	}
 	if want := "2026-08-01T12:30:00Z"; bom.Metadata.Timestamp != want {
 		t.Errorf("metadata.timestamp = %q, want %q (the instant WriteSBOM was handed, in UTC)", bom.Metadata.Timestamp, want)
@@ -210,7 +213,7 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, "9.9.9", sbomInstant); err != nil {
+	if err := WriteSBOM(&buf, entries, "9.9.9", sbomSerial, sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var doc struct {
@@ -273,7 +276,7 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 // test distinguish an absent key from an empty string. [LAW:verifiable-goals]
 func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, synthEntries, "", sbomInstant); err != nil {
+	if err := WriteSBOM(&buf, synthEntries, "", sbomSerial, sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var doc struct {
@@ -296,20 +299,16 @@ func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
 	}
 }
 
-// TestBuildSBOMDeterministic pins reproducibility: for a fixed inventory and
+// TestWriteSBOMDeterministic pins reproducibility: for a fixed inventory and
 // fixed serial + timestamp, the encoded document is byte-identical run to run.
-// The two genuinely-varying fields (serial, timestamp) are parameters here, so
+// The two genuinely-varying fields (serial, timestamp) are parameters, so
 // only real inventory changes can change the output — the property that makes
 // a released SBOM diffable across versions. [LAW:effects-at-boundaries]
-func TestBuildSBOMDeterministic(t *testing.T) {
-	ts := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
-	const serial = "urn:uuid:00000000-0000-0000-0000-000000000000"
-
+func TestWriteSBOMDeterministic(t *testing.T) {
 	encode := func() []byte {
-		bom := buildSBOM(synthEntries, "1.2.3", serial, ts)
 		var buf bytes.Buffer
-		if err := encodeSBOM(&buf, bom); err != nil {
-			t.Fatalf("encode: %v", err)
+		if err := WriteSBOM(&buf, synthEntries, "1.2.3", sbomSerial, sbomInstant); err != nil {
+			t.Fatalf("WriteSBOM: %v", err)
 		}
 		return buf.Bytes()
 	}
@@ -536,7 +535,7 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 			Components []map[string]any `json:"components"`
 		}
 		var buf bytes.Buffer
-		if err := WriteSBOM(&buf, replacementEntries, "1.2.3", sbomInstant); err != nil {
+		if err := WriteSBOM(&buf, replacementEntries, "1.2.3", sbomSerial, sbomInstant); err != nil {
 			t.Fatalf("WriteSBOM: %v", err)
 		}
 		if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {

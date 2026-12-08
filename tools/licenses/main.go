@@ -66,6 +66,7 @@ import (
 	"time"
 
 	lc "github.com/google/licenseclassifier"
+	"github.com/google/uuid"
 )
 
 // Entry is one third-party component compiled into the binary — a Go module or
@@ -202,7 +203,7 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 	// requested it renders from the very same entries — no second module
 	// resolution. [LAW:one-source-of-truth]
 	if sbomPath != "" {
-		if err := writeFile(sbomPath, func(f *os.File) error { return WriteSBOM(f, entries, appVersion, time.Now()) }); err != nil {
+		if err := writeFile(sbomPath, func(f *os.File) error { return WriteSBOM(f, entries, appVersion, uuid.New(), time.Now()) }); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "licenses: wrote %s, %s, and %s for %d components\n", bundlePath, reportPath, sbomPath, len(entries))
