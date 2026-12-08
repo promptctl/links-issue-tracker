@@ -124,12 +124,11 @@ var ErrSnapshotsBusy = errors.New("snapshot producer beacon busy")
 // an interrupt aborts the walk and runs the cleanup below instead of dying
 // with the tree half-written.
 //
-// opens is run on the finished copy before it is renamed into the listing,
-// under whatever holds the caller took for the copy; its failure removes the
-// copy and is returned. A snapshot is a recovery point, so a copy that does
-// not open as a store is never listed to be restored (store.RequireCopyOpens).
-// It is a parameter because opening a store is the store package's, which
-// takes snapshots through this one. [LAW:single-enforcer]
+// refuse is asked of the finished copy before it is renamed into the listing,
+// under whatever holds the caller took for the copy; a refusal removes the
+// copy and is returned. Which copies a snapshot never lists is the store
+// package's decision (store.RefuseCopyWithoutRoot), which takes snapshots
+// through this one, so it arrives as a parameter. [LAW:single-enforcer]
 //
 // [LAW:single-enforcer] All snapshot creation flows through this one function;
 // no other code constructs snapshot directories. Residue collection rides the
@@ -138,7 +137,7 @@ var ErrSnapshotsBusy = errors.New("snapshot producer beacon busy")
 // copy whose retry must first reclaim a dead predecessor's store-sized corpse
 // is the motivating regime, and any wiring downstream of a successful take
 // (the retention tail, say) is unreachable in exactly that regime.
-func Take(ctx context.Context, stderr io.Writer, databaseDir, label string, opens func(ctx context.Context, copyRoot string) error) (Taken, error) {
+func Take(ctx context.Context, stderr io.Writer, databaseDir, label string, refuse func(ctx context.Context, copyRoot string) error) (Taken, error) {
 	// One explicit gate so a pre-canceled ctx refuses identically on every
 	// platform — Darwin's single-syscall Clonefile fast path would otherwise
 	// mint a snapshot the walk-based platforms refuse.
@@ -199,9 +198,9 @@ func Take(ctx context.Context, stderr io.Writer, databaseDir, label string, open
 		_ = os.RemoveAll(reserved.tmpPath)
 		return Taken{}, err
 	}
-	if err := opens(ctx, reserved.tmpPath); err != nil {
+	if err := refuse(ctx, reserved.tmpPath); err != nil {
 		_ = os.RemoveAll(reserved.tmpPath)
-		return Taken{}, fmt.Errorf("the store at %s does not open, so no snapshot of it was taken: %w", databaseDir, err)
+		return Taken{}, fmt.Errorf("no snapshot of the store at %s was taken: %w", databaseDir, err)
 	}
 	if err := os.Rename(reserved.tmpPath, reserved.finalPath); err != nil {
 		_ = os.RemoveAll(reserved.tmpPath)

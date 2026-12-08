@@ -588,16 +588,24 @@ func openCloneChunkStore(ctx context.Context, cloneRoot string) (*doltdb.DoltDB,
 	return openStoreCopy(ctx, cloneRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}})
 }
 
-// RequireCopyOpens opens the store copied to copyRoot read-only, without a SQL
-// engine, and closes it. A snapshot is a recovery point, so dbsnapshot.Take
-// runs it on every copy before the copy is listed: a copy of a store whose
-// journal lost its manifest's root fails with StoreRootMissingError, and is
-// never listed to be restored. Read-only, so the check changes nothing in the
-// copy. [LAW:single-enforcer]
-func RequireCopyOpens(ctx context.Context, copyRoot string) error {
+// RefuseCopyWithoutRoot is the one decision of which copies a snapshot never
+// lists, and dbsnapshot.Take asks it of every copy before listing it: a copy
+// of a store whose journal lost its manifest's root, refused as a
+// StoreRootMissingError. Every other copy is listed, damaged or not. A
+// snapshot preserves a store for a repair, so damage a repair cuts, a journal
+// with records past a gap above all, is what one exists to keep. A store whose
+// journal lost its root has no repair: no command opens it, and a restore sets
+// it aside rather than deleting it, so a copy of it would keep nothing and list
+// the damage as a recovery point. It opens the copy read-only, so asking
+// changes nothing in it. [LAW:one-source-of-truth] [LAW:single-enforcer]
+func RefuseCopyWithoutRoot(ctx context.Context, copyRoot string) error {
 	ddb, err := openStoreCopy(ctx, copyRoot, map[string]any{dbfactory.ChunkJournalParam: struct{}{}, dbfactory.JournalReadOnlyParam: struct{}{}})
-	if err != nil {
+	var rootMissing StoreRootMissingError
+	switch {
+	case errors.As(err, &rootMissing):
 		return err
+	case err != nil:
+		return nil
 	}
 	return ddb.Close()
 }

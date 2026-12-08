@@ -1094,7 +1094,7 @@ Tests: `TestIsMigrationSnapshotNameRejectsUserCollisions` (`migrate_snapshot_tes
 
 `snapshotGuard{databaseDir, label string; taken *dbsnapshot.Taken}` (`migrate_snapshot.go`); `newSnapshotGuard` (`migrate_snapshot.go`).
 
-`ensure(ctx)` (`migrate_snapshot.go`): if `taken != nil` return the cached snapshot. Otherwise `dbsnapshot.Take(ctx, stderr, databaseDir, label, RequireCopyOpens)`; failure → `"snapshot before migration: %w"`. **Idempotent within one invocation** — this is what makes exactly one snapshot per reconcile survive N GC-contention retries.
+`ensure(ctx)` (`migrate_snapshot.go`): if `taken != nil` return the cached snapshot. Otherwise `dbsnapshot.Take(ctx, stderr, databaseDir, label, RefuseCopyWithoutRoot)`; failure → `"snapshot before migration: %w"`. **Idempotent within one invocation** — this is what makes exactly one snapshot per reconcile survive N GC-contention retries.
 
 `took()` (`migrate_snapshot.go`): `(Snapshot, bool)` discriminating "we have a recovery point" from "no mutation happened".
 
@@ -1821,7 +1821,7 @@ External dependency `github.com/promptctl/primitives/filelock` (`snapshot.go`, `
 - `var ErrSnapshotsBusy = errors.New("snapshot producer beacon busy")` — `snapshot.go`
 - `func DirFor(databaseDir string) string` — `snapshot.go`
 - `type Taken struct { Snapshot; LeftOut []string }` — `snapshot.go`: a snapshot `Take` just made and the root-relative paths its copy left out (`[]` when none). A listed snapshot is a `Snapshot`, never a `Taken`.
-- `func Take(ctx context.Context, stderr io.Writer, databaseDir, label string, opens func(ctx context.Context, copyRoot string) error) (Taken, error)` — `snapshot.go`
+- `func Take(ctx context.Context, stderr io.Writer, databaseDir, label string, refuse func(ctx context.Context, copyRoot string) error) (Taken, error)` — `snapshot.go`
 - `func List(databaseDir string) ([]Snapshot, error)` — `snapshot.go`
 - `func Restore(databaseDir, name string) (string, error)` — `snapshot.go`
 - `func Prune(databaseDir string, keep int) error` — `snapshot.go`
@@ -1895,7 +1895,7 @@ Where `snapshotsDir` comes from: no exported function takes a snapshots director
 
 ### 13.7 `Take` — full ordered behavior
 
-`Take(ctx, stderr, databaseDir, label, opens)` (`snapshot.go`):
+`Take(ctx, stderr, databaseDir, label, refuse)` (`snapshot.go`):
 
 1. **ctx gate.** `if ctxErr := ctx.Err(); ctxErr != nil { return Snapshot{}, ctxErr }` — the raw ctx error, unwrapped. Exists so Darwin's single-syscall `Clonefile` path cannot mint a snapshot a pre-canceled call should refuse. `snapshot_test.go` asserts `errors.Is(err, context.Canceled)` and that `snapshotsDir` was **not created**.
 2. **Stat source.** `os.Stat(databaseDir)`; error → `"stat database dir: %w"`. `snapshot_test.go` asserts a missing source errors and leaves no `.tmp` entry.
@@ -1911,7 +1911,7 @@ Where `snapshotsDir` comes from: no exported function takes a snapshots director
 9. **Deferred `os.Remove(reserved.reservePath)`** — LIFO after the beacon-release defer, so the `.reserve` dir is removed *before* the beacon drops.
 10. `cloneTree(ctx, databaseDir, reserved.tmpPath, snapshotOmits)`; on error `os.RemoveAll(reserved.tmpPath)` (error discarded) then `"clone tree: %w"`.
 11. **Journal tails.** `cutJournalTails(ctx, databaseDir, reserved.tmpPath)` walks the copy; at each directory ending in `nomsTail` (the database's and the stats sidecar's chunk store) it calls `nbs.CutJournalTail(ctx, dir, live)` (`live` = `<databaseDir>/<rel>`), which truncates the journal after its last record (a writer's zero padding: up to 4 MiB on Linux while a writer holds the journal), and skips the directory. Dolt reports the warnings it recovers from, and builds `nbs.ErrJournalDataLoss`'s journal path, under `live`, the live store's noms dir, not the copy's. A cut error with `ctx.Err()` nil goes to `nbs.JournalWarningsCb(ctx, live)` wrapped as `"a snapshot could not cut the journal in its copy of this store: %w"`, and the take proceeds; a refused journal (`nbs.ErrJournalDataLoss`) is untouched. A ctx error, a walk error, or a `filepath.Rel` error ends the walk; on any returned error `os.RemoveAll(reserved.tmpPath)` (discarded) and the error is returned unwrapped. `journal_tail_test.go` asserts a padded journal is copied as its writer left it at close; a journal holding records past a gap is copied byte for byte with one warning naming the live noms dir, wrapping `nbs.ErrJournalDataLoss`, whose text names the live journal and nothing under the snapshots dir; and Dolt's warning for a torn record names the live noms dir.
-12. **The copy opens.** `opens(ctx, reserved.tmpPath)`; on error `os.RemoveAll(reserved.tmpPath)` (discarded) then `"the store at %s does not open, so no snapshot of it was taken: %w"`. Both callers pass `store.RequireCopyOpens` (`fetched_head.go`), which opens the copy's chunk store read-only (`dbfactory.JournalReadOnlyParam`) and closes it, so a copy of a store whose journal lost its manifest's root fails as `StoreRootMissingError` and is never listed.
+12. **The refusal.** `refuse(ctx, reserved.tmpPath)`; on error `os.RemoveAll(reserved.tmpPath)` (discarded) then `"no snapshot of the store at %s was taken: %w"`. Both callers pass `store.RefuseCopyWithoutRoot` (`fetched_head.go`), which opens the copy read-only (`openStoreCopy` with `dbfactory.JournalReadOnlyParam`) and refuses it only as `StoreRootMissingError`, a copy of a store whose journal lost its manifest's root; any other open failure, a journal with records past a gap among them, lists the copy.
 13. `os.Rename(reserved.tmpPath, reserved.finalPath)`; on error `os.RemoveAll(reserved.tmpPath)` (discarded) then `"rename tmp to final: %w"`.
 14. Return `Snapshot{Path: reserved.finalPath, Name: reserved.name, Created: reserved.created}`. `Created` is the reservation candidate time (UTC), identical to the timestamp encoded in the name.
 

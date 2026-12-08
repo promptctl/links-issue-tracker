@@ -123,7 +123,7 @@ func snapshotsNewLeaf() wsLeaf {
 // extends the exclusion window past the last directory read.
 func takeUserSnapshot(ctx context.Context, stderr io.Writer, d deadline.Deadlines, ws workspace.Info, label string) (snap dbsnapshot.Taken, err error) {
 	err = withDoltDirectoryHeld(ctx, stderr, d, ws, func() error {
-		s, err := dbsnapshot.Take(ctx, stderr, ws.DatabasePath, label, store.RequireCopyOpens)
+		s, err := dbsnapshot.Take(ctx, stderr, ws.DatabasePath, label, store.RefuseCopyWithoutRoot)
 		if err != nil {
 			return err
 		}
