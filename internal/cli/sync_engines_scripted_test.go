@@ -55,7 +55,7 @@ func (s *scriptedSyncEngines) open(ctx context.Context, env environ.Env, stderr 
 		s.t.Errorf("%v", err)
 		return nil, errors.Join(err, st.Close())
 	}
-	opened := &scriptedEngine{Store: st, script: script, path: databasePath}
+	opened := &scriptedEngine{Store: st, script: script}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.opened = append(s.opened, opened)
@@ -127,7 +127,6 @@ type scriptedEngine struct {
 	storage.Reconciler
 
 	script syncScript
-	path   string
 
 	mu          sync.Mutex
 	calls       []syncCall
