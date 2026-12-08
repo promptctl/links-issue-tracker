@@ -587,6 +587,31 @@ func TestAFunctionStoredInAStructHandedToOutsideCodeIsReached(t *testing.T) {
 	})
 }
 
+// An outside call can call back only what its own receiver and parameters
+// carry. One measure walks every test over one analyzer, so a test whose
+// outside call carries nothing and one whose identically-typed method
+// carries a function through its receiver each prove the other's verdict
+// is its own, whichever is walked first.
+func TestAnOutsideCallCallsBackOnlyWhatItsOwnArgumentsCarry(t *testing.T) {
+	shape, refusals := measureFixture(t, "carriedrecv")
+	if len(refusals) > 0 {
+		t.Fatalf("measuring carriedrecv refused:\n%s", strings.Join(refusals, "\n"))
+	}
+	byName := map[string]reached{}
+	for _, ts := range shape.Tests {
+		byName[ts.Name] = ts.Reached
+	}
+	expectReach(t, byName["TestFunction"], Unit, "none", nil)
+	expectReach(t, byName["TestMethod"], Integration, "fs", map[Touch]string{
+		FS: "carriedrecv.TestMethod → (*nested/flags.Set).Bool → carriedrecv.touch [call into example.com/shape/nested/flags.Set.Bool reaches value from init of carriedrecv, made in carriedrecv.init] → os.ReadFile ⇒ os.ReadFile (fs)",
+	})
+	// Parse is handed nothing; Func, handed touch, is the call that can
+	// call it back, whenever the outside code does.
+	expectReach(t, byName["TestRegistered"], Integration, "fs", map[Touch]string{
+		FS: "carriedrecv.TestRegistered → nested/flags.Func → carriedrecv.touch [call into example.com/shape/nested/flags.Func reaches value from init of carriedrecv, made in carriedrecv.init] → os.ReadFile ⇒ os.ReadFile (fs)",
+	})
+}
+
 func TestAParameterOfAFunctionReachedDynamicallyMayHoldAnyProgram(t *testing.T) {
 	// spawn's static call hands it git; apply's dynamic call hands it the
 	// test binary, which no static call shows, so the program is unresolved.
