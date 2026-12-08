@@ -80,7 +80,7 @@ func landExport(export model.Export) (model.Export, storage.Landing, error) {
 // deleted issue lists nowhere, so the verbs' neighbour lookups step past it
 // (`deleted_at IS NULL`, ranking.go) and can mint its key again; its key
 // orders nothing until a restore returns it, with a fresh key when its own
-// was taken (rejoinKeyTx).
+// was taken (rankRestore).
 func placedIssues(export model.Export) []rankedIssue {
 	placed := make([]rankedIssue, 0, len(export.Issues))
 	for _, issue := range export.Issues {

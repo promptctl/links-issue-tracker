@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"testing"
 
@@ -45,9 +44,9 @@ func TestARestoreWhoseKeyARespaceTookSortsJustBeforeTheRespacedIssue(t *testing.
 	// not a deleted issue holds one: learn them on a store without it.
 	dry := openIssueStore(t, ctx)
 	dryIDs := seedKeys(t, ctx, dry, keys)
-	before := liveKeysByID(t, ctx, dry)
+	before := storedKeys(t, ctx, dry)
 	move(dry, dryIDs)
-	after := liveKeysByID(t, ctx, dry)
+	after := storedKeys(t, ctx, dry)
 	respaced := slices.IndexFunc(dryIDs[:4], func(id model.ID) bool { return after[id] != before[id] })
 	if respaced < 0 {
 		t.Fatalf("the move respaced nothing: keys %v became %v", before, after)
@@ -83,6 +82,23 @@ func TestARestoreWithNoRoomBeforeTheHolderRespacesAndStillSortsJustBeforeIt(t *t
 	}
 	assertSortsJustBefore(t, base, st, gone, holder)
 	assertNoDuplicateRanks(t, base, st)
+}
+
+// Keys are one order every frame shares, so the holder can be an issue the
+// restored one is never ranked against: here a child of another epic.
+func TestARestoreWhoseKeyAnIssueInAnotherFrameTookSortsJustBeforeIt(t *testing.T) {
+	ctx := context.Background()
+	st := openIssueStore(t, ctx)
+	ids := seedKeys(t, ctx, st, []string{"V", "Z"})
+	child := model.ID("test-child")
+	seedInsert(t, ctx, st, seedIssuesHead, []string{seedTaskRow(child, "X")})
+	seedInsert(t, ctx, st, seedRelationsHead, []string{seedEdge(child, ids[0], model.RelParentChild)})
+	gone := seedDeletedEpic(t, ctx, st, "X")
+
+	mustRetain(t, ctx, st, gone, model.Restore{})
+
+	assertSortsJustBefore(t, ctx, st, gone, child)
+	assertNoDuplicateRanks(t, ctx, st)
 }
 
 func TestARestoreWhoseKeyNobodyTookKeepsIt(t *testing.T) {
@@ -127,8 +143,8 @@ func mustRetain(t *testing.T, ctx context.Context, st *Store, id model.ID, actio
 func seedDeletedEpic(t *testing.T, ctx context.Context, st *Store, key string) model.ID {
 	t.Helper()
 	id := model.ID("test-gone")
-	if _, err := st.db.ExecContext(ctx, `INSERT INTO issues(id,title,description,status_name,priority,issue_type,topic,assignee,item_rank,lane,created_at,updated_at,deleted_at)
-		VALUES (?,'e','d',NULL,0,'epic','env','',?,'',?,?,?)`, id.Raw(), key, seedStamp, seedStamp, seedStamp); err != nil {
+	seedInsert(t, ctx, st, seedIssuesHead, []string{seedEpicRow(id, key)})
+	if _, err := st.db.ExecContext(ctx, `UPDATE issues SET deleted_at = ? WHERE id = ?`, seedStamp, id.Raw()); err != nil {
 		t.Fatalf("seed a deleted epic: %v", err)
 	}
 	seedCommit(t, ctx, st)
@@ -144,27 +160,12 @@ func requireSharedKey(t *testing.T, ctx context.Context, st *Store, gone, holder
 	}
 }
 
-func liveKeysByID(t *testing.T, ctx context.Context, st *Store) map[model.ID]string {
-	t.Helper()
-	order, err := loadRankOrder(ctx, st.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := make(map[model.ID]string, len(order))
-	for _, row := range order {
-		keys[row.id] = row.rank
-	}
-	return keys
-}
-
 // assertSortsJustBefore pins first to the place directly before second in the
 // live order, on a key of its own.
 func assertSortsJustBefore(t *testing.T, ctx context.Context, st *Store, first, second model.ID) {
 	t.Helper()
-	keys := liveKeysByID(t, ctx, st)
-	order := slices.SortedFunc(maps.Keys(keys), func(a, b model.ID) int {
-		return compareRankedIssues(rankedIssue{id: a, rank: keys[a]}, rankedIssue{id: b, rank: keys[b]})
-	})
+	keys := storedKeys(t, ctx, st)
+	order := orderByRank(keys)
 	at := slices.Index(order, first)
 	if at < 0 || at+1 >= len(order) || order[at+1] != second {
 		t.Errorf("live order %v (keys %v): want %s directly before %s", order, keys, first, second)

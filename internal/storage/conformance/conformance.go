@@ -1967,6 +1967,8 @@ func aRestoreWhosePlaceIsFreeReturnsToIt(t *testing.T, ctx context.Context, st s
 	assertOrder(t, ctx, st, "after restoring b, whose place nobody took", a.ID, b.ID, c.ID, d.ID)
 }
 
+// bottomEpic files a top-level epic at the bottom of the shared lane's core
+// topic, the one frame every restore case's issues share.
 func bottomEpic(t *testing.T, ctx context.Context, st storage.Store, title string) model.Issue {
 	t.Helper()
 	return mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Placement: storage.RankBottom})
