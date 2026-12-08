@@ -54,8 +54,20 @@ func TestMirrorCycleSweepsADeadMirrorsClone(t *testing.T) {
 	// open= is the clone engine's open and push= the whole span that holds
 	// it, the push after it and the close, both read from the span's one
 	// start (pushSpan), so the open is a share of push= at any speed.
-	if open, push := cycleEndDuration(t, out, "open"), cycleEndDuration(t, out, "push"); open > push {
+	if open, push := cycleEndDuration(t, out, "open"), cycleEndDuration(t, out, "push"); open < 0 || open > push {
 		t.Fatalf("open=%s is not a share of push=%s:\noutput:\n%s", open, push, out)
+	}
+}
+
+// TestAPushSpanReadsTheOpenAndThePushFromOneStart pins what the cycle-end
+// line's two phases mean: open= runs from the span's start to the clone
+// session's open, and push= from the same start to its close.
+func TestAPushSpanReadsTheOpenAndThePushFromOneStart(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	span := pushSpan{start: start, opened: start.Add(3 * time.Millisecond), closed: start.Add(10 * time.Millisecond)}
+	if open, push := span.open(), span.push(); open != 3*time.Millisecond || push != 10*time.Millisecond {
+		t.Fatalf("open=%s push=%s; want the open's 3ms and the whole session's 10ms, both from the span's start", open, push)
 	}
 }
 

@@ -55,6 +55,10 @@ func serveRemote(t *testing.T, bare string) *remoteWedge {
 	w := &remoteWedge{t: t, shutdown: make(chan struct{})}
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if released, held := w.holds(serviceOf(r)); held {
+			// net/http sees a client hang up only once the request's body
+			// has been read, so the hold reads it first. A read the hang-up
+			// cuts short ends the same way: the request's context is done.
+			_, _ = io.Copy(io.Discard, r.Body)
 			select {
 			case <-r.Context().Done():
 			case <-w.shutdown:

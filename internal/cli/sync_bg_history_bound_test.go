@@ -31,8 +31,8 @@ func TestTheMirrorAloneKeepsTheHistoryBound(t *testing.T) {
 	writeCheckoutProject(t, r.alpha, historyWindowConfig(reRootAt, keep))
 	runCLIInDir(t, r.alpha, "new", "--title", "one", "--topic", "demo", "--type", "task", "--parent", r.epic)
 	head, _ := syncHeadAndBranch(t, r.alpha)
-	reRoot := storage.ReRooted{Cut: "c0ffee0000000000000000000000000000000000", Root: "decaf00000000000000000000000000000000000", Head: "beef000000000000000000000000000000000000", Height: keep,
-		Rewritten: map[string]string{"old-cut": "new-cut", "old-head": "new-head"}}
+	reRoot := scriptedReRoot
+	reRoot.Height = keep
 	fired := storage.HistoryBound{Head: head, Height: reRootAt, ReRooted: reRoot, Lease: storage.LeaseHeld, Publication: storage.ReRootPublished}
 	engines := scriptedEnginesIn(t, r.alpha,
 		syncScript{reRoot: reRoot, collects: true, settle: storage.SyncReceiveResult{State: storage.SyncReceiveUpToDate}},
