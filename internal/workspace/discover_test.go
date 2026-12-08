@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 )
 
 // addLitStore plants the marker Discover keys on — the store database directory
@@ -70,7 +72,7 @@ func TestDiscoverListsExactlyTheDistinctStores(t *testing.T) {
 	// A non-git directory (with a nested non-git subdir) — must be skipped.
 	mkdir(t, filepath.Join(root, "plain", "nested"))
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	locations := found.Locations
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -101,7 +103,7 @@ func TestDiscoverReturnsNoStoresWhenNoneExist(t *testing.T) {
 	run(t, gitOnly, "git", "init")
 	mkdir(t, filepath.Join(root, "plain", "deeper"))
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	locations := found.Locations
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -126,7 +128,7 @@ func TestDiscoverSurfacesBrokenGitInsteadOfEmptySuccess(t *testing.T) {
 	// *exec.Error, not an *exec.ExitError — the infrastructure failure class.
 	t.Setenv("PATH", "")
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	locations := found.Locations
 	if err == nil {
 		t.Fatalf("Discover() returned nil error with %d locations; want a surfaced git failure", len(locations))
@@ -147,7 +149,7 @@ func TestDiscoverSkipsFileShapedStoreDatabase(t *testing.T) {
 		t.Fatalf("WriteFile(dolt file) error = %v", err)
 	}
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	locations := found.Locations
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -174,7 +176,7 @@ func TestDiscoverMatchesResolveDerivation(t *testing.T) {
 	// discovery to count it, mirroring a real `lit init`.
 	addLitStore(t, repo)
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	locations := found.Locations
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
@@ -223,7 +225,7 @@ func TestDiscoverDoesNotLookInsideAWorkingTree(t *testing.T) {
 		{root: root, want: wantStore(t, outer)},
 		{root: inner, want: wantStore(t, inner)},
 	} {
-		found, err := Discover(testEnv(), []string{tc.root})
+		found, err := Discover(testEnv(), []string{tc.root}, parallel.Cores())
 		if err != nil {
 			t.Fatalf("Discover(%q) error = %v", tc.root, err)
 		}
@@ -243,7 +245,7 @@ func TestDiscoverNeverListsAWorkingTreesDirectories(t *testing.T) {
 	addLitStore(t, repo)
 	unreadable(t, mkdir(t, filepath.Join(repo, "node_modules")))
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("Discover() error = %v, want the walk never to list a directory inside a working tree", err)
 	}
@@ -253,7 +255,7 @@ func TestDiscoverNeverListsAWorkingTreesDirectories(t *testing.T) {
 
 	// unlisted sorts after repo, so the walk reaches the tree before it fails.
 	unreadable(t, mkdir(t, filepath.Join(root, "unlisted")))
-	found, err = Discover(testEnv(), []string{root})
+	found, err = Discover(testEnv(), []string{root}, parallel.Cores())
 	if err == nil {
 		t.Fatal("Discover() over an unlistable directory outside every working tree returned nil error")
 	}
@@ -282,7 +284,7 @@ func TestDiscoverReportsTheFirstErrorInWalkOrder(t *testing.T) {
 	want := filepath.Join(root, "a")
 
 	for range 20 {
-		_, err := Discover(testEnv(), []string{root})
+		_, err := Discover(testEnv(), []string{root}, parallel.Cores())
 		if err == nil {
 			t.Fatal("Discover() returned nil error over two broken stores and an unlistable directory")
 		}
@@ -305,7 +307,7 @@ func TestDiscoverCountsWhatItVisited(t *testing.T) {
 	run(t, gitOnly, "git", "init")
 	mkdir(t, filepath.Join(root, "plain", "nested"))
 
-	found, err := Discover(testEnv(), []string{root})
+	found, err := Discover(testEnv(), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
 	}

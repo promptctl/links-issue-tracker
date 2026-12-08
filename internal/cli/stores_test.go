@@ -5,19 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
+	"runtime"
 	"strings"
-	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/model"
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/storage/storagetest"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
@@ -116,6 +114,9 @@ func TestRunStoresRecordsWhatDiscoveryVisited(t *testing.T) {
 		if got, ok := ev.Counts[key]; !ok || got != n {
 			t.Errorf("event counts[%q] = %d (recorded %v), want %d", key, got, ok, n)
 		}
+	}
+	if got := ev.Facts["stores.workers"]; got != runtime.GOMAXPROCS(0) {
+		t.Errorf("event facts[stores.workers] = %v, want a worker per core (%d)", got, runtime.GOMAXPROCS(0))
 	}
 }
 
@@ -355,7 +356,7 @@ func TestGatherCrossProjectRollupUnreadableStoreIsErrorRow(t *testing.T) {
 		addLitStore(t, repo) // a store DIRECTORY exists but holds no real dolt data
 	}
 
-	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v; want error rows, not a fatal error", err)
 	}
@@ -369,64 +370,10 @@ func TestGatherCrossProjectRollupUnreadableStoreIsErrorRow(t *testing.T) {
 		if rows[i].Err == nil {
 			t.Fatalf("row %q has nil Err; an empty store dir must not open cleanly", rows[i].StorageDir)
 		}
+		if rows[i].Config != unreadableConfig {
+			t.Errorf("row %q ran on config %q; a store that never opened had its config in force unread, want %q", rows[i].StorageDir, rows[i].Config, unreadableConfig)
+		}
 	}
-}
-
-// TestRollupEachRunsStoresAtOnceAndKeepsDiscoveryOrder holds each fake rollup
-// open until the test releases it. With three workers over five stores, three
-// rollups are under way at once, and the rows come back in location order even
-// though the stores finish in another.
-func TestRollupEachRunsStoresAtOnceAndKeepsDiscoveryOrder(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		const workers = 3
-		locations := make([]workspace.Location, 5)
-		release := make([]chan struct{}, len(locations))
-		for i := range locations {
-			locations[i] = workspace.Location{StorageDir: fmt.Sprintf("store-%d", i)}
-			release[i] = make(chan struct{})
-		}
-		var mu sync.Mutex
-		var started, finished []string
-		rollup := func(loc workspace.Location) projectRollup {
-			i := slices.IndexFunc(locations, func(l workspace.Location) bool { return l.StorageDir == loc.StorageDir })
-			mu.Lock()
-			started = append(started, loc.StorageDir)
-			mu.Unlock()
-			<-release[i]
-			mu.Lock()
-			finished = append(finished, loc.StorageDir)
-			mu.Unlock()
-			return projectRollup{StorageDir: loc.StorageDir}
-		}
-		done := make(chan []projectRollup, 1)
-		go func() { done <- rollupEach(locations, workers, rollup) }()
-
-		synctest.Wait()
-		if len(started) != workers {
-			t.Fatalf("%d rollups under way before any finished, want %d: %v", len(started), workers, started)
-		}
-		// Release the stores last-first, letting each release settle, so they
-		// finish out of location order.
-		for i := len(release) - 1; i >= 0; i-- {
-			close(release[i])
-			synctest.Wait()
-		}
-		rows := <-done
-
-		wantFinished := []string{"store-2", "store-3", "store-4", "store-1", "store-0"}
-		if !slices.Equal(finished, wantFinished) {
-			t.Fatalf("stores finished %v, want %v: the test must finish them out of order", finished, wantFinished)
-		}
-		got := make([]string, len(rows))
-		for i, row := range rows {
-			got[i] = row.StorageDir
-		}
-		want := []string{"store-0", "store-1", "store-2", "store-3", "store-4"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("rows = %v, want location order %v", got, want)
-		}
-	})
 }
 
 // seedDiscoverableStore builds a real, Discover-able lit store under repoDir's
@@ -514,7 +461,7 @@ func TestGatherCrossProjectRollupCountsWorkable(t *testing.T) {
 	gitInit(t, repo)
 	_, wantPrefix := seedDiscoverableStore(t, repo, "real", "real-workspace-id")
 
-	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(context.Background()), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v", err)
 	}
@@ -592,7 +539,7 @@ func TestGatherCrossProjectRollupCountsIgnoreTheFocusScope(t *testing.T) {
 		t.Fatalf("store.Close() error = %v", err)
 	}
 
-	rows, err := gatherCrossProjectRollup(underInvocation(ctx), runEnv(t), testStderr(t), []string{root})
+	rows, err := gatherCrossProjectRollup(underInvocation(ctx), runEnv(t), testStderr(t), []string{root}, parallel.Cores())
 	if err != nil {
 		t.Fatalf("gatherCrossProjectRollup() error = %v", err)
 	}

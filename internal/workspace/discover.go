@@ -6,12 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 )
 
 // Discovery is what one scan found and what finding it cost: the stores, the
@@ -46,22 +44,13 @@ type Discovery struct {
 // DatabasePath. A scan that fails still says what it visited before it stopped,
 // since a failed scan's cost is as much a fact as a finished one's. [LAW:effects-at-boundaries] The filesystem walk and per-repo git
 // queries are the only effects; the result is a plain value.
-func Discover(env environ.Env, roots []string) (Discovery, error) {
+func Discover(env environ.Env, roots []string, workers parallel.Workers) (Discovery, error) {
 	trees, directories, walkErr := workingTrees(roots)
 	visited := Discovery{Directories: directories, WorkingTrees: len(trees)}
 	// [LAW:single-enforcer] Each tree's store is derived by Locate, the one
 	// place lit asks git where a checkout is; the queries are independent, so
-	// they run side by side, a core each.
-	found := make([]treeStore, len(trees))
-	var g errgroup.Group
-	g.SetLimit(runtime.GOMAXPROCS(0))
-	for i, tree := range trees {
-		g.Go(func() error {
-			found[i] = storeAt(env, tree)
-			return nil
-		})
-	}
-	_ = g.Wait() // every task returns nil; its error lands in found
+	// they run side by side, up to workers at once.
+	found := parallel.Map(workers, trees, func(tree string) treeStore { return storeAt(env, tree) })
 	// The error a scan reports is the first in walk order, so it is the same
 	// on every run: a tree's failed derivation comes before the walk error
 	// the walk stopped at, since the walk reached the tree first.

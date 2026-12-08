@@ -2,17 +2,17 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"text/tabwriter"
 
 	"github.com/promptctl/links-issue-tracker/internal/app"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
+	"github.com/promptctl/links-issue-tracker/internal/parallel"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
-	"golang.org/x/sync/errgroup"
 )
 
 // runStores lists every discovered lit store beneath the given roots, one
@@ -53,15 +53,20 @@ func runStores(ctx context.Context, inv Invocation, args []string) error {
 		}
 		roots = append(roots, abs)
 	}
+	// One bound for both forms: the search's git queries and the counts'
+	// store reads each run a core's worth at once, and the event names it.
+	// [LAW:one-source-of-truth] [LAW:nothing-unseen]
+	workers := parallel.Cores()
+	telemetry.Set(ctx, "stores.workers", workers.Count())
 	if *counts {
-		rows, err := gatherCrossProjectRollup(ctx, inv.Env, inv.Stderr, roots)
+		rows, err := gatherCrossProjectRollup(ctx, inv.Env, inv.Stderr, roots, workers)
 		if err != nil {
 			return err
 		}
 		telemetry.Record(ctx, nil, rollupMigrationCounts(rows))
 		return printCrossProjectRollup(stdout, rows)
 	}
-	locations, err := discoverStores(ctx, inv.Env, roots)
+	locations, err := discoverStores(ctx, inv.Env, roots, workers)
 	if err != nil {
 		return err
 	}
@@ -76,8 +81,8 @@ func runStores(ctx context.Context, inv Invocation, args []string) error {
 // discoverStores is the one discovery both forms of `lit stores` run: it finds
 // the stores beneath roots and records on the invocation's event what the scan
 // visited, so a slow scan says whether it was the walk or the stores.
-func discoverStores(ctx context.Context, env environ.Env, roots []string) ([]workspace.Location, error) {
-	found, err := workspace.Discover(env, roots)
+func discoverStores(ctx context.Context, env environ.Env, roots []string, workers parallel.Workers) ([]workspace.Location, error) {
+	found, err := workspace.Discover(env, roots, workers)
 	// [LAW:nothing-unseen] What the scan visited lands whether or not it
 	// failed; a scan that failed has no store count, which is not a count of 0.
 	telemetry.Record(ctx, nil, map[string]int{
@@ -121,15 +126,15 @@ type projectRollup struct {
 }
 
 // gatherCrossProjectRollup discovers every lit store beneath roots and rolls each
-// up read-only into its workable counts, a core's worth of stores at a time.
+// up read-only into its workable counts, up to workers stores at a time.
 // [LAW:effects-at-boundaries] The discovery walk and the per-store opens/reads are
 // the IO; each row's counts are a pure partition over that store's already-listed
 // workable leaves. Discovery failure is fatal and loud, but a single store that
 // fails to open or read becomes an error row [LAW:no-silent-failure] — surfaced,
 // never skipped — so one broken store can never hide the projects that read
 // cleanly.
-func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Writer, roots []string) ([]projectRollup, error) {
-	locations, err := discoverStores(ctx, env, roots)
+func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Writer, roots []string, workers parallel.Workers) ([]projectRollup, error) {
+	locations, err := discoverStores(ctx, env, roots, workers)
 	if err != nil {
 		return nil, err
 	}
@@ -137,9 +142,7 @@ func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Wr
 	// store pays after its engine exists (the read's queries, classification,
 	// the close) is CPU, so a core each overlaps one store's open with the
 	// others' reads.
-	workers := runtime.GOMAXPROCS(0)
-	telemetry.Record(ctx, nil, map[string]int{"stores.rollup_workers": workers})
-	rows := rollupEach(locations, workers, func(loc workspace.Location) projectRollup {
+	rows := parallel.Map(workers, locations, func(loc workspace.Location) projectRollup {
 		return rollupLocation(ctx, env, stderr, loc)
 	})
 	for _, row := range rows {
@@ -149,26 +152,6 @@ func gatherCrossProjectRollup(ctx context.Context, env environ.Env, stderr io.Wr
 		telemetry.Append(ctx, "stores.configs", map[string]any{"stores.storage_dir": row.StorageDir, "stores.config": row.Config})
 	}
 	return rows, nil
-}
-
-// rollupEach rolls up every location, up to workers of them at once, and
-// returns row i for location i. [LAW:one-source-of-truth] Discovery's sorted
-// order is the only order: a row's place is its location's index, never the
-// moment its store finished.
-func rollupEach(locations []workspace.Location, workers int, rollup func(workspace.Location) projectRollup) []projectRollup {
-	rows := make([]projectRollup, len(locations))
-	// A plain Group, not WithContext: a store's failure is its row, never an
-	// error that should cancel the stores still waiting on their open.
-	var g errgroup.Group
-	g.SetLimit(workers)
-	for i, loc := range locations {
-		g.Go(func() error {
-			rows[i] = rollup(loc)
-			return nil
-		})
-	}
-	_ = g.Wait() // every task returns nil; its failure lands in its row
-	return rows
 }
 
 // rollupLocation opens one discovered store read-only and counts its workable
@@ -188,17 +171,21 @@ func rollupLocation(ctx context.Context, env environ.Env, stderr io.Writer, loc 
 	st, err := app.OpenLocationForRead(ctx, env, stderr, loc)
 	if err != nil {
 		row.Err = err
+		row.Config = unreadableConfig
 		return row
 	}
 	row.Migrated = storage.OpenMigration(st)
 	// [LAW:no-silent-failure] A read-only close failure (e.g. the embedded Dolt
-	// engine failing to release its locks) surfaces as CloseErr rather than being
-	// discarded — and only when no substantive error already occurred, so it never
-	// displaces an open/classify failure nor suppresses already-computed counts.
+	// engine failing to release its locks) is never discarded. On a store that
+	// read, it is CloseErr, a warning beside counts that stand; on one that did
+	// not, it joins Err, the failure the row already reports, never displacing it.
 	defer func() {
-		if cerr := st.Close(); cerr != nil && row.Err == nil {
-			row.CloseErr = cerr
+		cerr := st.Close()
+		if row.Err != nil {
+			row.Err = errors.Join(row.Err, cerr)
+			return
 		}
+		row.CloseErr = cerr
 	}()
 	// The store's counts run on its own config in force, required_fields
 	// included: the config is the store's, so a store read from anywhere

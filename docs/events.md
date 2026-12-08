@@ -258,6 +258,7 @@ instead.
 
 | Key | Meaning |
 | --- | --- |
+| `stores.workers` | How many of the search's git queries, and of `--counts`' store reads, run at once: one per core the Go scheduler runs goroutines on (`GOMAXPROCS`). |
 | `counts.discover.directories` | The directories the search visited. It stops at each working tree's root, a directory holding a `.git` entry, and does not look beneath it. |
 | `counts.discover.working_trees` | The working trees it reached, each asked once where its store would be. |
 | `counts.discover.stores` | The distinct stores it found. Absent when the search failed. |

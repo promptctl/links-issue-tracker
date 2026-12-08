@@ -434,7 +434,7 @@ The geometry query uses `context.Background()` deliberately (`internal/workspace
   - Otherwise the directory is a working tree: recorded, then `filepath.SkipDir` — nothing
     beneath it is walked, so a store nested in another repository's working tree
     is found only by naming its directory as a root.
-- Derivation, per working tree, on an `errgroup` limited to `runtime.GOMAXPROCS(0)`
+- Derivation, per working tree, through `parallel.Map` with the caller's `parallel.Workers`
   (`internal/workspace/discover.go`):
   - `Locate(path)`: `ErrNotGitRepo` ⇒ skip; any other error ⇒ surfaced.
   - `os.Stat(loc.DatabasePath)`: `os.ErrNotExist` ⇒ skip ("git repo, no lit store"); other error
