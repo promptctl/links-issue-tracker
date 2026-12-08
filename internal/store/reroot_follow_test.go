@@ -136,7 +136,8 @@ func (r reRootedRemote) assertMerged(t *testing.T, ctx context.Context, st *Stor
 // TestSyncPullFollowsAReRootedRemote drives `lit sync pull` against a remote
 // another checkout re-rooted, with a concurrent edit to one ticket on each
 // side. The pull follows the re-root and merges both edits, and the two
-// checkouts then sync both ways onto one head.
+// checkouts then sync both ways onto one head, with nothing lit doctor would
+// report as diverged.
 func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -170,6 +171,7 @@ func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 	if a, b := headCommit(t, ctx, alpha), headCommit(t, ctx, bravo); a != b {
 		t.Fatalf("heads after syncing both ways: alpha %s, bravo %s", a, b)
 	}
+	assertNotDiverged(t, ctx, bravo)
 }
 
 // TestAFollowCollectsTheHistoryBelowTheCut has bravo follow alpha's re-root
@@ -380,6 +382,8 @@ func TestSyncReceiveFollowsAReRootedRemote(t *testing.T) {
 
 // TestSyncReconcileFollowsAReRootedRemote drives `lit sync reconcile` over a
 // tracking ref a plain fetch moved onto the re-rooted history.
+// It follows, merges both edits, and leaves nothing lit doctor would report
+// as diverged.
 func TestSyncReconcileFollowsAReRootedRemote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -399,11 +403,14 @@ func TestSyncReconcileFollowsAReRootedRemote(t *testing.T) {
 	}
 	r.assertFollowed(t, bravo, storage.SyncEntryReconcile)
 	r.assertMerged(t, ctx, bravo)
+	assertNotDiverged(t, ctx, bravo)
 }
 
 // TestACompactingPushReportsItsFollowsCollection has `lit sync push` refused
 // over alpha's re-root: bravo follows, collects below the cut and pushes
-// again, and the push's maintenance account carries that collection.
+// again, and the push's maintenance account carries that collection. The
+// retried push lands bravo's edit, so alpha fast-forwards to it, and neither
+// side reads a freshness lit doctor would report as diverged.
 func TestACompactingPushReportsItsFollowsCollection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -424,6 +431,21 @@ func TestACompactingPushReportsItsFollowsCollection(t *testing.T) {
 	if want := fmt.Sprintf("store %s -> %s", storage.FormatBytes(c.BytesBefore), storage.FormatBytes(c.BytesAfter)); c.Entry != storage.SyncEntryPush || !c.Ran || !strings.Contains(pushed.Maintenance, want) {
 		t.Fatalf("the push's maintenance = %q; want the push's collection %+v reported as %q", pushed.Maintenance, c, want)
 	}
+	assertNotDiverged(t, ctx, bravo)
+
+	alpha := openSyncOrFatal(t, ctx, r.alpha)
+	defer func() { _ = alpha.Close() }()
+	pulled, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncPull(alpha) error = %v", err)
+	}
+	if pulled.State != storage.SyncPullFastForwarded || headCommit(t, ctx, alpha) != pushed.Head {
+		t.Fatalf("alpha's pull = %q to %s; want a fast-forward to bravo's pushed head %s", pulled.State, headCommit(t, ctx, alpha), pushed.Head)
+	}
+	if issue := getIssueOrFatal(t, ctx, alpha, r.ticket); issue.Title != bravoTitle {
+		t.Fatalf("alpha's ticket title after the pull = %q; want bravo's %q", issue.Title, bravoTitle)
+	}
+	assertNotDiverged(t, ctx, alpha)
 }
 
 // TestACompactingPushCollectsOnceForItsRetryAndItsBound has `lit sync push`
@@ -1120,5 +1142,176 @@ func TestAHoldCutByItsDeadlineLeavesTheStoreUsable(t *testing.T) {
 	}
 	if _, err := activeBranch(ctx, st.db); err != nil {
 		t.Fatalf("the store after a cut hold: %v; want it answering", err)
+	}
+}
+
+// cloneOf copies root's store tree to a fresh clone and reads what the clone
+// was taken at, as the receive and the mirror do before the clone's session
+// opens.
+func cloneOf(t *testing.T, ctx context.Context, root string) (string, TakenClone) {
+	t.Helper()
+	clone := filepath.Join(t.TempDir(), "dolt")
+	if err := dbsnapshot.CloneTree(ctx, root, clone); err != nil {
+		t.Fatalf("CloneTree(%s) error = %v", root, err)
+	}
+	return clone, takenClone(t, ctx, clone)
+}
+
+// land carries a clone's fetch of origin/master to the live store at root,
+// with the refs the clone's session pruned.
+func land(t *testing.T, ctx context.Context, root string, taken TakenClone, pruned []storage.PrunedRef) {
+	t.Helper()
+	if _, err := LandFetchedHead(ctx, testEnv(), testStderr(), root, taken, remoteName(t, "origin"), "master", pruned); err != nil {
+		t.Fatalf("LandFetchedHead(%s) error = %v", root, err)
+	}
+}
+
+// assertNotDiverged checks st's freshness against origin/master reads and is
+// not diverged: what lit doctor reads before it reports a divergence
+// (divergenceFailure in internal/cli/doctor.go).
+func assertNotDiverged(t *testing.T, ctx context.Context, st *Store) {
+	t.Helper()
+	freshness, err := st.SyncFreshness(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncFreshness() error = %v; want a freshness lit doctor can report", err)
+	}
+	if freshness.State() == storage.SyncDiverged {
+		t.Fatalf("freshness = %+v; want it not diverged, which lit doctor would report", freshness)
+	}
+}
+
+// TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone drives the automatic
+// receive's own path at the store: a clone of bravo fetches the remote alpha
+// re-rooted, the fetch is landed on bravo, and bravo's settle follows the
+// re-root before it reports the divergence alpha's concurrent edit left. The
+// reconcile then merges both edits with no second follow, and bravo's
+// freshness reads nothing lit doctor would report as diverged.
+func TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newReRootedRemote(t, ctx, true)
+	clone, taken := cloneOf(t, ctx, r.bravo)
+	fetcher := openSyncOrFatal(t, ctx, clone)
+	if err := fetcher.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
+		t.Fatalf("SyncFetch(clone) error = %v", err)
+	}
+	if follows := fetcher.FollowedReRoots(); len(follows) != 0 {
+		t.Fatalf("the clone's fetch followed %+v; want a fetch that only fetches", follows)
+	}
+	pruned := fetcher.PrunedRefs()
+	if err := fetcher.Close(); err != nil {
+		t.Fatalf("Close(clone) error = %v", err)
+	}
+	land(t, ctx, r.bravo, taken, pruned)
+
+	bravo := openSyncOrFatal(t, ctx, r.bravo)
+	defer func() { _ = bravo.Close() }()
+	settled, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
+	}
+	if settled.State != storage.SyncReceiveDiverged {
+		t.Fatalf("settle state = %q, want %q", settled.State, storage.SyncReceiveDiverged)
+	}
+	r.assertFollowed(t, bravo, storage.SyncEntryReceive)
+	reconciled, err := bravo.SyncReconcile(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncReconcile(bravo) error = %v", err)
+	}
+	if reconciled.State != storage.SyncReconcileLinearized {
+		t.Fatalf("reconcile state = %q, want %q", reconciled.State, storage.SyncReconcileLinearized)
+	}
+	r.assertFollowed(t, bravo, storage.SyncEntryReceive)
+	r.assertMerged(t, ctx, bravo)
+	assertNotDiverged(t, ctx, bravo)
+}
+
+// TestAFetchThatFollowsLeavesNoDivergenceToReport drives `lit sync fetch`'s
+// follow at the store. A fetch of the remote alpha re-rooted, with no write
+// there since bravo forked, leaves a freshness lit doctor reports as diverged:
+// the re-root rewrote every commit above the cut. The follow moves bravo onto
+// the re-root, after which bravo is only ahead, by its own unpushed edit.
+func TestAFetchThatFollowsLeavesNoDivergenceToReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newReRootedRemote(t, ctx, false)
+	bravo := openSyncOrFatal(t, ctx, r.bravo)
+	defer func() { _ = bravo.Close() }()
+	if err := bravo.SyncFetch(ctx, remoteName(t, "origin")); err != nil {
+		t.Fatalf("SyncFetch(bravo) error = %v", err)
+	}
+	unfollowed, err := bravo.SyncFreshness(ctx, remoteName(t, "origin"), "master")
+	if err != nil || unfollowed.State() != storage.SyncDiverged {
+		t.Fatalf("freshness before the follow = %+v (err %v); want it diverged, so the follow is what clears it", unfollowed, err)
+	}
+
+	if err := bravo.SyncFollowReRoot(ctx, remoteName(t, "origin"), "master", storage.SyncEntryFetch); err != nil {
+		t.Fatalf("SyncFollowReRoot(fetch) error = %v", err)
+	}
+	r.assertFollowed(t, bravo, storage.SyncEntryFetch)
+	followed, err := bravo.SyncFreshness(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncFreshness() after the follow error = %v", err)
+	}
+	if followed.State() != storage.SyncAhead || followed.Behind != 0 {
+		t.Fatalf("freshness after the follow = %+v; want bravo only ahead, by its unpushed edit", followed)
+	}
+}
+
+// TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed drives the
+// on-change mirror's two halves at the store: bravo's clone pushes over
+// alpha's re-root, following it, and the clone's fetch is landed on bravo,
+// whose settle follows the same re-root onto the very head the clone pushed.
+// bravo collects below the cut once, under the receive; it holds its own
+// edit and reads nothing lit doctor would report as diverged; and alpha
+// fast-forwards to bravo's pushed head.
+func TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newReRootedRemote(t, ctx, false)
+	clone, taken := cloneOf(t, ctx, r.bravo)
+	pusher := openSyncOrFatal(t, ctx, clone)
+	pushed, err := pusher.SyncPushFromClone(ctx, ctx, remoteName(t, "origin"), "master", unfiredBound(t), false, false)
+	if err != nil {
+		t.Fatalf("SyncPushFromClone error = %v", err)
+	}
+	if pushed.Superseded != nil || pushed.Head != headCommit(t, ctx, pusher) {
+		t.Fatalf("push = %+v, want the clone's re-rooted head landed", pushed)
+	}
+	r.assertFollowed(t, pusher, storage.SyncEntryPush)
+	pruned := pusher.PrunedRefs()
+	if err := pusher.Close(); err != nil {
+		t.Fatalf("Close(clone) error = %v", err)
+	}
+	land(t, ctx, r.bravo, taken, pruned)
+
+	bravo := openSyncOrFatal(t, ctx, r.bravo)
+	defer func() { _ = bravo.Close() }()
+	if _, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
+		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
+	}
+	r.assertFollowed(t, bravo, storage.SyncEntryReceive)
+	if head := headCommit(t, ctx, bravo); head != pushed.Head {
+		t.Fatalf("bravo's head after the receive is %s; want the head its clone pushed, %s", head, pushed.Head)
+	}
+	if c := bravo.Collections(); len(c) != 1 || c[0].Entry != storage.SyncEntryReceive || !c[0].Ran {
+		t.Fatalf("Collections() = %+v; want the receive's one collection below the cut", c)
+	}
+	if issue := getIssueOrFatal(t, ctx, bravo, r.ticket); issue.Title != bravoTitle {
+		t.Fatalf("bravo's ticket title = %q; want its own %q", issue.Title, bravoTitle)
+	}
+	assertNotDiverged(t, ctx, bravo)
+
+	alpha := openSyncOrFatal(t, ctx, r.alpha)
+	defer func() { _ = alpha.Close() }()
+	pulled, err := alpha.SyncPull(ctx, remoteName(t, "origin"), "master")
+	if err != nil {
+		t.Fatalf("SyncPull(alpha) error = %v", err)
+	}
+	if pulled.State != storage.SyncPullFastForwarded || headCommit(t, ctx, alpha) != pushed.Head {
+		t.Fatalf("alpha's pull = %q to %s; want a fast-forward to bravo's pushed head %s", pulled.State, headCommit(t, ctx, alpha), pushed.Head)
+	}
+	if issue := getIssueOrFatal(t, ctx, alpha, r.ticket); issue.Title != bravoTitle {
+		t.Fatalf("alpha's ticket title after the pull = %q; want bravo's %q", issue.Title, bravoTitle)
 	}
 }
