@@ -147,19 +147,24 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("metadata.timestamp = %q, want a UTC RFC 3339 time within the run [%s, %s] (parse error: %v)",
 			bom.Metadata.Timestamp, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), err)
 	}
-	if err := publishInventory(synthEntries, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	second, err := os.ReadFile(sbomPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var next wireBOM
-	if err := json.Unmarshal(second, &next); err != nil {
-		t.Fatal(err)
-	}
-	if next.SerialNumber == bom.SerialNumber {
-		t.Errorf("two generated documents share serial %q", next.SerialNumber)
+	// Compare like inventories so an identity derived from the content fails.
+	var previous string
+	for range 2 {
+		if err := publishInventory(synthEntries, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(sbomPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next wireBOM
+		if err := json.Unmarshal(data, &next); err != nil {
+			t.Fatal(err)
+		}
+		if next.SerialNumber == previous {
+			t.Fatalf("repeated publication reused serial %q", previous)
+		}
+		previous = next.SerialNumber
 	}
 
 }

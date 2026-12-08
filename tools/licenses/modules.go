@@ -267,7 +267,7 @@ func (b releaseBuild) listCommand(pkg string, target releaseTarget) (*exec.Cmd, 
 	args = append(args, "-deps", "-f", linkedModuleTemplate, "--", pkg)
 	cmd := exec.Command("go", args...)
 	cmd.Env = append(cmd.Environ(), env...)
-	cmd.Env = append(cmd.Env, "GOOS="+target.Goos, "GOARCH="+target.Goarch)
+	cmd.Env = append(cmd.Env, "GOOS="+target.Goos, "GOARCH="+target.Goarch, "GOWORK=off")
 	return cmd, nil
 }
 
@@ -275,7 +275,9 @@ func (b releaseBuild) listCommand(pkg string, target releaseTarget) (*exec.Cmd, 
 // across the shipped lit targets. The release matrix controls build tags, cgo,
 // OS, and architecture. parseModuleList deduplicates their module records.
 func LinkedModules(pkg string) ([]Module, error) {
-	mod, err := exec.Command("go", "env", "GOMOD").Output()
+	moduleCmd := exec.Command("go", "env", "GOMOD")
+	moduleCmd.Env = append(moduleCmd.Environ(), "GOWORK=off")
+	mod, err := moduleCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("locate release module: %w", err)
 	}

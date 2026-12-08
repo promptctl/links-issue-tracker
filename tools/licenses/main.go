@@ -71,6 +71,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -282,7 +283,9 @@ func buildEntries(pkg string) ([]Entry, error) {
 
 	// Native attribution and the document subject both describe the release
 	// command. Resolve aliases through Go so relative and import paths agree.
-	target, err := exec.Command("go", "list", "-f", "{{.ImportPath}}", "--", pkg).Output()
+	targetCmd := exec.Command("go", "list", "-f", "{{.ImportPath}}", "--", pkg)
+	targetCmd.Env = append(targetCmd.Environ(), "GOWORK=off")
+	target, err := targetCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("resolve release target %q: %w", pkg, err)
 	}
@@ -482,6 +485,21 @@ func writeArtifacts(outputs []artifact) (result error) {
 				}
 			}
 			return err
+		}
+	}
+	// Persist the published names before discarding the rollback copies.
+	// Windows does not support fsync on a directory handle.
+	if runtime.GOOS != "windows" {
+		for _, d := range dirs {
+			parent := filepath.Dir(d.stage)
+			f, err := os.Open(parent)
+			if err == nil {
+				err = errors.Join(f.Sync(), f.Close())
+			}
+			if err != nil {
+				keepStaging = true
+				return fmt.Errorf("persist publication in %s: %w", parent, err)
+			}
 		}
 	}
 	return nil
