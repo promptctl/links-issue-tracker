@@ -266,6 +266,48 @@ func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
 	}
 }
 
+func TestPublicationUsesPhysicalParent(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "real", "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	// Preserve link/.. for the filesystem to resolve.
+	alias := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "inventory"
+	target := filepath.Join(dir, "real", "inventory")
+	write := func(f *os.File) error { _, err := f.WriteString("inventory"); return err }
+	err := writeArtifacts([]artifact{{alias, write}, {target, write}})
+	if err == nil || !strings.Contains(err.Error(), "same destination") {
+		t.Fatalf("aliased outputs: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("target after refusal: %v", err)
+	}
+}
+
+func TestOverlappingPublicationRefusesSecondWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory")
+	err := writeArtifacts([]artifact{{path, func(f *os.File) error {
+		err := writeArtifacts([]artifact{{path, func(*os.File) error { t.Fatal("second writer acquired destination"); return nil }}})
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("overlap: %v", err)
+		}
+		_, err = f.WriteString("first")
+		return err
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "first" {
+		t.Fatalf("published %q, %v", data, err)
+	}
+}
+
 // TestParseCommandLineAcceptReject is the accept/reject table for the command
 // line. The modes are independent booleans and every flag is defined for every
 // mode, so a user can type a command line that asks for something no run will

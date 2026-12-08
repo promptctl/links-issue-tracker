@@ -357,7 +357,18 @@ func writeArtifacts(outputs []artifact) (err error) {
 	var dirs []directory
 	keepStaging := false
 	for _, output := range outputs {
-		parent := filepath.Dir(output.path)
+		rawParent, name := filepath.Split(output.path)
+		if rawParent == "" {
+			rawParent = "."
+		}
+		parent, err := filepath.EvalSymlinks(rawParent)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", output.path, err)
+		}
+		if name == "" || name == "." || name == ".." {
+			return fmt.Errorf("output %q needs a file name", output.path)
+		}
+		path := filepath.Join(parent, name)
 		info, err := os.Stat(parent)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", output.path, err)
@@ -370,7 +381,13 @@ func writeArtifacts(outputs []artifact) (err error) {
 			}
 		}
 		if dir == "" {
-			dir, err = os.MkdirTemp(parent, ".licenses-*")
+			// Exclusive staging also serializes publication and rollback across
+			// overlapping invocations. Fail fast when acquiring multiple parents.
+			dir = filepath.Join(parent, ".licenses-staging")
+			err = os.Mkdir(dir, 0700)
+			if os.IsExist(err) {
+				return fmt.Errorf("output directory %s is busy: %s exists; if generation was interrupted, inspect staged files before removing it", parent, dir)
+			}
 			if err != nil {
 				return fmt.Errorf("create staging directory: %w", err)
 			}
@@ -381,8 +398,8 @@ func writeArtifacts(outputs []artifact) (err error) {
 			}(dir)
 			dirs = append(dirs, directory{info, dir})
 		}
-		item := staged{path: output.path, temp: filepath.Join(dir, filepath.Base(output.path))}
-		item.original, err = os.Lstat(output.path)
+		item := staged{path: path, temp: filepath.Join(dir, name)}
+		item.original, err = os.Lstat(path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
