@@ -280,20 +280,21 @@ func TestNativeLibsPassPolicy(t *testing.T) {
 	}
 }
 
-// dockerfileARG extracts `ARG NAME=value` from build/Dockerfile.release.
-var dockerfileARG = func() func(name string) string {
+// dockerfileARG returns the value of `ARG NAME=value` in
+// build/Dockerfile.release, failing the test when the file cannot be read or
+// declares no such ARG.
+func dockerfileARG(t *testing.T, name string) string {
+	t.Helper()
 	data, err := os.ReadFile("../../build/Dockerfile.release")
-	return func(name string) string {
-		if err != nil {
-			return ""
-		}
-		m := regexp.MustCompile(`(?m)^ARG ` + regexp.QuoteMeta(name) + `=(\S+)`).FindSubmatch(data)
-		if m == nil {
-			return ""
-		}
-		return string(m[1])
+	if err != nil {
+		t.Fatalf("read build/Dockerfile.release: %v", err)
 	}
-}()
+	m := regexp.MustCompile(`(?m)^ARG ` + regexp.QuoteMeta(name) + `=(\S+)`).FindSubmatch(data)
+	if m == nil {
+		t.Fatalf("build/Dockerfile.release declares no ARG %s", name)
+	}
+	return string(m[1])
+}
 
 // TestNativeICUVersionMatchesDockerfile pins the one native version that lives
 // in-repo: build/Dockerfile.release's ICU_MAJOR.ICU_MINOR is the source of truth
@@ -303,11 +304,7 @@ var dockerfileARG = func() func(name string) string {
 // instead of shipping an SBOM that names the wrong ICU version.
 // [LAW:one-source-of-truth]
 func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
-	major, minor := dockerfileARG("ICU_MAJOR"), dockerfileARG("ICU_MINOR")
-	if major == "" || minor == "" {
-		t.Fatalf("could not read ICU_MAJOR/ICU_MINOR from build/Dockerfile.release (got %q/%q)", major, minor)
-	}
-	want := major + "." + minor
+	want := dockerfileARG(t, "ICU_MAJOR") + "." + dockerfileARG(t, "ICU_MINOR")
 	var got string
 	for _, n := range nativeLibs {
 		if n.name == "icu" {
@@ -325,10 +322,7 @@ func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
 // can change the bundled musl/compiler-rt, so at least the zig-versioned
 // compiler-rt component is coupled to it here. [LAW:one-source-of-truth]
 func TestNativeZigVersionMatchesDockerfile(t *testing.T) {
-	zig := strings.TrimPrefix(dockerfileARG("ZIG_VERSION"), "v")
-	if zig == "" {
-		t.Fatal("could not read ZIG_VERSION from build/Dockerfile.release")
-	}
+	zig := strings.TrimPrefix(dockerfileARG(t, "ZIG_VERSION"), "v")
 	var got string
 	for _, n := range nativeLibs {
 		if n.name == "compiler-rt" {

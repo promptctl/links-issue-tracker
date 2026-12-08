@@ -29,15 +29,14 @@ const sbomSpecVersion = cdx.SpecVersion1_6
 const litModulePath = "github.com/promptctl/links-issue-tracker"
 
 // WriteSBOM renders the linked-module inventory as a CycloneDX SBOM (JSON) to
-// w. It is the effectful boundary: it mints the per-document serial number and
-// timestamp — the two fields that legitimately vary run to run — and hands
-// them to the pure buildSBOM so the document's *structure* stays a
-// deterministic function of entries. [LAW:effects-at-boundaries] no clock or
-// randomness reaches the builder; tests drive buildSBOM directly with fixed
-// values.
-func WriteSBOM(w io.Writer, entries []Entry, appVersion string) error {
+// w, stamped with the instant at. It mints the per-document serial number and
+// hands it, with at, to the pure buildSBOM, so the document's *structure* stays
+// a deterministic function of entries. [LAW:effects-at-boundaries] the clock
+// is read by the caller that runs the pipeline, not here, so a test hands a
+// fixed instant and can assert the timestamp it gets back.
+func WriteSBOM(w io.Writer, entries []Entry, appVersion string, at time.Time) error {
 	serial := "urn:uuid:" + uuid.NewString()
-	bom := buildSBOM(entries, appVersion, serial, time.Now().UTC())
+	bom := buildSBOM(entries, appVersion, serial, at)
 	return encodeSBOM(w, bom)
 }
 
@@ -64,7 +63,8 @@ func encodeSBOM(w io.Writer, bom *cdx.BOM) error {
 //
 // serialNumber and timestamp are parameters, not computed here, so the whole
 // function is pure and its output is byte-deterministic for a given inventory
-// — the property sbom_test.go asserts against.
+// — the property sbom_test.go asserts against. The timestamp renders in UTC
+// whatever zone it was handed in. [LAW:single-enforcer]
 func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.Time) *cdx.BOM {
 	components := make([]cdx.Component, 0, len(entries))
 	for _, e := range entries {
@@ -86,7 +86,7 @@ func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.
 	bom := cdx.NewBOM()
 	bom.SerialNumber = serialNumber
 	bom.Metadata = &cdx.Metadata{
-		Timestamp: timestamp.Format(time.RFC3339),
+		Timestamp: timestamp.UTC().Format(time.RFC3339),
 		Component: &cdx.Component{
 			Type:       cdx.ComponentTypeApplication,
 			Name:       "lit",

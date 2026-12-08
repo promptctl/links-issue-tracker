@@ -105,10 +105,15 @@ var synthEntries = []Entry{
 	{Module: Module{Path: "example.com/mystery", Version: "v1.0.0"}, LicenseName: unclassifiedLicense, PackageURL: goModulePURL("example.com/mystery", "v1.0.0")},
 }
 
+// sbomInstant is the instant every WriteSBOM call in these tests is handed. It
+// is not in UTC, so the wire contract also proves the document renders it in
+// UTC.
+var sbomInstant = time.Date(2026, 8, 1, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
+
 func decodeSBOM(t *testing.T, entries []Entry, appVersion string) wireBOM {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, appVersion); err != nil {
+	if err := WriteSBOM(&buf, entries, appVersion, sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var bom wireBOM
@@ -135,8 +140,8 @@ func TestWriteSBOMWireContract(t *testing.T) {
 	if !strings.HasPrefix(bom.SerialNumber, "urn:uuid:") {
 		t.Errorf("serialNumber = %q, want a urn:uuid:", bom.SerialNumber)
 	}
-	if bom.Metadata.Timestamp == "" {
-		t.Error("metadata.timestamp is empty")
+	if want := "2026-08-01T12:30:00Z"; bom.Metadata.Timestamp != want {
+		t.Errorf("metadata.timestamp = %q, want %q (the instant WriteSBOM was handed, in UTC)", bom.Metadata.Timestamp, want)
 	}
 	if bom.Metadata.Component.Name != "lit" || bom.Metadata.Component.Version != "1.2.3" {
 		t.Errorf("metadata.component = %+v, want name lit version 1.2.3", bom.Metadata.Component)
@@ -205,7 +210,7 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, "9.9.9"); err != nil {
+	if err := WriteSBOM(&buf, entries, "9.9.9", sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var doc struct {
@@ -268,7 +273,7 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 // test distinguish an absent key from an empty string. [LAW:verifiable-goals]
 func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, synthEntries, ""); err != nil {
+	if err := WriteSBOM(&buf, synthEntries, "", sbomInstant); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
 	var doc struct {
@@ -531,7 +536,7 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 			Components []map[string]any `json:"components"`
 		}
 		var buf bytes.Buffer
-		if err := WriteSBOM(&buf, replacementEntries, "1.2.3"); err != nil {
+		if err := WriteSBOM(&buf, replacementEntries, "1.2.3", sbomInstant); err != nil {
 			t.Fatalf("WriteSBOM: %v", err)
 		}
 		if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
