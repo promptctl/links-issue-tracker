@@ -234,6 +234,7 @@
     "syscall": {"default": "fs", "functions": {"Getpid": "none", "Kill": "proc", "ForkExec": "spawn:0", "Exec": "spawn:0", "Signal": "none", "Errno": "none", "WaitStatus": "none"}},
     "testing": {"note": "M.Run runs each test, and each test is measured from its own root.", "default": "none", "functions": {"T.TempDir": "fs", "B.TempDir": "fs", "F.TempDir": "fs", "T.Chdir": "fs", "B.Chdir": "fs", "F.Chdir": "fs", "T.ArtifactDir": "fs", "B.ArtifactDir": "fs", "F.ArtifactDir": "fs", "TB.TempDir": "fs", "TB.Chdir": "fs", "TB.ArtifactDir": "fs"}},
     "testing/fstest": {"default": "none"},
+    "testing/synctest": {"note": "Test runs the function handed to it in a bubble whose clock is fake, and Wait waits only on the bubble's goroutines; neither reads the real clock.", "default": "none"},
     "text/tabwriter": {"default": "none"},
     "time": {"note": "Now and the timers read the clock. A Local time's zone comes from the zone database, which Location.get loads once per process on first use; like the environment os.Getenv reads, it is the process's setting, not a touch of the test.", "default": "none", "functions": {"Now": "clock", "Since": "clock", "Until": "clock", "Sleep": "clock", "After": "clock", "AfterFunc": "clock", "Tick": "clock", "NewTicker": "clock", "NewTimer": "clock", "Timer.Reset": "clock", "Ticker.Reset": "clock", "LoadLocation": "fs"}},
     "unicode": {"default": "none"},
