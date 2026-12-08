@@ -45,6 +45,11 @@
 // cannot come to mean two things, and it reports rather than gates — see
 // WriteGraphReport for why the measurement chose that. [LAW:single-enforcer]
 //
+// Artifact destinations must identify distinct files. Generation-only flags
+// require generate mode, and -app-version requires an SBOM destination.
+// Use -pkg to locate the lit release target: native attribution and the SBOM
+// subject describe lit.
+//
 // Invocation:
 //
 //	go run ./tools/licenses \
@@ -64,7 +69,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -114,54 +118,36 @@ func main() {
 	if errors.Is(err, flag.ErrHelp) {
 		return // -h: the flag set has printed the usage, which is the whole answer
 	}
-	if err == nil {
-		err = inv.run(os.Stdout)
+	if err != nil {
+		// FlagSet has already diagnosed syntax errors and printed usage.
+		var syntax *syntaxError
+		if !errors.As(err, &syntax) {
+			fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
+		}
+		os.Exit(2)
 	}
+	err = inv.run(os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// mode is the single operation this invocation performs. The command line
-// offers the modes as independent booleans for backward compatibility — CI and
-// release-validate.yml pass `-check` — but two booleans can both be set, and a
-// program that silently honoured one and ignored the other would do something
-// the operator did not ask for. Collapsing them into one value at the boundary
-// makes that state unrepresentable everywhere downstream.
-// [LAW:types-are-the-program]
-type mode int
+type syntaxError struct{ error }
 
-const (
-	modeGenerate mode = iota // default: write bundle, report, and optionally SBOM
-	modeCheck                // -check: the CI license-policy gate over the link closure
-	modeGraph                // -graph: the module-graph audit over the whole build list
-)
+func (e *syntaxError) Unwrap() error { return e.error }
 
-func (m mode) String() string {
-	return [...]string{"generation", "-check", "-graph"}[m]
+type invocation interface{ run(io.Writer) error }
+
+type generate struct{ pkg, bundlePath, reportPath, sbomPath, appVersion string }
+type checkPackage string
+type graphAudit struct{}
+
+func (g generate) run(w io.Writer) error {
+	return run(g.pkg, g.bundlePath, g.reportPath, g.sbomPath, g.appVersion, w)
 }
-
-// reads names the flags mode m acts on. Every mode reads -check and -graph,
-// which select it; the rest are the operation's inputs.
-func (m mode) reads() []string {
-	switch m {
-	case modeCheck:
-		return []string{"check", "graph", "pkg"}
-	case modeGraph:
-		return []string{"check", "graph"}
-	default:
-		return []string{"check", "graph", "pkg", "bundle", "report", "sbom", "app-version"}
-	}
-}
-
-// invocation is one run of the tool: the operation and the flag values it
-// reads. A field the selected mode does not read holds its flag default,
-// because parseCommandLine refuses a command line that sets it.
-type invocation struct {
-	mode                                              mode
-	pkg, bundlePath, reportPath, sbomPath, appVersion string
-}
+func (pkg checkPackage) run(w io.Writer) error { return runCheck(string(pkg), w) }
+func (graphAudit) run(w io.Writer) error       { return runGraph(w) }
 
 // parseCommandLine is the boundary that turns the command line into the one
 // invocation to run. It fails loudly on every command line that asks for
@@ -173,7 +159,7 @@ type invocation struct {
 func parseCommandLine(args []string, usage io.Writer) (invocation, error) {
 	fs := flag.NewFlagSet("licenses", flag.ContinueOnError)
 	fs.SetOutput(usage)
-	var inv invocation
+	var inv generate
 	fs.StringVar(&inv.pkg, "pkg", "./cmd/lit", "package whose linked dependency set to scan, as passed to `go list -deps`")
 	fs.StringVar(&inv.bundlePath, "bundle", "THIRD_PARTY_LICENSES", "output path for the third-party attribution bundle")
 	fs.StringVar(&inv.reportPath, "report", "LICENSE-REPORT.md", "output path for the human-readable license report")
@@ -182,55 +168,47 @@ func parseCommandLine(args []string, usage io.Writer) (invocation, error) {
 	check := fs.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
 	graph := fs.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
 	if err := fs.Parse(args); err != nil {
-		return invocation{}, err
+		return nil, &syntaxError{err}
 	}
 	if fs.NArg() > 0 {
-		return invocation{}, fmt.Errorf("unexpected argument %q: every input is a flag", fs.Arg(0))
+		return nil, fmt.Errorf("unexpected argument %q: every input is a flag", fs.Arg(0))
 	}
 	// `-check -graph` almost certainly means the operator wanted both audits
 	// and will otherwise believe they got them.
 	if *check && *graph {
-		return invocation{}, errors.New("-check and -graph select different operations; run the tool once for each")
+		return nil, errors.New("-check and -graph select different operations; run the tool once for each")
 	}
-	if *check {
-		inv.mode = modeCheck
-	}
-	if *graph {
-		inv.mode = modeGraph
-	}
-
 	given := map[string]bool{}
-	var ignored []string
-	fs.Visit(func(f *flag.Flag) {
-		given[f.Name] = true
-		if !slices.Contains(inv.mode.reads(), f.Name) {
-			ignored = append(ignored, "-"+f.Name)
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if *check || *graph {
+		var ignored []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "check" && f.Name != "graph" && !(f.Name == "pkg" && *check) {
+				ignored = append(ignored, "-"+f.Name)
+			}
+		})
+		mode := "-graph"
+		if *check {
+			mode = "-check"
 		}
-	})
-	if len(ignored) > 0 {
-		return invocation{}, fmt.Errorf("%s would ignore %s; run the tool once for each operation", inv.mode, strings.Join(ignored, ", "))
+		if len(ignored) > 0 {
+			return nil, fmt.Errorf("%s would ignore %s", mode, strings.Join(ignored, ", "))
+		}
+		if *check {
+			return checkPackage(inv.pkg), nil
+		}
+		return graphAudit{}, nil
 	}
 	if given["sbom"] && inv.sbomPath == "" {
-		return invocation{}, errors.New("-sbom needs a path; omit the flag to skip the SBOM")
+		return nil, errors.New("-sbom needs a path; omit the flag to skip the SBOM")
 	}
 	if given["app-version"] && !given["sbom"] {
-		return invocation{}, errors.New("-app-version is recorded only in the SBOM, so it needs -sbom")
+		return nil, errors.New("-app-version is recorded only in the SBOM, so it needs -sbom")
+	}
+	if inv.bundlePath == "" || inv.reportPath == "" {
+		return nil, errors.New("-bundle and -report both need a path")
 	}
 	return inv, nil
-}
-
-// run performs the invocation's operation. Each mode takes what it reads from
-// the one invocation value, so main() holds one call rather than a branch whose
-// arms drift apart. [LAW:dataflow-not-control-flow]
-func (inv invocation) run(stdout io.Writer) error {
-	switch inv.mode {
-	case modeCheck:
-		return runCheck(inv.pkg, stdout)
-	case modeGraph:
-		return runGraph(stdout)
-	default:
-		return run(inv.pkg, inv.bundlePath, inv.reportPath, inv.sbomPath, inv.appVersion, stdout)
-	}
 }
 
 // run performs the full generate-and-write pipeline: resolve linked modules,
@@ -249,28 +227,24 @@ func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Wri
 		return err
 	}
 
-	if err := writeFile(bundlePath, func(f *os.File) error { return WriteBundle(f, entries) }); err != nil {
-		return err
+	outputs := []artifact{
+		{bundlePath, func(f *os.File) error { return WriteBundle(f, entries) }},
+		{reportPath, func(f *os.File) error { return WriteReport(f, entries) }},
 	}
-	if err := writeFile(reportPath, func(f *os.File) error { return WriteReport(f, entries) }); err != nil {
-		return err
-	}
-
-	written := []string{bundlePath, reportPath}
-	// The SBOM is opt-in (no -sbom = skip) because it ships as a standalone
-	// release asset rather than inside every archive: only the release
-	// pipeline needs it, whereas the bundle + report always generate. When
-	// requested it renders from the very same entries — no second module
-	// resolution. [LAW:one-source-of-truth]
 	if sbomPath != "" {
-		if err := writeFile(sbomPath, func(f *os.File) error { return WriteSBOM(f, entries, appVersion, uuid.New(), time.Now()) }); err != nil {
-			return err
-		}
-		written = append(written, sbomPath)
+		outputs = append(outputs, artifact{sbomPath, func(f *os.File) error {
+			return WriteSBOM(f, entries, appVersion, uuid.New(), time.Now())
+		}})
 	}
-
-	fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(written, ", "), len(entries))
-	return nil
+	if err := writeArtifacts(outputs); err != nil {
+		return err
+	}
+	var paths []string
+	for _, output := range outputs {
+		paths = append(paths, output.path)
+	}
+	_, err = fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(paths, ", "), len(entries))
+	return err
 }
 
 // buildEntries resolves the linked-module inventory for pkg and classifies each
@@ -350,30 +324,49 @@ func buildEntries(pkg string) ([]Entry, error) {
 	return append(entries, native...), nil
 }
 
-// writeFile creates path, runs write against it, syncs it to durable storage,
-// and closes it — checking every step's error on the success path. A
-// deferred Close alone would swallow a failing Close; and Close (close(2))
-// does not by itself guarantee previously buffered writes reached disk — only
-// fsync(2) does, which is why Sync runs explicitly before Close rather than
-// being folded into a "Close catches it" claim. This file IS the compliance
-// artifact the tool exists to produce correctly, so a truncated or corrupted
-// write must be a loud error, not a silently short-written attribution
-// bundle. [LAW:no-silent-failure]
-func writeFile(path string, write func(*os.File) error) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
+type artifact struct {
+	path  string
+	write func(*os.File) error
+}
+
+// Open without truncating so the filesystem itself identifies aliases,
+// including hard links and case-insensitive names. Render through the same
+// descriptors we checked, after the complete set has passed.
+func writeArtifacts(outputs []artifact) (err error) {
+	var files []*os.File
+	var identities []os.FileInfo
+	defer func() {
+		for _, f := range files {
+			err = errors.Join(err, f.Close())
+		}
+	}()
+	for _, output := range outputs {
+		f, err := os.OpenFile(output.path, os.O_WRONLY|os.O_CREATE, 0666)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", output.path, err)
+		}
+		files = append(files, f)
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		for i, prev := range identities {
+			if os.SameFile(prev, info) {
+				return fmt.Errorf("outputs %q and %q have the same destination", outputs[i].path, output.path)
+			}
+		}
+		identities = append(identities, info)
 	}
-	if err := write(f); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("sync %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", path, err)
+	for i, f := range files {
+		if err := f.Truncate(0); err != nil {
+			return fmt.Errorf("truncate %s: %w", f.Name(), err)
+		}
+		if err := outputs[i].write(f); err != nil {
+			return fmt.Errorf("write %s: %w", f.Name(), err)
+		}
+		if err := f.Sync(); err != nil {
+			return fmt.Errorf("sync %s: %w", f.Name(), err)
+		}
 	}
 	return nil
 }

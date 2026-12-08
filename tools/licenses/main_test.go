@@ -147,6 +147,21 @@ func TestRunHappyPath(t *testing.T) {
 		t.Errorf("metadata.timestamp = %q, want a UTC RFC 3339 time within the run [%s, %s] (parse error: %v)",
 			bom.Metadata.Timestamp, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), err)
 	}
+	if err := run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(sbomPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next wireBOM
+	if err := json.Unmarshal(second, &next); err != nil {
+		t.Fatal(err)
+	}
+	if next.SerialNumber == bom.SerialNumber {
+		t.Errorf("two generated documents share serial %q", next.SerialNumber)
+	}
+
 }
 
 // TestRunWithoutSBOM covers the no-`-sbom` mode (main.go's SBOM-less branch):
@@ -214,6 +229,26 @@ func TestRunUnwritableBundlePath(t *testing.T) {
 	}
 }
 
+func TestOutputCollisionPreservesBundle(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle")
+	writeFixture(t, dir, "bundle", "original")
+	alias := filepath.Join(dir, "alias")
+	if err := os.Link(bundle, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{bundle, alias} {
+		err := run(litPkg, bundle, filepath.Join(dir, "report"), other, "", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "same destination") {
+			t.Fatalf("collision with %s: %v", other, err)
+		}
+		data, err := os.ReadFile(bundle)
+		if err != nil || string(data) != "original" {
+			t.Fatalf("bundle after collision = %q, %v", data, err)
+		}
+	}
+}
+
 // TestParseCommandLineAcceptReject is the accept/reject table for the command
 // line. The modes are independent booleans and every flag is defined for every
 // mode, so a user can type a command line that asks for something no run will
@@ -222,8 +257,8 @@ func TestRunUnwritableBundlePath(t *testing.T) {
 // does less than it was asked — an operator who asked for an SBOM and got exit
 // 0 with no file would have no way to notice. [LAW:parse-dont-validate]
 func TestParseCommandLineAcceptReject(t *testing.T) {
-	defaults := invocation{pkg: "./cmd/lit", bundlePath: "THIRD_PARTY_LICENSES", reportPath: "LICENSE-REPORT.md"}
-	with := func(edit func(*invocation)) invocation {
+	defaults := generate{pkg: "./cmd/lit", bundlePath: "THIRD_PARTY_LICENSES", reportPath: "LICENSE-REPORT.md"}
+	with := func(edit func(*generate)) generate {
 		inv := defaults
 		edit(&inv)
 		return inv
@@ -238,14 +273,14 @@ func TestParseCommandLineAcceptReject(t *testing.T) {
 		{name: "no flags generates the artifacts", want: defaults},
 		{name: "the release invocation generates all three artifacts",
 			args: []string{"-pkg", "./cmd/lit", "-bundle", "B", "-report", "R", "-sbom", "S", "-app-version", "1.2.3"},
-			want: invocation{pkg: "./cmd/lit", bundlePath: "B", reportPath: "R", sbomPath: "S", appVersion: "1.2.3"}},
+			want: generate{pkg: "./cmd/lit", bundlePath: "B", reportPath: "R", sbomPath: "S", appVersion: "1.2.3"}},
 		{name: "the snapshot gate's empty -app-version is a versionless SBOM",
 			args: []string{"-sbom", "S", "-app-version", ""},
-			want: with(func(inv *invocation) { inv.sbomPath = "S" })},
-		{name: "-check runs the policy gate", args: []string{"-check"}, want: with(func(inv *invocation) { inv.mode = modeCheck })},
+			want: with(func(inv *generate) { inv.sbomPath = "S" })},
+		{name: "-check runs the policy gate", args: []string{"-check"}, want: checkPackage("./cmd/lit")},
 		{name: "-check reads -pkg", args: []string{"-check", "-pkg", "./x"},
-			want: with(func(inv *invocation) { inv.mode, inv.pkg = modeCheck, "./x" })},
-		{name: "-graph runs the module-graph audit", args: []string{"-graph"}, want: with(func(inv *invocation) { inv.mode = modeGraph })},
+			want: checkPackage("./x")},
+		{name: "-graph runs the module-graph audit", args: []string{"-graph"}, want: graphAudit{}},
 		{name: "-check=false is the default operation", args: []string{"-check=false"}, want: defaults},
 		{name: "-check -graph is refused, not silently resolved", args: []string{"-check", "-graph"}, wantErr: []string{"-check", "-graph"}},
 		{name: "-check refuses the generate-only flags it would ignore",
@@ -253,6 +288,7 @@ func TestParseCommandLineAcceptReject(t *testing.T) {
 		{name: "-graph refuses -pkg, which it would ignore", args: []string{"-graph", "-pkg", "./x"}, wantErr: []string{"-graph would ignore -pkg"}},
 		{name: "-sbom with an empty path is refused", args: []string{"-sbom", ""}, wantErr: []string{"-sbom needs a path"}},
 		{name: "-app-version without -sbom is refused", args: []string{"-app-version", "1.2.3"}, wantErr: []string{"-app-version", "needs -sbom"}},
+		{name: "the report needs a path", args: []string{"-report", ""}, wantErr: []string{"-report", "path"}},
 		{name: "an operand is refused", args: []string{"./cmd/lit"}, wantErr: []string{`unexpected argument "./cmd/lit"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,13 +317,6 @@ func TestParseCommandLineAcceptReject(t *testing.T) {
 // TestGraphModeDispatchesToTheAuditAndWritesNothing is the cheap half of the
 // no-artifacts guarantee, and it runs on every PR.
 //
-// The property it protects is worth protecting there: one invocation value
-// carries every mode's inputs, so a dispatch mistake in invocation.run would
-// send -graph into run(), which overwrites THIRD_PARTY_LICENSES and LICENSE-REPORT.md — and
-// those SHIP, asserting that lit's binary contains 588 modules it does not
-// link. Gating that behind the whole-graph download would leave the regression
-// reaching master with CI green.
-//
 // It buys its speed by running from outside any Go module, where the graph
 // resolution fails at once instead of fetching the build list. That the error
 // comes from the module-graph path is what proves the dispatch went to
@@ -299,10 +328,14 @@ func TestGraphModeDispatchesToTheAuditAndWritesNothing(t *testing.T) {
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
-	t.Chdir(t.TempDir())
+	t.Chdir(dir)
 
 	var stdout strings.Builder
-	err := invocation{mode: modeGraph, pkg: litPkg, bundlePath: bundlePath, reportPath: reportPath, sbomPath: sbomPath, appVersion: "9.9.9"}.run(&stdout)
+	op, err := parseCommandLine([]string{"-graph"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = op.run(&stdout)
 	if err == nil {
 		t.Fatal("want an error: the graph audit cannot resolve a build list from outside a module")
 	}
@@ -317,21 +350,23 @@ func TestGraphModeDispatchesToTheAuditAndWritesNothing(t *testing.T) {
 	}
 }
 
-// TestGraphModeWritesNoArtifacts pins that -graph is read-only. Its invocation
-// carries the generating mode's output paths, so a dispatch mistake would have it
-// silently overwriting THIRD_PARTY_LICENSES with a whole-graph inventory —
-// which would then ship, asserting that lit's binary contains 588 modules it
-// does not link. [LAW:no-silent-failure]
+// TestGraphModeWritesNoArtifacts exercises the successful command in its own module.
 func TestGraphModeWritesNoArtifacts(t *testing.T) {
 	requireWholeGraph(t)
 
 	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFixture(t, dir, "go.mod", "module example.com/graph\n\ngo 1.27\n\nrequire github.com/google/uuid v1.6.0\n")
 	bundlePath := filepath.Join(dir, "THIRD_PARTY_LICENSES")
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
-	if err := (invocation{mode: modeGraph, pkg: litPkg, bundlePath: bundlePath, reportPath: reportPath, sbomPath: sbomPath, appVersion: "9.9.9"}).run(&stdout); err != nil {
+	op, err := parseCommandLine([]string{"-graph"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.run(&stdout); err != nil {
 		t.Fatalf("graph mode: %v", err)
 	}
 
