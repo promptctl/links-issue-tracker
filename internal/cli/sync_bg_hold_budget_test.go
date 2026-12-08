@@ -218,10 +218,11 @@ func traceRecordsNaming(t *testing.T, ws workspace.Info, text string) []string {
 	return records
 }
 
-// mirrorRun is a mirror run in-process on its own goroutine, so a test can act
-// on the live store while the mirror's push is in flight.
+// mirrorRun is a run in-process on its own goroutine, so a test can act on
+// the live store while the mirror's push is in flight.
 type mirrorRun struct {
 	done chan mirrorResult
+	out  *lockedBuffer
 }
 
 type mirrorResult struct {
@@ -237,7 +238,7 @@ func (r mirrorRun) wait(t *testing.T) mirrorResult {
 	case res := <-r.done:
 		return res
 	case <-time.After(suiteenv.StallBound):
-		t.Fatalf("the mirror run was still going after %s", suiteenv.StallBound)
+		t.Fatalf("the run was still going after %s:\noutput:\n%s", suiteenv.StallBound, r.out.String())
 		return mirrorResult{}
 	}
 }
@@ -251,15 +252,29 @@ type mirrorRig struct {
 	base, root string
 }
 
-// startMirror starts the mirror's hidden subcommand on its own goroutine,
-// handed what a command in root hands the mirror it spawns, with its push
-// deadline started on timer. The run is cancelled when the test ends, and a
-// run that outlives that by the stall bound fails it.
+// startMirror starts the mirror's hidden subcommand, handed what a command in
+// root hands the mirror it spawns, with its push deadline started on timer.
 func (r *mirrorRig) startMirror(timer deadline.Timer) mirrorRun {
 	out := &lockedBuffer{}
 	inv := dirInvocation(r.t, r.root, out, out, workerArgv(r.t, r.root, backgroundMirrorSubcommand))
 	inv.Stdin = strings.NewReader(workerHandoffStdin(r.t, r.root))
 	inv.PushDeadline = timer
+	return r.start(inv, out)
+}
+
+// run runs args in root to its end. A run still going at the suite's stall
+// bound is hung, and fails the test.
+func (r *mirrorRig) run(args ...string) (string, error) {
+	r.t.Helper()
+	out := &lockedBuffer{}
+	res := r.start(dirInvocation(r.t, r.root, out, out, args), out).wait(r.t)
+	return res.out.String(), res.err
+}
+
+// start runs inv in-process on its own goroutine, writing to out. The run is
+// cancelled when the test ends and waited for, so no run outlives the test
+// that started it; one still going the stall bound after that fails it.
+func (r *mirrorRig) start(inv Invocation, out *lockedBuffer) mirrorRun {
 	ctx, cancel := context.WithCancel(context.Background())
 	done, finished := make(chan mirrorResult, 1), make(chan struct{})
 	go func() {
@@ -271,25 +286,10 @@ func (r *mirrorRig) startMirror(timer deadline.Timer) mirrorRun {
 		select {
 		case <-finished:
 		case <-time.After(suiteenv.StallBound):
-			r.t.Errorf("the mirror run outlived its test by %s", suiteenv.StallBound)
+			r.t.Errorf("Run(%v) outlived its test by %s", inv.Args, suiteenv.StallBound)
 		}
 	})
-	return mirrorRun{done: done}
-}
-
-// run runs args in root in-process. A run still going at the suite's stall
-// bound is hung, and fails the test.
-func (r *mirrorRig) run(args ...string) (string, error) {
-	out := &lockedBuffer{}
-	errCh := make(chan error, 1)
-	go func() { errCh <- Run(context.Background(), dirInvocation(r.t, r.root, out, out, args)) }()
-	select {
-	case err := <-errCh:
-		return out.String(), err
-	case <-time.After(suiteenv.StallBound):
-		r.t.Fatalf("Run(%v) still blocked after %s:\noutput:\n%s", args, suiteenv.StallBound, out.String())
-		return "", nil
-	}
+	return mirrorRun{done: done, out: out}
 }
 
 // await waits for signal, the moment what happened. A mirror run that ends
