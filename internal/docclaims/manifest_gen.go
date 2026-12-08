@@ -504,6 +504,7 @@ var Manifest = []Claim{
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit purge <id> [--yes]", Src: "usage: lit purge <id> [--yes]"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit quickstart", Src: "deeper guidance: lit quickstart "},
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit show <id>", Src: "usage: lit show <id> [--field <name>[,<name>...]]"},
+	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit snapshots list", Src: "downgrade: schema reversed to v%d but installing prior binary failed: %w\n\nrecover by either:\n  - installing %s manually (download from %s), then re-running lit; or\n  - restoring the pre-downgrade snapshot via `lit snapshots list` + `lit snapshots restore <name>`%s"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit snapshots restore <name>", Src: "usage: lit snapshots restore <name>"},
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit start <id>", Src: "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit move` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. "},
 	{Doc: "doc-v1-total/inventories/inventory-cli-issue.md", Text: "lit start <id> --take", Src: "Rerun with `--take` to take the lane over, or run `lit next` for work nobody else holds. `--take` on `lit move` acts on the ticket and leaves the hold where it is; `lit start <id> --take` moves the hold to you. "},

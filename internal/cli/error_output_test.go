@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dolthub/dolt/go/store/nbs"
+
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
 	"github.com/promptctl/links-issue-tracker/internal/backup"
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -52,6 +54,7 @@ var reasonCodes = map[string]int{
 	"scope_narrowed":              6,
 	"state_already_holds":         6,
 	"stored_prefix_refused":       3,
+	"store_root_missing":          7,
 	"sync_divergence":             5,
 	"takeover_unconfirmed":        3,
 	"template_shape_refused":      3,
@@ -268,6 +271,7 @@ func TestCommandErrorReason(t *testing.T) {
 		// A genuine fault reaching the same surface keeps its own reason: the
 		// arms above dispatch on their concrete types, so they shadow nothing.
 		{"genuine fault still classifies", CorruptionError{Message: "integrity_check failed"}, "corruption_detected"},
+		{"a store whose journal lost its manifest's root", errors.Join(fmt.Errorf("chunk journal j holds no root record and %w r", nbs.ErrManifestRootNotHeld)), "store_root_missing"},
 		{"a read refuses a parent loop", storage.ParentCycleError{Cycle: []model.ID{"lit-a", "lit-b"}}, "parent_cycle"},
 		{"doctor's corruption caused by a parent loop", CorruptionError{Message: "parent cycle: lit-a -> lit-b", Cause: storage.ParentCycleError{Cycle: []model.ID{"lit-a", "lit-b"}}}, "parent_cycle"},
 		// A container action carries its own split: the request the children

@@ -15,7 +15,7 @@ one below carries the condition that would let it be deleted.
 
 | Module in `go.mod` | Upstream | What `lit` builds | Branch | Current pin |
 | --- | --- | --- | --- | --- |
-| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208030143-3b9d9fc493c6` |
+| `github.com/dolthub/dolt/go` | [dolthub/dolt](https://github.com/dolthub/dolt) | [promptctl/dolt](https://github.com/promptctl/dolt) | `lit` | `v0.40.5-0.20261208033047-6e57e8aa4a49` |
 | `github.com/dolthub/go-mysql-server` | [dolthub/go-mysql-server](https://github.com/dolthub/go-mysql-server) | [promptctl/go-mysql-server](https://github.com/promptctl/go-mysql-server) | `lit` | `v0.20.1-0.20261206064633-0be54331e430` |
 | `github.com/dolthub/driver/v2` | [dolthub/driver](https://github.com/dolthub/driver) | [`./internal/vendor/dolthub-driver`](internal/vendor/dolthub-driver) | — | `v2.4.2-0.20261202085344-278c39ebc005` |
 
@@ -573,15 +573,16 @@ a second.
   only for a journal holding a root record; Patch 27 opens one holding none.
 - `ChunkJournal.Close` goes through `closeBackingManifest`, which writes the
   manifest only when it is missing or names other table files. `Update`'s and
-  `UpdateGCGen`'s manifest writes are untouched, so conjoin and GC record the
-  root and sync before anything they delete.
+  `UpdateGCGen`'s manifest writes stay, so conjoin and GC record the root and
+  sync before anything they delete; Patch 27 syncs the journal before each.
 - `cutTail` truncates and syncs only when there is a tail to cut, and a
   writable open syncs the journal before it saves an index record, so the
   journal stays ahead of the index.
 
 Two consequences to keep in mind. The manifest's root stands behind the journal
 in normal running, where upstream leaves it there only after a crash, so read a
-root through the journal, never out of the manifest. A read-only store that
+root through the journal, never out of the manifest; only a journal holding no
+root record opens at its manifest's root (Patch 27). A read-only store that
 opened before its journal existed does read the manifest's, and keeps it across
 a rebase; lit's engines never rebase. And a writable open syncs only a tail it
 cuts, so a root a killed writer wrote but never synced can be read at that open
@@ -835,8 +836,10 @@ leaves lit no way to cut the padding but to parse the record format itself.
 #### Patch 27 — a manifest names a root only after the journal's chunk records are on disk
 
 `go/store/nbs/journal.go`, `go/store/nbs/journal_writer.go`, plus
-`go/store/nbs/journal_root_test.go` and the `EmptyJournal` case of
-`TestChunkJournalBootstrapMissingRootRecord` in `go/store/nbs/journal_test.go`.
+`go/store/nbs/journal_root_test.go`, the `EmptyJournal` case of
+`TestChunkJournalBootstrapMissingRootRecord` in `go/store/nbs/journal_test.go`,
+and `TestJournalWriterCloseReleasesTheFileWhenItsFlushFails` in
+`go/store/nbs/journal_writer_test.go`.
 
 `Update` wrote the manifest naming a commit's root before `commitRootHash` wrote
 out the journal's buffered chunk records. A new store's first commit, killed
@@ -845,18 +848,22 @@ The open of that journal, which holds no root record, served the root, a
 writable one recorded it, and every open after failed "root hash doesn't
 exist".
 
-- `flushToBackingManifest`, the one path by which the journal writes the
-  manifest, first syncs the journal's unsynced chunk records
-  (`journalWriter.syncChunks`). `Close` writes the manifest before it closes the
-  writer, so its write takes the same path. A write with nothing unsynced syncs
-  nothing.
+- `flushToBackingManifest`, the path by which the journal writes every manifest
+  that can name a root its records hold, first syncs the journal's chunk records
+  (`journalWriter.syncChunks`), whatever this process wrote: a tail an earlier
+  process wrote and was killed before syncing is no more durable than a record
+  buffered here. `Close` writes the manifest before it closes the writer, so its
+  write takes the same path. The writer's own `Close` closes its files when its
+  flush fails, so a failed manifest write leaves no descriptor open.
 - `requireManifestRootHeld` runs before an open serves the root of a manifest
   naming the journal, for a journal holding no root record, or records it into
   a journal it creates. The root's chunk must be among the journal's records or
   in a table file the manifest names; otherwise the open fails with
-  `errManifestRootNotHeld`, naming the journal and the root, writable or
-  read-only. A manifest naming no journal, a `DOLT_GC`'s, keeps its root in table
-  files, of an older generation after `newgen-to-oldgen`, and is served.
+  `ErrManifestRootNotHeld`, naming the journal and the root, writable or
+  read-only. lit gives it the reason `store_root_missing`, exit 7, whose
+  remediation names `lit snapshots restore` rather than a retry. A manifest
+  naming no journal, a `DOLT_GC`'s, keeps its root in table files, of an older
+  generation after `newgen-to-oldgen`, and is served.
 - The open reads the manifest before the journal, so a reader that sees a
   manifest's root finds the chunks the writer synced before writing it.
 - A writable open of a journal holding no root record reports once through the

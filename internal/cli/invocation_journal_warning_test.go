@@ -63,13 +63,13 @@ func TestAWriteThatRecoveredAJournalTailSaysSoOnItsEvent(t *testing.T) {
 // left when it died after a DOLT_GC between recreating the journal and recording
 // the store's root in it, keeps every ticket the store held and says so on its
 // event.
-func TestAWriteThatMetARootlessJournalSaysSoOnItsEvent(t *testing.T) {
+func TestAWriteThatMetAJournalHoldingNoRootRecordSaysSoOnItsEvent(t *testing.T) {
 	isolateEvents(t)
 	repo := newInitTestRepo(t)
 	epic := newEpicInDir(t, repo, "Compacted epic")
 	runCLIInDir(t, repo, "sync", "compact")
 	noms := nomsDir(t, repo)
-	if names := manifestNamesJournal(t, noms); names {
+	if manifestNamesJournal(t, noms) {
 		t.Fatal("the manifest lit sync compact left names the journal; the test needs a DOLT_GC's, which names none")
 	}
 	for _, name := range []string{chunks.JournalFileID, "journal.idx"} {
@@ -77,9 +77,7 @@ func TestAWriteThatMetARootlessJournalSaysSoOnItsEvent(t *testing.T) {
 			t.Fatalf("%s after lit sync compact: %v; a DOLT_GC deletes it", name, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(noms, chunks.JournalFileID), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	emptyJournal(t, noms)
 	logged := captureDoltLogger(t)
 
 	out := runCLIInDir(t, repo, "new", "--title", "after the crash", "--topic", "demo", "--type", "task", "--parent", epic)
@@ -88,15 +86,15 @@ func TestAWriteThatMetARootlessJournalSaysSoOnItsEvent(t *testing.T) {
 	listed := runCLIInDir(t, repo, "ls")
 	for _, title := range []string{"Compacted epic", "after the crash"} {
 		if !strings.Contains(listed, title) {
-			t.Errorf("lit ls after the rootless open lists no %q:\n%s", title, listed)
+			t.Errorf("lit ls after the open of a journal holding no root record lists no %q:\n%s", title, listed)
 		}
 	}
 }
 
 // A store whose journal lost every record while its manifest still names the
-// journal holds no chunk for the manifest's root: every command, read or
-// write, fails naming the journal, and leaves the manifest as it was.
-// [LAW:no-silent-failure]
+// journal holds no chunk for the manifest's root: a read and a write each fail
+// naming the journal, on store_root_missing's exit, and leave the manifest as
+// it was. [LAW:no-silent-failure]
 func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	isolateEvents(t)
@@ -106,23 +104,22 @@ func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
 	if !manifestNamesJournal(t, noms) {
 		t.Fatal("the manifest names no journal; the test needs one whose root only the journal holds")
 	}
-	journal := filepath.Join(noms, chunks.JournalFileID)
-	if err := os.Truncate(journal, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(noms, "journal.idx")); err != nil {
-		t.Fatal(err)
-	}
+	emptyJournal(t, noms)
 	manifest := filepath.Join(noms, "manifest")
 	before, err := os.ReadFile(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	journal := filepath.Join(noms, chunks.JournalFileID)
 	for _, args := range [][]string{{"ls"}, {"new", "--title", "never lands", "--topic", "demo", "--type", "task"}} {
 		out, err := runCLIInDirAllowError(t, repo, args...)
 		if err == nil || !strings.Contains(err.Error(), "chunk journal "+journal+" holds no root record and the store holds no chunk for its manifest's root") {
 			t.Errorf("lit %s = %v (output %q), want the refusal naming %s", args[0], err, out, journal)
+		}
+		ev := lastEvent(t)
+		if ev.ExitCode != ExitCorruption || ev.Reason != reasonStoreRootMissing.String() {
+			t.Errorf("lit %s event = exit %d reason %q, want exit %d reason %q", args[0], ev.ExitCode, ev.Reason, ExitCorruption, reasonStoreRootMissing)
 		}
 		after, err := os.ReadFile(manifest)
 		if err != nil {
@@ -131,6 +128,15 @@ func TestAStoreWhoseJournalLostItsRecordsIsRefusedByName(t *testing.T) {
 		if !bytes.Equal(before, after) {
 			t.Errorf("lit %s rewrote the manifest", args[0])
 		}
+	}
+}
+
+// emptyJournal leaves the chunk journal of the store at noms an empty file,
+// creating it where there is none.
+func emptyJournal(t *testing.T, noms string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(noms, chunks.JournalFileID), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
