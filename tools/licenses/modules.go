@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"text/template"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
+	"gopkg.in/yaml.v3"
 )
 
 // Module is one Go module in scope for license accounting: the coordinate
@@ -216,17 +221,121 @@ const moduleFields = `{{.Path}}` + "\t" + `{{.Version}}` + "\t" + `{{.Dir}}` + "
 // module rather than twice against two different shapes of dot.
 const linkedModuleTemplate = `{{if and .Module (not .Module.Main)}}{{with .Module}}` + moduleFields + `{{end}}{{end}}`
 
-// LinkedModules resolves the set of external modules actually compiled into
-// pkg (e.g. "./cmd/lit") — the same set `go build` would link — via `go list
-// -deps`. [LAW:effects-at-boundaries] this is the one place the tool shells
-// out; parseModuleList below is pure and independently testable.
+type releaseTarget struct{ Goos, Goarch string }
+type releaseBuild struct {
+	ID, Main, Binary                        string
+	Goos, Goarch, Env, Flags, Tags, Ldflags []string
+	Ignore                                  []releaseTarget
+}
+
+// Resolve target-dependent values through the same Go template variables
+// used by this release config. An unsupported expression fails the scan.
+func (b releaseBuild) listCommand(pkg string, target releaseTarget) (*exec.Cmd, error) {
+	render := func(inputs []string) ([]string, error) {
+		var out []string
+		for _, input := range inputs {
+			t, err := template.New("release").Option("missingkey=error").Parse(input)
+			if err != nil {
+				return nil, err
+			}
+			var value strings.Builder
+			if err := t.Execute(&value, struct{ Os, Arch string }{target.Goos, target.Goarch}); err != nil {
+				return nil, err
+			}
+			if value.Len() > 0 {
+				out = append(out, value.String())
+			}
+		}
+		return out, nil
+	}
+	flags, err := render(b.Flags)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := render(b.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if len(tags) > 0 {
+		flags = append(flags, "-tags="+strings.Join(tags, ","))
+	}
+	env, err := render(b.Env)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"list"}, flags...)
+	args = append(args, "-deps", "-f", linkedModuleTemplate, "--", pkg)
+	cmd := exec.Command("go", args...)
+	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Env = append(cmd.Env, "GOOS="+target.Goos, "GOARCH="+target.Goarch, "GOWORK=off")
+	return cmd, nil
+}
+
+// LinkedModules takes the union of external modules selected by go list -deps
+// across the shipped lit targets. The release matrix controls build tags, cgo,
+// OS, and architecture. parseModuleList deduplicates their module records.
 func LinkedModules(pkg string) ([]Module, error) {
-	cmd := exec.Command("go", "list", "-deps", "-f", linkedModuleTemplate, pkg)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("go list -deps %s: %w\n%s", pkg, err, stderr.String())
+	moduleCmd := exec.Command("go", "env", "GOMOD")
+	moduleCmd.Env = append(moduleCmd.Environ(), "GOWORK=off")
+	mod, err := moduleCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("locate release module: %w", err)
+	}
+	config, err := os.ReadFile(filepath.Join(filepath.Dir(strings.TrimSpace(string(mod))), ".goreleaser.yml"))
+	if err != nil {
+		return nil, fmt.Errorf("read release build matrix: %w", err)
+	}
+	var release struct{ Builds []yaml.Node }
+	if err := yaml.Unmarshal(config, &release); err != nil {
+		return nil, fmt.Errorf("parse release build matrix: %w", err)
+	}
+	var stdout bytes.Buffer
+	count := 0
+	for _, node := range release.Builds {
+		var id struct{ ID string }
+		if err := node.Decode(&id); err != nil {
+			return nil, err
+		}
+		if id.ID != "lit" {
+			continue
+		}
+		// Fail closed when the release starts using an unknown selector.
+		data, err := yaml.Marshal(node)
+		if err != nil {
+			return nil, err
+		}
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		decoder.KnownFields(true)
+		var build releaseBuild
+		if err := decoder.Decode(&build); err != nil {
+			return nil, fmt.Errorf("unsupported lit release build: %w", err)
+		}
+		if build.Main != "./cmd/lit" {
+			return nil, fmt.Errorf("release build main %q does not identify ./cmd/lit", build.Main)
+		}
+		for _, osName := range build.Goos {
+			for _, arch := range build.Goarch {
+				if slices.ContainsFunc(build.Ignore, func(skip releaseTarget) bool {
+					return (skip.Goos == "" || skip.Goos == osName) && (skip.Goarch == "" || skip.Goarch == arch)
+				}) {
+					continue
+				}
+				cmd, err := build.listCommand(pkg, releaseTarget{osName, arch})
+				if err != nil {
+					return nil, fmt.Errorf("release build inputs: %w", err)
+				}
+				cmd.Stdout = &stdout
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				if err := cmd.Run(); err != nil {
+					return nil, fmt.Errorf("go list -deps %s for %s/%s: %w\n%s", pkg, osName, arch, err, stderr.String())
+				}
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("release configuration selects no targets for lit")
 	}
 	return parseModuleList(stdout.String())
 }

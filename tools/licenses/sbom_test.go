@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // wireBOM is a consumer's-eye view of the encoded SBOM: only the fields a
@@ -105,15 +107,24 @@ var synthEntries = []Entry{
 	{Module: Module{Path: "example.com/mystery", Version: "v1.0.0"}, LicenseName: unclassifiedLicense, PackageURL: goModulePURL("example.com/mystery", "v1.0.0")},
 }
 
-func decodeSBOM(t *testing.T, entries []Entry, appVersion string) wireBOM {
+// A non-UTC input makes UTC normalization observable on the wire.
+func encodedSBOM(t *testing.T, entries []Entry, appVersion string) []byte {
 	t.Helper()
+	serial := uuid.MustParse("6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b")
+	timestamp := time.Date(2026, 8, 1, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, appVersion); err != nil {
+	if err := WriteSBOM(&buf, entries, appVersion, serial, timestamp); err != nil {
 		t.Fatalf("WriteSBOM: %v", err)
 	}
+	return buf.Bytes()
+}
+
+func decodeSBOM(t *testing.T, entries []Entry, appVersion string) wireBOM {
+	t.Helper()
+	data := encodedSBOM(t, entries, appVersion)
 	var bom wireBOM
-	if err := json.Unmarshal(buf.Bytes(), &bom); err != nil {
-		t.Fatalf("emitted SBOM is not valid JSON: %v\n%s", err, buf.String())
+	if err := json.Unmarshal(data, &bom); err != nil {
+		t.Fatalf("emitted SBOM is not valid JSON: %v\n%s", err, data)
 	}
 	return bom
 }
@@ -132,11 +143,11 @@ func TestWriteSBOMWireContract(t *testing.T) {
 	if bom.SpecVersion != "1.6" {
 		t.Errorf("specVersion = %q, want 1.6 (the version cyclonedx-cli validates)", bom.SpecVersion)
 	}
-	if !strings.HasPrefix(bom.SerialNumber, "urn:uuid:") {
-		t.Errorf("serialNumber = %q, want a urn:uuid:", bom.SerialNumber)
+	if want := "urn:uuid:6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"; bom.SerialNumber != want {
+		t.Errorf("serialNumber = %q, want %q (the serial WriteSBOM was handed, as a URN)", bom.SerialNumber, want)
 	}
-	if bom.Metadata.Timestamp == "" {
-		t.Error("metadata.timestamp is empty")
+	if want := "2026-08-01T12:30:00Z"; bom.Metadata.Timestamp != want {
+		t.Errorf("metadata.timestamp = %q, want %q (the instant WriteSBOM was handed, in UTC)", bom.Metadata.Timestamp, want)
 	}
 	if bom.Metadata.Component.Name != "lit" || bom.Metadata.Component.Version != "1.2.3" {
 		t.Errorf("metadata.component = %+v, want name lit version 1.2.3", bom.Metadata.Component)
@@ -204,14 +215,11 @@ func TestWriteSBOMComponentFields(t *testing.T) {
 func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 	t.Parallel()
 	entries := realEntries(t)
-	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, entries, "9.9.9"); err != nil {
-		t.Fatalf("WriteSBOM: %v", err)
-	}
+	data := encodedSBOM(t, entries, "9.9.9")
 	var doc struct {
 		Components []map[string]any `json:"components"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 	}
 
@@ -267,16 +275,13 @@ func TestSBOMLicenseArmsAreExclusive(t *testing.T) {
 // Go test covers. Decoding the component into a generic map is what lets the
 // test distinguish an absent key from an empty string. [LAW:verifiable-goals]
 func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
-	var buf bytes.Buffer
-	if err := WriteSBOM(&buf, synthEntries, ""); err != nil {
-		t.Fatalf("WriteSBOM: %v", err)
-	}
+	data := encodedSBOM(t, synthEntries, "")
 	var doc struct {
 		Metadata struct {
 			Component map[string]any `json:"component"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 	}
 	comp := doc.Metadata.Component
@@ -291,22 +296,14 @@ func TestWriteSBOMOmitsEmptyAppVersion(t *testing.T) {
 	}
 }
 
-// TestBuildSBOMDeterministic pins reproducibility: for a fixed inventory and
+// TestWriteSBOMDeterministic pins reproducibility: for a fixed inventory and
 // fixed serial + timestamp, the encoded document is byte-identical run to run.
-// The two genuinely-varying fields (serial, timestamp) are parameters here, so
+// The two genuinely-varying fields (serial, timestamp) are parameters, so
 // only real inventory changes can change the output — the property that makes
 // a released SBOM diffable across versions. [LAW:effects-at-boundaries]
-func TestBuildSBOMDeterministic(t *testing.T) {
-	ts := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
-	const serial = "urn:uuid:00000000-0000-0000-0000-000000000000"
-
+func TestWriteSBOMDeterministic(t *testing.T) {
 	encode := func() []byte {
-		bom := buildSBOM(synthEntries, "1.2.3", serial, ts)
-		var buf bytes.Buffer
-		if err := encodeSBOM(&buf, bom); err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		return buf.Bytes()
+		return encodedSBOM(t, synthEntries, "1.2.3")
 	}
 
 	if !bytes.Equal(encode(), encode()) {
@@ -530,11 +527,8 @@ func TestSBOMPedigreeRecordsBothReplacementShapes(t *testing.T) {
 		var doc struct {
 			Components []map[string]any `json:"components"`
 		}
-		var buf bytes.Buffer
-		if err := WriteSBOM(&buf, replacementEntries, "1.2.3"); err != nil {
-			t.Fatalf("WriteSBOM: %v", err)
-		}
-		if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		data := encodedSBOM(t, replacementEntries, "1.2.3")
+		if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatalf("emitted SBOM is not valid JSON: %v", err)
 		}
 		for _, c := range doc.Components {
