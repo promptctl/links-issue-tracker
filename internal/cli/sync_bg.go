@@ -396,7 +396,7 @@ func backgroundMirrorLeaf() bareLeaf {
 			// Replaced on the worker's one Info, so the cycle and everything after
 			// it read the same remotes. [LAW:one-source-of-truth]
 			ws.Remotes = ws.Remotes.Reread()
-			attempted := mirrorCycle(ctx, inv.Stderr, inv.Env, inv.Stdout, ws, handed, stopAnswering)
+			attempted := mirrorCycle(ctx, inv, ws, handed, stopAnswering)
 			// Released only after the cycle's engine has closed (mirrorCycle's
 			// deferred Close), so the lock brackets the whole session. The kernel
 			// drops the flock on process exit, so an unlock error cannot strand
@@ -731,7 +731,8 @@ func (p pushedHead) liveStoreStep() liveStoreStep {
 //
 // The push — performSyncPush clears nothing here (the take already did, see
 // takeMirrorClone) and completes the attempt's outcome record on every path —
-// runs under the run's push deadline. Nothing on the live store waits on it,
+// runs under the run's push deadline, started on the run's timer
+// (Invocation.PushDeadline). Nothing on the live store waits on it,
 // but the mirror process holds the single-flight lock for its whole run and
 // every mirror spawned meanwhile loses that race and exits, so a transport
 // that stalls would stop pushes for as long as it cared to. The deadline
@@ -756,7 +757,8 @@ func (p pushedHead) liveStoreStep() liveStoreStep {
 // push= too, under its own deadline; its share is history_bound.elapsed_ms.
 // Only a cycle that holds the single-flight lock writes: a mirror that loses
 // the race stays silent, as the quiescence property requires.
-func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, handed configRead, stopAnswering func()) (attempted bool) {
+func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed configRead, stopAnswering func()) (attempted bool) {
+	stderr, env, log := inv.Stderr, inv.Env, inv.Stdout
 	owner := ownerOn(handed)
 	deadlines := env.Deadlines()
 	start := time.Now()
@@ -772,7 +774,7 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 	fmt.Fprintf(log, "%s mirror hold released step=clone elapsed=%s\n", time.Now().UTC().Format(time.RFC3339), held.Round(time.Millisecond))
 
 	pushStart := time.Now()
-	pushCtx, cancel := context.WithTimeout(ctx, deadlines.MirrorPush())
+	pushCtx, cancel := inv.PushDeadline.Start(ctx, deadlines.MirrorPush())
 	defer cancel()
 	// ending is the error the attempt ended on, every step's verdict on the
 	// push deadline already taken inside it where that step returned. A push
@@ -783,7 +785,7 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 	var landed pushedHead
 	var openElapsed time.Duration
 	attempted = func() bool {
-		session, closeStore, err := openSyncSessionAt(pushCtx, env, stderr, clone.databasePath, ws.WorkspaceID)
+		session, closeStore, err := openSyncSessionAt(pushCtx, env, inv.SyncEngines, stderr, clone.databasePath, ws.WorkspaceID)
 		openElapsed = time.Since(pushStart)
 		if err != nil {
 			ending = cutByPushDeadline(pushCtx, ctx, deadlines, fmt.Errorf("open sync store on the clone: %w", err))
@@ -796,7 +798,7 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 	}()
 	pushElapsed := time.Since(pushStart)
 
-	record, recordHeld := liveStoreLearns(ctx, stderr, env, log, ws, clone.liveClone, landed, handed)
+	record, recordHeld := liveStoreLearns(ctx, stderr, env, inv.SyncEngines, log, ws, clone.liveClone, landed, handed)
 	fmt.Fprintf(log, "%s mirror cycle end attempted=%t push_deadline_cut=%t hold=%s record=%s ref=%s open=%s push=%s elapsed=%s\n",
 		time.Now().UTC().Format(time.RFC3339), attempted, pushDeadlineCutOf(ending),
 		held.Round(time.Millisecond), recordHeld.Round(time.Millisecond), record, openElapsed.Round(time.Millisecond), pushElapsed.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
@@ -814,12 +816,12 @@ func mirrorCycle(ctx context.Context, stderr io.Writer, env environ.Env, log io.
 // so it lands the clone's fetch and follows the same re-root, which arrives
 // at the hashes the clone pushed. [LAW:one-source-of-truth] the tracking ref
 // still says where the remote is, through the receive's own landing.
-func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, log io.Writer, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) (record store.PushedHeadRecord, recordHeld time.Duration) {
+func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, engines SyncEngineOpener, log io.Writer, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) (record store.PushedHeadRecord, recordHeld time.Duration) {
 	step := landed.liveStoreStep()
 	var stepErr error
 	switch step {
 	case liveStoreReceives:
-		stepErr = receivePushedReRoot(ctx, stderr, env, ws, clone, landed, handed)
+		stepErr = receivePushedReRoot(ctx, stderr, env, engines, ws, clone, landed, handed)
 		fmt.Fprintf(log, "%s mirror step=receive_reroot received=%t err=%v\n", time.Now().UTC().Format(time.RFC3339), stepErr == nil, stepErr)
 	case liveStoreRecords:
 		recordStart := time.Now()
@@ -866,9 +868,9 @@ func liveStoreLearns(ctx context.Context, stderr io.Writer, env environ.Env, log
 // of post-fetch stops and leaves writing it to the automatic receive, which
 // fetches past the head this push moved and counts its own stop
 // (leaveUnsettledRun). The landing holds under the receive's own deadline.
-func receivePushedReRoot(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) error {
+func receivePushedReRoot(ctx context.Context, stderr io.Writer, env environ.Env, engines SyncEngineOpener, ws workspace.Info, clone liveClone, landed pushedHead, handed configRead) error {
 	target := syncTarget{remote: landed.remote, branch: landed.branch, skip: syncTargetReady}
-	outcome, closeLive := performSyncReceive(ctx, stderr, env, ws, clone, receiveFetch{target: target, pruned: landed.pruned}, leaveUnsettledRun(ws.DatabasePath), handed)
+	outcome, closeLive := performSyncReceive(ctx, stderr, env, engines, ws, clone, receiveFetch{target: target, pruned: landed.pruned}, leaveUnsettledRun(ws.DatabasePath), handed)
 	if err := closeLive(); err != nil {
 		fmt.Fprintf(stderr, "lit: on-change mirror: live store not closed cleanly after receiving its re-rooted push: %v\n", err)
 	}

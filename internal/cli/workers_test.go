@@ -113,8 +113,9 @@ func workerRun(t testing.TB, stderr io.Writer) Invocation {
 	return dirInvocation(t, t.TempDir(), io.Discard, stderr, nil)
 }
 
-// An invocation built without a worker launcher, or with an environment that
-// carries no run facts, is refused, where the same invocation given both runs.
+// An invocation built without a worker launcher, a sync engine opener or a
+// push-deadline timer, or with an environment that carries no run facts, is
+// refused, where the same invocation given all four runs.
 func TestRunRefusesAnInvocationGivenNoWorkersOrRunFacts(t *testing.T) {
 	t.Parallel()
 	inv := dirInvocation(t, t.TempDir(), io.Discard, io.Discard, []string{"version"})
@@ -122,8 +123,10 @@ func TestRunRefusesAnInvocationGivenNoWorkersOrRunFacts(t *testing.T) {
 		t.Fatalf("lit version with workers and run facts: %v", err)
 	}
 	for name, drop := range map[string]func(*Invocation){
-		"worker launcher": func(inv *Invocation) { inv.Workers = nil },
-		"run facts":       func(inv *Invocation) { inv.Env = inv.Env.WithFacts(runfacts.Facts{}) },
+		"worker launcher":     func(inv *Invocation) { inv.Workers = nil },
+		"sync engine opener":  func(inv *Invocation) { inv.SyncEngines = nil },
+		"push-deadline timer": func(inv *Invocation) { inv.PushDeadline = nil },
+		"run facts":           func(inv *Invocation) { inv.Env = inv.Env.WithFacts(runfacts.Facts{}) },
 	} {
 		given := inv
 		drop(&given)

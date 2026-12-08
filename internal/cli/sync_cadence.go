@@ -91,7 +91,7 @@ func maybeAutoSyncAfterCommand(ctx context.Context, inv Invocation, accessMode a
 	// "nothing else collects this store" case, as the one workspace that
 	// silently loses its backstop. [LAW:decomposition]
 	if accessMode.Writes() {
-		maintainInline(ctx, inv.Stderr, inv.Env, ws)
+		maintainInline(ctx, inv.Stderr, inv.Env, inv.SyncEngines, ws)
 	}
 }
 

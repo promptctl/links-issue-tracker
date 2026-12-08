@@ -71,8 +71,8 @@ func removeReceiveClone(stderr io.Writer, clone liveClone) {
 // network; the clone holds the live store's remotes as of the take. The
 // returned error is a could-not-attempt failure (the open, the target); a
 // fetch that ran and failed is receiveFetch.fetchErr.
-func fetchIntoClone(ctx context.Context, stderr io.Writer, env environ.Env, ws workspace.Info, clone liveClone) (fetch receiveFetch, err error) {
-	session, closeClone, err := openSyncSessionAt(ctx, env, stderr, clone.databasePath, ws.WorkspaceID)
+func fetchIntoClone(ctx context.Context, stderr io.Writer, env environ.Env, engines SyncEngineOpener, ws workspace.Info, clone liveClone) (fetch receiveFetch, err error) {
+	session, closeClone, err := openSyncSessionAt(ctx, env, engines, stderr, clone.databasePath, ws.WorkspaceID)
 	if err != nil {
 		return receiveFetch{}, fmt.Errorf("open sync store on the receive's clone: %w", err)
 	}

@@ -119,7 +119,7 @@ func runLitIn(t *testing.T, dir string, env []string, budget time.Duration, args
 	inv := cli.Invocation{
 		Dir: cli.WorkingDirOf(dir, nil), Args: args, Env: environ.Of(env).WithFacts(facts),
 		Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
-		Workers: noWorkers,
+		Workers: noWorkers, SyncEngines: cli.EmbeddedSyncEngines(), PushDeadline: deadline.WallClock{},
 	}
 	if err := cli.Run(ctx, inv); err != nil {
 		return cli.WriteCommandError(&stderr, err), stdout.String(), stderr.String()

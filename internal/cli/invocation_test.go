@@ -13,6 +13,7 @@ import (
 
 	"github.com/promptctl/links-issue-tracker/internal/config"
 	"github.com/promptctl/links-issue-tracker/internal/config/configtest"
+	"github.com/promptctl/links-issue-tracker/internal/deadline"
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/pathspec"
@@ -25,7 +26,7 @@ import (
 // deadlines are the suite's, and its workers refuse every start
 // (refusedWorkers): a test that starts real ones sets them on the invocation.
 func dirInvocation(t testing.TB, dir string, stdout, stderr io.Writer, args []string) Invocation {
-	return Invocation{Dir: WorkingDirOf(dir, nil), Args: args, Env: runEnv(t), Stdin: strings.NewReader(""), Stdout: stdout, Stderr: stderr, Workers: refusedWorkers(t)}
+	return Invocation{Dir: WorkingDirOf(dir, nil), Args: args, Env: runEnv(t), Stdin: strings.NewReader(""), Stdout: stdout, Stderr: stderr, Workers: refusedWorkers(t), SyncEngines: EmbeddedSyncEngines(), PushDeadline: deadline.WallClock{}}
 }
 
 // runEnvs holds each test's own environment entries, keyed by test name, so a
