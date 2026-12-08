@@ -2020,6 +2020,34 @@ type retentionWrite struct {
 	actor        string
 	changes      []model.FieldChange
 	post         model.Issue
+	rank         retentionRank
+}
+
+// retentionRank is what a retention write does to the rank order around its
+// UPDATE: rankRestore for a restore of an issue holding a key, rankUntouched
+// for every other write. [LAW:types-are-the-program]
+type retentionRank interface {
+	aroundTx(ctx context.Context, tx *sql.Tx, now string, update func() error) error
+}
+
+// rankUntouched leaves the rank order as it is.
+type rankUntouched struct{}
+
+func (rankUntouched) aroundTx(_ context.Context, _ *sql.Tx, _ string, update func() error) error {
+	return update()
+}
+
+// retentionRankOf is the rank work a retention write from prior to next owes.
+// Rank space excludes a deleted issue, so a move from Deleted to Live returns
+// one to the rank order; an unranked one holds no key to return to, as
+// placedIssues reads "".
+func retentionRankOf(prior model.Issue, next model.Retention) retentionRank {
+	_, wasDeleted := prior.Retention().(model.Deleted)
+	_, isLive := next.(model.Live)
+	if wasDeleted && isLive && prior.Rank != "" {
+		return rankRestore{rankedIssue{id: prior.ID, rank: prior.Rank}}
+	}
+	return rankUntouched{}
 }
 
 func (w retentionWrite) postIssue() model.Issue     { return w.post }
@@ -2059,16 +2087,24 @@ func planRetentionTransition(issue model.Issue, actor string, reason string, act
 		actor:        actor,
 		changes:      changes,
 		post:         post,
+		rank:         retentionRankOf(issue, next),
 	}, nil
 }
 
 // applyTx writes a planned retention transition against tx. The UPDATE sets
 // only the columns the retention axis owns — updated_at plus the pair — so a
-// retention write restates no status column. [LAW:one-source-of-truth]
+// retention write restates no status column. [LAW:one-source-of-truth] It runs
+// inside w.rank, which does what the rank order is owed on either side of it.
 func (w retentionWrite) applyTx(ctx context.Context, s *Store, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at = ?, archived_at = ?, deleted_at = ? WHERE id = ?`,
-		w.now.Format(time.RFC3339Nano), w.nextArchived, w.nextDeleted, w.issueID); err != nil {
-		return fmt.Errorf("update issue retention: %w", err)
+	now := w.now.Format(time.RFC3339Nano)
+	if err := w.rank.aroundTx(ctx, tx, now, func() error {
+		if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at = ?, archived_at = ?, deleted_at = ? WHERE id = ?`,
+			now, w.nextArchived, w.nextDeleted, w.issueID); err != nil {
+			return fmt.Errorf("update issue retention: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	return s.recordEvent(ctx, tx, w.issueID, string(w.action), w.reason, w.actor, w.now, w.changes)
 }

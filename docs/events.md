@@ -389,6 +389,15 @@ A `lit rank set` that decided its write records these facts, and so does a `lit 
 
 A `lit rank set`, or a `lit import` running one, refused because two tickets share a key and the order would write the higher id above the lower records only `rank_set.refused_tie`: the pair, the one it would have written above first.
 
+## What a restore records
+
+A `lit restore`, or a `lit bulk restore`, that brings a ranked ticket back from the trash adds one entry to `rank.restores`, in `occurrences`, for each ticket it brought back. A ticket's rank key stays on it while it is deleted, and a deleted ticket is outside rank space, so another ticket can take that key in the meantime.
+
+| Key | Meaning |
+| --- | --- |
+| `rank.restore.issue` | The ticket brought back. |
+| `rank.restore.holders` | The live tickets holding the key it was deleted with, in the order they list. It took a new key directly before the first of them. `[]` when none did, and it kept its key. |
+
 ## What checking the config records
 
 A command runs on the project config in force in its store: an apply of the

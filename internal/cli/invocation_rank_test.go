@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -222,5 +223,33 @@ func TestAListingSaysHowDeepItsAncestryWent(t *testing.T) {
 	runCLIInDir(t, repo, "backlog")
 	if got := lastEvent(t).Counts["rank.ancestry_deepest"]; got != 2 {
 		t.Errorf("lit backlog over a leaf two levels down: rank.ancestry_deepest = %d, want 2", got)
+	}
+}
+
+// A restore says on its event what returning the ticket to the order decided:
+// the live tickets that had taken its key, and none when it kept its own.
+func TestARestoreSaysWhoHeldItsKey(t *testing.T) {
+	t.Parallel()
+	isolateEvents(t)
+	repo := newInitTestRepo(t)
+	newEpicInDir(t, repo, "a")
+	b := newEpicInDir(t, repo, "b")
+	c := newEpicInDir(t, repo, "c")
+	runCLIInDir(t, repo, "delete", c)
+	d := newEpicInDir(t, repo, "d")
+
+	runCLIInDir(t, repo, "restore", c)
+	assertRestoreOccurrence(t, lastEvent(t).Occurrences["rank.restores"], c, []any{d})
+
+	runCLIInDir(t, repo, "delete", b)
+	runCLIInDir(t, repo, "restore", b)
+	assertRestoreOccurrence(t, lastEvent(t).Occurrences["rank.restores"], b, []any{})
+}
+
+func assertRestoreOccurrence(t *testing.T, restores []any, issue string, holders []any) {
+	t.Helper()
+	want := map[string]any{"rank.restore.issue": issue, "rank.restore.holders": holders}
+	if len(restores) != 1 || !reflect.DeepEqual(restores[0], want) {
+		t.Errorf("rank.restores = %#v, want [%#v]", restores, want)
 	}
 }

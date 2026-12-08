@@ -124,6 +124,7 @@ func storedKey(t *testing.T, ctx context.Context, st *Store, id model.ID) string
 type rankWatch struct {
 	wrote    []int
 	respaces []Respace
+	restores []RankRestore
 }
 
 func (w *rankWatch) on(ctx context.Context) context.Context {
@@ -133,6 +134,7 @@ func (w *rankWatch) on(ctx context.Context) context.Context {
 		ReadParentEdges: func(int) {},
 		Ancestry:        func(storage.AncestryShape) {},
 		RankSet:         func(RankSetAccount) {},
+		Restored:        func(r RankRestore) { w.restores = append(w.restores, r) },
 	})
 }
 
