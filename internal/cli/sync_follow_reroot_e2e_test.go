@@ -104,7 +104,12 @@ func syncHeadAndBranch(t *testing.T, dir string) (head, branch string) {
 	if err != nil {
 		t.Fatalf("open sync session at %s: %v", dir, err)
 	}
-	defer func() { _ = closeStore() }()
+	defer func() {
+		if err := closeStore(); err != nil {
+			// [LAW:no-silent-failure] A failed session close is part of this read's result.
+			t.Errorf("close sync session at %s: %v", dir, err)
+		}
+	}()
 	status, err := session.syncer.SyncStatus(context.Background())
 	if err != nil {
 		t.Fatalf("SyncStatus(%s): %v", dir, err)

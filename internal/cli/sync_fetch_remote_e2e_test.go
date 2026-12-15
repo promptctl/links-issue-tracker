@@ -73,28 +73,6 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 	setRunEnv(t, DisableAutoSyncEnvVar, "1")
 
 	remoteA, producer, consumer, _, epicID := twoClonesOverOneDoltRemote(t)
-	type branchHead struct {
-		branch string
-		head   string
-	}
-	storeHead := func(dir string) branchHead {
-		t.Helper()
-		ws := workspacetest.Resolved(t, runEnv(t), dir)
-		session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
-		if err != nil {
-			t.Fatalf("open sync session at %s: %v", dir, err)
-		}
-		defer func() {
-			if err := closeStore(); err != nil {
-				t.Errorf("close sync session at %s: %v", dir, err)
-			}
-		}()
-		status, err := session.syncer.SyncStatus(context.Background())
-		if err != nil {
-			t.Fatalf("SyncStatus(%s): %v", dir, err)
-		}
-		return branchHead{branch: status.Branch, head: status.HeadCommit}
-	}
 	fetchedHead := func(dir, branch string) string {
 		t.Helper()
 		ws := workspacetest.Resolved(t, runEnv(t), dir)
@@ -118,7 +96,7 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 	}
 
 	// Capture A's branch head before producing B's different Dolt state.
-	expectedA := storeHead(producer)
+	expectedAHead, expectedABranch := syncHeadAndBranch(t, producer)
 	remoteB := filepath.Join(filepath.Dir(consumer), "deep", "remote.git")
 	if err := os.MkdirAll(filepath.Dir(remoteB), 0o755); err != nil {
 		t.Fatalf("make directory for remote B: %v", err)
@@ -129,12 +107,12 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 	runGit(t, producer, "remote", "set-url", "origin", remoteB)
 	runCLIInDir(t, producer, "new", "--title", "remote-b-only", "--topic", "demo", "--type", "task", "--parent", epicID)
 	runCLIInDir(t, producer, "sync", "push")
-	expectedB := storeHead(producer)
-	if expectedA.branch != expectedB.branch {
-		t.Fatalf("source branches differ: A=%q, B=%q", expectedA.branch, expectedB.branch)
+	expectedBHead, expectedBBranch := syncHeadAndBranch(t, producer)
+	if expectedABranch != expectedBBranch {
+		t.Fatalf("source branches differ: A=%q, B=%q", expectedABranch, expectedBBranch)
 	}
-	if expectedA.head == expectedB.head {
-		t.Fatalf("source heads are identical (%s); the two remotes cannot be distinguished", expectedA.head)
+	if expectedAHead == expectedBHead {
+		t.Fatalf("source heads are identical (%s); the two remotes cannot be distinguished", expectedAHead)
 	}
 
 	linked := filepath.Join(filepath.Dir(consumer), "deep", "linked")
@@ -162,13 +140,13 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 		dir  string
 		want string
 	}{
-		{name: "A first", dir: consumer, want: expectedA.head},
-		{name: "B", dir: linked, want: expectedB.head},
-		{name: "A again", dir: consumer, want: expectedA.head},
+		{name: "A first", dir: consumer, want: expectedAHead},
+		{name: "B", dir: linked, want: expectedBHead},
+		{name: "A again", dir: consumer, want: expectedAHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runCLIInDir(t, tc.dir, "sync", "fetch")
-			if got := fetchedHead(tc.dir, expectedA.branch); got != tc.want {
+			if got := fetchedHead(tc.dir, expectedABranch); got != tc.want {
 				t.Fatalf("fetched head from %s = %s, want %s", tc.dir, got, tc.want)
 			}
 		})
