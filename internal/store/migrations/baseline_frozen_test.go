@@ -21,10 +21,9 @@ import (
 // [LAW:one-source-of-truth] The hash IS the schema-v1 identity. Two copies
 // (one here, one in some workflow yaml) would drift; one copy in Go, run
 // from the same code path in CI and `go test ./...`, cannot.
-// [LAW:types-are-the-program] Pinning the bytes encodes the strongest true
-// theorem about the file — "this is exactly what shipped" — at the type
-// level. Anything weaker (schema parser, table-set check) accepts edits
-// that change the registry's meaning while keeping the parsed shape equal.
+// The hash makes this test fail on any byte change; a schema parser or
+// table-set check could accept edits that change the registry's meaning while
+// keeping the parsed shape equal.
 const baselineFrozenHash = "e86c1aa36ebe70ddbaa2b18f18ee310c33dfce1f07fb3c2811a1d76385ad1fbb"
 
 // TestBaselineFileIsFrozen asserts the bytes of 00001_baseline.sql match the
