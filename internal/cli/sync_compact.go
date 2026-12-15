@@ -97,7 +97,13 @@ func maintainInline(ctx context.Context, inv Invocation, ws workspace.Info) {
 		recordBackstopFailure(stderr, env, ws, fmt.Errorf("open store for compaction: %w", err))
 		return
 	}
-	defer closeStore()
+	// The command remains complete, but a failed close still belongs in the
+	// backstop's durable failure trace. [LAW:no-silent-failure]
+	defer func() {
+		if err := closeStore(); err != nil {
+			recordBackstopFailure(stderr, env, ws, fmt.Errorf("close store after compaction: %w", err))
+		}
+	}()
 
 	maintainThrough(timeoutCtx, stderr, env, ws, m)
 }

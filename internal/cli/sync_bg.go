@@ -791,7 +791,16 @@ func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 			completeMirrorWithoutAttempt(ctx, stderr, env, ws, owner, ending, stopAnswering)
 			return false
 		}
-		defer closeStore()
+		defer func() {
+			if closeErr := closeStore(); closeErr != nil {
+				closeErr = fmt.Errorf("close sync store on the clone: %w", closeErr)
+				ending = errors.Join(ending, closeErr)
+				// The push may already have its own trace; the session's failed
+				// close is a separate ending that must also be visible.
+				// [LAW:no-silent-failure]
+				recordMirrorTraceError(stderr, env, ws, closeErr)
+			}
+		}()
 		landed, ending = mirrorOnce(pushCtx, ctx, stderr, env, session, ws)
 		return true
 	}()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/deadline"
+	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/suiteenv"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
@@ -435,6 +436,20 @@ func TestMaintainThroughRecordsEachOutcome(t *testing.T) {
 			t.Fatalf("trace detail = %q, want the reclaim the completed pass reported", traces[0].Metadata["detail"])
 		}
 	})
+}
+
+func TestBackstopTraceIncludesMaintenanceSessionCloseError(t *testing.T) {
+	t.Parallel()
+	setRunEnv(t, DisableAutoSyncEnvVar, "0")
+	repo := newInitTestRepo(t)
+	failure := errors.New("maintenance session close failed")
+	if out, err := runCLIOn(t, repo, closeErrorEngines{mode: engine.Maintenance, closeErr: failure}, "",
+		"new", "--title", "backstop close probe", "--topic", "demo", "--type", "epic"); err != nil {
+		t.Fatalf("write command error = %v\noutput:\n%s", err, out)
+	}
+
+	ws := workspacetest.Resolved(t, runEnv(t), repo)
+	assertSyncTraceIncludesCloseError(t, ws, failure)
 }
 
 // The ceiling's half of a probe reaches the trail too: what retention retired,
