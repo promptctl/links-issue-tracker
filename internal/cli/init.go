@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -62,6 +63,9 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		// init carries no arity check of its own: the guarantee it needs is the
 		// one every leaf gets. The usage sentence it prints is `initUsage`, set
 		// on the leaf below. [LAW:single-enforcer]
+		if err := validateInitHome(env); err != nil {
+			return workspace.Info{}, err
+		}
 		if !fs.Changed("prefix") {
 			return resolveWorkspace(ctx, stderr, env, dir, workspace.PrefixRequest{})
 		}
@@ -180,6 +184,26 @@ func initLeaf() (wsLeaf, wsAcquire) {
 		buildNote := resolveBuildStatusNote(time.Now())
 		return writeInitHumanOutput(inv.Stdout, report, buildNote)
 	}}, acquire
+}
+
+// validateInitHome refuses an unusable platform home directory before
+// workspace resolution can write its config. The message carries the
+// environment correction because a generic validation hint cannot tell the
+// caller how to repair this process setting. [LAW:effects-at-boundaries]
+func validateInitHome(env environ.Env) error {
+	name := env.HomeDirEnvVar()
+	home, err := env.HomeDir()
+	if err != nil {
+		return model.ValidationError{Message: fmt.Sprintf("%s is not set; set %s to an existing directory and rerun `lit init`.", name, name)}
+	}
+	info, err := os.Stat(home)
+	if err != nil {
+		return model.ValidationError{Message: fmt.Sprintf("%s %q is unavailable: %v; set %s to an existing directory and rerun `lit init`.", name, home, err, name)}
+	}
+	if !info.IsDir() {
+		return model.ValidationError{Message: fmt.Sprintf("%s %q is not a directory; set %s to an existing directory and rerun `lit init`.", name, home, name)}
+	}
+	return nil
 }
 
 // initUsage is the one spelling of init's surface. [LAW:one-source-of-truth]

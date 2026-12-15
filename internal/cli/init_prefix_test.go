@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/workspace"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
@@ -31,6 +33,85 @@ func runInit(t *testing.T, repo string, args ...string) error {
 	t.Helper()
 	var out bytes.Buffer
 	return Run(context.Background(), dirInvocation(t, repo, &out, &out, append([]string{"init", "--skip-hooks"}, args...)))
+}
+
+const (
+	initHomeChildModeEnv = "LIT_TEST_INIT_HOME_MODE"
+	initHomeChildRepoEnv = "LIT_TEST_INIT_HOME_REPO"
+)
+
+func TestInitRefusesMissingHomeAndCanRetry(t *testing.T) {
+	if mode := os.Getenv(initHomeChildModeEnv); mode != "" {
+		repo := os.Getenv(initHomeChildRepoEnv)
+		if repo == "" {
+			t.Fatal("child repo path is empty")
+		}
+		var stdout, stderr bytes.Buffer
+		err := Run(context.Background(), dirInvocation(t, repo, &stdout, &stderr, []string{"init", "--skip-hooks"}))
+		if mode == "retry" {
+			if err != nil {
+				WriteCommandError(&stderr, err)
+				t.Fatalf("init retry error = %v\nstderr:\n%s", err, stderr.String())
+			}
+			return
+		}
+		if mode != "refuse" {
+			t.Fatalf("unknown child mode %q", mode)
+		}
+		if err == nil {
+			t.Fatal("init with a nonexistent home directory succeeded")
+		}
+		if got := ExitCode(err); got != ExitValidation {
+			t.Fatalf("init exit code = %d, want %d (validation refusal); error: %v", got, ExitValidation, err)
+		}
+		WriteCommandError(&stderr, err)
+		homeVar := runEnv(t).HomeDirEnvVar()
+		home, homeErr := runEnv(t).HomeDir()
+		if homeErr != nil {
+			t.Fatalf("runEnv().HomeDir() error = %v", homeErr)
+		}
+		for _, want := range []string{homeVar, home, "set " + homeVar, "existing directory", "lit init"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("init refusal stderr = %q, want it to contain %q", stderr.String(), want)
+			}
+		}
+		for _, unwanted := range []string{"panic:", "nil pointer"} {
+			if strings.Contains(stderr.String(), unwanted) {
+				t.Errorf("init refusal stderr = %q, want it not to contain %q", stderr.String(), unwanted)
+			}
+		}
+		return
+	}
+
+	t.Parallel()
+	repo := gitRepoNamed(t, "retry-home")
+	homeVar := runEnv(t).HomeDirEnvVar()
+	missingHome := filepath.Join(t.TempDir(), "missing-home")
+	validHome := t.TempDir()
+	runInitHomeChild(t, repo, "refuse", homeVar, missingHome)
+	runInitHomeChild(t, repo, "retry", homeVar, validHome)
+}
+
+func runInitHomeChild(t *testing.T, repo, mode, homeVar, home string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environ.Of(os.Environ()).With(
+		homeVar+"="+home,
+		initHomeChildModeEnv+"="+mode,
+		initHomeChildRepoEnv+"="+repo,
+	)
+	cmd := exec.Command(self, "-test.run=^TestInitRefusesMissingHomeAndCanRetry$", "-test.v")
+	cmd.Env = env.List()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("init child mode %q with %s=%q failed: %v\n%s", mode, homeVar, home, err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestInitRefusesMissingHomeAndCanRetry ") {
+		t.Fatalf("init child did not run the target test:\n%s", out)
+	}
 }
 
 // The whole contract in one test: a repository lit cannot name is unrunnable,

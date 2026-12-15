@@ -51,9 +51,17 @@ func TestLookupReadsAsTheOSPackageDoes(t *testing.T) {
 func TestHomeDirReadsEachGOOSsVariable(t *testing.T) {
 	t.Parallel()
 	list := []string{"HOME=/h", "USERPROFILE=C:\\u", "home=/p9"}
-	for goos, want := range map[string]string{"linux": "/h", "darwin": "/h", "windows": "C:\\u", "plan9": "/p9"} {
-		if got, err := of(list, goos).HomeDir(); err != nil || got != want {
-			t.Errorf("%s: HomeDir() = %q, %v; want %q", goos, got, err, want)
+	for goos, tc := range map[string]struct{ key, home string }{
+		"linux":   {key: "HOME", home: "/h"},
+		"darwin":  {key: "HOME", home: "/h"},
+		"windows": {key: "USERPROFILE", home: "C:\\u"},
+		"plan9":   {key: "home", home: "/p9"},
+	} {
+		if got := of(list, goos).HomeDirEnvVar(); got != tc.key {
+			t.Errorf("%s: HomeDirEnvVar() = %q, want %q", goos, got, tc.key)
+		}
+		if got, err := of(list, goos).HomeDir(); err != nil || got != tc.home {
+			t.Errorf("%s: HomeDir() = %q, %v; want %q", goos, got, err, tc.home)
 		}
 		if got, err := of(nil, goos).HomeDir(); err == nil {
 			t.Errorf("%s: HomeDir() of the empty environment = %q, want an error", goos, got)
