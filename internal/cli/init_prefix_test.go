@@ -92,6 +92,9 @@ func TestInitRefusesMissingHomeAndCanRetry(t *testing.T) {
 	runInitHomeChild(t, repo, "retry", homeVar, validHome)
 }
 
+// The process home setting is read by embedded Dolt, so each attempt gets a
+// child process rather than mutating the test runner's value or parallel tests.
+// [LAW:no-shared-mutable-globals]
 func runInitHomeChild(t *testing.T, repo, mode, homeVar, home string) {
 	t.Helper()
 	self, err := os.Executable()

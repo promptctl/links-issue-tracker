@@ -93,7 +93,9 @@ func (e Env) Get(key string) string {
 }
 
 // HomeDirEnvVar is the name of the environment variable that holds the user's
-// home directory on this GOOS, as os.UserHomeDir resolves it.
+// home directory on this GOOS, as os.UserHomeDir resolves it. HomeDir derives
+// its lookup key from this mapping so diagnostics can name the setting it
+// reads. [LAW:one-source-of-truth]
 func (e Env) HomeDirEnvVar() string {
 	switch e.goos {
 	case "windows":
