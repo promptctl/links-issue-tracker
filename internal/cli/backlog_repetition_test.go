@@ -212,16 +212,15 @@ func TestBacklogSaysWhichEpicARunOpensUnder(t *testing.T) {
 	}
 }
 
-// A lane's identity is the LaneID, never its rendering. LaneID.String exists
-// "for logs and test failures" and is lossy — it joins epic and lane with "#",
-// so epic "AB" lane "C#D" spells the same as epic "AB#C" lane "D" — and a run
-// tracker that compared those spellings would treat the second row as
-// continuing the first's run and swallow a claim line the reader is owed.
+// A lane's identity is the LaneID, and String keeps its epic and lane fields
+// distinct even when either contains the old delimiter. A run tracker that
+// compared ambiguous spellings would treat the second row as continuing the
+// first's run and swallow a claim line the reader is owed.
 //
 // Built from model.Issue values rather than through the store, because the
 // store will not mint an epic id containing "#": the point is that the
 // comparison cannot depend on that, not that the ids are reachable.
-func TestBacklogTellsApartLanesThatSpellTheSame(t *testing.T) {
+func TestBacklogKeepsClaimsForDistinctLaneIDs(t *testing.T) {
 	t.Parallel()
 	epicOne := model.Issue{ID: "AB", IssueType: model.TypeEpic, Title: "Epic AB"}
 	epicTwo := model.Issue{ID: "AB#C", IssueType: model.TypeEpic, Title: "Epic AB#C"}
@@ -233,8 +232,8 @@ func TestBacklogTellsApartLanesThatSpellTheSame(t *testing.T) {
 	if laneOne == laneTwo {
 		t.Fatalf("fixture is wrong: the two lanes must differ, both are %#v", laneOne)
 	}
-	if laneOne.String() != laneTwo.String() {
-		t.Fatalf("fixture is wrong: the two lanes must spell the same, got %q and %q", laneOne, laneTwo)
+	if laneOne.String() == laneTwo.String() {
+		t.Fatalf("distinct lane IDs rendered alike: %q", laneOne.String())
 	}
 
 	details := map[model.ID]storage.IssueRelations{

@@ -206,11 +206,11 @@ func viaClause(via []hop) string {
 // claim, and the row's history is `lit show`'s to tell.
 //
 // The object turns on the lane's shape, which is why Describe answers in two
-// parts. A solo lane IS the ticket, so naming it would spell the same id twice
-// ("starting X claims X") — a tautology no reader could take as advice about a
-// command they have yet to run. The pronoun is the caller's answer to that,
-// available here and nowhere else because the ticket is named one clause
-// earlier. next_route_test.go pins all four cells of state and lane shape.
+// parts. A ticket-specific lane holds exactly the ticket already named, so
+// naming it would spell the same id twice ("starting X claims X") — a tautology
+// no reader could take as advice about a command they have yet to run. The
+// pronoun is the caller's answer to that, available here and nowhere else
+// because the ticket is named one clause earlier. [LAW:composability]
 func startAdvice(row annotation.AnnotatedIssue, lane model.LaneID, place startPlace) string {
 	object, named := lane.Describe()
 	if !named {

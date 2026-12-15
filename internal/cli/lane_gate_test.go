@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -106,6 +107,30 @@ func TestLaneGateDistinctLaneRunsInParallel(t *testing.T) {
 	// Among ready items urgent still orders first — ordering is unchanged.
 	if pick := h.runNextRow(); pick.ID != otherLane.ID {
 		t.Fatalf("next = %q, want urgent distinct-lane sibling %q (ordering among ready)", pick.ID, otherLane.ID)
+	}
+}
+
+func TestUnfiledLanelessTicketIsAvailableBesideAnotherClaim(t *testing.T) {
+	t.Parallel()
+	h := newReadyTestHarness(t)
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.SharedLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
+	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.SharedLane})
+	second := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("second laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.SharedLane})
+	h.startIn(foreignStream, first.ID, "other checkout")
+
+	backlog := h.runWorkableText()
+	if !strings.Contains(backlog, second.ID.Raw()) {
+		t.Fatalf("backlog did not include the unclaimed laneless ticket; got:\n%s", backlog)
+	}
+	if pullable := h.runPullableAnnotated(workableFilter{}); !containsID(pullable, second.ID) {
+		t.Fatalf("backlog did not offer the unclaimed laneless ticket as ready; pullable=%v", ids(pullable))
+	}
+	row := findRow(h.runWorkableAnnotated(workableFilter{}, 0), second.ID)
+	if _, blocked := findAnnotation(row.Annotations, annotation.EarlierSiblingPending); blocked {
+		t.Fatalf("second laneless ticket is blocked by the earlier ticket despite its per-ticket lane: %v", row.Annotations)
+	}
+	if pick := h.runNextRow(); pick.ID != second.ID {
+		t.Fatalf("next = %q, want the available unclaimed laneless ticket %q", pick.ID, second.ID)
 	}
 }
 

@@ -650,7 +650,9 @@ rather than promoting it, and a batch authored in order keeps that order with no
 `--top` files the issue at the front of that frame — the epic's children, or the top
 level; `lit rank` moves one afterwards. A child's ID becomes `<parentID>.<hash>`. `--lane`
 partitions an epic's children into parallel rank-ordered sub-sequences: a shared lane
-serializes, distinct lanes parallelize. `--prompt` stores a reusable agent prompt for
+serializes, distinct lanes parallelize. Under an epic with topic `unfiled`, a child
+without `--lane` gets its own lane, so Unfiled tickets progress independently.
+`--prompt` stores a reusable agent prompt for
 the work the issue captures. `--plan` stores how the work will be done, for a law
 review before it starts (`lit verdict`); every later edit of it is a new version.
 

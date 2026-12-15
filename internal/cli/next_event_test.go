@@ -606,6 +606,8 @@ func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
 	lane := func(key string) model.LaneID {
 		return model.LaneOf(model.Issue{ID: "test-epic.x", Lane: model.Text(key)}, &epic)
 	}
+	unfiledEpic := model.Issue{ID: "test-unfiled", IssueType: model.TypeEpic, Topic: model.UnfiledTopic}
+	unfiledLane := model.LaneOf(model.Issue{ID: "test-unfiled.4"}, &unfiledEpic)
 	at := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
 	held := func(by model.Attribution, action model.ActionName, ticket model.ID, at time.Time) claims.Standing {
 		return claims.Held{Tenure: claims.Tenure{By: by, LastActivity: claims.Activity{Action: action, IssueID: ticket, At: at}}}
@@ -620,12 +622,14 @@ func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
 	got := facts(claims.Standings{
 		lane("web"):    held(selfAttribution, model.ActionMove, "test-epic.2", at),
 		lane("api"):    held(selfAttribution, model.ActionDone, "test-epic.1", at.Add(-time.Hour)),
+		unfiledLane:    held(selfAttribution, model.ActionStart, "test-unfiled.4", at),
 		lane("theirs"): held(otherAttribution, model.ActionStart, "test-epic.3", at),
 		lane("free"):   claims.Unclaimed{},
 	})
 	want := decodeJSON(t, `{"next.own_claims": [
-		{"lane": "test-epic#api", "action": "done", "ticket": "test-epic.1", "at": "2026-12-07T08:30:00Z"},
-		{"lane": "test-epic#web", "action": "move", "ticket": "test-epic.2", "at": "2026-12-07T09:30:00Z"}
+		{"lane": "lane \"api\" of epic \"test-epic\"", "action": "done", "ticket": "test-epic.1", "at": "2026-12-07T08:30:00Z"},
+		{"lane": "lane \"web\" of epic \"test-epic\"", "action": "move", "ticket": "test-epic.2", "at": "2026-12-07T09:30:00Z"},
+		{"lane": "ticket \"test-unfiled.4\" of epic \"test-unfiled\"", "action": "start", "ticket": "test-unfiled.4", "at": "2026-12-07T09:30:00Z"}
 	]}`)["next.own_claims"]
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("next.own_claims = %v, want %v", got, want)

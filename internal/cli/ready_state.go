@@ -195,7 +195,7 @@ func prerequisitesOf(rel storage.IssueRelations, pending map[model.ID][]model.Is
 	for _, dep := range openDependencies(rel) {
 		out = append(out, prerequisite{kind: annotation.OpenDependency, ticket: dep.ID})
 	}
-	for _, sib := range lanePrerequisites(pending[model.LaneOf(rel.Issue, rel.Parent).Epic()], rel.Issue) {
+	for _, sib := range lanePrerequisites(pending[model.LaneOf(rel.Issue, rel.Parent).Epic()], rel.Issue, rel.Parent) {
 		out = append(out, prerequisite{kind: annotation.EarlierSiblingPending, ticket: sib.ID})
 	}
 	return out
@@ -573,15 +573,11 @@ func heldAgainst(waitsOn map[model.ID]map[model.ID]bool) func(waitLink) bool {
 // clear.
 //
 // The rule: leaf L waits iff ∃ sibling S under the same epic with
-// S.Lane == L.Lane, S.Rank < L.Rank, and S unfinished. Lane is a plain string;
-// the empty lane is one value among many, so all-keyless children form a single
-// fully-sequential lane and a per-child distinct lane is fully parallel.
-// [LAW:dataflow-not-control-flow] Grouping is by lane value, never a branch on
-// "has a lane": model.LaneOf answers for a leaf with no epic parent with a solo
-// lane whose Epic() is "", pending has no such key, and that leaf flows through
-// the same lookup to no prerequisite. pending holds only unfinished siblings
-// (pendingSiblingsByEpic applies that predicate once), so this compares lane
-// and rank alone.
+// LaneOf(S) == LaneOf(L), S.Rank < L.Rank, and S unfinished. LaneOf keeps the
+// empty-lane policy with the parent, so Unfiled tickets do not queue behind one
+// another while ordinary epic defaults remain sequential. Pending holds only
+// unfinished siblings (pendingSiblingsByEpic applies that predicate once), so
+// this compares lane identity and rank alone. [LAW:dataflow-not-control-flow]
 //
 // One witness, not all of them, because the gate is an existential: "∃ an
 // earlier unfinished lane-mate" is proved by one, and the rest of the prefix is
@@ -603,11 +599,11 @@ func heldAgainst(waitsOn map[model.ID]map[model.ID]bool) func(waitLink) bool {
 // locally true and locally actionable: close it and this leaf is next. The
 // earliest would make every row in a lane carry the identical id, which is the
 // same restatement in a shorter costume.
-func lanePrerequisites(pending []model.Issue, leaf model.Issue) []model.Issue {
+func lanePrerequisites(pending []model.Issue, leaf model.Issue, parent *model.Issue) []model.Issue {
 	var nearest *model.Issue
 	for i := range pending {
 		sib := &pending[i]
-		if !isEarlierSameLaneSibling(*sib, leaf) {
+		if !isEarlierSameLaneSibling(*sib, leaf, parent) {
 			continue
 		}
 		// Rank is a lexicographic fractional index, so ">" is the same ordering
@@ -625,12 +621,11 @@ func lanePrerequisites(pending []model.Issue, leaf model.Issue) []model.Issue {
 
 // isEarlierSameLaneSibling reports whether sib precedes leaf within the same
 // lane — the ONE intra-epic implicit-prerequisite rule. Both the lane gate
-// (lanePrerequisites) and the focus-path derivation
-// (fetchFocusPathGoals) read it, so "earlier sibling" cannot drift between the
-// consumer that blocks a row and the one that admits it to the focus scope.
+// (lanePrerequisites) and the focus-path derivation (fetchWaitLinks) read it,
+// so readiness uses the same lane identity as claim derivation.
 // [LAW:single-enforcer] Single definition of the intra-epic prerequisite edge.
-func isEarlierSameLaneSibling(sib, leaf model.Issue) bool {
-	return sib.ID != leaf.ID && sib.Lane == leaf.Lane && sib.Rank < leaf.Rank
+func isEarlierSameLaneSibling(sib, leaf model.Issue, parent *model.Issue) bool {
+	return sib.ID != leaf.ID && model.LaneOf(sib, parent) == model.LaneOf(leaf, parent) && sib.Rank < leaf.Rank
 }
 
 // parentEpicIDs returns the distinct ids of the container parents referenced by
@@ -811,7 +806,7 @@ func fetchWaitLinks(ctx context.Context, fetch relationsFetch, frontier []model.
 		}
 		if rel.Parent != nil && rel.Parent.IsContainer() {
 			for _, sib := range ancestry.pending[rel.Parent.ID] {
-				if isEarlierSameLaneSibling(sib, rel.Issue) {
+				if isEarlierSameLaneSibling(sib, rel.Issue, rel.Parent) {
 					link(sib.ID, leaf, waitEarlierSibling)
 				}
 			}

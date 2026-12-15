@@ -1538,6 +1538,31 @@ func issueTypesByIDs(ctx context.Context, q rowQueryer, ids []model.ID) (map[mod
 	return types, nil
 }
 
+// parentLaneMetadataByIDs reads only the parent facts lane identity consumes.
+// Hydrating these epics would also load their subtrees, turning a lane claim
+// read into a store-wide read when an epic is nested.
+func parentLaneMetadataByIDs(ctx context.Context, q rowQueryer, ids []model.ID) (map[model.ID]claims.ParentMetadata, error) {
+	named, arg := newIDSet(ids).rows("named")
+	rows, err := q.QueryContext(ctx, `SELECT i.id, i.issue_type, i.topic FROM `+named+` JOIN issues i ON i.id = named.id`, arg)
+	if err != nil {
+		return nil, fmt.Errorf("load lane parent metadata: %w", err)
+	}
+	defer rows.Close()
+	metadata := make(map[model.ID]claims.ParentMetadata, len(ids))
+	for rows.Next() {
+		var id model.ID
+		var parent claims.ParentMetadata
+		if err := rows.Scan(&id, &parent.IssueType, &parent.Topic); err != nil {
+			return nil, fmt.Errorf("scan lane parent metadata: %w", err)
+		}
+		metadata[id] = parent
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate lane parent metadata: %w", err)
+	}
+	return metadata, nil
+}
+
 // scanIssueRows runs an issue-row query and reads its rows.
 func (s *Store) scanIssueRows(ctx context.Context, query string, args []any) ([]issueRow, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -2518,7 +2543,7 @@ func (s *Store) newestInstant(ctx context.Context, selection string, args ...any
 
 // LaneFamily reads issueID's family. Nothing here reads the rank ancestry or
 // lists issues, which is what keeps a start off the store's size, and parents
-// are read for their type alone because hydrating one hydrates its whole
+// are read for the lane facts alone because hydrating one hydrates its whole
 // subtree.
 func (s *Store) LaneFamily(ctx context.Context, issueID model.ID) (claims.Family, error) {
 	events, err := s.laneFamilyHistory(ctx, issueID)
@@ -2534,7 +2559,7 @@ func (s *Store) LaneFamily(ctx context.Context, issueID model.ID) (claims.Family
 	if err != nil {
 		return claims.Family{}, fmt.Errorf("read lane family parents of %s: %w", issueID, err)
 	}
-	parentTypes, err := issueTypesByIDs(ctx, s.db, slices.Collect(maps.Values(parents)))
+	parentMetadata, err := parentLaneMetadataByIDs(ctx, s.db, slices.Collect(maps.Values(parents)))
 	if err != nil {
 		return claims.Family{}, err
 	}
@@ -2543,7 +2568,7 @@ func (s *Store) LaneFamily(ctx context.Context, issueID model.ID) (claims.Family
 		return claims.Family{}, err
 	}
 	storage.SortSiblings(issues)
-	return claims.Family{Issues: issues, ParentByChild: parents, ParentTypes: parentTypes, Events: events}, nil
+	return claims.Family{Issues: issues, ParentByChild: parents, ParentMetadata: parentMetadata, Events: events}, nil
 }
 
 // laneFamilyIDs is the id of every issue in issueID's lane family, walked as

@@ -43,7 +43,7 @@ type Rehomed struct {
 // to the row the migration writes. [LAW:one-source-of-truth]
 const (
 	UnfiledTitle       = "Unfiled tickets"
-	UnfiledTopic       = "unfiled"
+	UnfiledTopic       = model.UnfiledTopic
 	unfiledDescription = "Tickets that had no epic when every ticket came to live inside one (schema v7): top-level tasks, bugs, features and chores, and children of tickets that are not epics with no epic above them. Each belongs to some effort; move it there with `lit parent set --child <id> --parent <epic-id>`. Every ticket here is its own lane, as it was at the top level, so they are worked in parallel rather than in sequence. This epic is finished when it is empty."
 	// unfiledFallbackPrefix names the epic of a store none of whose ids reads
 	// back to a prefix.

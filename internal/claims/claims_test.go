@@ -83,7 +83,7 @@ func container(t *testing.T, id model.ID, children ...model.Issue) model.Issue {
 	if err != nil {
 		t.Fatalf("child states of epic %s: %v", id, err)
 	}
-	issue, err := model.HydrateAllOf(model.Issue{ID: id, IssueType: model.TypeEpic}, states)
+	issue, err := model.HydrateAllOf(model.Issue{ID: id, IssueType: model.TypeEpic, Topic: "core"}, states)
 	if err != nil {
 		t.Fatalf("hydrate epic %s: %v", id, err)
 	}
@@ -95,8 +95,13 @@ func container(t *testing.T, id model.ID, children ...model.Issue) model.Issue {
 // a structural fact — the epic's id and the lane's spelling — and reads no
 // lifecycle at all.
 func laneIn(epic model.ID, key string) model.LaneID {
-	parent := model.Issue{ID: epic, IssueType: model.TypeEpic}
+	parent := model.Issue{ID: epic, IssueType: model.TypeEpic, Topic: "core"}
 	return model.LaneOf(model.Issue{ID: "any-member", Lane: model.Text(key)}, &parent)
+}
+
+func unfiledLaneIn(epic model.ID, issue model.ID) model.LaneID {
+	parent := model.Issue{ID: epic, IssueType: model.TypeEpic, Topic: model.UnfiledTopic}
+	return model.LaneOf(model.Issue{ID: issue}, &parent)
 }
 
 func soloLane(id model.ID) model.LaneID {
@@ -235,6 +240,36 @@ func TestPredicateGrid(t *testing.T) {
 			assertStanding(t, got, tc.want)
 		})
 	}
+}
+
+func TestNewEvidenceKeepsUnfiledTicketClaimsIndependent(t *testing.T) {
+	first := leaf(t, "T1", "", "open")
+	second := leaf(t, "T2", "", "open")
+	states, err := model.StatesOf(first, second)
+	if err != nil {
+		t.Fatalf("StatesOf(children) error = %v", err)
+	}
+	parent, err := model.HydrateAllOf(model.Issue{ID: epicID, IssueType: model.TypeEpic, Topic: model.UnfiledTopic}, states)
+	if err != nil {
+		t.Fatalf("HydrateAllOf(parent) error = %v", err)
+	}
+	parents := map[model.ID]model.ID{first.ID: parent.ID, second.ID: parent.ID}
+	evidence, err := claims.NewEvidence(
+		[]model.Issue{parent, first, second},
+		parents,
+		[]model.IssueEvent{event("e1", first.ID, model.ActionStart, ago(time.Hour), streamA)},
+	)
+	if err != nil {
+		t.Fatalf("NewEvidence() error = %v", err)
+	}
+	standings := claims.Derive(evidence, fresh, assumeLive)
+	firstLane := unfiledLaneIn(parent.ID, first.ID)
+	secondLane := unfiledLaneIn(parent.ID, second.ID)
+	if firstLane == secondLane {
+		t.Fatal("laneless Unfiled tickets resolved to one claim lane")
+	}
+	assertStanding(t, standings[firstLane], held(streamA, ago(time.Hour), did(model.ActionStart, first.ID, ago(time.Hour))))
+	assertStanding(t, standings[secondLane], claims.Unclaimed{})
 }
 
 // TestUnattributedLatestStopsRatherThanScanning pins the row the migration made
@@ -571,8 +606,10 @@ func familyOf(t *testing.T, events []model.IssueEvent) claims.Family {
 	return claims.Family{
 		Issues:        issues[1:],
 		ParentByChild: parents,
-		ParentTypes:   map[model.ID]model.IssueType{epicID: model.TypeEpic},
-		Events:        events,
+		ParentMetadata: map[model.ID]claims.ParentMetadata{
+			epicID: {IssueType: model.TypeEpic, Topic: "core"},
+		},
+		Events: events,
 	}
 }
 
@@ -607,7 +644,7 @@ func TestNewLaneRefusesWhatNewEvidenceRefuses(t *testing.T) {
 		t.Error("NewLane() with an event naming an unsupplied issue = nil error, want a refusal")
 	}
 	lostParent := familyOf(t, nil)
-	lostParent.ParentTypes = nil
+	lostParent.ParentMetadata = nil
 	if _, err := claims.NewLane("T1", lostParent); err == nil {
 		t.Error("NewLane() with no type for a parent = nil error, want a refusal")
 	}

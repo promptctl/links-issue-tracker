@@ -87,9 +87,11 @@ itself nowhere — it is a reading, not a record.
   the *worktree is the identity*; the *workstream* (an epic or lane) is what
   it currently carries; the claim is the derived binding between the two.
 - **Lane** — the declared unit of serialization inside an epic: tickets in one
-  lane are sequential, tickets in different lanes may proceed in parallel. An
-  epic that declares no lanes is one lane. A parentless ticket is its own
-  lane. The lane is the claimable unit.
+  lane are sequential, tickets in different lanes may proceed in parallel. For
+  ordinary epics, the child's `Lane` names its lane and the empty value is the
+  shared default. An epic with topic `unfiled` gives each empty-lane child its
+  own lane; an explicit nonempty name still groups children. A parentless
+  ticket is its own lane. The lane is the claimable unit.
 - **Evidence** — work records in the shared database attributed to a checkout:
   which tickets it started or completed, and when it last touched them.
 - **Claim** — the derived relation "lane L is held by checkout S," recomputed
@@ -218,9 +220,10 @@ conflict in waiting.
 - A conventional single-lane epic claims wholesale: start one ticket, hold
   the epic. This is the common case and the degenerate one — no lanes
   declared, one lane claimed.
-- A deliberately multi-lane epic is claimable lane by lane. A catch-all epic
-  (independent bugs, say) is never monopolized because one bug was started.
-  Several checkouts may legitimately share one epic across lanes.
+- A deliberately multi-lane epic is claimable lane by lane. The Unfiled topic
+  gives a catch-all epic (independent bugs, say) one lane per laneless child, so
+  it is never monopolized because one bug was started. Several checkouts may
+  legitimately share one epic across lanes.
 - A cross-epic dependency pulled onto a stream's path produces evidence in
   *that ticket's own lane* — working a dependency never swallows the
   neighboring epic.
@@ -307,13 +310,11 @@ step, so each step below says only which lanes it looks in:
   believes it holds a claim it does not either works unclaimed or spends a turn
   proving the tool wrong — both observed (links-next-output-5aee).
 
-  The lane is named in words, not in `LaneID.String()`'s "epic#lane" grammar:
-  that spelling exists so a lane never reads as its epic in a log line, and in a
-  sentence the words "epic" and "lane" already draw that distinction. Two of the
-  three lane shapes rendered badly through it — an epic's default lane trailed a
-  bare "#", and a solo lane, which *is* its ticket, spelled the ticket's own id,
-  so the line read "starting X claims X". A lane of one is therefore not named
-  at all; there is nothing to say about it that the ticket has not already said.
+  A sentence names a lane in words, not in `LaneID.String()`'s tagged, quoted
+  diagnostic form. A lane of one is therefore not named at all; it holds exactly
+  the ticket the sentence has already named. An Unfiled ticket-specific lane is
+  the same: it is independently claimable within the epic, but the sentence
+  needs no extra phrase that repeats the ticket.
 
 1. **The checkout's own live claims come first**: ready tickets within claimed
    lanes and the work already in flight there — a ticket in progress in the

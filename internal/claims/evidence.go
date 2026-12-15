@@ -55,14 +55,21 @@ type Lane struct {
 // only its action, attribution and instant here, the whole of what derivation
 // reads.
 //
-// ParentTypes gives each parent ParentByChild names its type and nothing else,
-// because a lane needs only to know whether its parent scopes it, and hydrating
-// a parent costs its whole subtree.
+// ParentMetadata gives each parent ParentByChild names its type and topic.
+// Lanes need the topic to recognize the Unfiled policy, while hydrating a
+// parent costs its whole subtree.
 type Family struct {
-	Issues        []model.Issue
-	ParentByChild map[model.ID]model.ID
-	ParentTypes   map[model.ID]model.IssueType
-	Events        []model.IssueEvent
+	Issues         []model.Issue
+	ParentByChild  map[model.ID]model.ID
+	ParentMetadata map[model.ID]ParentMetadata
+	Events         []model.IssueEvent
+}
+
+// ParentMetadata is the parent data lane identity reads without hydrating the
+// parent or its descendants.
+type ParentMetadata struct {
+	IssueType model.IssueType
+	Topic     model.Text
 }
 
 // NewEvidence partitions issues into lanes and files every event under the lane
@@ -87,11 +94,11 @@ type Family struct {
 // nothing inland re-checks. The one other way to a standing is a Lane, which
 // NewLane proves whole for its one lane.
 func NewEvidence(issues []model.Issue, parentByChild map[model.ID]model.ID, events []model.IssueEvent) (Evidence, error) {
-	parentTypes := make(map[model.ID]model.IssueType, len(issues))
+	parentMetadata := make(map[model.ID]ParentMetadata, len(issues))
 	for _, issue := range issues {
-		parentTypes[issue.ID] = issue.IssueType
+		parentMetadata[issue.ID] = ParentMetadata{IssueType: issue.IssueType, Topic: issue.Topic}
 	}
-	placed, err := newPartition(issues, parentByChild, parentTypes, events)
+	placed, err := newPartition(issues, parentByChild, parentMetadata, events)
 	return Evidence(placed), err
 }
 
@@ -109,7 +116,7 @@ func NewEvidence(issues []model.Issue, parentByChild map[model.ID]model.ID, even
 // fall short; the conformance case holding every lane to the whole-store Derive
 // does.
 func NewLane(issueID model.ID, family Family) (Lane, error) {
-	placed, err := newPartition(family.Issues, family.ParentByChild, family.ParentTypes, family.Events)
+	placed, err := newPartition(family.Issues, family.ParentByChild, family.ParentMetadata, family.Events)
 	if err != nil {
 		return Lane{}, err
 	}
@@ -126,9 +133,9 @@ func NewLane(issueID model.ID, family Family) (Lane, error) {
 type partition Evidence
 
 // newPartition places every issue in its lane and every event in the lane of
-// the issue it touched. A parent is its id and type here and nothing else,
-// because model.LaneOf reads no lifecycle.
-func newPartition(issues []model.Issue, parentByChild map[model.ID]model.ID, parentTypes map[model.ID]model.IssueType, events []model.IssueEvent) (partition, error) {
+// the issue it touched. A parent is its id, type and topic here and nothing
+// else, because model.LaneOf reads no lifecycle.
+func newPartition(issues []model.Issue, parentByChild map[model.ID]model.ID, parentMetadata map[model.ID]ParentMetadata, events []model.IssueEvent) (partition, error) {
 	lanes := make(map[model.ID]model.LaneID, len(issues))
 	placed := partition{
 		lanes:   lanes,
@@ -138,11 +145,11 @@ func newPartition(issues []model.Issue, parentByChild map[model.ID]model.ID, par
 	for _, issue := range issues {
 		var parent *model.Issue
 		if parentID, under := parentByChild[issue.ID]; under {
-			parentType, known := parentTypes[parentID]
+			metadata, known := parentMetadata[parentID]
 			if !known {
 				return partition{}, fmt.Errorf("claims: issue %s sits under %s, which was not supplied: claim derivation places an issue by its parent, so every parent must be supplied", issue.ID, parentID)
 			}
-			parent = &model.Issue{ID: parentID, IssueType: parentType}
+			parent = &model.Issue{ID: parentID, IssueType: metadata.IssueType, Topic: metadata.Topic}
 		}
 		lane := model.LaneOf(issue, parent)
 		lanes[issue.ID] = lane

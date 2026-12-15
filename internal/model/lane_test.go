@@ -8,7 +8,11 @@ import (
 )
 
 func epic(id model.ID) *model.Issue {
-	return &model.Issue{ID: id, IssueType: model.TypeEpic}
+	return &model.Issue{ID: id, IssueType: model.TypeEpic, Topic: "core"}
+}
+
+func unfiledEpic(id model.ID) *model.Issue {
+	return &model.Issue{ID: id, IssueType: model.TypeEpic, Topic: model.UnfiledTopic}
 }
 
 func task(id model.ID, lane string) model.Issue {
@@ -50,6 +54,30 @@ func TestLaneOfScopesToTheEpic(t *testing.T) {
 	}
 }
 
+func TestLaneOfGivesUnfiledChildrenIndependentDefaultLanes(t *testing.T) {
+	parent := unfiledEpic("E")
+	first := task("A", "")
+	second := task("B", "")
+	firstLane := model.LaneOf(first, parent)
+	secondLane := model.LaneOf(second, parent)
+	if firstLane == secondLane {
+		t.Fatal("two laneless children of an Unfiled-style epic shared a lane")
+	}
+	if model.LaneOf(task("A", "same"), parent) != model.LaneOf(task("B", "same"), parent) {
+		t.Fatal("children with the same explicit lane name did not share a lane")
+	}
+	namedLane := model.LaneOf(task("B", "A"), parent)
+	if firstLane == namedLane {
+		t.Fatal("a ticket-specific lane collided with a named lane matching its ticket id")
+	}
+	if firstLane.String() == namedLane.String() {
+		t.Fatalf("ticket-specific and named lanes rendered alike: %q", firstLane.String())
+	}
+	if firstLane.Epic() != parent.ID {
+		t.Fatalf("ticket-specific lane epic = %q, want %q", firstLane.Epic(), parent.ID)
+	}
+}
+
 // TestLaneOfWithoutAnEpicIsALaneOfOne covers the two shapes that scope nothing:
 // no parent at all, and a parent that is not a container. Lanes partition an
 // epic's children, so an issue parented to a leaf is in its own lane exactly as
@@ -82,29 +110,26 @@ func TestSoloLaneCannotCollideWithAnEpicLane(t *testing.T) {
 // must not render as the bare epic id, or a log line about a lane would read as
 // one about the epic that contains it.
 func TestLaneStringDistinguishesTheEpicFromItsDefaultLane(t *testing.T) {
-	defaultLane := model.LaneOf(task("A", ""), epic("E")).String()
-	if defaultLane == "E" {
-		t.Fatal("epic E's default lane rendered as the epic itself")
+	if got, want := model.LaneOf(task("A", ""), epic("E")).String(), `lane "" of epic "E"`; got != want {
+		t.Fatalf("default lane string = %q, want %q", got, want)
 	}
-	if got, want := model.LaneOf(task("A", "bugs"), epic("E")).String(), "E#bugs"; got != want {
+	if got, want := model.LaneOf(task("A", "bugs"), epic("E")).String(), `lane "bugs" of epic "E"`; got != want {
 		t.Fatalf("lane string = %q, want %q", got, want)
 	}
-	if got, want := model.LaneOf(task("A", "ignored"), nil).String(), "A"; got != want {
+	if got, want := model.LaneOf(task("A", "ignored"), nil).String(), `ticket "A"`; got != want {
 		t.Fatalf("solo lane string = %q, want %q", got, want)
+	}
+	if got, want := model.LaneOf(task("A", ""), unfiledEpic("E")).String(), `ticket "A" of epic "E"`; got != want {
+		t.Fatalf("ticket-specific lane string = %q, want %q", got, want)
 	}
 }
 
-// TestLaneDescribeSpeaksInWordsWhereStringSpeaksInPunctuation: the two
-// renderings answer to different readers, and this is the contrast stated as a
-// test. String's "#" keeps a lane from reading as its epic in a log line;
-// Describe drops it because the words "epic" and "lane" draw the same
-// distinction, and the default lane's empty key would leave a trailing bare "#"
-// that reads as an unfilled template slot.
+// TestLaneDescribeUsesProseWhereStringLabelsKind: String names lane identity
+// for logs and test failures; Describe names an epic lane in words for a reader.
 //
-// The solo case is why Describe answers in two parts: a lane of one holds
-// exactly the ticket that names it, so every phrase for it repeats the id the
-// sentence has already said.
-func TestLaneDescribeSpeaksInWordsWhereStringSpeaksInPunctuation(t *testing.T) {
+// A ticket-specific lane holds exactly the ticket that names it, so describing
+// it would only repeat the id the sentence has already said.
+func TestLaneDescribeUsesProseWhereStringLabelsKind(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		lane model.LaneID
@@ -114,14 +139,15 @@ func TestLaneDescribeSpeaksInWordsWhereStringSpeaksInPunctuation(t *testing.T) {
 		{"a named lane", model.LaneOf(task("A", "bugs"), epic("E")), "lane bugs of epic E", true},
 		{"an epic's default lane", model.LaneOf(task("A", ""), epic("E")), "the default lane of epic E", true},
 		{"a lane of one", model.LaneOf(task("A", "ignored"), nil), "", false},
+		{"an Unfiled ticket's lane of one", model.LaneOf(task("A", ""), unfiledEpic("E")), "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := tc.lane.Describe()
 			if got != tc.want || ok != tc.ok {
 				t.Fatalf("Describe() = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.ok)
 			}
-			if strings.Contains(got, "#") {
-				t.Fatalf("Describe() = %q, want no %q — that grammar belongs to String(), whose reader knows it", got, "#")
+			if strings.Contains(got, `"`) {
+				t.Fatalf("Describe() = %q, want prose rather than String()'s quoted fields", got)
 			}
 		})
 	}
