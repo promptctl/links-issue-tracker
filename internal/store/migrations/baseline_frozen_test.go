@@ -12,9 +12,8 @@ import (
 // and the failure message tells the reviewer to open a new migration file
 // instead of "fixing" the test by bumping the constant.
 //
-// lit has not tagged v0.1.0 yet, but real workspaces (unreal-3d-maps,
-// cc-nerf-buster) already exist on disk; every retcon of baseline.sql between
-// now and v0.1.0 would brick them.
+// Schema v1 is already used by existing workspaces, so changing baseline.sql
+// would retcon the schema those workspaces were created with.
 //
 // [LAW:single-enforcer] One enforcer, not two: this test, not reviewer
 // attention or documentation discipline, is the only thing standing between

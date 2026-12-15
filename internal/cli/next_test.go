@@ -166,8 +166,8 @@ func (h readyTestHarness) runNextText(args ...string) string {
 	return stdout.String()
 }
 
-// `lit next` returns the top of the ready partition: the first open, unblocked
-// leaf in the same rank order `lit ready` produces.
+// In this unclaimed fixture, `lit next` picks the first open, unblocked leaf
+// in priority-then-rank order.
 func TestRunNextReturnsTopReadyLeaf(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
@@ -562,11 +562,9 @@ func TestRunNextServesPastAnEpicWhoseWorkIsAllBlocked(t *testing.T) {
 	}
 }
 
-// Blocked leaves (open dependency) are skipped just as `lit ready` partitions
-// them out of the ready section. With deterministic creation-order ranking the
-// blocker (rank 1 in its epic, its own lane, no own dependencies) is
-// unambiguously top, so the assertion pins both "dependent skipped" and the
-// exact expected pick.
+// In this unclaimed fixture, `lit next` skips leaves with open dependencies
+// and picks the first remaining leaf in priority-then-rank order. The blocker
+// is top after the dependent is skipped, so the assertion pins both behaviors.
 func TestRunNextSkipsBlockedLeaf(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
