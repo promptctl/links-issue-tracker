@@ -190,6 +190,7 @@ func initLeaf() (wsLeaf, wsAcquire) {
 // workspace resolution can write its config. The message carries the
 // environment correction because a generic validation hint cannot tell the
 // caller how to repair this process setting. [LAW:effects-at-boundaries]
+// [LAW:no-silent-failure]
 func validateInitHome(env environ.Env) error {
 	name := env.HomeDirEnvVar()
 	home, err := env.HomeDir()
