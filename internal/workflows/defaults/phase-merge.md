@@ -3,4 +3,4 @@ id: phase-merge
 name: Close the ticket once it has merged
 states: [merge]
 ---
-<id> is in merge. Once it has merged, close it: `lit done <id>`.
+Once the PR for <id> has merged, close the ticket with `lit done <id>`.
