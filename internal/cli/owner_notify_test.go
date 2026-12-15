@@ -514,7 +514,7 @@ func TestPushRefusedBySchemaPagesUnderItsClass(t *testing.T) {
 	complete(nil)
 	completePushAttempt(ctx, testStderr(t), runEnv(t), ws, owner, syncPushOutcome{remote: remoteName(t, "origin"), branch: "master", pushErr: ceiling}, errors.New("sync push panicked: boom"))
 	payload, _ := os.ReadFile(sink)
-	if !strings.HasSuffix(string(payload), "push_failed  \n") || strings.Count(string(payload), "schema_ceiling") != 2 {
+	if !strings.HasSuffix(string(payload), "push_failed origin master\n") || strings.Count(string(payload), "schema_ceiling") != 2 {
 		t.Fatalf("an attempt error beside a refused push did not page as the record's failure: %q", payload)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {

@@ -28,9 +28,17 @@ func TestPushOutcomeOf(t *testing.T) {
 		want    pushOutcomeRecord
 	}{
 		{
-			name: "could-not-attempt error records error with no remote",
+			name: "could-not-attempt error before remote selection records no remote",
+			err:  errors.New("reconcile sync remotes: failed"),
+			want: pushOutcomeRecord{Decision: pushDecisionError, Reason: "reconcile sync remotes: failed"},
+		},
+		{
+			name: "could-not-attempt refs error after remote selection records remote",
+			outcome: syncPushOutcome{
+				remote: remoteName(t, "origin"),
+			},
 			err:  errors.New("check remote refs \"origin\": exit status 128"),
-			want: pushOutcomeRecord{Decision: pushDecisionError, Reason: "check remote refs \"origin\": exit status 128"},
+			want: pushOutcomeRecord{Decision: pushDecisionError, Reason: "check remote refs \"origin\": exit status 128", Remote: "origin"},
 		},
 		{
 			name: "push that ran and failed records error with the resolved ref",
@@ -151,6 +159,12 @@ func TestPushOutcomeOf(t *testing.T) {
 			}
 			if cut := got.eventValue()["push.push_deadline_cut"]; cut != tc.want.PushDeadlineCut {
 				t.Fatalf("push.outcomes entry push.push_deadline_cut = %v, want %t", cut, tc.want.PushDeadlineCut)
+			}
+			if remote := got.eventValue()["push.remote"]; remote != tc.want.Remote {
+				t.Fatalf("push.outcomes entry push.remote = %v, want %q", remote, tc.want.Remote)
+			}
+			if branch := got.eventValue()["push.branch"]; branch != tc.want.Branch {
+				t.Fatalf("push.outcomes entry push.branch = %v, want %q", branch, tc.want.Branch)
 			}
 		})
 	}
