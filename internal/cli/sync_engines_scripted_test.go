@@ -144,6 +144,7 @@ type scriptedEngine struct {
 
 // Close injects the scripted engine's close result after closing the real
 // store, so tests exercise the caller's error channel without leaking it.
+// [LAW:no-silent-failure]
 func (e *scriptedEngine) Close() error {
 	return errors.Join(e.Store.Close(), e.script.closeErr)
 }
