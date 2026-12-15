@@ -159,7 +159,15 @@ func classifyPushOutcome(outcome syncPushOutcome, err error) (rec pushOutcomeRec
 			Branch:   outcome.branch,
 		}, nil
 	case err != nil:
-		return pushOutcomeRecord{Decision: pushDecisionError, Reason: err.Error()}, nil
+		// A could-not-attempt error keeps the destination resolution already
+		// established; before remote selection, both fields remain empty.
+		// [LAW:nothing-unseen]
+		return pushOutcomeRecord{
+			Decision: pushDecisionError,
+			Reason:   err.Error(),
+			Remote:   outcome.remote.String(),
+			Branch:   outcome.branch,
+		}, nil
 	case outcome.pushErr != nil:
 		decision, reason := pushFailureDecision(outcome.pushErr, outcome.remote, outcome.receiveMerges)
 		return pushOutcomeRecord{

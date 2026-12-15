@@ -87,13 +87,12 @@ func TestMirrorPushHoldsNothingOnTheLiveStore(t *testing.T) {
 	if records := traceRecordsNaming(t, ws, "deadline"); len(records) != 1 || !strings.Contains(records[0], "sync_branch") {
 		t.Fatalf("sync traces naming the deadline = %q; want the push attempt's one record, carrying its push metadata", records)
 	}
-	assertOutcomeRecordsTheCut(t, ws)
+	assertOutcomeRecordsTheCut(t, ws, "origin", "master")
 }
 
-// assertOutcomeRecordsTheCut pins that the push-outcome record reads the same
-// verdict the cycle log and the trace did: the deadline cut the attempt, and
-// its reason says so.
-func assertOutcomeRecordsTheCut(t *testing.T, ws workspace.Info) {
+// assertOutcomeRecordsTheCut pins that the marker and event preserve the
+// attempt's known destination and deadline verdict.
+func assertOutcomeRecordsTheCut(t *testing.T, ws workspace.Info, wantRemote, wantBranch string) {
 	t.Helper()
 	rec, _, ok := lastPushOutcome(testStderr(t), ws, time.Now())
 	if !ok {
@@ -101,6 +100,17 @@ func assertOutcomeRecordsTheCut(t *testing.T, ws workspace.Info) {
 	}
 	if !rec.PushDeadlineCut || !strings.Contains(rec.Reason, "before blaming the remote") {
 		t.Fatalf("push-outcome record = %+v; want push_deadline_cut and a reason naming the push deadline", rec)
+	}
+	if rec.Remote != wantRemote || rec.Branch != wantBranch {
+		t.Fatalf("push-outcome record destination = %q/%q; want %q/%q", rec.Remote, rec.Branch, wantRemote, wantBranch)
+	}
+	outcomes := lastEvent(t).Occurrences["push.outcomes"]
+	if len(outcomes) != 1 {
+		t.Fatalf("push.outcomes = %v; want one attempt", outcomes)
+	}
+	entry, ok := outcomes[0].(map[string]any)
+	if !ok || entry["push.remote"] != wantRemote || entry["push.branch"] != wantBranch {
+		t.Fatalf("push.outcomes destination = %v; want %q/%q", outcomes[0], wantRemote, wantBranch)
 	}
 }
 
@@ -134,7 +144,7 @@ func TestMirrorPushDeadlineCutsHungResolveJoinsOneTrace(t *testing.T) {
 	if strings.Contains(records[0], "sync_branch") {
 		t.Fatalf("the deadline record carries push metadata for a push that never ran:\n%s", records[0])
 	}
-	assertOutcomeRecordsTheCut(t, ws)
+	assertOutcomeRecordsTheCut(t, ws, "origin", "")
 }
 
 // TestMirrorPushDeadlineCutsTheOpen pins the open arm of the deadline cut: the
@@ -157,7 +167,7 @@ func TestMirrorPushDeadlineCutsTheOpen(t *testing.T) {
 	}
 	ws := workspacetest.Resolved(t, runEnv(t), rig.root)
 	assertNoMirrorClone(t, ws)
-	assertOutcomeRecordsTheCut(t, ws)
+	assertOutcomeRecordsTheCut(t, ws, "", "")
 	rec, _, _ := lastPushOutcome(testStderr(t), ws, time.Now())
 	if !strings.Contains(rec.Reason, "open sync store on the clone") {
 		t.Fatalf("push-outcome reason %q does not name the open the deadline cut", rec.Reason)

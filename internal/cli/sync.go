@@ -886,7 +886,10 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 	// the one that names a cut. [LAW:single-enforcer]
 	target, err := resolveSyncTarget(ctx, stderr, env, session, ws, remote)
 	if err != nil {
-		return syncPushOutcome{}, cutByPushDeadline(ctx, completionCtx, env.Deadlines(), err)
+		// Keep the part of resolution already established: a later refs or
+		// branch failure still tells the outcome which remote the attempt reached.
+		// [LAW:nothing-unseen]
+		return syncPushOutcome{remote: target.remote}, cutByPushDeadline(ctx, completionCtx, env.Deadlines(), err)
 	}
 	if target.skip != syncTargetReady {
 		// traceMetadata is nil before a remote was selected, so the no-remote and
