@@ -12,9 +12,8 @@ import (
 // and the failure message tells the reviewer to open a new migration file
 // instead of "fixing" the test by bumping the constant.
 //
-// lit has not tagged v0.1.0 yet, but real workspaces (unreal-3d-maps,
-// cc-nerf-buster) already exist on disk; every retcon of baseline.sql between
-// now and v0.1.0 would brick them.
+// Schema v1 is already used by existing workspaces, so changing baseline.sql
+// would retcon the schema those workspaces were created with.
 //
 // [LAW:single-enforcer] One enforcer, not two: this test, not reviewer
 // attention or documentation discipline, is the only thing standing between
@@ -22,10 +21,9 @@ import (
 // [LAW:one-source-of-truth] The hash IS the schema-v1 identity. Two copies
 // (one here, one in some workflow yaml) would drift; one copy in Go, run
 // from the same code path in CI and `go test ./...`, cannot.
-// [LAW:types-are-the-program] Pinning the bytes encodes the strongest true
-// theorem about the file — "this is exactly what shipped" — at the type
-// level. Anything weaker (schema parser, table-set check) accepts edits
-// that change the registry's meaning while keeping the parsed shape equal.
+// The hash makes this test fail on any byte change; a schema parser or
+// table-set check could accept edits that change the registry's meaning while
+// keeping the parsed shape equal.
 const baselineFrozenHash = "e86c1aa36ebe70ddbaa2b18f18ee310c33dfce1f07fb3c2811a1d76385ad1fbb"
 
 // TestBaselineFileIsFrozen asserts the bytes of 00001_baseline.sql match the

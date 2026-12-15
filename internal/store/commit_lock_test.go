@@ -31,6 +31,8 @@ func TestAcquireCommitLockNeverEvictsLiveHolderByAge(t *testing.T) {
 		t.Fatalf("holder acquisition error = %v", err)
 	}
 
+	// Cross the historical 10-minute age-eviction cutoff; a live flock must
+	// remain held regardless of the lock file's age.
 	backdated := time.Now().Add(-11 * time.Minute)
 	if err := os.Chtimes(lockPath, backdated, backdated); err != nil {
 		t.Fatalf("Chtimes(lock) error = %v", err)
