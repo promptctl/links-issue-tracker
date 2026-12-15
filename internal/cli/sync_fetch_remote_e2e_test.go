@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,5 +63,114 @@ func TestSyncFetchSelectsTheSyncRemoteAndFailsOnAnUnreadableBranchRecord(t *test
 	runGit(t, dir, "remote", "add", "other", filepath.Join(base, "remote.git"))
 	if out := runCLIInDir(t, dir, "sync", "fetch"); strings.TrimSpace(out) != "skipped sync fetch: no eligible git remote; name one with --remote" {
 		t.Fatalf("`lit sync fetch` with no remote selected = %q, want the skip said", out)
+	}
+}
+
+// [LAW:behavior-not-structure] Distinct source heads make each real fetch's
+// result observable without pinning the test to reconciliation helper calls.
+func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
+	t.Parallel()
+	setRunEnv(t, DisableAutoSyncEnvVar, "1")
+
+	remoteA, producer, consumer, _, epicID := twoClonesOverOneDoltRemote(t)
+	type branchHead struct {
+		branch string
+		head   string
+	}
+	storeHead := func(dir string) branchHead {
+		t.Helper()
+		ws := workspacetest.Resolved(t, runEnv(t), dir)
+		session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
+		if err != nil {
+			t.Fatalf("open sync session at %s: %v", dir, err)
+		}
+		defer func() {
+			if err := closeStore(); err != nil {
+				t.Errorf("close sync session at %s: %v", dir, err)
+			}
+		}()
+		status, err := session.syncer.SyncStatus(context.Background())
+		if err != nil {
+			t.Fatalf("SyncStatus(%s): %v", dir, err)
+		}
+		return branchHead{branch: status.Branch, head: status.HeadCommit}
+	}
+	fetchedHead := func(dir, branch string) string {
+		t.Helper()
+		ws := workspacetest.Resolved(t, runEnv(t), dir)
+		session, closeStore, err := openSyncSession(underInvocation(context.Background()), workerRun(t, testStderr(t)), ws)
+		if err != nil {
+			t.Fatalf("open sync session at %s: %v", dir, err)
+		}
+		defer func() {
+			if err := closeStore(); err != nil {
+				t.Errorf("close sync session at %s: %v", dir, err)
+			}
+		}()
+		freshness, err := session.syncer.SyncFreshness(context.Background(), remoteName(t, "origin"), branch)
+		if err != nil {
+			t.Fatalf("SyncFreshness(%s, origin, %s): %v", dir, branch, err)
+		}
+		if !freshness.Synced {
+			t.Fatalf("SyncFreshness(%s, origin, %s) is not synced after fetch", dir, branch)
+		}
+		return freshness.RemoteHead
+	}
+
+	// Capture A's branch head before producing B's different Dolt state.
+	expectedA := storeHead(producer)
+	remoteB := filepath.Join(filepath.Dir(consumer), "deep", "remote.git")
+	if err := os.MkdirAll(filepath.Dir(remoteB), 0o755); err != nil {
+		t.Fatalf("make directory for remote B: %v", err)
+	}
+	// A real first push to an empty remote is intentionally skipped by lit.
+	// Mirror A's existing Dolt data ref so the producer's next push can advance B.
+	runGit(t, filepath.Dir(consumer), "clone", "--mirror", remoteA, remoteB)
+	runGit(t, producer, "remote", "set-url", "origin", remoteB)
+	runCLIInDir(t, producer, "new", "--title", "remote-b-only", "--topic", "demo", "--type", "task", "--parent", epicID)
+	runCLIInDir(t, producer, "sync", "push")
+	expectedB := storeHead(producer)
+	if expectedA.branch != expectedB.branch {
+		t.Fatalf("source branches differ: A=%q, B=%q", expectedA.branch, expectedB.branch)
+	}
+	if expectedA.head == expectedB.head {
+		t.Fatalf("source heads are identical (%s); the two remotes cannot be distinguished", expectedA.head)
+	}
+
+	linked := filepath.Join(filepath.Dir(consumer), "deep", "linked")
+	relativeA, err := filepath.Rel(consumer, remoteA)
+	if err != nil {
+		t.Fatalf("make remote A relative to checkout A: %v", err)
+	}
+	relativeB, err := filepath.Rel(linked, remoteB)
+	if err != nil {
+		t.Fatalf("make remote B relative to checkout B: %v", err)
+	}
+	if relativeA != relativeB {
+		t.Fatalf("relative remotes differ: A=%q, B=%q", relativeA, relativeB)
+	}
+	if filepath.Clean(remoteA) == filepath.Clean(remoteB) {
+		t.Fatalf("remote paths are identical: %s", remoteA)
+	}
+	// The same URL text resolves against the root of each checkout: A reaches
+	// remoteA, while the deeper linked checkout reaches remoteB.
+	runGit(t, consumer, "remote", "set-url", "origin", relativeA)
+	runGit(t, consumer, "worktree", "add", "-b", "relative-remote-linked", linked)
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want string
+	}{
+		{name: "A first", dir: consumer, want: expectedA.head},
+		{name: "B", dir: linked, want: expectedB.head},
+		{name: "A again", dir: consumer, want: expectedA.head},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runCLIInDir(t, tc.dir, "sync", "fetch")
+			if got := fetchedHead(tc.dir, expectedA.branch); got != tc.want {
+				t.Fatalf("fetched head from %s = %s, want %s", tc.dir, got, tc.want)
+			}
+		})
 	}
 }
