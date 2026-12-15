@@ -71,6 +71,48 @@ func TestRunNewSupportsTopicAndParent(t *testing.T) {
 	}
 }
 
+func TestRunNewTopLanelessUnfiledChildGetsAnIndependentLane(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ap := newTestCLIApp(t)
+	parent, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
+		Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.SharedLane,
+		Topic: model.UnfiledTopic, IssueType: model.TypeEpic,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue(parent) error = %v", err)
+	}
+	first, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
+		Prefix: "test", Title: storage.MustParseTitle("existing laneless ticket"), Lane: storage.SharedLane,
+		Topic: "lanes", ParentID: parent.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue(first child) error = %v", err)
+	}
+
+	var stdout bytes.Buffer
+	if err := runNew(t, ctx, &stdout, ap, []string{
+		"--title", "top laneless ticket",
+		"--topic", "lanes",
+		"--parent", parent.ID.Raw(),
+		"--type", "task",
+		"--top",
+	}); err != nil {
+		t.Fatalf("runNew() error = %v", err)
+	}
+	createdID := model.ID(firstIssueID(t, stdout.String()))
+	created, err := ap.Store.GetIssue(ctx, createdID)
+	if err != nil {
+		t.Fatalf("GetIssue(%s) error = %v", createdID, err)
+	}
+	if created.Lane != "" {
+		t.Fatalf("created lane = %q, want the empty stored lane", created.Lane)
+	}
+	if model.LaneOf(first, &parent) == model.LaneOf(created, &parent) {
+		t.Fatalf("top-ranked laneless child %s shared a lane with %s", created.ID, first.ID)
+	}
+}
+
 func TestRunNewAppendsByDefaultAndPromotesOnTopFlag(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -94,8 +94,8 @@ func aLaneFamilyIsTheIssueAndWhatIsFiledBesideIt(t *testing.T, ctx context.Conte
 	if !slices.Equal(got, want) {
 		t.Errorf("family issues = %v, want %v", got, want)
 	}
-	if family.ParentByChild[subject.ID] != epic.ID || family.ParentTypes[epic.ID] != model.TypeEpic {
-		t.Errorf("family parents = %v of types %v, want %s under the epic %s", family.ParentByChild, family.ParentTypes, subject.ID, epic.ID)
+	if family.ParentByChild[subject.ID] != epic.ID || family.ParentMetadata[epic.ID] != (claims.ParentMetadata{IssueType: model.TypeEpic, Topic: "core"}) {
+		t.Errorf("family parents = %v with metadata %v, want %s under epic %s with type %s and topic core", family.ParentByChild, family.ParentMetadata, subject.ID, epic.ID, model.TypeEpic)
 	}
 	if slices.ContainsFunc(family.Events, func(event model.IssueEvent) bool { return event.IssueID == stranger.ID || event.IssueID == epic.ID }) {
 		t.Errorf("family events = %+v, want none outside the family", family.Events)
@@ -118,5 +118,36 @@ func aLaneFamilyIsTheIssueAndWhatIsFiledBesideIt(t *testing.T, ctx context.Conte
 	}
 	if _, err := claims.NewLane("no-such-issue", missing); err == nil {
 		t.Errorf("NewLane on the family of an id no issue has = nil error, want a refusal: family %+v", missing)
+	}
+}
+
+// anUnfiledLaneFamilyKeepsLanelessChildrenIndependent holds the parent topic
+// through storage's narrow lane-family read, so claim partitioning can apply
+// the same per-ticket default as readiness.
+func anUnfiledLaneFamilyKeepsLanelessChildrenIndependent(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("Unfiled-style epic"), Lane: storage.SharedLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
+	first := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("first laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.SharedLane})
+	second := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("second laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.SharedLane})
+
+	family, err := st.LaneFamily(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("LaneFamily(%s) error = %v", first.ID, err)
+	}
+	if got := family.ParentMetadata[epic.ID].Topic; got != model.UnfiledTopic {
+		t.Fatalf("parent topic = %q, want %q", got, model.UnfiledTopic)
+	}
+	firstLane, err := claims.NewLane(first.ID, family)
+	if err != nil {
+		t.Fatalf("NewLane(%s) error = %v", first.ID, err)
+	}
+	secondLane, err := claims.NewLane(second.ID, family)
+	if err != nil {
+		t.Fatalf("NewLane(%s) error = %v", second.ID, err)
+	}
+	if firstLane.ID() == secondLane.ID() {
+		t.Fatalf("laneless Unfiled children share claim lane %v", firstLane.ID())
+	}
+	if firstLane.ID() != model.LaneOf(first, &epic) || secondLane.ID() != model.LaneOf(second, &epic) {
+		t.Fatalf("family lanes = (%v, %v), want LaneOf results (%v, %v)", firstLane.ID(), secondLane.ID(), model.LaneOf(first, &epic), model.LaneOf(second, &epic))
 	}
 }

@@ -1807,22 +1807,18 @@ func TestRouteNextContinuesEpicIntoAnExpiredForeignLane(t *testing.T) {
 // flight and unheld, and nothing about who left it — an expired claim is not a
 // claim, and the wording carries no provenance.
 //
-// The object is the lane, and rendering LaneID's three shapes through String()
-// would misinform the reader: a solo lane spells the ticket's own id, so the
-// line reads "starting X claims X" and no reader can take a tautology as advice
-// about a command they have yet to run; an epic's default lane, whose key is
-// empty, trails a bare "#" that reads as an unfilled template slot. Only the
-// named lane carries information, and it is the rarest of the three.
+// String() is the tagged diagnostic form, while startAdvice uses Describe's
+// prose. A ticket-specific lane holds the ticket already named, so the
+// sentence omits it instead of repeating the id; an epic's default lane is
+// named in prose so its empty key needs no placeholder.
 //
-// The solo shape is the type's, not the store's: every leaf lives in an epic,
-// so no gathered row derives one (LaneOf keys a solo lane only for a row with
-// no container over it, which is now a top-level epic — never a row `next`
-// serves). The solo cells build the lane directly, so the arm startAdvice
-// keeps for that shape is still pinned.
+// This table pins a top-level lane-of-one directly; Unfiled's ticket-specific
+// lane shares its no-name behavior and is covered by LaneID.Describe's model
+// test.
 //
 // Whatever else changes here, no cell may contain "#" or say the ticket's id
-// where a lane belongs, and a table is the only way to see all three shapes
-// fail at once.
+// where a lane belongs, and a table is the only way to see each represented
+// advice shape fail at once.
 func TestStartAdviceNamesTheCommandAndTheLaneShape(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
@@ -1868,8 +1864,8 @@ func TestStartAdviceNamesTheCommandAndTheLaneShape(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("startAdvice = %q, want %q", got, tc.want)
 			}
-			if strings.Contains(got, "#") {
-				t.Fatalf("startAdvice = %q, want no %q — String()'s lane grammar is for logs, not for a sentence", got, "#")
+			if strings.Contains(got, `"`) {
+				t.Fatalf("startAdvice = %q, want prose rather than a quoted lane debug string", got)
 			}
 			if !strings.Contains(got, "run `lit start "+tc.id.Raw()+"`") {
 				t.Fatalf("startAdvice = %q, want it to name the command the reader would run", got)
@@ -1879,11 +1875,11 @@ func TestStartAdviceNamesTheCommandAndTheLaneShape(t *testing.T) {
 }
 
 // The tautology, stated as its own premise rather than left implicit in the
-// table above. A solo lane IS its ticket — LaneOf keys a solo lane by the issue
-// id — so any advice that names both says one id twice. The table's expected
-// string would survive a rename of the phrase "it"; this does not survive
-// naming the lane at all. The lane is built directly, as in the table: no leaf
-// row derives one now that every leaf lives in an epic.
+// table above. This test builds a parentless lane-of-one directly: LaneOf keys
+// it by the issue id, so advice that names both says one id twice. The table's
+// expected string would survive a rename of the phrase "it"; this does not
+// survive naming the lane at all. Unfiled's ticket-specific lane is exercised
+// separately in the model tests.
 func TestStartAdviceNeverSpellsASoloTicketTwice(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)

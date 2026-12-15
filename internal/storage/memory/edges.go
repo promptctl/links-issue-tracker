@@ -361,9 +361,16 @@ func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Famil
 	family := model.LaneFamily(issueID, e.relations)
 	parents := e.parentByChild()
 	maps.DeleteFunc(parents, func(child, _ model.ID) bool { return !family[child] })
-	parentTypes := map[model.ID]model.IssueType{}
+	parentMetadata := map[model.ID]claims.ParentMetadata{}
 	for _, parent := range parents {
-		parentTypes[parent] = e.issues[parent].issueType
+		parentIssue, ok := e.issues[parent]
+		if !ok {
+			return claims.Family{}, fmt.Errorf("read lane family parent %s: issue is missing", parent)
+		}
+		parentMetadata[parent] = claims.ParentMetadata{
+			IssueType: parentIssue.issueType,
+			Topic:     model.Text(parentIssue.topic),
+		}
 	}
 	recs := []*record{}
 	events := []model.IssueEvent{}
@@ -379,7 +386,7 @@ func (e *Engine) LaneFamily(ctx context.Context, issueID model.ID) (claims.Famil
 	}
 	storage.SortSiblings(issues)
 	slices.SortFunc(events, model.EventOrdering)
-	return claims.Family{Issues: issues, ParentByChild: parents, ParentTypes: parentTypes, Events: events}, nil
+	return claims.Family{Issues: issues, ParentByChild: parents, ParentMetadata: parentMetadata, Events: events}, nil
 }
 
 func (e *Engine) SetParent(ctx context.Context, in storage.SetParentInput) (model.Relation, error) {

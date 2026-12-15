@@ -32,7 +32,8 @@ type Unclaimed struct{}
 
 // Tenure is the evidence trail behind a holder. Since is when the checkout last
 // took the lane — the timestamp of the establishing event that put it there,
-// which is what "claim on A#1 moved to 7f3a at 14:02" reports. LastActivity is
+// which is what "claim on lane 1 of epic A moved to 7f3a at 14:02" reports.
+// LastActivity is
 // the newest act of the checkout's unbroken run of work in the lane, the
 // evidence freshness is measured against: the moves of a session working one
 // ticket keep its claim alive through a long stretch, so it and Since drift

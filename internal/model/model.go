@@ -205,33 +205,46 @@ func InPlay(retention Retention, category Category) bool {
 // epics may spell identically — so the epic is half of the name and neither half
 // identifies a lane alone.
 //
-// A lane comes in two shapes and LaneID is their discriminated union: a lane
-// inside an epic, and a lane of one. solo is the tag rather than "epic is
-// empty", because the derived encoding would make the two shapes collide
-// whenever an epic's id happened to be empty — a state the schema permits even
-// though nothing produces it. A union whose variants are told apart by a
-// convention about which field is blank is the bag of optionals wearing a
-// struct; the tag makes the distinction a property of the type instead of a
-// property of the data. [LAW:types-are-the-program]
+// A lane comes in three shapes and LaneID is their discriminated union: a named
+// lane inside an epic, a ticket-specific lane inside an epic, and a lane of one
+// with no epic. The kind is the tag rather than "epic is empty", because the
+// derived encoding would make the shapes collide whenever an epic's id happened
+// to be empty — a state the schema permits even though nothing produces it.
+// The ticket-specific shape also keeps an Unfiled child's default lane distinct
+// from an explicitly named lane with the same text. [LAW:types-are-the-program]
 //
 // The fields are unexported because a LaneID assembled by hand could name a lane
 // that no issue is in, and every consumer of claim derivation looks lanes up by
 // this value. LaneOf is the only way to obtain one, which makes "this LaneID came
 // from a real issue" a property of the type.
 type LaneID struct {
+	kind laneKind
 	epic ID
 	key  string
-	solo bool
 }
+
+type laneKind uint8
+
+const (
+	laneInEpic laneKind = iota
+	laneOfOne
+	laneOfOneInEpic
+)
+
+// UnfiledTopic is the system topic whose epics give laneless children
+// independent lanes. The topic is a policy value, so title changes and
+// store-specific epic ids do not change the lane rule. [LAW:one-source-of-truth]
+const UnfiledTopic = "unfiled"
 
 // LaneOf names the lane an issue belongs to, given the parent the caller already
 // resolved (nil for a parentless issue).
 //
-// Two shapes, and the rule that picks between them is the epic's presence, not a
-// property of the issue: a child of an epic shares its lane with every sibling
-// spelling the same Lane string — the empty spelling included, which is why an
-// epic that declares no lanes is exactly one lane rather than a special case. An
-// issue with no epic to scope it is a lane of one, keyed by its own id.
+// A child under an epic with the Unfiled topic and an empty Lane is a lane of
+// one within that epic. Its kind tag keeps it distinct from an explicitly named
+// lane whose text happens to be the ticket id. Other epic children share their
+// lane with every sibling spelling the same Lane string — the empty spelling
+// included. An issue with no epic to scope it is a lane of one, keyed by its own
+// id.
 //
 // A non-container parent scopes nothing: lanes partition an epic's children, so
 // an issue parented to a leaf is in its own lane exactly as a parentless one is.
@@ -247,9 +260,12 @@ type LaneID struct {
 // is going.
 func LaneOf(issue Issue, parent *Issue) LaneID {
 	if parent == nil || !parent.IsContainer() {
-		return LaneID{key: issue.ID.Raw(), solo: true}
+		return LaneID{kind: laneOfOne, key: issue.ID.Raw()}
 	}
-	return LaneID{epic: parent.ID, key: issue.Lane.Raw()}
+	if parent.Topic == UnfiledTopic && issue.Lane.Raw() == "" {
+		return LaneID{kind: laneOfOneInEpic, epic: parent.ID, key: issue.ID.Raw()}
+	}
+	return LaneID{kind: laneInEpic, epic: parent.ID, key: issue.Lane.Raw()}
 }
 
 // LaneFamily is every issue whose history a write on issueID is stamped
@@ -288,54 +304,60 @@ func parentsOf(issueID ID, relations []Relation) []ID {
 	return parents
 }
 
-// Epic is the id of the epic that scopes this lane, empty for a lane of one.
-// Key is the lane's spelling within that epic, or the solo issue's id.
-func (l LaneID) Epic() ID    { return l.epic }
+// Epic is the id of the epic that scopes this lane, empty for a top-level lane
+// of one. Key is the lane's spelling within that epic, or the ticket id for a
+// ticket-specific lane.
+func (l LaneID) Epic() ID {
+	if l.kind == laneOfOne {
+		return ""
+	}
+	return l.epic
+}
+
 func (l LaneID) Key() string { return l.key }
 
-// String renders the lane for logs and test failures — a reader who is grepping
-// output and knows the grammar. Epic-scoped lanes read as "epic#lane" and a lane
-// of one as the bare issue id; the unnamed default lane of an epic renders as
-// "epic#" rather than as the epic alone, so a lane is never mistaken for the
-// epic that contains it.
+// String renders each lane kind with its own label, so a ticket-specific lane
+// cannot read as a named lane whose text happens to match the ticket id.
 func (l LaneID) String() string {
-	if l.solo {
-		return l.key
+	switch l.kind {
+	case laneInEpic:
+		return fmt.Sprintf("lane %q of epic %q", l.key, l.epic.Raw())
+	case laneOfOne:
+		return fmt.Sprintf("ticket %q", l.key)
+	case laneOfOneInEpic:
+		return fmt.Sprintf("ticket %q of epic %q", l.key, l.epic.Raw())
+	default:
+		panic(fmt.Sprintf("lane ID has unknown kind %d", l.kind))
 	}
-	return l.epic.Raw() + "#" + l.key
 }
 
 // Format prints the lane as String does, each part held to its row, so a
 // lane key holding a break cannot start a line of its own wherever fmt prints
 // a lane. String stays the stored text, for keys and comparison.
 func (l LaneID) Format(f fmt.State, verb rune) {
-	if l.solo {
-		FormatHeld(f, verb, l.key)
-		return
-	}
-	FormatHeld(f, verb, l.epic.Raw()+"#"+l.key)
+	FormatHeld(f, verb, l.String())
 }
 
 // Describe renders the lane for a sentence a person or an agent reads, and
 // reports whether the lane is anything the sentence should name at all.
 //
-// It exists because String's "#" is punctuation doing a word's job. That earns
-// its place where String is read — "A#" must not be mistaken for epic "A" in a
-// test failure — and loses it in prose, where the words "epic" and "lane" draw
-// the same distinction themselves and the default lane's empty key would render
-// as a trailing bare "#", which reads as an unfilled template slot to anyone
-// who does not already know the grammar.
+// String carries explicit lane-kind tags and quoted fields for logs and test
+// failures. Describe translates an epic lane into prose for a sentence; a
+// ticket-specific lane holds exactly the ticket already named by that sentence.
 //
-// A solo lane describes as nothing: it holds exactly the ticket that names it,
-// so any phrase for it only repeats what the surrounding sentence has already
-// said. What to say in its place is the caller's, because only the caller knows
-// whether the ticket was just named. [LAW:composability]
+// A lane of one describes as nothing: it holds exactly the ticket that names
+// it, so any phrase for it only repeats what the surrounding sentence has
+// already said. What to say in its place is the caller's, because only the
+// caller knows whether the ticket was just named. [LAW:composability]
 //
 // Reading the shape off the tag rather than off an empty epic is the point of
 // the tag — see LaneID. [LAW:one-source-of-truth]
 func (l LaneID) Describe() (string, bool) {
-	if l.solo {
+	if l.kind == laneOfOne || l.kind == laneOfOneInEpic {
 		return "", false
+	}
+	if l.kind != laneInEpic {
+		panic(fmt.Sprintf("lane ID has unknown kind %d", l.kind))
 	}
 	if l.key == "" {
 		return fmt.Sprintf("the default lane of epic %s", l.epic), true

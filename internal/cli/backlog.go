@@ -560,13 +560,11 @@ func claimStatement(claim, standing string) string {
 // stated, and the zero value when the run continues.
 //
 // A subject need only be comparable, never a string. Requiring a string would
-// force callers to hand over a rendering of the value instead of the value,
-// and LaneID.String — which exists "for logs and test failures" — is lossy: it
-// joins epic and lane with "#", so epic "AB" lane "C#D" reads the same as epic
-// "AB#C" lane "D", and a solo lane renders as a bare issue id that an
-// epic-scoped lane can also spell. Two distinct lanes comparing equal would
-// swallow a claim line the reader is owed. [LAW:types-are-the-program] the
-// constraint is comparability, so that is what the signature asks for.
+// force callers to hand over a rendering of the value instead of the value;
+// comparing LaneID directly also keeps the lane-kind tag in the grouping rule.
+// Two distinct lanes comparing equal would swallow a claim line the reader is
+// owed. [LAW:types-are-the-program] the constraint is comparability, so that is
+// what the signature asks for.
 func openingRun[T any, S comparable](value T, subject, above S) T {
 	if subject == above {
 		var restated T

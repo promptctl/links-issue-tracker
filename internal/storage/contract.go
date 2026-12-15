@@ -196,8 +196,9 @@ type RelationStore interface {
 	// changed.
 	//
 	// ParentByChild holds what ParentByChild answers for each family member,
-	// and ParentTypes the type of each parent it names. An id no issue has
-	// reads as an empty family, which claims.NewLane refuses.
+	// and ParentMetadata the type and topic of each parent it names. Those are
+	// the only parent facts lane identity reads; an id no issue has reads as an
+	// empty family, which claims.NewLane refuses.
 	//
 	// The events are read before the issues and through no list of them, so
 	// the refusal claims.NewLane inherits from claims.NewEvidence holds: an
