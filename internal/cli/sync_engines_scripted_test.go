@@ -105,6 +105,7 @@ func (s *scriptedSyncEngines) calls() []syncCall {
 type syncScript struct {
 	reRoot   storage.ReRooted
 	collects bool
+	closeErr error
 
 	pull        storage.SyncPullResult
 	settle      storage.SyncReceiveResult
@@ -139,6 +140,12 @@ type scriptedEngine struct {
 	followed    []storage.FollowedReRoot
 	collections []storage.Collection
 	bounds      []storage.HistoryBound
+}
+
+// Close injects the scripted engine's close result after closing the real
+// store, so tests exercise the caller's error channel without leaking it.
+func (e *scriptedEngine) Close() error {
+	return errors.Join(e.Store.Close(), e.script.closeErr)
 }
 
 func (e *scriptedEngine) answered() []syncCall {
