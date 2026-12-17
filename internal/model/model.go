@@ -316,6 +316,16 @@ func (l LaneID) Epic() ID {
 
 func (l LaneID) Key() string { return l.key }
 
+// Kind is the stable tag that distinguishes a lane name from a ticket ID
+// with the same spelling. [LAW:one-source-of-truth] LaneOf decides the kind.
+func (l LaneID) Kind() string {
+	return [...]string{
+		laneInEpic:      "epic",
+		laneOfOne:       "standalone",
+		laneOfOneInEpic: "ticket_in_epic",
+	}[l.kind]
+}
+
 // String renders each lane kind with its own label, so a ticket-specific lane
 // cannot read as a named lane whose text happens to match the ticket id.
 func (l LaneID) String() string {

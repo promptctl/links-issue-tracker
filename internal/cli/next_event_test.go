@@ -608,6 +608,8 @@ func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
 	}
 	unfiledEpic := model.Issue{ID: "test-unfiled", IssueType: model.TypeEpic, Topic: model.UnfiledTopic}
 	unfiledLane := model.LaneOf(model.Issue{ID: "test-unfiled.4"}, &unfiledEpic)
+	named := model.LaneOf(model.Issue{ID: "test-unfiled.5", Lane: "test-unfiled.4"}, &unfiledEpic)
+	standalone := model.LaneOf(model.Issue{ID: "test-z"}, nil)
 	at := time.Date(2026, 12, 7, 9, 30, 0, 0, time.UTC)
 	held := func(by model.Attribution, action model.ActionName, ticket model.ID, at time.Time) claims.Standing {
 		return claims.Held{Tenure: claims.Tenure{By: by, LastActivity: claims.Activity{Action: action, IssueID: ticket, At: at}}}
@@ -620,6 +622,9 @@ func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
 	}
 
 	got := facts(claims.Standings{
+		lane(""):       held(selfAttribution, model.ActionStart, "test-epic.4", at),
+		named:          held(selfAttribution, model.ActionStart, "test-unfiled.5", at),
+		standalone:     held(selfAttribution, model.ActionStart, "test-z", at),
 		lane("web"):    held(selfAttribution, model.ActionMove, "test-epic.2", at),
 		lane("api"):    held(selfAttribution, model.ActionDone, "test-epic.1", at.Add(-time.Hour)),
 		unfiledLane:    held(selfAttribution, model.ActionStart, "test-unfiled.4", at),
@@ -627,10 +632,13 @@ func TestNextRecordsTheWorkThatVerifiesEachOwnClaim(t *testing.T) {
 		lane("free"):   claims.Unclaimed{},
 	})
 	want := decodeJSON(t, `{"next.own_claims": [
-		{"lane": "lane \"api\" of epic \"test-epic\"", "action": "done", "ticket": "test-epic.1", "at": "2026-12-07T08:30:00Z"},
-		{"lane": "lane \"web\" of epic \"test-epic\"", "action": "move", "ticket": "test-epic.2", "at": "2026-12-07T09:30:00Z"},
-		{"lane": "ticket \"test-unfiled.4\" of epic \"test-unfiled\"", "action": "start", "ticket": "test-unfiled.4", "at": "2026-12-07T09:30:00Z"}
-	]}`)["next.own_claims"]
+		{"lane_id":{"kind":"epic","epic":"test-epic","key":""}, "lane":"lane \"\" of epic \"test-epic\"", "action":"start", "ticket":"test-epic.4", "at":"2026-12-07T09:30:00Z"},
+  {"lane_id":{"kind":"epic","epic":"test-epic","key":"api"}, "lane":"lane \"api\" of epic \"test-epic\"", "action":"done", "ticket":"test-epic.1", "at":"2026-12-07T08:30:00Z"},
+  {"lane_id":{"kind":"epic","epic":"test-epic","key":"web"}, "lane":"lane \"web\" of epic \"test-epic\"", "action":"move", "ticket":"test-epic.2", "at":"2026-12-07T09:30:00Z"},
+  {"lane_id":{"kind":"epic","epic":"test-unfiled","key":"test-unfiled.4"}, "lane":"lane \"test-unfiled.4\" of epic \"test-unfiled\"", "action":"start", "ticket":"test-unfiled.5", "at":"2026-12-07T09:30:00Z"},
+  {"lane_id":{"kind":"standalone","epic":"","key":"test-z"}, "lane":"ticket \"test-z\"", "action":"start", "ticket":"test-z", "at":"2026-12-07T09:30:00Z"},
+  {"lane_id":{"kind":"ticket_in_epic","epic":"test-unfiled","key":"test-unfiled.4"}, "lane":"ticket \"test-unfiled.4\" of epic \"test-unfiled\"", "action":"start", "ticket":"test-unfiled.4", "at":"2026-12-07T09:30:00Z"}
+ ]}`)["next.own_claims"]
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("next.own_claims = %v, want %v", got, want)
 	}

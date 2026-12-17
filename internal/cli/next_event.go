@@ -1,10 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/annotation"
@@ -214,14 +214,27 @@ func recordNextEvent(ctx context.Context, outcome NextOutcome, gathered int, pri
 	telemetry.Count(ctx, "next.rows_gathered", gathered)
 }
 
+// [LAW:domain-language] The event carries the model's three identity
+// fields independently of the sentence a reader sees.
+type laneIdentity struct {
+	Kind string   `json:"kind"`
+	Epic model.ID `json:"epic"`
+	Key  string   `json:"key"`
+}
+
+func (id laneIdentity) compare(other laneIdentity) int {
+	return cmp.Or(cmp.Compare(id.Kind, other.Kind), cmp.Compare(id.Epic, other.Epic), cmp.Compare(id.Key, other.Key))
+}
+
 // ownClaimFact is one lane this checkout holds, as the event records it: the
 // lane, and the work that verifies the claim — the verb as history records
 // it, the ticket, and the instant.
 type ownClaimFact struct {
-	Lane   string    `json:"lane"`
-	Action string    `json:"action"`
-	Ticket model.ID  `json:"ticket"`
-	At     time.Time `json:"at"`
+	LaneID laneIdentity `json:"lane_id"`
+	Lane   string       `json:"lane"`
+	Action string       `json:"action"`
+	Ticket model.ID     `json:"ticket"`
+	At     time.Time    `json:"at"`
 }
 
 // recordOwnClaims puts the lanes this checkout holds on the invocation's event,
@@ -235,8 +248,11 @@ func recordOwnClaims(ctx context.Context, standings claims.Standings, self model
 	// a Held standing. [LAW:one-source-of-truth]
 	for lane := range ownScope(standings, self).lanes {
 		last := standings.Of(lane).(claims.Held).LastActivity
-		facts = append(facts, ownClaimFact{Lane: lane.String(), Action: string(last.Action), Ticket: last.IssueID, At: last.At.UTC()})
+		facts = append(facts, ownClaimFact{
+			LaneID: laneIdentity{Kind: lane.Kind(), Epic: lane.Epic(), Key: lane.Key()},
+			Lane:   lane.String(), Action: string(last.Action), Ticket: last.IssueID, At: last.At.UTC(),
+		})
 	}
-	slices.SortFunc(facts, func(a, b ownClaimFact) int { return strings.Compare(a.Lane, b.Lane) })
+	slices.SortFunc(facts, func(a, b ownClaimFact) int { return a.LaneID.compare(b.LaneID) })
 	telemetry.Set(ctx, "next.own_claims", facts)
 }
