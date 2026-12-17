@@ -328,6 +328,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$SMOKE_GOCACHE"
+          mkdir -p "$PWD/.release-link-maps"
           ARGS="release --snapshot --clean"
           if [ "${{ steps.kind.outputs.release }}" = "true" ]; then
             # Annotated and dated with the release's one date, which the
@@ -354,6 +355,7 @@ jobs:
             -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
             -v "$SMOKE_GOCACHE":/gocache \
             -e GOCACHE=/gocache \
+            -e LIT_LINK_MAP_DIR=/go/src/app/.release-link-maps \
             -e LIT_RELEASE_HISTORY="$LIT_RELEASE_HISTORY" \
             lit-release-builder:local \
             $ARGS
@@ -363,6 +365,19 @@ jobs:
           # below chowns dist/. [LAW:no-silent-failure] do it explicitly, not by
           # hoping the save tolerates root-owned files.
           sudo chown -R "$(id -u):$(id -g)" "$SMOKE_GOCACHE"
+
+      - name: Verify native notices against the pinned Zig distribution
+        run: |
+          docker run --rm -v "$PWD":/go/src/app:ro -w /go/src/app \
+            --entrypoint /bin/sh lit-release-builder:local scripts/verify-zig-runtime-notices.sh
+
+      - name: Verify Linux runtime linkage
+        run: |
+          set -euo pipefail
+          for target in x86_64-linux-musl aarch64-linux-musl; do
+            go run ./tools/licenses -check-link-map ".release-link-maps/$target.map"
+          done
+          sudo rm -rf .release-link-maps
 
       # mkmanifest runs OUTSIDE the container (only needs Go, which the runner
       # already has). The docker run that produced dist/ ran as root inside

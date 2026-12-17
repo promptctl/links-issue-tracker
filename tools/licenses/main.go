@@ -111,10 +111,23 @@ func main() {
 		reportPath = flag.String("report", "LICENSE-REPORT.md", "output path for the human-readable license report")
 		sbomPath   = flag.String("sbom", "", "output path for the CycloneDX SBOM (empty: skip SBOM generation)")
 		appVersion = flag.String("app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version)")
+		linkMap    = flag.String("check-link-map", "", "verify C++ runtime archives in a Zig Linux link map")
 		check      = flag.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
 		graph      = flag.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
 	)
 	flag.Parse()
+
+	if *linkMap != "" {
+		if flag.NFlag() != 1 {
+			fmt.Fprintln(os.Stderr, "licenses: -check-link-map cannot be combined with other flags")
+			os.Exit(1)
+		}
+		if err := checkLinkMap(*linkMap); err != nil {
+			fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	op, err := selectMode(*check, *graph)
 	if err == nil {

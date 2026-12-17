@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +45,7 @@ func TestNativeLibsInSBOMAndBundle(t *testing.T) {
 	if err := WriteBundle(&bundle, entries); err != nil {
 		t.Fatalf("WriteBundle: %v", err)
 	}
-	for _, want := range []string{"icu 75.1", "zstd 1.5.6", "musl 1.2.5", "compiler-rt 0.14.0"} {
+	for _, want := range []string{"icu 75.1", "zstd 1.5.6", "musl 1.2.5", "compiler-rt 0.14.0", "libc++ 19.1.0", "libc++abi 19.1.0", "libunwind 19.1.0"} {
 		if !strings.Contains(bundle.String(), want) {
 			t.Errorf("bundle missing native lib %q", want)
 		}
@@ -84,6 +87,9 @@ func TestNativeLibsInSBOMAndBundle(t *testing.T) {
 		{"zstd", "1.5.6", "BSD-3-Clause", ""},
 		{"musl", "1.2.5", "MIT", ""},
 		{"compiler-rt", "0.14.0", "", "MIT AND Apache-2.0 WITH LLVM-exception"},
+		{"libc++", "19.1.0", "", "MIT AND Apache-2.0 WITH LLVM-exception"},
+		{"libc++abi", "19.1.0", "", "MIT AND Apache-2.0 WITH LLVM-exception"},
+		{"libunwind", "19.1.0", "", "MIT AND Apache-2.0 WITH LLVM-exception"},
 	} {
 		i, ok := byName[tc.name]
 		if !ok {
@@ -94,7 +100,7 @@ func TestNativeLibsInSBOMAndBundle(t *testing.T) {
 		if c.Version != tc.version {
 			t.Errorf("%s version = %q, want %q", tc.name, c.Version, tc.version)
 		}
-		if c.PURL != "pkg:generic/"+tc.name+"@"+tc.version {
+		if c.PURL != "pkg:generic/"+strings.ReplaceAll(tc.name, "+", "%2B")+"@"+tc.version {
 			t.Errorf("%s purl = %q, want pkg:generic/%s@%s", tc.name, c.PURL, tc.name, tc.version)
 		}
 		if len(c.Licenses) != 1 {
@@ -319,6 +325,26 @@ func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
 	}
 }
 
+// The digests below were extracted from the Zig Linux archive after verifying
+// its SHA-256 against build/Dockerfile.release. They bind the embedded notices
+// and LLVM version to that exact toolchain distribution.
+func TestLLVMNoticesMatchPinnedZigDistribution(t *testing.T) {
+	t.Parallel()
+	const zigSHA256 = "473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982"
+	if got := dockerfileARG("ZIG_SHA256"); got != zigSHA256 {
+		t.Fatalf("Zig archive checksum = %q, want %q. Recheck the LLVM notices and version in the new archive", got, zigSHA256)
+	}
+	for _, tc := range []struct{ name, text, digest string }{
+		{"libc++", libcxxLicenseText, "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b"},
+		{"libc++abi", libcxxabiLicenseText, "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c"},
+		{"libunwind", libunwindLicenseText, "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d"},
+	} {
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(tc.text))); got != tc.digest {
+			t.Errorf("%s notice digest = %s, want %s from the pinned Zig archive", tc.name, got, tc.digest)
+		}
+	}
+}
+
 // TestNativeZigVersionMatchesDockerfile pins compiler-rt's version to the zig
 // toolchain that provides it: build/Dockerfile.release's ZIG_VERSION is the
 // source of truth, and musl/compiler-rt are what that zig bundles. A zig bump
@@ -326,6 +352,23 @@ func TestNativeICUVersionMatchesDockerfile(t *testing.T) {
 // compiler-rt component is coupled to it here. [LAW:one-source-of-truth]
 func TestNativeZigVersionMatchesDockerfile(t *testing.T) {
 	zig := strings.TrimPrefix(dockerfileARG("ZIG_VERSION"), "v")
+	if zig != "0.14.0" {
+		t.Errorf("Zig changed to %q: verify LLVM runtime versions and notices from the new pinned toolchain", zig)
+	}
+	versionBytes, err := os.ReadFile("native/llvm-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	llvm, err := strconv.Atoi(strings.TrimSpace(string(versionBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%d.%d.%d", llvm/10000, llvm/100%100, llvm%100)
+	for _, name := range []string{"libc++", "libc++abi", "libunwind"} {
+		if got := nativeLibNamed(t, name).version; got != want {
+			t.Errorf("%s version = %q, want %q from Zig's _LIBCPP_VERSION", name, got, want)
+		}
+	}
 	if zig == "" {
 		t.Fatal("could not read ZIG_VERSION from build/Dockerfile.release")
 	}

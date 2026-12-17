@@ -130,6 +130,9 @@ builds:
       - -buildvcs=false
     ldflags:
       - -s -w
+      # Release validation records the map from the same Linux link it publishes.
+      - '{{ if and (eq .Os "linux") (eq (index .Env "LIT_LINK_MAP_DIR") "/go/src/app/.release-link-maps") }}-linkmode=external{{ end }}'
+      - '{{ if and (eq .Os "linux") (eq (index .Env "LIT_LINK_MAP_DIR") "/go/src/app/.release-link-maps") }}-extldflags=-Wl,--print-map{{ end }}'
       # [LAW:one-source-of-truth] {{ .Version }} (NOT {{ .Tag }}) used in all
       # three places a version appears: ldflag, archive filename, manifest
       # field. For a tagged release vX.Y.Z, goreleaser's .Version is X.Y.Z
