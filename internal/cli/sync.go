@@ -770,6 +770,7 @@ type syncPushStep func(ctx, boundLifetime context.Context, remote storage.Remote
 // name has no test.
 func syncPushTraceMetadata(remoteName storage.RemoteName, syncBranch string, result storage.SyncPushResult, pushErr error) map[string]string {
 	metadata := map[string]string{
+		"stage":       "transfer",
 		"remote":      remoteName.String(),
 		"sync_branch": syncBranch,
 	}

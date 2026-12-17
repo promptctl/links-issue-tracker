@@ -379,6 +379,7 @@ func TestMaintainThroughRecordsEachOutcome(t *testing.T) {
 		if len(traces) != 1 {
 			t.Fatalf("recorded %d traces, want exactly one", len(traces))
 		}
+		traceAtStage(t, traces, compactTraceCommand, "maintenance", "error")
 		if depth, ok := traces[0].Metadata["depth"]; ok {
 			t.Fatalf("trace carried depth %q for a pass that never chose one; the trail must not invent a decision", depth)
 		}
@@ -449,7 +450,10 @@ func TestBackstopTraceIncludesMaintenanceSessionCloseError(t *testing.T) {
 	}
 
 	ws := workspacetest.Resolved(t, runEnv(t), repo)
-	assertSyncTraceIncludesCloseError(t, ws, failure)
+	trace := traceAtStage(t, readSyncTraces(t, ws), compactTraceCommand, "close", "error")
+	if !strings.Contains(trace.Reason, failure.Error()) {
+		t.Fatalf("backstop close reason = %q, want %q", trace.Reason, failure)
+	}
 }
 
 // The ceiling's half of a probe reaches the trail too: what retention retired,

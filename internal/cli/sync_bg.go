@@ -414,7 +414,7 @@ func backgroundMirrorLeaf() bareLeaf {
 				// marker, or a marker this cycle's own clear failed to remove) is
 				// terminal, loudly: cycling on it would push forever against a
 				// marker that never goes away. [LAW:no-silent-failure]
-				recordMirrorTraceError(inv.Stderr, inv.Env, ws, recheckErr)
+				recordMirrorTraceError(inv.Stderr, inv.Env, ws, "recheck", recheckErr)
 				return nil
 			}
 			if !again {
@@ -449,7 +449,7 @@ func backgroundMirrorLeaf() bareLeaf {
 func teardownMirror(stderr io.Writer, env environ.Env, ws workspace.Info, cause error, stopAnswering func()) error {
 	stopAnswering()
 	clearMirrorPending(stderr, ws)
-	recordMirrorTraceError(stderr, env, ws, cause)
+	recordMirrorTraceError(stderr, env, ws, "teardown", cause)
 	return nil
 }
 
@@ -794,11 +794,10 @@ func mirrorCycle(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 		defer func() {
 			if closeErr := closeStore(); closeErr != nil {
 				closeErr = fmt.Errorf("close sync store on the clone: %w", closeErr)
-				ending = errors.Join(ending, closeErr)
 				// The push may already have its own trace; the session's failed
 				// close is a separate ending that must also be visible.
 				// [LAW:no-silent-failure]
-				recordMirrorTraceError(stderr, env, ws, closeErr)
+				recordMirrorTraceError(stderr, env, ws, "close", closeErr)
 			}
 		}()
 		landed, ending = mirrorOnce(pushCtx, ctx, stderr, env, session, ws)
@@ -868,7 +867,7 @@ func liveStoreLearns(ctx context.Context, inv Invocation, ws workspace.Info, clo
 			} else {
 				stepErr = fmt.Errorf("record the pushed head on the live store (freshness reads say \"not pushed\" until the next fetch): %w", recordErr)
 			}
-			recordMirrorTraceError(stderr, env, ws, stepErr)
+			recordMirrorTraceError(stderr, env, ws, "record", stepErr)
 		}
 		fmt.Fprintf(log, "%s mirror hold released step=record elapsed=%s ref=%s\n", time.Now().UTC().Format(time.RFC3339), recordHeld.Round(time.Millisecond), record)
 	}
@@ -1018,7 +1017,7 @@ func mirrorOnce(ctx, completionCtx context.Context, stderr io.Writer, env enviro
 		// Could-not-attempt (reconcile/remote resolution): performSyncPush's
 		// own deferred completion already recorded the outcome, but no trace,
 		// so this is the event's one trace owner. [LAW:single-enforcer]
-		recordMirrorTraceError(stderr, env, ws, err)
+		recordMirrorTraceError(stderr, env, ws, "resolve", err)
 		return pushedHead{}, err
 	}
 	// performSyncPush records its own trace (push-ok, push-failure, or skip). If
@@ -1079,7 +1078,7 @@ func completeMirrorWithoutAttempt(ctx context.Context, stderr io.Writer, env env
 	stopAnswering()
 	clearMirrorPending(stderr, ws)
 	completePushAttempt(ctx, stderr, env, ws, owner, syncPushOutcome{}, cause)
-	recordMirrorTraceError(stderr, env, ws, cause)
+	recordMirrorTraceError(stderr, env, ws, "prepare", cause)
 }
 
 // recordMirrorTraceError writes a mirror failure to the shared automation
@@ -1091,7 +1090,7 @@ func completeMirrorWithoutAttempt(ctx context.Context, stderr io.Writer, env env
 // already ran inside performSyncPush (a failure after the attempt started) or
 // is completeMirrorWithoutAttempt's job (a failure before it) — this function
 // writing it too would double-complete one attempt.
-func recordMirrorTraceError(stderr io.Writer, env environ.Env, ws workspace.Info, cause error) {
+func recordMirrorTraceError(stderr io.Writer, env environ.Env, ws workspace.Info, stage string, cause error) {
 	if _, traceErr := maybeRecordAutomatedCommandTrace(
 		env,
 		ws,
@@ -1099,7 +1098,7 @@ func recordMirrorTraceError(stderr io.Writer, env environ.Env, ws workspace.Info
 		"mirror Dolt data to the configured git remote",
 		"error",
 		cause.Error(),
-		map[string]string{"error": cause.Error()},
+		map[string]string{"stage": stage, "error": cause.Error()},
 	); traceErr != nil {
 		fmt.Fprintf(stderr,
 			"lit: on-change mirror could not record failure trace (%v); original error: %v\n",
@@ -1107,5 +1106,5 @@ func recordMirrorTraceError(stderr io.Writer, env environ.Env, ws workspace.Info
 	}
 	// recordSyncCommandTrace already sets Reason from cause; no metadata needed
 	// to carry the same string a second time.
-	recordSyncCommandTrace(stderr, env, ws, "lit sync push", "error", cause, nil)
+	recordSyncCommandTrace(stderr, env, ws, "lit sync push", "error", cause, map[string]string{"stage": stage})
 }
