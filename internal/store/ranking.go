@@ -699,46 +699,26 @@ func (s *Store) rankToEdge(ctx context.Context, issueID model.ID, placement stor
 	})
 }
 
-// resolveRankSet maps the named IDs onto the frame-comparable representatives
-// a rank-set order is actually about (see storage.FrameRepresentatives). Two
-// named IDs collapsing onto one representative is rejected: the requested
-// total order places issues from inside one epic relative to outsiders, which
-// no frame-coherent write can express — honoring part of the order while
-// silently discarding the rest would misrepresent the request.
-// [LAW:no-silent-failure]
-//
+// resolveRankSet finds the frame shared by all named issues.
 // It reads through whatever querier it is handed so the caller decides whether
 // the parentage is walked under the commit lock. RankSet hands it the
 // transaction, because the frame this returns is what scopes the read of the
 // frame's keys: resolved beforehand, a concurrent reparent leaves it naming a
 // container the representatives have already left, and the stack is written
 // into a keyspace nothing reads it in. [LAW:no-ambient-temporal-coupling]
-func resolveRankSet(ctx context.Context, q rowQueryer, ids []model.ID) ([]storage.RankSetResolution, storage.Frame, error) {
+func resolveRankSet(ctx context.Context, q rowQueryer, ids []model.ID) (storage.RankSetResult, error) {
 	chains := make([][]model.ID, len(ids))
 	for i, id := range ids {
 		chain, err := ancestorChain(ctx, q, id)
 		if err != nil {
-			return nil, storage.TopLevel, err
+			return storage.RankSetResult{}, err
 		}
 		chains[i] = chain
 	}
-	reps, f, err := storage.FrameRepresentatives(chains)
-	if err != nil {
-		return nil, storage.TopLevel, fmt.Errorf("rank set: %w", err)
-	}
-	resolutions, err := storage.RankSetResolutions(ids, reps)
-	if err != nil {
-		return nil, storage.TopLevel, err
-	}
-	return resolutions, f, nil
+	return storage.ResolveRankSet(chains)
 }
 
-// RankSet establishes absolute order across the given IDs by stacking them at
-// the top of the representatives' own frame in the order supplied: ids[0]
-// becomes topmost, ids[1] ranks just below, etc. IDs are first resolved to
-// their frame-comparable representatives (a child's stand-in is its epic), so
-// the order written is always frame-coherent and nothing inside any epic is
-// reordered.
+// RankSet stacks peers at the top of their frame in the order supplied.
 //
 // Past a respace that makes room, only named issues are written, so the cost is
 // the set's and not the frame's:
@@ -765,17 +745,13 @@ func (s *Store) RankSet(ctx context.Context, ids []model.ID) (storage.RankSetRes
 		}
 	}
 	return mutationValue(ctx, s, "rank set", func(ctx context.Context, tx *sql.Tx) (storage.RankSetResult, error) {
-		resolutions, f, err := resolveRankSet(ctx, tx, ids)
+		result, err := resolveRankSet(ctx, tx, ids)
 		if err != nil {
 			return storage.RankSetResult{}, err
 		}
-		result := storage.RankSetResult{Resolutions: resolutions, Frame: f}
+		ranked, f := result.IDs, result.Frame
 		account := RankSetAccount{Frame: f, Named: len(ids)}
 		observer := rankObserverFrom(ctx)
-		ranked := make([]model.ID, len(resolutions))
-		for i, r := range resolutions {
-			ranked[i] = r.RankedID
-		}
 		// One row past the set is the most it takes to reach an unnamed issue.
 		head, err := frameHeadTx(ctx, tx, f, len(ranked)+1)
 		if err != nil {
@@ -967,15 +943,8 @@ func writeRanksTx(ctx context.Context, tx *sql.Tx, writes []rankWrite, now strin
 // are a trust boundary: a parent cycle is corrupt data and fails loudly
 // rather than looping. [LAW:no-silent-failure]
 //
-// The walk refuses a deleted starting id for the same reason it refuses a
-// deleted parent. Frame resolution substitutes a representative for an id it
-// cannot compare directly — a child of an epic named beside a top-level issue
-// resolves to the epic — and from there on it is the representative that every
-// later check sees. writeRankTx re-reads the row it writes, but that row is the
-// representative; the named id, live when the pre-lock gate read it and
-// deleted a moment later, would be re-read by nothing. The chain's seed is
-// where that id would otherwise stop being examined, so it is where the
-// examination belongs. [LAW:single-enforcer]
+// [LAW:single-enforcer] Check the named issue here, under the write lock.
+// An anchor can resolve to its epic, leaving no later read of the child.
 func ancestorChain(ctx context.Context, q rowQueryer, id model.ID) ([]model.ID, error) {
 	if err := requireLiveTx(ctx, q, id); err != nil {
 		return nil, err
@@ -1006,20 +975,6 @@ func ancestorChain(ctx context.Context, q rowQueryer, id model.ID) ([]model.ID, 
 	}
 }
 
-// resolveComparableFrame maps a relative rank request onto the pair it is
-// actually about: ranking a standalone ticket against an epic's child behaves
-// as ranking against the epic itself, and ranking the child against the
-// standalone moves the epic (see storage.FrameRepresentatives). Ranking an
-// issue relative to its own container (or descendant) has no frame-coherent
-// meaning and is rejected. [LAW:no-silent-failure]
-func resolveComparableFrame(issueChain, targetChain []model.ID) (movedID, anchorID model.ID, f storage.Frame, err error) {
-	reps, f, err := storage.FrameRepresentatives([][]model.ID{issueChain, targetChain})
-	if err != nil {
-		return "", "", storage.TopLevel, err
-	}
-	return reps[0], reps[1], f, nil
-}
-
 // checkRankPair refuses a relative rank request that cannot be served at all:
 // an issue ranked against itself, one that does not exist, one in the trash.
 //
@@ -1043,32 +998,18 @@ func (s *Store) checkRankPair(ctx context.Context, issueID, targetID model.ID) e
 	return nil
 }
 
-// rankPairTx resolves a relative rank request into the pair it is actually
-// about and the frame both representatives live in, read inside the caller's
-// transaction.
-//
-// The frame is why this runs under the lock rather than beside it. It scopes the
-// neighbor query, so a frame resolved beforehand and invalidated by a concurrent
-// reparent sends the midpoint into a keyspace the issue no longer belongs to:
-// the cross-frame bleed these verbs exist to avoid, reached through timing
-// instead of arithmetic. [LAW:no-ambient-temporal-coupling]
-//
-// [LAW:single-enforcer] Both relative rank ops route through this one
-// resolution so cross-frame semantics cannot drift between above and below.
-func rankPairTx(ctx context.Context, tx *sql.Tx, issueID, targetID model.ID) (storage.RankMove, storage.Frame, error) {
+// rankPairTx reads parentage in the write transaction so a concurrent
+// reparent cannot invalidate the chosen anchor. [LAW:no-ambient-temporal-coupling]
+func rankPairTx(ctx context.Context, tx *sql.Tx, issueID, targetID model.ID) (storage.RankMove, error) {
 	issueChain, err := ancestorChain(ctx, tx, issueID)
 	if err != nil {
-		return storage.RankMove{}, storage.TopLevel, err
+		return storage.RankMove{}, err
 	}
 	targetChain, err := ancestorChain(ctx, tx, targetID)
 	if err != nil {
-		return storage.RankMove{}, storage.TopLevel, err
+		return storage.RankMove{}, err
 	}
-	movedID, anchorID, f, err := resolveComparableFrame(issueChain, targetChain)
-	if err != nil {
-		return storage.RankMove{}, storage.TopLevel, err
-	}
-	return storage.RankMove{MovedID: movedID, AnchorID: anchorID}, f, nil
+	return storage.ResolveRankMove(issueChain, targetChain)
 }
 
 // anchorRankTx reads the anchor's key inside the caller's transaction, since a key
@@ -1187,13 +1128,13 @@ func (r rankRestore) aroundTx(ctx context.Context, tx *sql.Tx, now string, updat
 }
 
 // RankAbove moves an issue to rank immediately above the target issue,
-// after resolving both to their comparable frame (see resolveComparableFrame).
+// using the target’s peer in the issue’s frame.
 func (s *Store) RankAbove(ctx context.Context, issueID, targetID model.ID) (storage.RankMove, error) {
 	if err := s.checkRankPair(ctx, issueID, targetID); err != nil {
 		return storage.RankMove{}, err
 	}
 	return mutationValue(ctx, s, "rank above", func(ctx context.Context, tx *sql.Tx) (storage.RankMove, error) {
-		move, _, err := rankPairTx(ctx, tx, issueID, targetID)
+		move, err := rankPairTx(ctx, tx, issueID, targetID)
 		if err != nil {
 			return storage.RankMove{}, err
 		}
@@ -1223,13 +1164,13 @@ func (s *Store) RankAbove(ctx context.Context, issueID, targetID model.ID) (stor
 }
 
 // RankBelow moves an issue to rank immediately below the target issue,
-// after resolving both to their comparable frame (see resolveComparableFrame).
+// using the target’s peer in the issue’s frame.
 func (s *Store) RankBelow(ctx context.Context, issueID, targetID model.ID) (storage.RankMove, error) {
 	if err := s.checkRankPair(ctx, issueID, targetID); err != nil {
 		return storage.RankMove{}, err
 	}
 	return mutationValue(ctx, s, "rank below", func(ctx context.Context, tx *sql.Tx) (storage.RankMove, error) {
-		move, _, err := rankPairTx(ctx, tx, issueID, targetID)
+		move, err := rankPairTx(ctx, tx, issueID, targetID)
 		if err != nil {
 			return storage.RankMove{}, err
 		}

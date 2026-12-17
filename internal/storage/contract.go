@@ -236,23 +236,17 @@ type RelationStore interface {
 // hand back the concurrency problem the intents exist to avoid.
 // (design-docs/event-store/design.md §rank)
 //
-// Every verb here reports what it resolved to, because rank frames are nested
-// and the naive reading of each verb is the wrong one. The two anchored verbs
-// report a RankMove: an intent naming two issues in different epics is honored
-// against the containing ancestors that ARE comparable. The two edge verbs
-// report a RankEnd: "the top" is the top of the issue's own frame, so an epic's
-// child sent there leads its siblings and moves nowhere in the queue at large.
-// Both substitutions are returned rather than assumed, so a caller can surface
-// them. [LAW:no-silent-failure]
+// Only named issues move. A relative anchor can stand for its containing
+// epic, reported in RankMove. An edge is always in the issue's own frame.
+// [LAW:no-silent-failure]
 type Ranker interface {
 	RankAbove(ctx context.Context, issueID, targetID model.ID) (RankMove, error)
 	RankBelow(ctx context.Context, issueID, targetID model.ID) (RankMove, error)
 	RankToTop(ctx context.Context, issueID model.ID) (RankEnd, error)
 	RankToBottom(ctx context.Context, issueID model.ID) (RankEnd, error)
 
-	// RankSet imposes a total order on the named issues at once, returning
-	// which representative each name resolved to. It leaves their frame with
-	// the representatives first, in the order named, then every other member
+	// RankSet requires peers. The named issues lead their frame in the order
+	// supplied, followed by every other member
 	// in the order it held; nothing outside the frame moves, and a repeat of an
 	// order that has arrived changes nothing. The conformance suite is what
 	// holds both engines to this.

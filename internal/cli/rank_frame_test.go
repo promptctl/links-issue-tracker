@@ -3,64 +3,92 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
 
-// TestRankCrossFrameReportsResolution verifies the rank command tells the
-// user when a cross-frame request was resolved to the containing epic —
-// moving an issue other than the one named must never be silent.
-func TestRankCrossFrameReportsResolution(t *testing.T) {
+func TestRankRequiresNamingTheEpicThatMoves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ap := newTestCLIApp(t)
-
-	epic, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "frame", IssueType: "epic", Placement: storage.RankBottom})
-	if err != nil {
-		t.Fatalf("CreateIssue(epic) error = %v", err)
+	create := func(title string, parent model.ID) string {
+		t.Helper()
+		kind := model.TypeTask
+		if parent == "" {
+			kind = model.TypeEpic
+		}
+		issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "frame", IssueType: kind, ParentID: parent, Placement: storage.RankBottom})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue.ID.Raw()
 	}
-	child, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Child"), Lane: storage.SharedLane, Topic: "frame", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
-	if err != nil {
-		t.Fatalf("CreateIssue(child) error = %v", err)
-	}
-	// Top-level, so an epic: the backlog frame holds epics and nothing else.
-	standalone, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Standalone"), Lane: storage.SharedLane, Topic: "frame", IssueType: "epic", Placement: storage.RankBottom})
-	if err != nil {
-		t.Fatalf("CreateIssue(standalone) error = %v", err)
-	}
-
-	// Moved-side resolution: ranking the child against the standalone moves the epic.
-	var stdout bytes.Buffer
-	if err := runRank(t, ctx, &stdout, ap, []string{child.ID.Raw(), "--above", standalone.ID.Raw()}); err != nil {
-		t.Fatalf("rank child --above standalone error = %v", err)
-	}
-	out := stdout.String()
-	if !strings.Contains(out, child.ID.Raw()+" is inside "+epic.ID.Raw()) {
-		t.Errorf("rank output = %q, want moved-side resolution note naming %s and %s", out, child.ID, epic.ID)
-	}
-	// [LAW:behavior-not-structure] The contract is that the issue-summary line
-	// describes the epic that moved, not that it sits at any fixed position
-	// (the success output ends with a quickstart breadcrumb).
-	summaryFound := false
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if strings.HasPrefix(line, epic.ID.Raw()+" [") {
-			summaryFound = true
+	a, b := create("A", ""), create("B", "")
+	a1, a2 := create("a1", model.ID(a)), create("a2", model.ID(a))
+	b1, b2 := create("b1", model.ID(b)), create("b2", model.ID(b))
+	check := func(want ...string) {
+		t.Helper()
+		rows, err := ap.Store.ListIssues(ctx, storage.ListIssuesFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, row := range rows {
+			got = append(got, row.ID.Raw())
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("order %v, want %v", got, want)
 		}
 	}
-	if !summaryFound {
-		t.Errorf("rank output = %q, want a summary line describing the epic that moved (%s)", out, epic.ID)
+	original := []string{a, a1, a2, b, b1, b2}
+	check(original...)
+	var out bytes.Buffer
+	for _, tc := range []struct{ issue, flag, target, epic, anchor string }{
+		{a1, "--below", b2, a, b}, {b2, "--above", a1, b, a},
+	} {
+		err := runRank(t, ctx, &out, ap, []string{tc.issue, tc.flag, tc.target})
+		retry := "lit rank " + tc.epic + " " + tc.flag + " " + tc.anchor
+		if CommandExitCode(err) != ExitValidation || !strings.Contains(err.Error(), retry) {
+			t.Fatalf("got %v, want refusal with %q", err, retry)
+		}
+		check(original...)
 	}
-
-	// Anchor-side resolution: ranking the standalone against the child anchors to the epic.
-	stdout.Reset()
-	if err := runRank(t, ctx, &stdout, ap, []string{standalone.ID.Raw(), "--below", child.ID.Raw()}); err != nil {
-		t.Fatalf("rank standalone --below child error = %v", err)
+	if err := runRankSet(t, ctx, &out, ap, []string{b2, a1}); CommandExitCode(err) != ExitValidation {
+		t.Fatalf("mixed rank set: %v", err)
 	}
-	if !strings.Contains(stdout.String(), child.ID.Raw()+" is inside "+epic.ID.Raw()) {
-		t.Errorf("rank output = %q, want anchor-side resolution note", stdout.String())
+	check(original...)
+	file := writeImportFile(t, "mixed.yaml", fmt.Sprintf("title: extra\ntype: epic\ntopic: frame\n---\nid: %s\nrank: top\n---\nid: %s\nrank: top\n", b2, a1))
+	if err := runImportTree(t, ctx, &out, ap, []string{"--path", file}); err == nil || !strings.Contains(err.Error(), "rank set") {
+		t.Fatalf("mixed import: %v", err)
 	}
+	check(original...)
+	rank := func(args ...string) {
+		t.Helper()
+		out.Reset()
+		if err := runRank(t, ctx, &out, ap, args); err != nil {
+			t.Fatalf("rank %v: %v", args, err)
+		}
+	}
+	rank(a, "--below", b)
+	check(b, b1, b2, a, a1, a2)
+	rank(a, "--above", b)
+	check(original...)
+	rank(b, "--above", a1)
+	if !strings.Contains(out.String(), a1+" is inside "+a) {
+		t.Errorf("missing anchor explanation: %s", out.String())
+	}
+	check(b, b1, b2, a, a1, a2)
+	rank(a2, "--above", a1)
+	check(b, b1, b2, a, a2, a1)
+	rank(a2, "--bottom")
+	check(b, b1, b2, a, a1, a2)
+	rank(a2, "--top")
+	check(b, b1, b2, a, a2, a1)
 }
 
 // TestRankSetNamesTheFrameItStackedIn covers the summary line of lit rank set.

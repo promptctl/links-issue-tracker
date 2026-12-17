@@ -102,7 +102,7 @@ func NewIDMapping(localID string, realID model.ID) IDMapping {
 // blocked_by included; Updated lists the real IDs of the issues whose fields an
 // update document moved, and FieldsHeld those whose fields already were what
 // the document states, each in the order they were applied; Ranked is the RankSet
-// the file's `rank: top` documents made, with no resolutions when the file
+// the file's `rank: top` documents made, with no IDs when the file
 // states no rank; Kept is every slot a read-out document left as it was read
 // whose value another writer had moved since, which the import kept
 // (MergedFile.Kept). A refused file writes nothing, so a refused BulkApply returns

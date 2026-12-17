@@ -1703,10 +1703,7 @@ func rankLeaf() appLeaf {
 			return model.ValidationError{Message: "exactly one of --top, --bottom, --above, --below is required"}
 		}
 		issueID := model.ID(positional[0])
-		// Relative ops resolve cross-frame requests to the comparable pair (a
-		// child's stand-in is its epic); the move record carries what actually
-		// happened so the substitution is reported, never silent.
-		// [LAW:no-silent-failure]
+		// Only the anchor may resolve to a different issue.
 		move := storage.RankMove{MovedID: issueID, AnchorID: issueID}
 		// edgeWord is the user's own word for the end they asked for, and it is
 		// empty for the relative verbs — which is what tells the reporting below
@@ -1727,6 +1724,14 @@ func rankLeaf() appLeaf {
 			move, err = ap.Store.RankBelow(ctx, issueID, model.ID(*below))
 		}
 		if err != nil {
+			var implicit storage.ImplicitRankMove
+			if errors.As(err, &implicit) {
+				direction := "--above"
+				if visited["below"] {
+					direction = "--below"
+				}
+				return fmt.Errorf("%w. To move the epic, run lit rank %s %s %s", err, implicit.Peers.MovedID, direction, implicit.Peers.AnchorID)
+			}
 			return err
 		}
 		// Both edge outcomes read `end`, so both sit under the one discriminator
@@ -1758,19 +1763,12 @@ func rankLeaf() appLeaf {
 			}
 		}
 		namedAnchor := model.ID(*above + *below) // exactly one mode is set; empty for --top/--bottom
-		// A relative op against an issue inside an epic ranks the epic as its
-		// stand-in; report the substitution so it is never silent. [LAW:no-silent-failure]
-		if move.MovedID != issueID {
-			if _, err := fmt.Fprintf(inv.Stdout, "%s is inside %s; ranked the epic %s instead, leaving its internal order unchanged\n", issueID, move.MovedID, move.MovedID); err != nil {
-				return err
-			}
-		}
 		if namedAnchor != "" && move.AnchorID != namedAnchor {
 			if _, err := fmt.Fprintf(inv.Stdout, "%s is inside %s; ranked relative to the epic %s instead\n", namedAnchor, move.AnchorID, move.AnchorID); err != nil {
 				return err
 			}
 		}
-		issue, err := ap.Store.GetIssue(ctx, move.MovedID)
+		issue, err := ap.Store.GetIssue(ctx, issueID)
 		if err != nil {
 			return err
 		}
@@ -1783,9 +1781,7 @@ func rankLeaf() appLeaf {
 
 // rankSetLeaf establishes absolute order across N issues by stacking them at
 // the top in the given sequence: id1 becomes the topmost, id2 ranks just
-// below, etc. Atomic: the store either applies all or none. IDs inside an
-// epic resolve to the epic itself; the substitution is reported, never
-// silent. [LAW:no-silent-failure]
+// below, etc. Atomic: the store either applies all or none.
 func rankSetLeaf() appLeaf {
 	fs := newCobraFlagSet("rank set")
 	// Without this the refusal renders the unbounded sentinel — "takes any
@@ -1808,22 +1804,9 @@ func rankSetLeaf() appLeaf {
 	}}
 }
 
-// printRankSet reports an order a RankSet wrote: each name that resolved to
-// its epic, then the order itself. `lit rank set` and a bulk file's
-// `rank: top` documents write the same RankSet, so they report it in the same
-// words. [LAW:one-source-of-truth]
+// [LAW:one-source-of-truth] Import and rank set report the same order.
 func printRankSet(stdout io.Writer, result storage.RankSetResult) error {
-	ranked := make([]model.ID, len(result.Resolutions))
-	for i, r := range result.Resolutions {
-		ranked[i] = r.RankedID
-	}
-	for _, r := range result.Resolutions {
-		if r.RankedID != r.NamedID {
-			if _, err := fmt.Fprintf(stdout, "%s is inside %s; ranked the epic %s instead, leaving its internal order unchanged\n", r.NamedID, r.RankedID, r.RankedID); err != nil {
-				return err
-			}
-		}
-	}
+	ranked := result.IDs
 	// Name the frame the stack landed in, for the reason the edge verbs do: this
 	// verb anchors at the top of the representatives' own frame, so an
 	// unqualified "at top" reads as the head of the backlog when the set was
@@ -2505,7 +2488,7 @@ func recordBulkApplied(ctx context.Context, command string, result storage.BulkA
 	telemetry.Set(ctx, command+".blocked_by_held", len(result.BlockedByHeld))
 	telemetry.Set(ctx, command+".edges_added", result.EdgesAdded)
 	telemetry.Set(ctx, command+".edges_removed", result.EdgesRemoved)
-	telemetry.Set(ctx, command+".ranked", len(result.Ranked.Resolutions))
+	telemetry.Set(ctx, command+".ranked", len(result.Ranked.IDs))
 	telemetry.Set(ctx, command+".kept", len(result.Kept))
 }
 
@@ -2555,7 +2538,7 @@ func printBulkApplied(stdout io.Writer, result storage.BulkApplyResult) error {
 		}
 	}
 	// A file that states no rank wrote no order, so there is none to report.
-	if len(result.Ranked.Resolutions) == 0 {
+	if len(result.Ranked.IDs) == 0 {
 		return nil
 	}
 	return printRankSet(stdout, result.Ranked)

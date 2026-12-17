@@ -255,10 +255,7 @@ func (e *Engine) frameOf(id model.ID) storage.Frame {
 	return storage.Frame(parent)
 }
 
-// RankSet imposes a total order on the named issues at once, stacking them at
-// the top of the representatives' own frame in the order named, and reports
-// which representative each name resolved to. The anchor is that frame's top,
-// never the whole order's.
+// RankSet stacks peers at the head of their frame in the order named.
 func (e *Engine) RankSet(ctx context.Context, ids []model.ID) (storage.RankSetResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -289,39 +286,29 @@ func (e *Engine) rankSet(ids []model.ID) (storage.RankSetResult, error) {
 		}
 		chains[i] = chain
 	}
-	reps, _, err := storage.FrameRepresentatives(chains)
-	if err != nil {
-		return storage.RankSetResult{}, fmt.Errorf("rank set: %w", err)
-	}
-	resolutions, err := storage.RankSetResolutions(ids, reps)
+	result, err := storage.ResolveRankSet(chains)
 	if err != nil {
 		return storage.RankSetResult{}, err
 	}
-	// The stack lands at the head of the representatives' own frame. Every
-	// representative is a frame-mate by construction, so that frame is the only
-	// keyspace this order is ever read in; prepending to e.order would shove an
-	// epic's children ahead of every top-level issue and every other epic's.
-	// [LAW:one-source-of-truth] the two engines are one behavior.
-	//
 	// The frame's slots are rewritten in place rather than detached and
 	// reinserted: the positions the frame already occupies stay exactly where
 	// they are and only their occupants are permuted, as rankSetOrder defines,
 	// so nothing outside the frame moves and the frame keeps its place
 	// even when the representatives are all of it.
-	f := e.frameOf(reps[0])
+	f := result.Frame
 	slots := e.frameMateIndexes(f, "")
 	occupants := make([]model.ID, len(slots))
 	for i, slot := range slots {
 		occupants[i] = e.order[slot]
 	}
-	ordered, err := rankSetOrder(f, occupants, reps)
+	ordered, err := rankSetOrder(f, occupants, result.IDs)
 	if err != nil {
 		return storage.RankSetResult{}, err
 	}
 	for i, slot := range slots {
 		e.order[slot] = ordered[i]
 	}
-	return storage.RankSetResult{Resolutions: resolutions, Frame: f}, nil
+	return result, nil
 }
 
 // rankSetOrder is the new occupant of each of occupants' slots: the
@@ -391,11 +378,7 @@ func (e *Engine) resolveRankPair(issueID, targetID model.ID) (storage.RankMove, 
 	if err != nil {
 		return storage.RankMove{}, err
 	}
-	reps, _, err := storage.FrameRepresentatives([][]model.ID{issueChain, targetChain})
-	if err != nil {
-		return storage.RankMove{}, err
-	}
-	return storage.RankMove{MovedID: reps[0], AnchorID: reps[1]}, nil
+	return storage.ResolveRankMove(issueChain, targetChain)
 }
 
 // ancestorChain returns an issue's parentage, self first and root last,

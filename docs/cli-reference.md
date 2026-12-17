@@ -779,18 +779,16 @@ move it, or its epic, anywhere in the queue at large, and it leaves every issue
 outside the epic exactly where it was. The output says which frame the move was
 scoped to whenever that frame is an epic. An issue that already holds the end
 it was sent to is reported as such and nothing is written — an unchanged order
-is never printed as a successful move. To promote a ticket out of its epic's
-lane, rank the epic instead, or use `--above`/`--below` against an outside
-issue, which resolves to the epic and carries the whole lane with it.
+is never printed as a successful move. To move the whole epic, name it directly.
 
-Relative placement (`--above`/`--below`) operates between *peers*: two siblings
-inside the same epic, or two top-level items. When the named issue and the
-anchor live in different epics (or one is standalone), the request is resolved
-to the comparable pair — ranking against an epic's child behaves as ranking
-against the epic itself, and ranking a child against an outside issue moves its
-epic, never reordering anything inside an epic. The output states the
-resolution whenever it substitutes an epic for a named issue. Ranking an issue
-relative to its own epic (either direction) is an error.
+Relative placement (`--above`/`--below`) moves only the issue you name.
+If placing a child beside an outside issue would move its epic, Lit refuses
+without changing any ranks and prints the command to move the epic explicitly.
+For example, if children `a1` and `b1` belong to epics `A` and `B`,
+`lit rank a1 --below b1` suggests `lit rank A --below B`.
+An anchor can still stand for its epic. `lit rank A --below b1` moves A
+below B and reports the anchor it used. Ranking an issue relative to its
+own epic in either direction is an error.
 
 Naming a deleted issue is an error in every form of the command, including
 `lit rank set`: rank is a position among the issues a listing shows, and a
@@ -804,7 +802,7 @@ lit rank set <id1> <id2> [<id3> ...]
 ```
 
 Establishes absolute order across N issues atomically by stacking them at the
-top of the representatives' own frame: `id1` becomes topmost, `id2` ranks just
+top of their shared frame: `id1` becomes topmost, `id2` ranks just
 below, and so on. Either every assignment applies or none does.
 
 The anchor is that frame's top, not the workspace's. Naming several children of
@@ -814,14 +812,11 @@ stack landed in (`ranked 3 issues at the top of <epic> in order: …`, or `at th
 top of the backlog`), because the top of an epic's children is not the top of
 the queue and an unqualified "at top" reads as the latter.
 
-The same peer rule as relative placement applies: each named ID is resolved to
-its representative in the comparable frame, so naming an epic's child alongside
-outside issues ranks the epic, never reordering anything inside it. Every
-substitution is reported in the output. Two requests are rejected as
-incoherent: naming an issue together with its own epic (either direction), and
-naming two issues that resolve to the same epic — their relative order is
-internal to that epic and cannot be set against outside issues (run `rank set`
-among the siblings instead).
+Name siblings under one parent or top-level issues together. To reorder
+epics, name the epics themselves. A set that mixes children and outside
+issues is refused. This also applies to YAML import. If the `rank: top`
+documents name issues in different frames after parent changes, the
+entire file is refused, including creates and edits.
 
 ### `lit assign` (retired → `lit update --assignee`)
 

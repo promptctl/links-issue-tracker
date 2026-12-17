@@ -301,52 +301,6 @@ func TestRankAboveStandaloneAgainstEpicChildAnchorsToEpic(t *testing.T) {
 	}
 }
 
-func TestRankAboveChildAgainstStandaloneMovesEpic(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	fx := newFrameFixture(t, ctx, st)
-	before := currentRanks(t, ctx, st, append(fx.children, fx.standalone))
-
-	move, err := st.RankAbove(ctx, fx.children[1].ID, fx.standalone.ID)
-	if err != nil {
-		t.Fatalf("RankAbove(child, standalone) error = %v", err)
-	}
-	if move.MovedID != fx.epic.ID || move.AnchorID != fx.standalone.ID {
-		t.Fatalf("move = %+v, want moved=%s anchor=%s", move, fx.epic.ID, fx.standalone.ID)
-	}
-
-	after := currentRanks(t, ctx, st, append([]model.Issue{fx.standalone, fx.epic}, fx.children...))
-	for _, issue := range append(fx.children, fx.standalone) {
-		if after[issue.ID] != before[issue.ID] {
-			t.Errorf("issue %s rank changed %q -> %q; children and anchor must not move", issue.ID, before[issue.ID], after[issue.ID])
-		}
-	}
-	if after[fx.epic.ID] >= after[fx.standalone.ID] {
-		t.Errorf("epic rank %q not above standalone rank %q", after[fx.epic.ID], after[fx.standalone.ID])
-	}
-}
-
-func TestRankBelowAcrossTwoEpicsMovesBothRepresentatives(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	fx1 := newFrameFixture(t, ctx, st)
-	fx2 := newFrameFixture(t, ctx, st)
-
-	move, err := st.RankBelow(ctx, fx1.children[0].ID, fx2.children[2].ID)
-	if err != nil {
-		t.Fatalf("RankBelow(child1, child2) error = %v", err)
-	}
-	if move.MovedID != fx1.epic.ID || move.AnchorID != fx2.epic.ID {
-		t.Fatalf("move = %+v, want moved=%s anchor=%s", move, fx1.epic.ID, fx2.epic.ID)
-	}
-	after := currentRanks(t, ctx, st, []model.Issue{fx1.epic, fx2.epic})
-	if after[fx1.epic.ID] <= after[fx2.epic.ID] {
-		t.Errorf("epic1 rank %q not below epic2 rank %q", after[fx1.epic.ID], after[fx2.epic.ID])
-	}
-}
-
 func TestRankAboveSameEpicSiblingsRanksTheSiblings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -389,73 +343,6 @@ func TestRankAgainstOwnContainerErrors(t *testing.T) {
 	}
 }
 
-func TestRankSetMixedFrameResolvesChildToEpic(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	fx := newFrameFixture(t, ctx, st)
-	before := currentRanks(t, ctx, st, fx.children)
-
-	result, err := st.RankSet(ctx, []model.ID{fx.standalone.ID, fx.children[1].ID})
-	if err != nil {
-		t.Fatalf("RankSet(standalone, child) error = %v", err)
-	}
-	resolutions := result.Resolutions
-	// A standalone ranked against an epic's child resolves to the epic, so the
-	// stack lands at the top level, not inside the epic.
-	if result.Frame != storage.TopLevel {
-		t.Errorf("RankSet frame = %q, want the top level", result.Frame)
-	}
-	want := []storage.RankSetResolution{
-		{NamedID: fx.standalone.ID, RankedID: fx.standalone.ID},
-		{NamedID: fx.children[1].ID, RankedID: fx.epic.ID},
-	}
-	if len(resolutions) != 2 || resolutions[0] != want[0] || resolutions[1] != want[1] {
-		t.Fatalf("resolutions = %+v, want %+v", resolutions, want)
-	}
-
-	after := currentRanks(t, ctx, st, append([]model.Issue{fx.standalone, fx.epic}, fx.children...))
-	for _, child := range fx.children {
-		if after[child.ID] != before[child.ID] {
-			t.Errorf("child %s rank changed %q -> %q; children must not move", child.ID, before[child.ID], after[child.ID])
-		}
-	}
-	if after[fx.standalone.ID] >= after[fx.epic.ID] {
-		t.Errorf("standalone rank %q not above epic rank %q", after[fx.standalone.ID], after[fx.epic.ID])
-	}
-}
-
-func TestRankSetAcrossTwoEpicsRanksRepresentatives(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := openIssueStore(t, ctx)
-	fx1 := newFrameFixture(t, ctx, st)
-	fx2 := newFrameFixture(t, ctx, st)
-	before := currentRanks(t, ctx, st, append(fx1.children, fx2.children...))
-
-	result, err := st.RankSet(ctx, []model.ID{fx2.children[0].ID, fx1.children[2].ID})
-	if err != nil {
-		t.Fatalf("RankSet(child2, child1) error = %v", err)
-	}
-	resolutions := result.Resolutions
-	if result.Frame != storage.TopLevel {
-		t.Errorf("RankSet frame = %q, want the top level the two epics share", result.Frame)
-	}
-	if resolutions[0].RankedID != fx2.epic.ID || resolutions[1].RankedID != fx1.epic.ID {
-		t.Fatalf("resolutions = %+v, want ranked %s then %s", resolutions, fx2.epic.ID, fx1.epic.ID)
-	}
-
-	after := currentRanks(t, ctx, st, append(append(fx1.children, fx2.children...), fx1.epic, fx2.epic))
-	for _, child := range append(fx1.children, fx2.children...) {
-		if after[child.ID] != before[child.ID] {
-			t.Errorf("child %s rank changed %q -> %q; children must not move", child.ID, before[child.ID], after[child.ID])
-		}
-	}
-	if after[fx2.epic.ID] >= after[fx1.epic.ID] {
-		t.Errorf("epic2 rank %q not above epic1 rank %q", after[fx2.epic.ID], after[fx1.epic.ID])
-	}
-}
-
 func TestRankSetSameEpicSiblingsRanksSiblingsDirectly(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -467,17 +354,15 @@ func TestRankSetSameEpicSiblingsRanksSiblingsDirectly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RankSet(siblings) error = %v", err)
 	}
-	resolutions := result.Resolutions
+
 	// Siblings rank inside their epic, and the frame says so. This is the value
 	// the CLI names in its summary: "at the top of <epic>" rather than a bare
 	// "at top", which would read as the head of the backlog.
 	if result.Frame != storage.Frame(fx.epic.ID) {
 		t.Errorf("RankSet frame = %q, want the epic %s the siblings live in", result.Frame, fx.epic.ID)
 	}
-	for _, r := range resolutions {
-		if r.NamedID != r.RankedID {
-			t.Errorf("resolution %+v substituted; same-frame siblings rank directly", r)
-		}
+	if !slices.Equal(result.IDs, []model.ID{fx.children[2].ID, fx.children[0].ID, fx.children[1].ID}) {
+		t.Errorf("rank set returned %v", result.IDs)
 	}
 
 	after := currentRanks(t, ctx, st, append([]model.Issue{fx.epic, fx.standalone}, fx.children...))
@@ -640,46 +525,6 @@ func TestRankToEdgeReportsAnUnmovableIssue(t *testing.T) {
 	}
 }
 
-func TestResolveComparableFrame(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name                    string
-		issueChain, targetChain []model.ID
-		wantMoved, wantAnchor   model.ID
-		wantFrame               storage.Frame
-		wantErr                 bool
-	}{
-		{name: "both top-level", issueChain: []model.ID{"x"}, targetChain: []model.ID{"y"}, wantMoved: "x", wantAnchor: "y", wantFrame: storage.TopLevel},
-		{name: "siblings same epic", issueChain: []model.ID{"c1", "e"}, targetChain: []model.ID{"c2", "e"}, wantMoved: "c1", wantAnchor: "c2", wantFrame: "e"},
-		{name: "standalone vs child", issueChain: []model.ID{"x"}, targetChain: []model.ID{"c", "e"}, wantMoved: "x", wantAnchor: "e", wantFrame: storage.TopLevel},
-		{name: "child vs standalone", issueChain: []model.ID{"c", "e"}, targetChain: []model.ID{"x"}, wantMoved: "e", wantAnchor: "x", wantFrame: storage.TopLevel},
-		{name: "children of two epics", issueChain: []model.ID{"c1", "e1"}, targetChain: []model.ID{"c2", "e2"}, wantMoved: "e1", wantAnchor: "e2", wantFrame: storage.TopLevel},
-		{name: "grandchild vs child of shared epic", issueChain: []model.ID{"g", "s", "e"}, targetChain: []model.ID{"c", "e"}, wantMoved: "s", wantAnchor: "c", wantFrame: "e"},
-		{name: "issue inside target", issueChain: []model.ID{"c", "e"}, targetChain: []model.ID{"e"}, wantErr: true},
-		{name: "target inside issue", issueChain: []model.ID{"e"}, targetChain: []model.ID{"c", "e"}, wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			moved, anchor, frame, err := resolveComparableFrame(tc.issueChain, tc.targetChain)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("resolveComparableFrame() error = nil, want containment error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("resolveComparableFrame() error = %v", err)
-			}
-			if moved != tc.wantMoved || anchor != tc.wantAnchor {
-				t.Fatalf("resolveComparableFrame() = (%s, %s), want (%s, %s)", moved, anchor, tc.wantMoved, tc.wantAnchor)
-			}
-			if frame != tc.wantFrame {
-				t.Fatalf("resolveComparableFrame() frame = %q, want %q", frame, tc.wantFrame)
-			}
-		})
-	}
-}
-
 // TestWriteRankRefusesAnIssueDeletedUnderTheLock pins the guarantee that
 // mustRankable cannot give on its own. That gate runs before the commit lock, so
 // its answer is only as fresh as the instant it was read, and a delete landing
@@ -796,18 +641,8 @@ func TestMutationValueYieldsTheZeroValueWhenTheMutationFails(t *testing.T) {
 	}
 }
 
-// TestFrameResolutionRefusesADeletedNamedIssue covers the case writeRankTx
-// cannot: an id that frame resolution substitutes away.
-//
-// writeRankTx re-reads the row it is about to write, which closes the race for
-// every id that reaches the write. A named id does not always reach it. Naming
-// a child of an epic beside a top-level issue resolves the child to its epic,
-// and from there the epic is what every later check sees — so a delete of the
-// child landing after the pre-lock gate would go unnoticed, and the set would
-// rank the epic on behalf of an issue that no longer exists.
-//
-// White-box for the same reason as the write-side case above: the public verb
-// refuses this id at the gate and so can never reach resolution with it.
+// A child named as an anchor may resolve to its live epic. A delete after
+// the pre-lock check must still be caught while reading the child's chain.
 func TestFrameResolutionRefusesADeletedNamedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -819,32 +654,27 @@ func TestFrameResolutionRefusesADeletedNamedIssue(t *testing.T) {
 		t.Fatalf("soft-delete %s: %v", child.ID, err)
 	}
 
-	// The child resolves to its epic, which is live and untouched — which is
-	// exactly why nothing downstream would have caught the deletion.
 	var resolveErr error
 	if err := st.withMutation(ctx, "frame-resolution-liveness-test", func(ctx context.Context, tx *sql.Tx) error {
-		_, _, resolveErr = resolveRankSet(ctx, tx, []model.ID{child.ID, fx.standalone.ID})
+		_, resolveErr = resolveRankSet(ctx, tx, []model.ID{child.ID, fx.children[1].ID})
 		return nil
 	}); err != nil {
 		t.Fatalf("withMutation error = %v", err)
 	}
-	if resolveErr == nil {
-		t.Fatalf("resolveRankSet accepted the deleted %s by substituting its epic %s; want a refusal", child.ID, fx.epic.ID)
-	}
-	if !strings.Contains(resolveErr.Error(), "deleted while the move was being applied") {
-		t.Errorf("resolveRankSet error = %q, want it to name the mid-flight deletion", resolveErr)
+	if resolveErr == nil || !strings.Contains(resolveErr.Error(), "deleted while the move was being applied") {
+		t.Errorf("resolveRankSet error = %v, want it to name the mid-flight deletion", resolveErr)
 	}
 
 	// The same gap on the relative verbs, which resolve through the same walk.
 	var pairErr error
 	if err := st.withMutation(ctx, "frame-resolution-liveness-test-pair", func(ctx context.Context, tx *sql.Tx) error {
-		_, _, pairErr = rankPairTx(ctx, tx, child.ID, fx.standalone.ID)
+		_, pairErr = rankPairTx(ctx, tx, fx.standalone.ID, child.ID)
 		return nil
 	}); err != nil {
 		t.Fatalf("withMutation error = %v", err)
 	}
-	if pairErr == nil {
-		t.Fatalf("rankPairTx accepted the deleted %s by substituting its epic %s; want a refusal", child.ID, fx.epic.ID)
+	if pairErr == nil || !strings.Contains(pairErr.Error(), "deleted while the move was being applied") {
+		t.Fatalf("rankPairTx error = %v, want the mid-flight deletion", pairErr)
 	}
 }
 
@@ -1046,8 +876,7 @@ func TestCreateAtTopOfAnEmptyFrameTakesADistinctKey(t *testing.T) {
 }
 
 // TestRelativeMoveDrawsItsRoomFromTheWholeWorkspace is the four-command case.
-// The frame picks the anchor — rank pair resolution substitutes the epic for
-// the child named — but the room beside that anchor is read from the whole
+// The room beside the top-level anchor is read from the whole
 // workspace. Read with the frame's scope, the bound beside an anchor with
 // nothing past it in the top level comes back open, and the midpoint of an open
 // span is a key something outside the frame is already holding.
@@ -1081,14 +910,8 @@ func TestRelativeMoveDrawsItsRoomFromTheWholeWorkspace(t *testing.T) {
 		t.Fatalf("fixture no longer sets up this case: epic %q, standalone %q, child %q", epic.Rank, standalone.Rank, child.Rank)
 	}
 
-	move, err := st.RankBelow(ctx, child.ID, standalone.ID)
-	if err != nil {
-		t.Fatalf("RankBelow(child, standalone) error = %v", err)
-	}
-	// The pair resolves to the epic: a child named against a top-level issue is
-	// ranked through the ancestor they can be compared in.
-	if move.MovedID != epic.ID {
-		t.Fatalf("RankBelow moved %s, want the epic %s — this case is about the resolved move", move.MovedID, epic.ID)
+	if _, err := st.RankBelow(ctx, epic.ID, standalone.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	after := currentRanks(t, ctx, st, []model.Issue{epic, standalone, child})

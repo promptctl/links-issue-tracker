@@ -156,10 +156,9 @@ YAML bulk file (creates and updates)
   blocked_by and before any update, in one step, so an issue is ordered
   in the epic the file moves it to, the order lands whole or not at all,
   a refused order applies no update, and a file whose order has already
-  landed changes no rank when it is imported again. An issue ordered
-  against issues outside its epic is ordered by its epic instead, as lit
-  rank set orders it, so a file that ranks two issues of one epic
-  together with an issue outside that epic is refused. A document that
+  landed changes no rank when it is imported again. All ranked issues must share a parent
+  or all be top-level. To reorder epics, name the epics themselves.
+  A mixed order refuses the entire file. A document that
   only ranks writes no field change, so it takes no reason.
 
 Values both formats enforce
