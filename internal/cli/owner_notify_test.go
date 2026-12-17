@@ -526,6 +526,7 @@ func TestPushRefusedBySchemaPagesUnderItsClass(t *testing.T) {
 // completion still knows the destination the engine was asked to push to.
 func TestPanickingPushReportsItsSelectedDestinationOnce(t *testing.T) {
 	t.Parallel()
+	setRunEnv(t, debugSyncBranchEnvVar, "")
 	_, _, _, ws, _ := twoClonesOverOneDoltRemote(t)
 	sink := filepath.Join(t.TempDir(), "notifications")
 	addOwnerNotifyHook(t, `printf "%s %s/%s\n" "$LIT_NOTIFY_KIND" "$LIT_NOTIFY_REMOTE" "$LIT_NOTIFY_BRANCH" >> `+shPath(sink))
