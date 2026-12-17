@@ -10,8 +10,9 @@ import (
 )
 
 // Zig's LLD map names the archive and member for each linked section. Restrict
-// the check to the C++ runtime family whose notices the inventory records.
-var cppArchive = regexp.MustCompile(`(?:^|[/[:space:]])(lib(?:c\+\+|unwind)[^/([:space:]]*\.a)\(`)
+// the check to C++ and unwinding runtime families, including GNU alternatives
+// that would require new inventory entries if the toolchain changed.
+var cppArchive = regexp.MustCompile(`(?:^|[/[:space:]])(lib(?:c\+\+|unwind|stdc\+\+|supc\+\+|gcc(?:_s|_eh)?)[^/([:space:]]*\.a)\(`)
 
 func checkLinkMap(path string) error {
 	f, err := os.Open(path)

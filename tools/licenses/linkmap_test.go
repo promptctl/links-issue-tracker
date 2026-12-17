@@ -18,6 +18,7 @@ func TestLinkMapMatchesNativeRuntimeInventory(t *testing.T) {
 		{"complete", valid, ""},
 		{"missing", strings.ReplaceAll(valid, "libc++abi.a", "other.a"), "libc++abi.a"},
 		{"unexpected", valid + "\n /cache/libunwind-new.a(new.o):(.text)", "libunwind-new.a"},
+		{"GNU runtime", valid + "\n /cache/libstdc++.a(exception.o):(.text)", "libstdc++.a"},
 		{"empty", "", "libc++.a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

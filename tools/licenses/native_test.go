@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -359,11 +358,7 @@ func TestNativeZigVersionMatchesDockerfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	llvm, err := strconv.Atoi(strings.TrimSpace(string(versionBytes)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := fmt.Sprintf("%d.%d.%d", llvm/10000, llvm/100%100, llvm%100)
+	want := strings.TrimSpace(string(versionBytes))
 	for _, name := range []string{"libc++", "libc++abi", "libunwind"} {
 		if got := nativeLibNamed(t, name).version; got != want {
 			t.Errorf("%s version = %q, want %q from Zig's _LIBCPP_VERSION", name, got, want)

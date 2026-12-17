@@ -117,7 +117,17 @@ func main() {
 	)
 	flag.Parse()
 
-	if *linkMap != "" {
+	var linkMapSet bool
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "check-link-map" {
+			linkMapSet = true
+		}
+	})
+	if linkMapSet {
+		if *linkMap == "" {
+			fmt.Fprintln(os.Stderr, "licenses: -check-link-map requires a path")
+			os.Exit(1)
+		}
 		if flag.NFlag() != 1 {
 			fmt.Fprintln(os.Stderr, "licenses: -check-link-map cannot be combined with other flags")
 			os.Exit(1)
