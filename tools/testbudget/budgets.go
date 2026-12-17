@@ -1,55 +1,75 @@
 package main
 
-import "time"
+import (
+	"maps"
+	"strings"
+	"time"
+)
 
-// The per-package wall-clock budgets ci.yml enforces on every PR — the one
-// home of the numbers. [LAW:one-source-of-truth]
+const (
+	cliPackage   = "github.com/promptctl/links-issue-tracker/internal/cli"
+	storePackage = "github.com/promptctl/links-issue-tracker/internal/store"
+)
+
+// runner describes a CPU class measured independently of the run being gated.
+// A zero factor means the model has no calibration and uses the previous caps.
+type runner struct {
+	model  string
+	factor float64
+}
+
+func runnerFor(model string) runner {
+	r := runner{model: model}
+	switch cpu := strings.ToUpper(model); {
+	case strings.Contains(cpu, "AMD EPYC 9V45"):
+		r.factor = 1
+	case strings.Contains(cpu, "AMD EPYC 7763"):
+		r.factor = 1.45
+	case strings.Contains(cpu, "AMD EPYC 9V74"), strings.Contains(cpu, "XEON(R) PLATINUM 8573C"):
+		r.factor = 1.2
+	}
+	return r
+}
+
+// limits converts the two calibrated packages' reference budgets to wall
+// seconds on this runner. Other packages retain their existing limits.
+// [LAW:single-enforcer] Unknown CPUs retain the previous limits until measured.
+func (r runner) limits(reference map[string]time.Duration) map[string]time.Duration {
+	limits := maps.Clone(reference)
+	if r.factor == 0 {
+		limits[cliPackage] = 300 * time.Second
+		limits[storePackage] = 440 * time.Second
+		return limits
+	}
+	for _, path := range []string{cliPackage, storePackage} {
+		if budget, ok := reference[path]; ok {
+			limits[path] = time.Duration(float64(budget) * r.factor)
+		}
+	}
+	return limits
+}
+
+// The per-package budgets CI enforces on every PR live here.
+// [LAW:one-source-of-truth]
 //
-// HOW THE NUMBERS ARE SET. Each budget is roughly 1.5x the package's worst
-// measured environment, rounded up — far enough over the measurement to absorb
-// machine variance, close enough that sustained creep or a single expensive
-// test fails the build long before go test's 10-minute per-package default
-// turns it into a timeout panic on an innocent diff. The check reads whatever
-// `go test -short -json ./...` run it is piped, and the enforcing one is CI's
-// concurrent run on ubuntu-latest, whose 4-vCPU runners are drawn from a pool
-// of different CPUs (AMD EPYC 7763, 9V45, 9V74; Intel Xeon 6973P/6975P) that
-// differ by ~1.5-2x on one commit, on top of noisy-neighbor variance within
-// one CPU model: commit 70feabb3 took internal/cli 262s on a Xeon 6975P
-// and 378s on an EPYC 7763. So the worst environment is the slowest runner the
-// pool hands out, not a median. Calibration record: the per-package maximum
-// over 17 build-and-test runs on master and PR branches, 2026-11-02/03, quoted
-// below as worst (CPU).
+// CLI and store use 9V45 reference seconds. Run 47738318604 at SHA
+// 9bcd6e48a798d914b00dce87b16a9eb517815b37 measured CLI/store at
+// 214.585/236.025s on 9V45 and 315.794/330.584s on 7763. The fixed
+// 1.45 factor approximates the paired ratios of 1.47 and 1.40. The
+// 1.2 factors for 9V74 and Xeon 8573C reflect historical CI comparisons
+// and the 8573C observation in run 47866966320. Recalibrate from paired
+// runs when a new CPU appears. Unknown models retain the previous caps.
 //
-// RAISING A BUDGET IS NOT A FIX. Time comes back from cheaper fixtures, real
-// parallelism, and moving benchmark-shaped work to the nightly lane — never by
-// asserting less, and never by absorbing slowness into a bigger number. A
-// budget moves only when the package's honest floor moves: a new test whose
-// cost IS the behavior it pins (cite it here), or a suite-wide condition change
-// (re-baseline every number from the first green run under the new
-// conditions). The race detector is the suite-wide case that is declined: -race
-// is a runtime regime, not a flag — on the inner loop it takes tools/licenses
-// from 29s to 149s and internal/cli from 117s to 242s. Re-baselining to those
-// figures would switch the alarm off, blind to a 3x regression in anything
-// below the new floor. It runs in its own `race` job instead, so every number
-// here still measures one territory: un-instrumented wall clock. A condition
-// that inflates the whole table is a reason to ask whether the condition
-// belongs in this lane at all. If you hit a budget while adding a test, the
-// per-package notes below say where each package's time goes; make the test
-// cheaper.
+// This is concurrent wall time. A busy neighboring package can still
+// increase the measured time, even on the same CPU model. Class factors
+// cannot separate that contention from the package's own work.
+//
+// Budgets must not rise to absorb code regressions. Improve fixtures,
+// parallelism or the placement of scale tests when a package grows slow.
 var budgets = map[string]time.Duration{
-	// 291s (EPYC 9V74); 151-210s on the other CPUs. CI measured 58.5s at the
-	// 2026-08-26 calibration, more than the runner pool's ~1.5x spread
-	// explains. One known share is the migration round-trip gate
-	// (migration_round_trip_test.go), whose cost IS what it pins: every
-	// migration's Down proven lossless. The rest is unmeasured. Approaching
-	// this budget means fixture tax is back.
-	"github.com/promptctl/links-issue-tracker/internal/store": 440 * time.Second,
-
-	// 193.8s on CI (PR #880's run, a slow runner: store took 225s on it), the
-	// first measurement with the package's tests parallel; it was 249-385s
-	// across the runner pool while they ran serially. TestNoTestChangesTheProcess
-	// keeps them parallel-safe.
-	"github.com/promptctl/links-issue-tracker/internal/cli": 300 * time.Second,
+	// Reference limits for the two largest packages, in 9V45 seconds.
+	storePackage: 280 * time.Second,
+	cliPackage:   250 * time.Second,
 
 	// 31s (EPYC 7763 and 9V74) at calibration. The package's tests are
 	// parallel, and the runner's 4 slots pick them up in no fixed order, so the

@@ -141,14 +141,31 @@ func writeViolation(w io.Writer, annotation string, v violation) {
 	}
 }
 
+// writeRunnerViolation adds the reference-time comparison for calibrated
+// packages. The violation itself retains the observed wall time and limit.
+func writeRunnerViolation(w io.Writer, annotation string, v violation, r runner) {
+	writeViolation(w, annotation, v)
+	if r.factor != 0 && (v.ImportPath == cliPackage || v.ImportPath == storePackage) {
+		fmt.Fprintf(w, "  CPU %q: %.1fs observed = %.1fs in 9V45 reference seconds (limit %.1fs)\n",
+			r.model, v.Elapsed.Seconds(), v.Elapsed.Seconds()/r.factor, v.Budget.Seconds()/r.factor)
+	}
+}
+
 func main() {
+	r := runnerFor(os.Getenv("LIT_TEST_CPU_MODEL"))
+	limits := r.limits(budgets)
+	if r.factor == 0 {
+		fmt.Fprintf(os.Stdout, "testbudget: CPU %q has no calibration; using previous limits\n", r.model)
+	} else {
+		fmt.Fprintf(os.Stdout, "testbudget: CPU %q, CLI/store wall-time factor %.2f\n", r.model, r.factor)
+	}
 	run, err := gotestjson.Read(os.Stdin, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "testbudget: %v\n", err)
 		os.Exit(2)
 	}
-	printTable(os.Stdout, run, budgets, defaultBudget)
-	viols := enforce(run.Packages, budgets, defaultBudget)
+	printTable(os.Stdout, run, limits, defaultBudget)
+	viols := enforce(run.Packages, limits, defaultBudget)
 	// On GitHub Actions the same line doubles as an inline annotation; the
 	// prefix is workflow-command syntax, not part of the message.
 	prefix := ""
@@ -156,7 +173,7 @@ func main() {
 		prefix = "::error::"
 	}
 	for _, v := range viols {
-		writeViolation(os.Stderr, prefix, v)
+		writeRunnerViolation(os.Stderr, prefix, v, r)
 	}
 	if len(viols) > 0 {
 		os.Exit(1)
