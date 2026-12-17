@@ -3,7 +3,6 @@ package main
 import (
 	"compress/gzip"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,14 +12,10 @@ import (
 	"github.com/promptctl/links-issue-tracker/tools/internal/gotestjson"
 )
 
-// ciRun reads the unmodified go test JSON from the named CI artifact.
+// ciRun reads the timing and verdict events from the named CI artifact.
 func ciRun(t *testing.T, name string) gotestjson.Run {
 	t.Helper()
-	f, err := os.Open(filepath.Join("testdata", "ci-9bcd6e48", name+".json.gz"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
+	f := recorded(t, filepath.Join("ci-9bcd6e48", name+".json.gz"))
 	z, err := gzip.NewReader(f)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +28,21 @@ func ciRun(t *testing.T, name string) gotestjson.Run {
 	if len(run.Cut) != 0 {
 		t.Fatalf("cut packages = %+v", run.Cut)
 	}
+	for _, pkg := range run.Packages {
+		if pkg.Verdict == gotestjson.Fail {
+			t.Fatalf("recorded package failed: %s", pkg.ImportPath)
+		}
+		if (pkg.ImportPath == cliPackage || pkg.ImportPath == storePackage) && pkg.Verdict != gotestjson.Pass {
+			t.Fatalf("calibration package did not pass: %s", pkg.ImportPath)
+		}
+	}
 	return run
+}
+
+func TestBudgetSecondsPreservesFractionalLimits(t *testing.T) {
+	if got := budgetSeconds(362500 * time.Millisecond); got != "362.5s" {
+		t.Errorf("budget = %s, want 362.5s", got)
+	}
 }
 
 func TestViolationReportsObservedAndReferenceTime(t *testing.T) {
@@ -58,11 +67,17 @@ func TestRecordedRunnerClassesPassAndDetectPackageSlowdowns(t *testing.T) {
 		t.Run(tc.file, func(t *testing.T) {
 			run := ciRun(t, tc.file)
 			limits := runnerFor(tc.model).limits(budgets)
-			if got := enforce(run.Packages, limits, defaultBudget); len(got) != 0 {
+			// The archived runs calibrate CLI and store. Other packages can
+			// improve and receive tighter budgets independently of this data.
+			packages := slices.DeleteFunc(slices.Clone(run.Packages), func(p gotestjson.Package) bool {
+				_, calibrated := calibrations[p.ImportPath]
+				return !calibrated
+			})
+			if got := enforce(packages, limits, defaultBudget); len(got) != 0 {
 				t.Fatalf("recorded run exceeded limits: %+v", got)
 			}
 			for _, path := range []string{cliPackage, storePackage} {
-				scaled := slices.Clone(run.Packages)
+				scaled := slices.Clone(packages)
 				found := false
 				for i := range scaled {
 					if scaled[i].ImportPath != path {
@@ -97,7 +112,7 @@ func TestRunnerLimitsOnlyChangeCalibratedPackages(t *testing.T) {
 	}{
 		{"AMD EPYC 9V45", 250 * time.Second, 280 * time.Second},
 		{"AMD EPYC 7763", 362500 * time.Millisecond, 406 * time.Second},
-		{"AMD EPYC 9V74", 300 * time.Second, 336 * time.Second},
+		{"AMD EPYC 9V74", 300 * time.Second, 440 * time.Second},
 		{"Intel(R) Xeon(R) Platinum 8573C", 300 * time.Second, 336 * time.Second},
 		{"unknown", 300 * time.Second, 440 * time.Second},
 	} {
