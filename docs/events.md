@@ -138,7 +138,7 @@ filter, writes `"outcome": "error"` and none of these keys.
 | `next.own_claims` | One entry per lane this checkout holds, with the last `start`, `move` or `done` that verifies the claim. Empty when the checkout holds none. |
 | `counts.next.rows_gathered` | How many tickets it chose among: the workable tickets its filter selects. |
 
-Group claims across invocations by all three fields of `lane_id`. Entries
+Within one backlog, group claims across invocations by all three fields of `lane_id`. Entries
 sort lexicographically by `kind`, `epic` and `key`, in that order. Keep
 `lane` for display. Older events without `lane_id` have no reliable
 grouping key because display wording can change.
