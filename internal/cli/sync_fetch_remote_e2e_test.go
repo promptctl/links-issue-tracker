@@ -171,6 +171,13 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 			t.Fatalf("%s lost B ticket: %s", want, got)
 		}
 	}
+	// Returning to a previously received URL must restore its tracking ref
+	// even though the remote still advertises the same head.
+	runCLIInDir(t, consumer, "sync", "fetch")
+	runWorkerInDir(t, linked, backgroundReceiveSubcommand)
+	if got := fetchedHead(linked, expectedBBranch); got != expectedBHead {
+		t.Fatalf("after returning to B: got %s, want %s", got, expectedBHead)
+	}
 }
 
 // [LAW:behavior-not-structure] Swap the live remote between fetch and

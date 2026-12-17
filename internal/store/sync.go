@@ -232,6 +232,9 @@ func (s *Store) removeRemote(ctx context.Context, owner refOwner, record *storag
 		}
 	}
 	if !record.OwnerHeld {
+		if err := forgetReceivedRefs(s.doltRootDir); err != nil {
+			return err
+		}
 		dropped, err := s.dropForkPoints(ctx, owner, nil)
 		s.forkPoints = append(s.forkPoints, dropped...)
 		if err != nil {
@@ -279,6 +282,11 @@ func (s *Store) SyncSetRemoteURL(ctx context.Context, name storage.RemoteName, u
 		return err
 	}
 	return s.runSyncMutation(ctx, func(ctx context.Context) error {
+		// [LAW:no-ambient-temporal-coupling] Even if the next fetch fails,
+		// switching back must refetch the refs this remove discards.
+		if err := forgetReceivedRefs(s.doltRootDir); err != nil {
+			return err
+		}
 		present, err := s.holdsRemote(ctx, name.String())
 		if err != nil {
 			return fmt.Errorf("re-point dolt remote %q: %w", name, err)
