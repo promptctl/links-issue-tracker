@@ -441,6 +441,11 @@ epic once every ticket in this checkout's lanes is done is new work, even with
 the epic open in lanes other checkouts hold. The checkout's own work, and new work served in a
 linked worktree that holds nothing, are started where `next` ran.
 
+Under an epic with topic `unfiled`, each ticket without a lane key has its
+own lane. Holding one gives other available lanes in that epic preference
+without claiming them. A standalone ticket has no epic, so holding it gives
+no other lane that preference.
+
 Work already in flight in one of your own lanes reports the state it is in rather
 than a command to run: continue where you left off. A lane is held by the
 checkout, so every session running in one checkout shares its lanes and is handed
@@ -649,9 +654,9 @@ New issues append to the bottom of their frame — the bottom of the epic named 
 rather than promoting it, and a batch authored in order keeps that order with no flag.
 `--top` files the issue at the front of that frame — the epic's children, or the top
 level; `lit rank` moves one afterwards. A child's ID becomes `<parentID>.<hash>`. `--lane`
-partitions an epic's children into parallel rank-ordered sub-sequences: a shared lane
-serializes, distinct lanes parallelize. Under an epic with topic `unfiled`, a child
-without `--lane` gets its own lane, so Unfiled tickets progress independently.
+groups siblings with the same key to work one at a time in rank order.
+Different lanes can work in parallel. Siblings without a key share the default
+lane unless their epic has topic `unfiled`, where each gets its own lane.
 `--prompt` stores a reusable agent prompt for
 the work the issue captures. `--plan` stores how the work will be done, for a law
 review before it starts (`lit verdict`); every later edit of it is a new version.

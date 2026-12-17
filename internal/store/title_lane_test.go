@@ -41,7 +41,7 @@ func seedStoredTitle(t *testing.T, st *Store, id model.ID, title string) {
 func TestAWriteBesideAStoredBreakTitleLandsAndUndoes(t *testing.T) {
 	ctx := context.Background()
 	st, _ := newUndoStore(t)
-	epic := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, IssueType: "epic"})
+	epic := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, IssueType: "epic"})
 	seedStoredTitle(t, st, epic.ID, brokenTitle)
 
 	restated := brokenTitle
@@ -95,7 +95,7 @@ func TestAReadOutOfAStoredBreakTitleReimports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, _ := newUndoStore(t)
-			epic := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, IssueType: "epic"})
+			epic := mustCreate(t, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, IssueType: "epic"})
 			seedStoredTitle(t, st, epic.ID, brokenTitle)
 			read, err := st.GetIssue(ctx, epic.ID)
 			if err != nil {

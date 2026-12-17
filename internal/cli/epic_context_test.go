@@ -32,7 +32,7 @@ func newEpicFixture(t *testing.T, epicTitle, epicDesc string) epicFixture {
 	ap := newTestCLIApp(t)
 	epic, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(epicTitle),
-		Lane: storage.SharedLane, Description: epicDesc, Topic: "epic-view", IssueType: "epic", Priority: 1,
+		Lane: storage.DefaultLane, Description: epicDesc, Topic: "epic-view", IssueType: "epic", Priority: 1,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
@@ -44,7 +44,7 @@ func (f epicFixture) addChild(title string) model.ID {
 	f.t.Helper()
 	child, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(title),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "task", Priority: 0, ParentID: f.epicID,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "task", Priority: 0, ParentID: f.epicID,
 		// Author children top-to-bottom in call order: append at the bottom so
 		// creation order equals rank order. Stated rather than inherited — this
 		// fixture's order is its own premise, not a reading of the product
@@ -67,7 +67,7 @@ func (f epicFixture) addEpicChild(title string) model.ID {
 	f.t.Helper()
 	child, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(title),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "epic", Priority: 0, ParentID: f.epicID,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "epic", Priority: 0, ParentID: f.epicID,
 		Placement: storage.RankBottom,
 	})
 	if err != nil {
@@ -338,7 +338,7 @@ func TestRenderEpicContextNestedEpicChildIsClassified(t *testing.T) {
 	f.requiredFields = []string{"description"}
 	inner, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Inner epic"),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "epic", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "epic", Priority: 0,
 		ParentID: f.epicID, Placement: storage.RankBottom,
 	})
 	if err != nil {
@@ -449,7 +449,7 @@ func (f epicFixture) outsider(title string) model.ID {
 	f.t.Helper()
 	out, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(title),
-		Lane: storage.SharedLane, Topic: "other", IssueType: "task", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "other", IssueType: "task", Priority: 0,
 		ParentID: seedEpicRaw(f.t, f.ctx, f.ap, title+" (epic)", "other"),
 	})
 	if err != nil {

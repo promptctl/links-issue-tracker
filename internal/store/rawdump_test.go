@@ -58,7 +58,7 @@ func TestDumpRawReleasesDeadendedWorkspace(t *testing.T) {
 	withStore(t, ctx, doltRoot, func(st *Store) {
 		epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("rescue epic"),
-			Lane:  storage.SharedLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
+			Lane:  storage.DefaultLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue(epic) error = %v", err)
@@ -67,7 +67,7 @@ func TestDumpRawReleasesDeadendedWorkspace(t *testing.T) {
 		for _, title := range []string{"first rescue subject", "second rescue subject"} {
 			issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 				Title: storage.MustParseTitle(title),
-				Lane:  storage.SharedLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
+				Lane:  storage.DefaultLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
 			})
 			if err != nil {
 				t.Fatalf("CreateIssue(%q) error = %v", title, err)
@@ -152,14 +152,14 @@ func TestDumpRawHealthyWorkspaceRoundTripsValues(t *testing.T) {
 	withStore(t, ctx, doltRoot, func(st *Store) {
 		epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("fidelity epic"),
-			Lane:  storage.SharedLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
+			Lane:  storage.DefaultLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue(epic) error = %v", err)
 		}
 		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("fidelity subject"),
-			Lane:  storage.SharedLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
+			Lane:  storage.DefaultLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue error = %v", err)

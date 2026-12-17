@@ -26,7 +26,7 @@ func newAttributionIssue(t *testing.T, ap *app.App, title string) model.ID {
 	ctx := context.Background()
 	issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(title),
-		Lane: storage.SharedLane, Topic: "attribution", IssueType: "task", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "attribution", IssueType: "task", Priority: 0,
 		ParentID: seedEpicRaw(t, ctx, ap, title+" (epic)", "attribution"),
 	})
 	if err != nil {

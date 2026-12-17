@@ -178,7 +178,7 @@ func TestTopRankReachesTheTopOfTheFocusedView(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -215,7 +215,7 @@ func TestBacklogNoticeReportsTheLimitTrimNotJustTheScope(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -227,10 +227,10 @@ func TestBacklogNoticeReportsTheLimitTrimNotJustTheScope(t *testing.T) {
 		Title: storage.MustParseTitle("Prereq B"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("b"),
 	})
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	_ = h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Unrelated"), Lane: storage.SharedLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
+		Title: storage.MustParseTitle("Unrelated"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
 	})
 	h.addDependencyWithinEpic(goal.ID, prereqA.ID)
 	h.addDependencyWithinEpic(goal.ID, prereqB.ID)
@@ -278,7 +278,7 @@ func TestFocusedBacklogNamesItsScopeAndItsEscape(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -287,10 +287,10 @@ func TestFocusedBacklogNamesItsScopeAndItsEscape(t *testing.T) {
 		Title: storage.MustParseTitle("Prereq"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("prereq"),
 	})
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	off := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Unrelated"), Lane: storage.SharedLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
+		Title: storage.MustParseTitle("Unrelated"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
 	})
 	h.addDependencyWithinEpic(goal.ID, prereq.ID)
 
@@ -337,16 +337,16 @@ func TestFocusedBacklogSaysWhichEmptinessThisIs(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal"), Lane: storage.SharedLane, Topic: "goal", IssueType: "bug", ParentID: goalEpic.ID,
+		Title: storage.MustParseTitle("Goal"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "bug", ParentID: goalEpic.ID,
 	})
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Unrelated"), Lane: storage.SharedLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
+		Title: storage.MustParseTitle("Unrelated"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
 	})
 	h.setLabels(goal.ID, FocusLabel)
 
@@ -369,7 +369,7 @@ func TestNextRefusesToSubstituteOffPathWorkForAStuckFocusPath(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -381,10 +381,10 @@ func TestNextRefusesToSubstituteOffPathWorkForAStuckFocusPath(t *testing.T) {
 		Title: storage.MustParseTitle("Design gate"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("gate"),
 	})
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	off := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Unrelated ready work"), Lane: storage.SharedLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
+		Title: storage.MustParseTitle("Unrelated ready work"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "task", ParentID: noise.ID,
 	})
 	h.addDependencyWithinEpic(goal.ID, blocked.ID)
 	h.addDependencyWithinEpic(blocked.ID, gate.ID)
@@ -436,7 +436,7 @@ func TestFocusPathDeadEndDoesNotClaimOffPathWorkIsStartable(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -451,7 +451,7 @@ func TestFocusPathDeadEndDoesNotClaimOffPathWorkIsStartable(t *testing.T) {
 	// Off the path, and not startable either: blocked by its own open
 	// prerequisite, which is likewise off the path and likewise gated.
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	off := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Off-path, blocked"), Topic: "noise", IssueType: "task", ParentID: noise.ID, Lane: storage.MustParseLane("off"),
@@ -519,7 +519,7 @@ func TestFocusScopeNeverHidesThisCheckoutsOwnWork(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -528,10 +528,10 @@ func TestFocusScopeNeverHidesThisCheckoutsOwnWork(t *testing.T) {
 		Title: storage.MustParseTitle("Path work"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("path"),
 	})
 	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Elsewhere epic"), Lane: storage.SharedLane, Topic: "elsewhere", IssueType: "epic",
+		Title: storage.MustParseTitle("Elsewhere epic"), Lane: storage.DefaultLane, Topic: "elsewhere", IssueType: "epic",
 	})
 	mine := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("My in-flight work"), Lane: storage.SharedLane, Topic: "elsewhere", IssueType: "task", ParentID: elsewhere.ID,
+		Title: storage.MustParseTitle("My in-flight work"), Lane: storage.DefaultLane, Topic: "elsewhere", IssueType: "task", ParentID: elsewhere.ID,
 	})
 	h.addDependencyWithinEpic(goal.ID, onPath.ID)
 
@@ -648,7 +648,7 @@ func TestFocusedPickSaysWhichQuestionProducedIt(t *testing.T) {
 	h := newReadyTestHarness(t)
 
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -659,7 +659,7 @@ func TestFocusedPickSaysWhichQuestionProducedIt(t *testing.T) {
 	h.addDependencyWithinEpic(goal.ID, prereq.ID)
 	h.setLabels(goal.ID, FocusLabel)
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	off := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Ready, off the focus path"), Topic: "noise", IssueType: "task", ParentID: noise.ID, Lane: storage.MustParseLane("off"),
@@ -688,7 +688,7 @@ func TestFocusedPickSaysWhichQuestionProducedIt(t *testing.T) {
 func TestFocusClauseLandsOnThePoolsRoute(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "next", IssueType: "epic"})
 	ticket := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Pool pick"), Topic: "next", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("pick")})
 	rows, details, _ := h.gather()
 	row := rowByID(t, rows, ticket.ID)
@@ -744,7 +744,7 @@ func TestFilterHidingAFocusedPoolTicketNamesTheFocus(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
 	goalEpic := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Goal epic"), Lane: storage.SharedLane, Topic: "goal", IssueType: "epic",
+		Title: storage.MustParseTitle("Goal epic"), Lane: storage.DefaultLane, Topic: "goal", IssueType: "epic",
 	})
 	goal := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Goal"), Topic: "goal", IssueType: "task", ParentID: goalEpic.ID, Lane: storage.MustParseLane("goal"),
@@ -755,7 +755,7 @@ func TestFilterHidingAFocusedPoolTicketNamesTheFocus(t *testing.T) {
 	h.addDependencyWithinEpic(goal.ID, prereq.ID)
 	h.setLabels(goal.ID, FocusLabel)
 	noise := h.createIssue(storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Noise epic"), Lane: storage.SharedLane, Topic: "noise", IssueType: "epic",
+		Title: storage.MustParseTitle("Noise epic"), Lane: storage.DefaultLane, Topic: "noise", IssueType: "epic",
 	})
 	bug := h.createIssue(storage.CreateIssueInput{Prefix: "test",
 		Title: storage.MustParseTitle("Ready bug, off the focus path"), Topic: "noise", IssueType: "bug", ParentID: noise.ID, Lane: storage.MustParseLane("off"),
@@ -776,7 +776,7 @@ func TestFilterHidingAFocusedPoolTicketNamesTheFocus(t *testing.T) {
 func TestAFocusedEpicIsTheOneGoalUnderIt(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Focused"), Lane: storage.SharedLane, Topic: "focus", IssueType: "epic", Labels: []string{FocusLabel}})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Focused"), Lane: storage.DefaultLane, Topic: "focus", IssueType: "epic", Labels: []string{FocusLabel}})
 	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "focus", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
 	path, err := storeFocusPath(t, h.ctx, h.ap.Store)
 	if err != nil {

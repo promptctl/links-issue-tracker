@@ -27,6 +27,11 @@ A checkout that holds no lane starts at 5. When those epics have nothing it
 can serve, lit next says why and what blocks them, and then serves from the
 whole queue.
 
+Under an epic with topic `unfiled`, each ticket without a lane key has
+its own lane. Holding one such ticket gives its siblings preference at
+step 3 without claiming them. A standalone ticket has no epic, so holding
+it gives no other lane that preference.
+
 A ticket labelled `focus` narrows step 5 to that goal's prerequisite path:
 what it waits on, directly or through other tickets, and the tickets under
 it when it is an epic. Steps 1-4 are not narrowed. --all lifts the focus

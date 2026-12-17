@@ -40,7 +40,7 @@ func TestSyncReconcileCarriesTicketsOntoTheMergedStatusesAndReportsThem(t *testi
 	}
 
 	stB := openOrFatal(t, ctx, rootB)
-	ticket := createOrFatal(t, ctx, stB, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("in review"), Lane: storage.SharedLane, Topic: "topic", ParentID: epic})
+	ticket := createOrFatal(t, ctx, stB, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("in review"), Lane: storage.DefaultLane, Topic: "topic", ParentID: epic})
 	for _, action := range []model.StatusAction{model.Start{Assignee: "ada"}, model.Move{To: "review"}} {
 		if _, err := stB.Apply(ctx, ticket.ID, storage.Change{Action: action, Actor: "ada"}); err != nil {
 			t.Fatalf("Apply(%T): %v", action, err)

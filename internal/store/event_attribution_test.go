@@ -48,14 +48,14 @@ func exerciseEveryEventKind(t *testing.T, ctx context.Context, st *Store) {
 	t.Helper()
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Attributed epic"),
-		Lane: storage.SharedLane, Topic: "claims", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "claims", IssueType: "epic",
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
 	issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Attributed work"),
-		Lane: storage.SharedLane, Topic: "claims", IssueType: "task", Priority: 0, ParentID: epic.ID,
+		Lane: storage.DefaultLane, Topic: "claims", IssueType: "task", Priority: 0, ParentID: epic.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)

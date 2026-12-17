@@ -111,7 +111,7 @@ func TestDerivedClaimSurvivesARoundTripThroughTheDatabase(t *testing.T) {
 
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Claims epic"),
-		Lane: storage.SharedLane, Topic: "claims", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "claims", IssueType: "epic",
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)

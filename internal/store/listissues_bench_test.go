@@ -23,7 +23,7 @@ func benchIssueIDs(b *testing.B, rows int) (*Store, context.Context, []model.ID)
 	b.Helper()
 	ctx := context.Background()
 	st := openIssueStore(b, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("env epic"), Lane: storage.SharedLane, Topic: "env", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("env epic"), Lane: storage.DefaultLane, Topic: "env", IssueType: "epic"})
 	if err != nil {
 		b.Fatalf("CreateIssue(epic) error = %v", err)
 	}
@@ -31,7 +31,7 @@ func benchIssueIDs(b *testing.B, rows int) (*Store, context.Context, []model.ID)
 	for i := range rows {
 		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(fmt.Sprintf("row %d", i)),
-			Lane: storage.SharedLane, Topic: "env",
+			Lane: storage.DefaultLane, Topic: "env",
 			IssueType: "task", Placement: storage.RankBottom, ParentID: epic.ID,
 		})
 		if err != nil {
@@ -69,7 +69,7 @@ func benchListByParents(b *testing.B, parents int) {
 	for i := range parents {
 		parent, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(fmt.Sprintf("parent %d", i)),
-			Lane: storage.SharedLane, Topic: "env",
+			Lane: storage.DefaultLane, Topic: "env",
 			IssueType: "epic", Placement: storage.RankBottom,
 		})
 		if err != nil {
@@ -77,7 +77,7 @@ func benchListByParents(b *testing.B, parents int) {
 		}
 		if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(fmt.Sprintf("child %d", i)),
-			Lane: storage.SharedLane, Topic: "env",
+			Lane: storage.DefaultLane, Topic: "env",
 			IssueType: "task", Placement: storage.RankBottom, ParentID: parent.ID,
 		}); err != nil {
 			b.Fatalf("CreateIssue(child %d) error = %v", i, err)

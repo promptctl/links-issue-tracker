@@ -26,8 +26,8 @@ type gateFixture struct {
 func newGateFixture(t *testing.T) gateFixture {
 	t.Helper()
 	h := holdHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Gate epic"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
-	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Blockers epic"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Gate epic"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
+	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Blockers epic"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
 	return gateFixture{readyTestHarness: h, epic: epic, elsewhere: elsewhere}
 }
 
@@ -40,7 +40,7 @@ func (f gateFixture) task(title, lane string, labels ...string) model.Issue {
 // loose files a task outside the fixture's epic, in the blockers' epic.
 func (f gateFixture) loose(title string) model.Issue {
 	f.t.Helper()
-	return f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: f.elsewhere.ID})
+	return f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: f.elsewhere.ID})
 }
 
 // edit applies plan to id through the store, as the command that plans it would.
@@ -146,7 +146,7 @@ func TestARefusalNamesEveryEdgeThatHoldsABlocker(t *testing.T) {
 	f := newGateFixture(t)
 	blocker := f.loose("Blocker")
 	inner := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Inner epic"), Lane: storage.MustParseLane("inner"), Topic: "gate", IssueType: "epic", ParentID: f.epic.ID})
-	child := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Deep child"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: inner.ID})
+	child := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Deep child"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: inner.ID})
 	open := "blocker " + blocker.ID.Raw() + " still open"
 	clears := "clears when " + blocker.ID.Raw() + " is done or closed, or when `lit dep rm "
 	edge := func(holder model.ID) string {
@@ -464,11 +464,11 @@ func TestBulkStartRefusesEachBlockedTicket(t *testing.T) {
 func TestNextServesTheReadyPrerequisiteOfBlockedWorkInFlight(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic"})
+	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.DefaultLane, Topic: "next", IssueType: "epic"})
 	done := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A done"), Topic: "next", IssueType: "task", ParentID: epicA.ID, Lane: storage.MustParseLane("ours")})
 	abandoned := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A abandoned"), Topic: "next", IssueType: "task", ParentID: epicA.ID, Lane: storage.MustParseLane("theirs")})
-	epicD := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic D"), Lane: storage.SharedLane, Topic: "next", IssueType: "epic"})
-	prerequisite := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("D ready"), Lane: storage.SharedLane, Topic: "next", IssueType: "task", ParentID: epicD.ID})
+	epicD := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic D"), Lane: storage.DefaultLane, Topic: "next", IssueType: "epic"})
+	prerequisite := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("D ready"), Lane: storage.DefaultLane, Topic: "next", IssueType: "task", ParentID: epicD.ID})
 	h.addDependency(abandoned.ID, prerequisite.ID)
 	h.transition(abandoned.ID, model.Start{Assignee: "other"})
 	h.closeIssue(done.ID, "")
@@ -511,9 +511,9 @@ func TestTheStartGateReadsNoDependencyOrderForAReadyTicket(t *testing.T) {
 	blocker := f.loose("Blocker")
 	held := f.task("Held", "held")
 	f.addDependency(held.ID, blocker.ID)
-	blockedEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Blocked epic"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
+	blockedEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Blocked epic"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
 	f.addDependency(blockedEpic.ID, blocker.ID)
-	heldViaEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Held via epic"), Topic: "gate", IssueType: "task", ParentID: blockedEpic.ID, Lane: storage.SharedLane})
+	heldViaEpic := f.createIssue(storage.CreateIssueInput{Prefix: "gate", Title: storage.MustParseTitle("Held via epic"), Topic: "gate", IssueType: "task", ParentID: blockedEpic.ID, Lane: storage.DefaultLane})
 
 	reads := 0
 	counted := *f.ap

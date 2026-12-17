@@ -24,7 +24,7 @@ import (
 // holds, and labels.
 func theGraphAnswersAsTheEngineDoes(t *testing.T, ctx context.Context, st storage.Store, _ *clock) {
 	create := func(title string, parent model.Issue, issueType model.IssueType, labels ...string) model.Issue {
-		return mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "core", ParentID: parent.ID, IssueType: issueType, Labels: labels})
+		return mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "core", ParentID: parent.ID, IssueType: issueType, Labels: labels})
 	}
 	none := model.Issue{}
 	outer := create("outer", none, model.TypeEpic, "infra")

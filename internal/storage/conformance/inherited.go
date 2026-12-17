@@ -16,10 +16,10 @@ import (
 // a label filter finds it by them, moving it or taking the label off the epic
 // takes them away at once, and an export, the stored record, carries none.
 func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, st storage.Store, _ *clock) {
-	outer := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outer"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"perf"}})
-	inner := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("inner"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, ParentID: outer.ID, Labels: []string{"ui"}})
-	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: inner.ID, Labels: []string{"own"}})
+	outer := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outer"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"perf"}})
+	inner := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("inner"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic, ParentID: outer.ID, Labels: []string{"ui"}})
+	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.DefaultLane, Topic: "core", ParentID: inner.ID, Labels: []string{"own"}})
 
 	underBoth := []model.Inheritance{{From: inner.ID, Labels: []model.Text{"ui"}}, {From: outer.ID, Labels: []model.Text{"perf"}}}
 	inherits := func(what string, got model.Issue, want []model.Inheritance) {
@@ -83,9 +83,9 @@ func aTicketHasItsEpicsLabelsWhileUnderThem(t *testing.T, ctx context.Context, s
 // remove: the refusal names the removal on every epic that carries it, since
 // removing it from one leaves the others passing it down.
 func anInheritedLabelIsRemovedFromItsEpic(t *testing.T, ctx context.Context, st storage.Store, _ *clock) {
-	outer := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outer"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"needs-design"}})
-	inner := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("inner"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic, ParentID: outer.ID, Labels: []string{"needs-design"}})
-	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: inner.ID})
+	outer := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outer"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic, Labels: []string{"needs-design"}})
+	inner := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("inner"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic, ParentID: outer.ID, Labels: []string{"needs-design"}})
+	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("ticket"), Lane: storage.DefaultLane, Topic: "core", ParentID: inner.ID})
 	_, err := st.Apply(ctx, ticket.ID, storage.RemoveLabel{Name: "needs-design", Actor: "ada"})
 	for _, carrier := range []model.Issue{inner, outer} {
 		if err == nil || !strings.Contains(err.Error(), "`lit label rm "+carrier.ID.Raw()+" needs-design`") {

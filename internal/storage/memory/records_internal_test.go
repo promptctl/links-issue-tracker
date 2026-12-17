@@ -57,7 +57,7 @@ var writers = map[string]func(t *testing.T, e *Engine, n int){
 
 func fileIssue(t *testing.T, e *Engine, n int, plan string) model.ID {
 	t.Helper()
-	issue, err := e.CreateIssue(context.Background(), storage.CreateIssueInput{Title: storage.MustParseTitle(fmt.Sprintf("row %d", n)), Lane: storage.SharedLane, Topic: "core", Prefix: "rec", IssueType: model.TypeEpic, Plan: plan})
+	issue, err := e.CreateIssue(context.Background(), storage.CreateIssueInput{Title: storage.MustParseTitle(fmt.Sprintf("row %d", n)), Lane: storage.DefaultLane, Topic: "core", Prefix: "rec", IssueType: model.TypeEpic, Plan: plan})
 	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
 	}

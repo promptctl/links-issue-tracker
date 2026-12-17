@@ -40,8 +40,8 @@ func (h readyTestHarness) runTransitionAs(spec transitionSpec, id model.ID, by s
 // checkout, the one every later leaf runs in.
 func (h readyTestHarness) heldTicket(checkout, by string) (epic, ticket model.Issue) {
 	h.t.Helper()
-	epic = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Hold epic"), Lane: storage.SharedLane, Topic: "hold", IssueType: "epic"})
-	ticket = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held ticket"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
+	epic = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Hold epic"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "epic"})
+	ticket = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held ticket"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
 	h.startIn(checkout, ticket.ID, by)
 	return epic, ticket
 }
@@ -142,8 +142,8 @@ func TestStartRefusedOnATicketAnotherCheckoutHoldsNamesTheCheckout(t *testing.T)
 // holds, ranked below everything filed before it.
 func (h readyTestHarness) freeTicket() (epic, ticket model.Issue) {
 	h.t.Helper()
-	epic = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Free epic"), Lane: storage.SharedLane, Topic: "free", IssueType: "epic"})
-	return epic, h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("nobody's"), Lane: storage.SharedLane, Topic: "free", IssueType: "task", ParentID: epic.ID})
+	epic = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Free epic"), Lane: storage.DefaultLane, Topic: "free", IssueType: "epic"})
+	return epic, h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("nobody's"), Lane: storage.DefaultLane, Topic: "free", IssueType: "task", ParentID: epic.ID})
 }
 
 // `lit next` never serves a ticket another checkout holds: it routes past it
@@ -170,7 +170,7 @@ func TestRouteNextServesTheHolderItsLaneSiblingWhateverItsAssignee(t *testing.T)
 	if _, err := h.runTransitionAs(doneSpec, held.ID, "session-a"); err != nil {
 		t.Fatalf("done %s as its holder: %v", held.ID, err)
 	}
-	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("next in the lane"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID, Assignee: "somebody-else"})
+	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("next in the lane"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "task", ParentID: epic.ID, Assignee: "somebody-else"})
 	h.freeTicket()
 
 	// Served from the lane this checkout holds, so nothing is announced above
@@ -276,7 +276,7 @@ func TestNextNamesTheCheckoutThatStartedASiblingInFlight(t *testing.T) {
 	t.Parallel()
 	h := holdHarness(t)
 	epic, theirs := h.heldTicket(foreignStream, "session-a")
-	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
+	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
 	// The sibling ranks ahead of theirs, so no open lane-mate blocks its start.
 	var ranked bytes.Buffer
 	if err := runRank(t, h.ctx, &ranked, h.ap, []string{sibling.ID.Raw(), "--above", theirs.ID.Raw()}); err != nil {
@@ -306,7 +306,7 @@ func TestTakeBackThroughAnUnchangedTicketMovesTheLaneHold(t *testing.T) {
 	t.Parallel()
 	h := holdHarness(t)
 	epic, mine := h.heldTicket(h.ap.Stream.Value(), "session-a")
-	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
+	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("sibling"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "task", ParentID: epic.ID})
 	h.startIn(foreignStream, sibling.ID, "session-c")
 
 	_, err := h.runTransitionAs(moveSpec, sibling.ID, "session-a", "--to", "review")
@@ -355,8 +355,8 @@ func TestShowPrintsTheClaimLineOfAHeldLane(t *testing.T) {
 	t.Parallel()
 	h := holdHarness(t)
 	_, held := h.heldTicket(foreignStream, "other")
-	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Free epic"), Lane: storage.SharedLane, Topic: "hold", IssueType: "epic"})
-	free := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("free ticket"), Lane: storage.SharedLane, Topic: "hold", IssueType: "task", ParentID: elsewhere.ID})
+	elsewhere := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Free epic"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "epic"})
+	free := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("free ticket"), Lane: storage.DefaultLane, Topic: "hold", IssueType: "task", ParentID: elsewhere.ID})
 	show := func(id model.ID) string {
 		t.Helper()
 		var out bytes.Buffer
@@ -401,9 +401,9 @@ func TestOwnLaneNarrowsNextOnlyWhileItsWorkVerifiesTheClaim(t *testing.T) {
 			if tc.config != "" {
 				h.useProjectConfig(tc.config)
 			}
-			epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic"})
-			first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A first"), Lane: storage.SharedLane, Topic: "own", IssueType: "task", ParentID: epicA.ID})
-			epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic"})
+			epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.DefaultLane, Topic: "own", IssueType: "epic"})
+			first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A first"), Lane: storage.DefaultLane, Topic: "own", IssueType: "task", ParentID: epicA.ID})
+			epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.DefaultLane, Topic: "own", IssueType: "epic"})
 			finished := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B finished"), Lane: storage.MustParseLane("ours"), Topic: "own", IssueType: "task", ParentID: epicB.ID})
 			laneMate := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B next"), Lane: storage.MustParseLane("ours"), Topic: "own", IssueType: "task", ParentID: epicB.ID})
 			h.transition(finished.ID, model.Start{Assignee: "agent"})

@@ -44,9 +44,9 @@ func containsID(rows []annotation.AnnotatedIssue, id model.ID) bool {
 func TestLaneGateUrgentLaterSiblingBlockedByOpenEarlierSibling(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "lane", IssueType: "epic", Priority: 1})
-	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first"), Lane: storage.SharedLane, Topic: "lane", IssueType: "task", Priority: 0, ParentID: epic.ID})
-	urgentLater := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("urgent later"), Lane: storage.SharedLane, Topic: "lane", IssueType: "task", Priority: 1, ParentID: epic.ID})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "epic", Priority: 1})
+	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "task", Priority: 0, ParentID: epic.ID})
+	urgentLater := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("urgent later"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "task", Priority: 1, ParentID: epic.ID})
 
 	// The pullable set drops the blocked urgent sibling; only the earlier one is pullable.
 	pullable := h.runPullableAnnotated(workableFilter{})
@@ -96,7 +96,7 @@ func TestLaneGateUrgentLaterSiblingBlockedByOpenEarlierSibling(t *testing.T) {
 func TestLaneGateDistinctLaneRunsInParallel(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "lane", IssueType: "epic", Priority: 1})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "epic", Priority: 1})
 	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first"), Topic: "lane", IssueType: "task", Priority: 0, ParentID: epic.ID, Lane: storage.MustParseLane("a")})
 	otherLane := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("other lane"), Topic: "lane", IssueType: "task", Priority: 1, ParentID: epic.ID, Lane: storage.MustParseLane("b")})
 
@@ -113,9 +113,9 @@ func TestLaneGateDistinctLaneRunsInParallel(t *testing.T) {
 func TestUnfiledLanelessTicketIsAvailableBesideAnotherClaim(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.SharedLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
-	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.SharedLane})
-	second := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("second laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.SharedLane})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.DefaultLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
+	first := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("first laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.DefaultLane})
+	second := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("second laneless ticket"), Topic: "lanes", ParentID: epic.ID, Lane: storage.DefaultLane})
 	h.startIn(foreignStream, first.ID, "other checkout")
 
 	backlog := h.runWorkableText()
@@ -141,9 +141,9 @@ func TestUnfiledLanelessTicketIsAvailableBesideAnotherClaim(t *testing.T) {
 func TestLaneGateSeesSiblingsHiddenByAssigneeFilter(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "lane", IssueType: "epic", Priority: 1})
-	_ = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("bob's first"), Lane: storage.SharedLane, Topic: "lane", IssueType: "task", Priority: 0, ParentID: epic.ID, Assignee: "bob"})
-	mineLater := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("my later"), Lane: storage.SharedLane, Topic: "lane", IssueType: "task", Priority: 1, ParentID: epic.ID, Assignee: "alice"})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "epic", Priority: 1})
+	_ = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("bob's first"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "task", Priority: 0, ParentID: epic.ID, Assignee: "bob"})
+	mineLater := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("my later"), Lane: storage.DefaultLane, Topic: "lane", IssueType: "task", Priority: 1, ParentID: epic.ID, Assignee: "alice"})
 
 	// Viewing only alice's work, her later sibling is still gated by bob's open
 	// earlier sibling even though bob's ticket is filtered out of the view.

@@ -27,8 +27,8 @@ func TestStatusCommandOnFrozenTicketRefusesNamingTheThaw(t *testing.T) {
 		for _, spec := range []transitionSpec{startSpec, doneSpec, closeSpec, openSpec} {
 			t.Run(freeze.state+"/"+spec.name, func(t *testing.T) {
 				h := newReadyTestHarness(t)
-				epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "epic"})
-				ticket := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Frozen"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+				epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Home"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "epic"})
+				ticket := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Frozen"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
 				h.applyAction(ticket.ID, freeze.action, "")
 
 				err := h.runTransitionErr(ticket.ID, spec, actionFlags[spec.name]...)
@@ -66,12 +66,12 @@ func TestStatusCommandOnFrozenTicketRefusesNamingTheThaw(t *testing.T) {
 func TestStartRefusesAFrozenTicketBeforeTheTakeoverGate(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Held"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Held"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "epic"})
 	// The live sibling ranks ahead of theirs, so no open lane-mate blocks its
 	// start and the takeover gate is the one it meets.
-	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Live sibling"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
-	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Theirs"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
-	archived := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Archived"), Lane: storage.SharedLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+	sibling := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Live sibling"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Theirs"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
+	archived := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Archived"), Lane: storage.DefaultLane, Topic: "frozen", IssueType: "task", ParentID: epic.ID})
 	h.applyAction(archived.ID, model.Archive{}, "")
 	h.asCheckout("otherstream01")
 	h.applyAction(theirs.ID, model.Start{Assignee: "tester"}, "")

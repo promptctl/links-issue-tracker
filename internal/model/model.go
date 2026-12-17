@@ -94,10 +94,9 @@ type Issue struct {
 	// ownership; the lifecycle leaf carries no assignee.
 	Assignee Text   `json:"assignee,omitempty"`
 	Rank     string `json:"rank"`
-	// Lane partitions an epic's children into parallel rank-ordered
-	// sub-sequences: same lane → sequenced by rank, different lanes → parallel.
-	// Empty string is the shared default lane (fully-sequential). Meaningful
-	// only within an epic; the readiness gate is what scopes it.
+	// Lane stores the key siblings use to work in rank order. An empty
+	// key selects the default. Ordinary siblings share it, while each
+	// Unfiled ticket gets its own lane. LaneOf resolves the identity.
 	Lane   Text   `json:"lane"`
 	Labels []Text `json:"labels"`
 	// Inherited is every label the epics above the issue carry, nearest epic
@@ -333,7 +332,7 @@ func (l LaneID) String() string {
 
 // Format prints the lane as String does, each part held to its row, so a
 // lane key holding a break cannot start a line of its own wherever fmt prints
-// a lane. String stays the stored text, for keys and comparison.
+// a lane. Use LaneID itself for map keys and comparisons.
 func (l LaneID) Format(f fmt.State, verb rune) {
 	FormatHeld(f, verb, l.String())
 }

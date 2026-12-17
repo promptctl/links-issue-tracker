@@ -58,7 +58,7 @@ func TestParseLane(t *testing.T) {
 		}
 	}
 	if _, err := (storage.Lane{}).Text(); err == nil {
-		t.Error("Lane{}.Text() error = nil, want a refusal: the zero lane is not the parsed shared lane")
+		t.Error("Lane{}.Text() error = nil, want a refusal: the zero lane is not the parsed default lane")
 	}
 }
 

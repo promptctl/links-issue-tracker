@@ -43,11 +43,11 @@ func requireInheritedDependency(t *testing.T, rows []annotation.AnnotatedIssue, 
 func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 	laneA := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("lane a"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
 	laneB := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("lane b"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("b")})
-	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
-	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
+	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
+	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
 	h.addDependency(epic.ID, gate.ID)
 
 	pullable := h.runPullableAnnotated(workableFilter{})
@@ -100,12 +100,12 @@ func TestBlockedEpicGatesEveryLaneOfItsChildren(t *testing.T) {
 func TestBlockedEpicGatesNestedEpicsAndNamesEveryEdge(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
-	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", ParentID: outer.ID})
+	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
+	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic", ParentID: outer.ID})
 	deep := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("deep"), Topic: "epic-block", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
 	direct := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("direct"), Topic: "epic-block", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("b")})
-	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
-	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
+	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
+	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
 	h.addDependency(outer.ID, gate.ID)
 	h.addDependency(inner.ID, gate.ID)
 	h.addDependency(direct.ID, gate.ID)
@@ -164,7 +164,7 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 		return h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle(title), Topic: "epic-block", IssueType: "task", ParentID: parent, Lane: storage.MustParseLane(lane)})
 	}
 	epic := func(h readyTestHarness, title string, parent model.ID) model.Issue {
-		return h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", ParentID: parent})
+		return h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic", ParentID: parent})
 	}
 	// outer holds inner, whose first and second share lane a, and other in its
 	// own lane.
@@ -327,12 +327,12 @@ func TestAnEpicsBlockerHoldsBackNothingItWaitsOn(t *testing.T) {
 func TestFocusOnAChildOfABlockedEpicReachesTheGate(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
-	goal := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("goal"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "task", ParentID: epic.ID})
-	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.SharedLane, Topic: "other", IssueType: "epic"})
-	_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.SharedLane, Topic: "other", IssueType: "task", ParentID: other.ID})
-	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
-	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
+	goal := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("goal"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "task", ParentID: epic.ID})
+	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.DefaultLane, Topic: "other", IssueType: "epic"})
+	_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.DefaultLane, Topic: "other", IssueType: "task", ParentID: other.ID})
+	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
+	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
 	h.addDependency(epic.ID, gate.ID)
 	h.setLabels(goal.ID, FocusLabel)
 
@@ -357,15 +357,15 @@ func TestFocusOnAChildOfABlockedEpicReachesTheGate(t *testing.T) {
 func TestRouteNextTreatsAnEpicsGateAsOnPath(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 	done := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("done"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("done")})
 	h.transition(done.ID, model.Start{Assignee: "tester"})
 	h.transition(done.ID, model.Done{})
 	gated := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gated"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("gated")})
-	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.SharedLane, Topic: "other", IssueType: "epic"})
-	_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("unrelated"), Lane: storage.SharedLane, Topic: "other", IssueType: "task", ParentID: other.ID})
-	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.SharedLane, Topic: "gate", IssueType: "epic"})
-	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.SharedLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
+	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.DefaultLane, Topic: "other", IssueType: "epic"})
+	_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("unrelated"), Lane: storage.DefaultLane, Topic: "other", IssueType: "task", ParentID: other.ID})
+	gates := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Gates"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "epic"})
+	gate := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("gate"), Lane: storage.DefaultLane, Topic: "gate", IssueType: "task", ParentID: gates.ID})
 	h.addDependency(epic.ID, gate.ID)
 	rows, details, epics := h.gather()
 	doneLane := model.LaneOf(done, &epic)
@@ -412,19 +412,19 @@ func TestRouteNextDescendsAnEpicBlockerToItsWorkableChild(t *testing.T) {
 	for depth := 1; depth <= 2; depth++ {
 		t.Run(fmt.Sprintf("the ready ticket %d epic(s) down", depth), func(t *testing.T) {
 			h := newReadyTestHarness(t)
-			other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.SharedLane, Topic: "other", IssueType: "epic"})
-			_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("unrelated"), Lane: storage.SharedLane, Topic: "other", IssueType: "task", ParentID: other.ID})
-			epicB := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("B"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+			other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Other"), Lane: storage.DefaultLane, Topic: "other", IssueType: "epic"})
+			_ = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("unrelated"), Lane: storage.DefaultLane, Topic: "other", IssueType: "task", ParentID: other.ID})
+			epicB := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("B"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 			b1 := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("b1"), Topic: "epic-block", IssueType: "task", ParentID: epicB.ID, Lane: storage.MustParseLane("b1")})
 			h.transition(b1.ID, model.Start{Assignee: "tester"})
 			h.transition(b1.ID, model.Done{})
 			b2 := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("b2"), Topic: "epic-block", IssueType: "task", ParentID: epicB.ID, Lane: storage.MustParseLane("b2")})
-			epicA := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("A"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+			epicA := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("A"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 			parent := epicA.ID
 			for level := 1; level < depth; level++ {
-				parent = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", ParentID: parent}).ID
+				parent = h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic", ParentID: parent}).ID
 			}
-			a1 := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("a1"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "task", ParentID: parent})
+			a1 := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("a1"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "task", ParentID: parent})
 			h.addDependency(epicB.ID, epicA.ID)
 
 			rows, details, epics := h.gather()
@@ -486,8 +486,8 @@ func TestRouteNextDescendsAnEpicBlockerToItsWorkableChild(t *testing.T) {
 func TestAnEpicsBlockLiftsWithNoStepOnItsChild(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	held := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Held"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
-	free := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Free"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+	held := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Held"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	free := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Free"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 	child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: held.ID, Lane: storage.MustParseLane("a")})
 	pullable := func(want bool, when string) {
 		t.Helper()
@@ -520,7 +520,7 @@ func TestARequiredFieldAnEpicCannotHoldPassesNothingDown(t *testing.T) {
 			t.Parallel()
 			h := newReadyTestHarness(t)
 			h.writeReadyConfig(field)
-			epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "epic-block", IssueType: "epic"})
+			epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "epic-block", IssueType: "epic"})
 			child := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Topic: "epic-block", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
 			if annotations := findRow(h.runWorkableAnnotated(workableFilter{}, 0), child.ID).Annotations; slices.ContainsFunc(annotations, func(ann annotation.Annotation) bool { return ann.Via == epic.ID }) {
 				t.Fatalf("%s is held back by a %s its epic cannot have: %v", child.ID, field, annotations)
@@ -553,11 +553,11 @@ func TestHoldsBackRefusesAGateThatWasNeverSettled(t *testing.T) {
 func TestAnEpicsBlockingLabelIsSaidOnceOnItsHeader(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "label", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.DefaultLane, Topic: "label", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
 	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Topic: "label", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("a")})
 	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Topic: "label", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("b")})
-	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "label", IssueType: "epic", ParentID: outer.ID})
-	nested := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Lane: storage.SharedLane, Topic: "label", IssueType: "task", ParentID: inner.ID})
+	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.DefaultLane, Topic: "label", IssueType: "epic", ParentID: outer.ID})
+	nested := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Lane: storage.DefaultLane, Topic: "label", IssueType: "task", ParentID: inner.ID})
 
 	text := h.runWorkableText()
 	if got := strings.Count(text, "blocked: "+annotation.NeedsDesignLabel); got != 1 {
@@ -587,7 +587,7 @@ func TestAnEpicsBlockingLabelIsSaidOnceOnItsHeader(t *testing.T) {
 func TestARowsOwnReasonIsSaidBesideTheSameReasonOnItsHeader(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "own", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "own", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
 	plain := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("plain"), Topic: "own", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("a")})
 	labelled := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("labelled"), Topic: "own", IssueType: "task", ParentID: epic.ID, Lane: storage.MustParseLane("b"), Labels: []string{annotation.NeedsDesignLabel}})
 
@@ -611,9 +611,9 @@ func TestAReasonSomeRowsAreSparedStaysOnTheRowsItHolds(t *testing.T) {
 	// The held row ranks first in the epic's run, so the header cannot be read
 	// off whichever row opens the run: only a reason every row carries is the
 	// header's.
-	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic"})
+	outer := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Outer"), Lane: storage.DefaultLane, Topic: "spare", IssueType: "epic"})
 	other := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("other"), Topic: "spare", IssueType: "task", ParentID: outer.ID, Lane: storage.MustParseLane("other")})
-	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.SharedLane, Topic: "spare", IssueType: "epic", ParentID: outer.ID})
+	inner := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Inner"), Lane: storage.DefaultLane, Topic: "spare", IssueType: "epic", ParentID: outer.ID})
 	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
 	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Topic: "spare", IssueType: "task", ParentID: inner.ID, Lane: storage.MustParseLane("a")})
 	h.dependThenReparent(outer.ID, second.ID, inner.ID, outer.ID)
@@ -639,9 +639,9 @@ func TestAReasonSomeRowsAreSparedStaysOnTheRowsItHolds(t *testing.T) {
 func TestAQueuedRowStillSaysItsOtherReasons(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "queue", IssueType: "epic"})
-	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
-	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID, Labels: []string{annotation.NeedsDesignLabel}})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "epic"})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "task", ParentID: epic.ID, Labels: []string{annotation.NeedsDesignLabel}})
 
 	text := h.runWorkableText()
 	if got := rowVerdictOf(t, text, second.ID); got != "queued" {
@@ -662,9 +662,9 @@ func TestAQueuedRowStillSaysItsOtherReasons(t *testing.T) {
 func TestAQueuedRowsEpicReasonIsOnItsHeader(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "queue", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
-	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
-	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.SharedLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "epic", Labels: []string{annotation.NeedsDesignLabel}})
+	first := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("first"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
+	second := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("second"), Lane: storage.DefaultLane, Topic: "queue", IssueType: "task", ParentID: epic.ID})
 
 	text := h.runWorkableText()
 	if got := rowVerdictOf(t, text, first.ID); got != "blocked" {

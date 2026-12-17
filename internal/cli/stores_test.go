@@ -419,7 +419,7 @@ func seedDiscoverableStore(t *testing.T, repoDir, prefix, workspaceID string) (s
 	// rather than the states this seed names.
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Title: storage.MustParseTitle("work epic"),
-		Lane:  storage.SharedLane, Topic: "work", IssueType: model.TypeEpic, Prefix: prefix, Placement: storage.RankBottom,
+		Lane:  storage.DefaultLane, Topic: "work", IssueType: model.TypeEpic, Prefix: prefix, Placement: storage.RankBottom,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
@@ -533,7 +533,7 @@ func TestGatherCrossProjectRollupCountsIgnoreTheFocusScope(t *testing.T) {
 	}
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Title: storage.MustParseTitle("focus epic"),
-		Lane:  storage.SharedLane, Topic: "focus", IssueType: model.TypeEpic, Prefix: "real", Placement: storage.RankBottom,
+		Lane:  storage.DefaultLane, Topic: "focus", IssueType: model.TypeEpic, Prefix: "real", Placement: storage.RankBottom,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)

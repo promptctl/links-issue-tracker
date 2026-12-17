@@ -107,14 +107,14 @@ func TestDeletedCheckoutReleasesItsClaimHereAndAgesOutElsewhere(t *testing.T) {
 		}
 		epic, err := ap.Store.CreateIssue(context.Background(), storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle("The epic the work serves"),
-			Lane: storage.SharedLane, Topic: "claims", IssueType: "epic",
+			Lane: storage.DefaultLane, Topic: "claims", IssueType: "epic",
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue(epic) error = %v", err)
 		}
 		issue, err := ap.Store.CreateIssue(context.Background(), storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle("Work the worker took"),
-			Lane: storage.SharedLane, Topic: "claims", IssueType: "task", ParentID: epic.ID,
+			Lane: storage.DefaultLane, Topic: "claims", IssueType: "task", ParentID: epic.ID,
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue() error = %v", err)

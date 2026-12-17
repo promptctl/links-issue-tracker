@@ -43,7 +43,7 @@ func TestBlockedColumnOnFrozenRows(t *testing.T) {
 			// ranked ahead of it in a shared lane.
 			epic := h.createIssue(storage.CreateIssueInput{
 				Prefix: "frozen", Title: storage.MustParseTitle("Frozen"),
-				Lane: storage.SharedLane, Topic: "frozen", IssueType: "epic",
+				Lane: storage.DefaultLane, Topic: "frozen", IssueType: "epic",
 			})
 			blocker := h.createIssue(storage.CreateIssueInput{
 				Prefix: "frozen", Title: storage.MustParseTitle("Blocker"), Topic: "frozen", IssueType: "task", Description: "d", ParentID: epic.ID, Lane: storage.MustParseLane("blocker"),

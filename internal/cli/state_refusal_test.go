@@ -28,7 +28,7 @@ func TestDeterministicAnswersAreNeverRetried(t *testing.T) {
 	ap := newTestCLIApp(t)
 	create := func(title string, issueType model.IssueType, parent model.ID) model.ID {
 		t.Helper()
-		issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "refusals", IssueType: issueType, ParentID: parent})
+		issue, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "refusals", IssueType: issueType, ParentID: parent})
 		if err != nil {
 			t.Fatalf("CreateIssue(%s) error = %v", title, err)
 		}

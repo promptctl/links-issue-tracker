@@ -91,7 +91,7 @@ func TestRunShowTopLevelEpicRendersItsOwnBlock(t *testing.T) {
 	ap := newTestCLIApp(t)
 	free, err := ap.Store.CreateIssue(context.Background(), storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Free floating"),
-		Lane: storage.SharedLane, Topic: "misc", IssueType: "epic", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "misc", IssueType: "epic", Priority: 0,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(free) error = %v", err)
@@ -129,7 +129,7 @@ func TestRunShowTopLevelEpicFailsBeforeWritingBodyOnUnreadableConfig(t *testing.
 	ap := newTestCLIApp(t)
 	free, err := ap.Store.CreateIssue(context.Background(), storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Free floating"),
-		Lane: storage.SharedLane, Topic: "misc", IssueType: "epic", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "misc", IssueType: "epic", Priority: 0,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(free) error = %v", err)

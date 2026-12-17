@@ -3,12 +3,14 @@ status (plan by default) and its lane is claimed for this checkout. A ticket
 already active stays in the status it reached; a finished one is reopened.
 `lit bulk start` makes the same checks for each ticket it names.
 
-A lane is what a claim holds: the tickets under one epic that share a lane
-key (`lit update <id> --lane <key>`), worked one at a time in rank order.
-The tickets of an epic with no lane key share one lane, and a ticket under
-no epic is a lane of its own. A claim belongs to the checkout (the clone or
-worktree), not the session, so every session in one checkout is the same
-holder.
+A claim holds one lane. Siblings with the same explicit lane key
+(`lit update <id> --lane <key>`) work one at a time in rank order.
+Siblings without a key share a default lane unless their epic has topic
+`unfiled`. In that case each gets its own lane within the epic. A ticket
+outside an epic has its own standalone lane.
+
+A claim belongs to the checkout (the clone or worktree). Every session
+in that checkout shares the claim.
 
 lit start refuses:
 - an epic, whose status follows its children;

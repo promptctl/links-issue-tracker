@@ -455,9 +455,8 @@ func renderChildLine(child epicChild, focused bool) string {
 	return line
 }
 
-// laneTag renders a child's lane as an inline tag so the epic plan shows which
-// sub-sequence each child belongs to (shared lane = serialized; distinct lane =
-// parallel). The empty lane — the fully-sequential default — renders as nothing.
+// laneTag shows an explicit lane key. The default has no tag, whether
+// siblings share it or each Unfiled ticket has its own lane.
 // [LAW:dataflow-not-control-flow] The tag is a pure function of the lane value;
 // the empty case is data rendering to empty, not a branch the caller manages.
 func laneTag(lane model.Text) string {

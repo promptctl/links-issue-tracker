@@ -19,7 +19,7 @@ import (
 // holding the newest event of all, a nested epic filed in a lane, and two
 // tickets in progress in one lane, which the claim line names one of.
 func aLaneFamilyReadsWhatTheBacklogReads(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
 	child := func(title, lane string) model.Issue {
 		return mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle(title), Topic: "core", ParentID: epic.ID, Lane: storage.MustParseLane(lane)})
 	}
@@ -27,9 +27,9 @@ func aLaneFamilyReadsWhatTheBacklogReads(t *testing.T, ctx context.Context, st s
 	archived, deleted := child("archived", "retired-lane"), child("deleted", "retired-lane")
 	first, second, _ := child("first", "busy-lane"), child("second", "busy-lane"), child("default lane", "")
 	nested := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("nested"), Topic: "core", IssueType: model.TypeEpic, ParentID: epic.ID, Lane: storage.MustParseLane("retired-lane")})
-	inNested := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("in nested"), Lane: storage.SharedLane, Topic: "core", ParentID: nested.ID})
-	alone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	outside := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outside"), Lane: storage.SharedLane, Topic: "core", ParentID: alone.ID})
+	inNested := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("in nested"), Lane: storage.DefaultLane, Topic: "core", ParentID: nested.ID})
+	alone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	outside := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("outside"), Lane: storage.DefaultLane, Topic: "core", ParentID: alone.ID})
 
 	apply := func(checkout string, id model.ID, actions ...model.Action) {
 		t.Helper()
@@ -70,15 +70,15 @@ func aLaneFamilyReadsWhatTheBacklogReads(t *testing.T, ctx context.Context, st s
 // LaneFamily reads model.LaneFamily's set, every retention state included, and
 // names the parent of everything in it.
 func aLaneFamilyIsTheIssueAndWhatIsFiledBesideIt(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	subject := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("subject"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	subject := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("subject"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	sibling := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("sibling"), Topic: "core", ParentID: epic.ID, Lane: storage.MustParseLane("another")})
-	gone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("gone"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	gone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("gone"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if _, err := st.Apply(ctx, gone.ID, storage.Change{Action: model.Delete{}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply(%s, Delete) error = %v", gone.ID, err)
 	}
-	other := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	stranger := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("stranger"), Lane: storage.SharedLane, Topic: "core", ParentID: other.ID})
+	other := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	stranger := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("stranger"), Lane: storage.DefaultLane, Topic: "core", ParentID: other.ID})
 
 	family, err := st.LaneFamily(ctx, subject.ID)
 	if err != nil {
@@ -125,9 +125,9 @@ func aLaneFamilyIsTheIssueAndWhatIsFiledBesideIt(t *testing.T, ctx context.Conte
 // through storage's narrow lane-family read, so claim partitioning can apply
 // the same per-ticket default as readiness.
 func anUnfiledLaneFamilyKeepsLanelessChildrenIndependent(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("Unfiled-style epic"), Lane: storage.SharedLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
-	first := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("first laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.SharedLane})
-	second := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("second laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.SharedLane})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("Unfiled-style epic"), Lane: storage.DefaultLane, Topic: model.UnfiledTopic, IssueType: model.TypeEpic})
+	first := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("first laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.DefaultLane})
+	second := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("second laneless child"), Topic: "core", ParentID: epic.ID, Lane: storage.DefaultLane})
 
 	family, err := st.LaneFamily(ctx, first.ID)
 	if err != nil {

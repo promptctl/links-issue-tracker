@@ -333,17 +333,17 @@ func buildDeltaScenarioStates(t *testing.T, ctx context.Context) []deltaScenario
 		states = append(states, deltaScenarioState{name: name, export: export})
 	}
 
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "delta", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "delta", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic): %v", err)
 	}
-	first, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("First"), Lane: storage.SharedLane, Topic: "delta", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
+	first, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("First"), Lane: storage.DefaultLane, Topic: "delta", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
 	if err != nil {
 		t.Fatalf("CreateIssue(first): %v", err)
 	}
 	// A sub-epic, so first may be blocked by it below: between two leaves of
 	// one epic a blocked-by edge is refused.
-	second, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Second"), Lane: storage.SharedLane, Topic: "delta", IssueType: "epic", ParentID: epic.ID, Placement: storage.RankBottom})
+	second, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Second"), Lane: storage.DefaultLane, Topic: "delta", IssueType: "epic", ParentID: epic.ID, Placement: storage.RankBottom})
 	if err != nil {
 		t.Fatalf("CreateIssue(second): %v", err)
 	}
@@ -376,7 +376,7 @@ func buildDeltaScenarioStates(t *testing.T, ctx context.Context) []deltaScenario
 	}
 	snapshot("relation endpoint rewritten")
 
-	third, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Third"), Lane: storage.SharedLane, Topic: "delta", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
+	third, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Third"), Lane: storage.DefaultLane, Topic: "delta", IssueType: "task", ParentID: epic.ID, Placement: storage.RankBottom})
 	if err != nil {
 		t.Fatalf("CreateIssue(third): %v", err)
 	}
@@ -449,7 +449,7 @@ func TestADeltaFailsWhenARowItNamesIsAbsent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
 	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
 	}
@@ -530,7 +530,7 @@ func TestADeltaLeavesWhatANewerSchemaAddedStanding(t *testing.T) {
 	st := openIssueStore(t, ctx)
 	create := func(title, kind string, parent model.ID) model.ID {
 		t.Helper()
-		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "delta", IssueType: model.IssueType(kind), ParentID: parent, Placement: storage.RankBottom})
+		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "delta", IssueType: model.IssueType(kind), ParentID: parent, Placement: storage.RankBottom})
 		if err != nil {
 			t.Fatalf("CreateIssue(%s): %v", title, err)
 		}
@@ -734,7 +734,7 @@ func TestASpineWriterCountsTheRowsItsLandingsWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "delta", IssueType: model.TypeEpic, Placement: storage.RankBottom})
 	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
 	}
