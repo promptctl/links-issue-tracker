@@ -522,6 +522,60 @@ func TestPushRefusedBySchemaPagesUnderItsClass(t *testing.T) {
 	}
 }
 
+// A panic inside the push never returns a result to the orchestrator. Its
+// completion still knows the destination the engine was asked to push to.
+func TestPanickingPushReportsItsSelectedDestinationOnce(t *testing.T) {
+	t.Parallel()
+	setRunEnv(t, debugSyncBranchEnvVar, "")
+	_, _, _, ws, _ := twoClonesOverOneDoltRemote(t)
+	sink := filepath.Join(t.TempDir(), "notifications")
+	addOwnerNotifyHook(t, `printf "%s %s/%s\n" "$LIT_NOTIFY_KIND" "$LIT_NOTIFY_REMOTE" "$LIT_NOTIFY_BRANCH" >> `+shPath(sink))
+	recorder := telemetry.Begin(telemetry.Event{})
+	ctx := telemetry.With(context.Background(), recorder)
+	session, closeStore, err := openSyncSession(ctx, workerRun(t, testStderr(t)), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := closeStore(); err != nil {
+			t.Errorf("close sync session: %v", err)
+		}
+	}()
+
+	boom := errors.New("engine panic")
+	push := func(_, _ context.Context, remote storage.RemoteName, branch string, _ storage.BoundWindow, _, _ bool) (storage.SyncPushResult, error) {
+		if remote.String() != "origin" || branch != "master" {
+			t.Fatalf("push target = %s/%s, want origin/master", remote.String(), branch)
+		}
+		panic(boom)
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != boom {
+				t.Fatalf("recovered %v, want the original engine panic", got)
+			}
+		}()
+		_, err := performSyncPush(ctx, ctx, testStderr(t), runEnv(t), session, ws, "", syncPushCommand, false, false, push)
+		t.Fatalf("push returned with error %v instead of panicking", err)
+	}()
+
+	marker, _, ok := lastPushOutcome(testStderr(t), ws, time.Now())
+	if !ok || marker.Decision != pushDecisionError || marker.Remote != "origin" || marker.Branch != "master" || !strings.Contains(marker.Reason, boom.Error()) {
+		t.Errorf("push marker = %+v, present = %v, want engine failure at origin/master", marker, ok)
+	}
+	attempts := writtenEvent(t, recorder.Finish(telemetry.End{})).Occurrences["push.outcomes"]
+	if len(attempts) != 1 {
+		t.Fatalf("push.outcomes = %v, want one attempt", attempts)
+	}
+	event, ok := attempts[0].(map[string]any)
+	if !ok || event["push.decision"] != pushDecisionError || event["push.reason"] != marker.Reason || event["push.remote"] != "origin" || event["push.branch"] != "master" {
+		t.Errorf("push.outcomes = %v, want the same failure at origin/master", attempts)
+	}
+	if page, err := os.ReadFile(sink); err != nil || string(page) != "push_failed origin/master\n" {
+		t.Errorf("owner notification = %q, error = %v, want one failure at origin/master", page, err)
+	}
+}
+
 // TestLandedPushEndsEveryPushEndedKind pins the group a landed push ends: a
 // live marker of every kind in it is gone after one landed push, and a marker
 // only a settle ends still stands, since a landed push says nothing about a
