@@ -61,7 +61,7 @@ const (
 func newReRootedRemote(t *testing.T, ctx context.Context, before alphaBefore) reRootedRemote {
 	t.Helper()
 	remoteURL := "file://" + filepath.Join(t.TempDir(), "remote")
-	r := reRootedRemote{alpha: migratedDoltDir(t), bravo: migratedDoltDir(t), remoteURL: remoteURL}
+	r := reRootedRemote{alpha: migratedDoltDir(t), bravo: unrelatedDoltDir(t), remoteURL: remoteURL}
 	epic := seedReconcileRemote(t, ctx, r.alpha, remoteURL)
 	st, err := Open(ctx, testEnv(), testStderr(), r.alpha, "ws")
 	if err != nil {
@@ -128,6 +128,35 @@ func (r reRootedRemote) assertFollowed(t *testing.T, st *Store, entry storage.Sy
 	}
 }
 
+// assertCollectedBaseReadable checks the persisted root of the base used by
+// the reconcile after its follow collected the old history.
+func assertCollectedBaseReadable(t *testing.T, ctx context.Context, st *Store) {
+	t.Helper()
+	collections := st.Collections()
+	if len(collections) != 1 || !collections[0].Ran || collections[0].Err != nil {
+		t.Fatalf("collections = %+v, want one successful collection", collections)
+	}
+	bases := st.ReconcileBases()
+	if len(bases) != 1 {
+		t.Fatalf("bases = %+v, want one reconcile base", bases)
+	}
+	base, found := bases[0].Found()
+	if !found {
+		t.Fatalf("base not found: %+v", bases[0])
+	}
+	err := st.withEngineClosed(ctx, func(ctx context.Context, db *doltdb.DoltDB) error {
+		commit, err := readFullCommit(ctx, db, hash.Parse(base))
+		if err != nil {
+			return err
+		}
+		_, err = commit.GetRootValue(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("read base %s and its root after collection: %v", base, err)
+	}
+}
+
 // assertMerged checks the ticket on st carries both checkouts' edits and that
 // st's history is rooted at the remote's root, which it reached by following
 // rather than by any merge with no common ancestor.
@@ -166,6 +195,7 @@ func TestSyncPullFollowsAReRootedRemote(t *testing.T) {
 		t.Fatalf("pull state = %q (unrelated %+v), want %q", pulled.State, pulled.Unrelated, storage.SyncPullLinearized)
 	}
 	r.assertFollowed(t, bravo, storage.SyncEntryPull)
+	assertCollectedBaseReadable(t, ctx, bravo)
 	r.assertMerged(t, ctx, bravo)
 	if _, err := bravo.SyncPush(ctx, remoteName(t, "origin"), "master", false, false); err != nil {
 		t.Fatalf("bravo's push after the follow error = %v", err)
@@ -415,6 +445,7 @@ func TestSyncReconcileFollowsAReRootedRemote(t *testing.T) {
 		t.Fatalf("reconcile state = %q (unrelated %+v), want %q", reconciled.State, reconciled.Unrelated, storage.SyncReconcileLinearized)
 	}
 	r.assertFollowed(t, bravo, storage.SyncEntryReconcile)
+	assertCollectedBaseReadable(t, ctx, bravo)
 	r.assertMerged(t, ctx, bravo)
 	assertNotDiverged(t, ctx, bravo)
 }
