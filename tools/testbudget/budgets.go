@@ -19,7 +19,37 @@ type calibration struct {
 
 // [LAW:one-source-of-truth] Keep both limits together for each calibrated package.
 var calibrations = map[string]calibration{
-	cliPackage:   {reference: 250 * time.Second, previous: 300 * time.Second},
+	cliPackage: {reference: 250 * time.Second, previous: 300 * time.Second},
+	// On an M4 Max, Go 1.27.5, arm64, `go test -short -count=1 -json ./internal/store/`
+	// took 121.325s of package time at b964b212 and 392.277s at 8ca03c48.
+	// The command took 123.53s and 399.23s respectively, including build time.
+	// Top-level tests grew from 392 (391 passed, 1 skipped) to 1044
+	// (1033 passed, 11 skipped). Package time per passing test grew 1.224x.
+	// TestEveryMigrationRoundTripsLosslessly was absent at b964b212 and
+	// spanned 157.810s at 8ca03c48, or 40.2% of package time. Parallel spans
+	// overlap and include scheduling waits, so this share is not subtractable.
+	// The ten longest top-level spans at b964b212, in seconds, were
+	// 52.170 TestMigrationCheckpointRetentionBounded
+	// 29.940 TestRecoverUnconvergedSurfacesResidual
+	// 25.260 TestApplyIssueTypeFlagMatrix
+	// 24.440 TestSyncReconcileHealsSchemaSkew
+	// 22.820 TestSyncPullHealsSchemaSkewDivergence
+	// 20.570 TestDeterministicMapCleanAhead
+	// 18.150 TestMigrationPruneSparesUserSnapshots
+	// 17.606 TestSyncReconcileCombineRecoversFromTransientFailureMidReplay
+	// 16.510 TestQuarantineTableSelfHealsStaleShapeWhenEmpty
+	// 16.050 TestReconcileTranslatesLegacyIssueHistoryToEvents
+	// At 8ca03c48 they were
+	// 248.262 TestUninitializedWorkspaceIsOneCondition
+	// 230.339 TestARaiseKeepsWhatWasWrittenBelowTheDown
+	// 227.635 TestAPlainPushLandsOnlyOnTheRemoteHeadItJudged
+	// 217.470 TestRollbackSnapshotIsOneTheOlderLitWrites
+	// 216.140 TestASnapshotRefusesOnlyAStoreWhoseJournalLostItsRoot
+	// 204.970 TestAMinWriterSchemaThatIsNotAVersionRefusesWritesOnly
+	// 204.482 TestSyncOpenMeetsTheMinimumWriterSchema
+	// 203.521 TestSchemaRaiseRefusalNamesTheRemedy
+	// 203.355 TestRefuseSchemaRaise
+	// 195.211 TestWriteOpenWritesAWorkspaceAheadWhoseWriteRulesItKeeps
 	storePackage: {reference: 280 * time.Second, previous: 440 * time.Second},
 }
 
