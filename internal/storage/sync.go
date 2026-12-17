@@ -9,6 +9,16 @@ import (
 	"github.com/promptctl/links-issue-tracker/internal/telemetry"
 )
 
+// RankConflictError names an order a merge would reverse.
+type RankConflictError struct {
+	Side          string
+	Before, After model.ID
+}
+
+func (e RankConflictError) Error() string {
+	return fmt.Sprintf("unresolved rank ordering conflict: the %s order places %s before %s, but the merge would reverse them. The local branch is unchanged.", e.Side, e.Before, e.After)
+}
+
 // ErrPushDiverged marks a refused push whose branch and remote each hold
 // commits the other lacks. No plain push lands over that, whatever else the
 // remote said: a peer pushed first, and this checkout has to merge the

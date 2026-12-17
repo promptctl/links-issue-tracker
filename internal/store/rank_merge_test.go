@@ -101,7 +101,7 @@ func TestReconcileRefusesAPlacementLostToRespacing(t *testing.T) {
 			}
 			head := headCommit(t, ctx, st)
 			_, err = st.SyncReconcile(ctx, origin, "master")
-			var conflict RankConflictError
+			var conflict storage.RankConflictError
 			if !errors.As(err, &conflict) || conflict.Before == "" || conflict.After == "" {
 				t.Fatalf("reconcile: %v, want the conflicting pair", err)
 			}
@@ -138,7 +138,7 @@ func TestCheckRankMerge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base, left, right, result := snapshot(tc.base), snapshot(tc.left), snapshot(tc.right), snapshot(tc.result)
 			for _, err := range []error{checkRankMerge(base, left, right, result), checkRankMerge(base, right, left, result)} {
-				var conflict RankConflictError
+				var conflict storage.RankConflictError
 				if errors.As(err, &conflict) != tc.conflict {
 					t.Errorf("merge reported %v, want conflict %t", err, tc.conflict)
 				}
@@ -159,7 +159,7 @@ func TestCheckRankMerge(t *testing.T) {
 		base, left := family("x1 b2 c3", "p"), family("b2 x25 c3", "q")
 		right, result := family("x1 b6 c7", "p"), family("x25 b6 c7", "q")
 		for _, err := range []error{checkRankMerge(base, left, right, result), checkRankMerge(base, right, left, result)} {
-			var conflict RankConflictError
+			var conflict storage.RankConflictError
 			if !errors.As(err, &conflict) || conflict.Before != "b" || conflict.After != "x" {
 				t.Errorf("want b before x, got %v", err)
 			}

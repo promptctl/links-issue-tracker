@@ -200,7 +200,7 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 	// Deterministic for the two sides as they stand: a retry meets the same
 	// pair of rows, so it must not reach the default's retry advice.
 	// [LAW:one-type-per-behavior]
-	var rankConflict store.RankConflictError
+	var rankConflict storage.RankConflictError
 	if errors.As(err, &rankConflict) {
 		return reasonRankConflict
 	}

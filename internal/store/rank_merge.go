@@ -1,22 +1,11 @@
 package store
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
 )
-
-// RankConflictError names an order a merge would reverse.
-type RankConflictError struct {
-	Side          string
-	Before, After model.ID
-}
-
-func (e RankConflictError) Error() string {
-	return fmt.Sprintf("unresolved rank ordering conflict: the %s order places %s before %s, but the merge would reverse them. The local branch is unchanged.", e.Side, e.Before, e.After)
-}
 
 // A rank is meaningful only among siblings. Each snapshot keeps the same
 // (key, ID) order that collision repair preserves. [LAW:one-source-of-truth]
@@ -105,7 +94,7 @@ func (m rankSnapshot) checkPlacements(side string, base, source, other rankSnaps
 		}
 		next := rankedIssue{id: id, rank: m.keys[id]}
 		if compareRankedIssues(prior, next) > 0 {
-			return RankConflictError{Side: side, Before: prior.id, After: id}
+			return storage.RankConflictError{Side: side, Before: prior.id, After: id}
 		}
 		if compareRankedIssues(next, f.all) > 0 {
 			f.all = next

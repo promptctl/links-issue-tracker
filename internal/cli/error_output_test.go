@@ -85,7 +85,7 @@ func TestCommandErrorReason(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"rank conflict", fmt.Errorf("reconcile: %w", store.RankConflictError{Side: "local", Before: "a", After: "b"}), "rank_conflict"},
+		{"rank conflict", fmt.Errorf("reconcile: %w", storage.RankConflictError{Side: "local", Before: "a", After: "b"}), "rank_conflict"},
 		{"merge conflict", MergeConflictError{Message: "sync conflict"}, "merge_conflict"},
 		{"restore would overwrite", RestoreOverwriteError{}, "restore_would_overwrite"},
 		{"undo conflict", storage.ConflictError{}, "write_conflict"},
