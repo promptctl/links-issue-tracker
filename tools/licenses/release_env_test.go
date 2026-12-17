@@ -43,6 +43,7 @@ func TestReleaseEnvironmentSelectsActualDependencies(t *testing.T) {
 		global []string
 		want   string
 	}{
+		{"inherited", releaseBuild{}, nil, "inherited"},
 		{"global", releaseBuild{}, []string{"GOFLAGS=-tags=global"}, "global"},
 		{"build overrides global", releaseBuild{Env: []string{"GOFLAGS=-tags=build"}}, []string{"GOFLAGS=-tags=global"}, "build"},
 		{"flags override environment", releaseBuild{Env: []string{"GOFLAGS=-tags=build"}, Flags: []string{"-tags=explicit"}}, []string{"GOFLAGS=-tags=global"}, "explicit"},

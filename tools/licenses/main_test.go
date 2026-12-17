@@ -202,7 +202,7 @@ func TestSelectModeAcceptReject(t *testing.T) {
 		{name: "-check -graph is refused, not silently resolved", check: true, graph: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := selectMode(tc.check, tc.graph)
+			got, err := selectMode(tc.check, tc.graph, nil)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("selectMode(%v, %v) = %v, want an error", tc.check, tc.graph, got)
@@ -246,7 +246,7 @@ func TestGraphModeDispatchesToTheAuditAndWritesNothing(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	var stdout strings.Builder
-	err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", &stdout)
+	err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", "", &stdout)
 	if err == nil {
 		t.Fatal("want an error: the graph audit cannot resolve a build list from outside a module")
 	}
@@ -275,7 +275,7 @@ func TestGraphModeWritesNoArtifacts(t *testing.T) {
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
-	if err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", &stdout); err != nil {
+	if err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", "", &stdout); err != nil {
 		t.Fatalf("graph mode: %v", err)
 	}
 
@@ -308,6 +308,23 @@ func TestLinkedModulesDeterministic(t *testing.T) {
 	for i := range first {
 		if first[i] != second[i] {
 			t.Fatalf("module %d differs across runs: %+v vs %+v", i, first[i], second[i])
+		}
+	}
+}
+
+func TestSelectLinkMapMode(t *testing.T) {
+	path, empty := "release.map", ""
+	if got, err := selectMode(false, false, &path); err != nil || got != modeLinkMap {
+		t.Fatalf("selectMode with map = %v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		check, graph bool
+		path         *string
+	}{
+		{false, false, &empty}, {true, false, &path}, {false, true, &path},
+	} {
+		if _, err := selectMode(tc.check, tc.graph, tc.path); err == nil {
+			t.Errorf("selectMode(%v, %v, %q) accepted conflicting or empty map", tc.check, tc.graph, *tc.path)
 		}
 	}
 }

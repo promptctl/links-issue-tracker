@@ -221,6 +221,7 @@ const moduleFields = `{{.Path}}` + "\t" + `{{.Version}}` + "\t" + `{{.Dir}}` + "
 // module rather than twice against two different shapes of dot.
 const linkedModuleTemplate = `{{if and .Module (not .Module.Main)}}{{with .Module}}` + moduleFields + `{{end}}{{end}}`
 
+// [LAW:types-are-the-program] These fields describe the supported release matrix.
 type releaseTarget struct{ Goos, Goarch string }
 type releaseBuild struct {
 	ID, Main, Binary                        string
@@ -259,6 +260,7 @@ func (b releaseBuild) listCommand(pkg string, target releaseTarget, globalEnv []
 	if len(tags) > 0 {
 		flags = append(flags, "-tags="+strings.Join(tags, ","))
 	}
+	// [LAW:one-source-of-truth] GoReleaser applies global, then build environment.
 	env, err := render(append(append([]string{}, globalEnv...), b.Env...))
 	if err != nil {
 		return nil, err
@@ -273,6 +275,7 @@ func (b releaseBuild) listCommand(pkg string, target releaseTarget, globalEnv []
 	return cmd, nil
 }
 
+// [LAW:one-source-of-truth] The release configuration defines the target matrix.
 // LinkedModules takes the union of external modules selected by go list -deps
 // across the shipped lit targets. The release matrix controls build tags, cgo,
 // OS, and architecture. parseModuleList deduplicates their module records.

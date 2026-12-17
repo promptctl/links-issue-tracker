@@ -9,6 +9,7 @@ import (
 	"strings"
 )
 
+// [LAW:single-enforcer] Release checks compare the link map with nativeLibs.
 // Zig's LLD map names the archive and member for each linked section. Restrict
 // the check to C++ and unwinding runtime families, including GNU alternatives
 // that would require new inventory entries if the toolchain changed.

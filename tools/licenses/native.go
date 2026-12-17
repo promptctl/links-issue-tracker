@@ -40,7 +40,7 @@ var muslLicenseText string
 var compilerRTLicenseText string
 
 //go:embed native/llvm-version
-var llvmVersionText string
+var llvmVersionText string // [LAW:one-source-of-truth] verified against the pinned Zig header
 
 //go:embed native/libcxx-LICENSE
 var libcxxLicenseText string
@@ -309,7 +309,7 @@ var nativeLibs = []nativeLib{
 	{name: "libc++", version: strings.TrimSpace(llvmVersionText), archive: "libc++.a", license: "MIT AND Apache-2.0 WITH LLVM-exception", text: libcxxLicenseText,
 		description:     "LLVM libc++ C++ standard library.",
 		acknowledgement: acknowledgementConcluded,
-		note:            "LLVM libc++ is bundled by Zig 0.14.0 (lib/libcxx). The pinned header defines _LIBCPP_VERSION 190100. LLVM grants Apache-2.0 WITH LLVM-exception and offers MIT or UIUC terms for legacy code. lit elects MIT for that legacy code.",
+		note:            "LLVM libc++ is bundled by Zig 0.14.0 (lib/libcxx). LLVM grants Apache-2.0 WITH LLVM-exception and offers MIT or UIUC terms for legacy code. lit elects MIT for that legacy code.",
 		evidence:        []armEvidence{{token: "LLVM-exception", phrase: "---- LLVM Exceptions to the Apache 2.0 License ----"}},
 		findings: []noticeFinding{
 			{identifier: "Apache-2.0", count: 2, role: roleGranted, covers: "LLVM project code under Apache-2.0 with LLVM exceptions"},
