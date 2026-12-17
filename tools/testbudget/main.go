@@ -31,6 +31,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/promptctl/links-issue-tracker/tools/internal/gotestjson"
@@ -103,11 +104,16 @@ func printTable(w io.Writer, run gotestjson.Run, budgets map[string]time.Duratio
 			note = "  [FAILED — not a calibration point]"
 		}
 		budget := budgetFor(r.ImportPath, budgets, def)
-		fmt.Fprintf(w, "%8.1fs / %4ds  %s%s\n", r.Elapsed.Seconds(), int(budget.Seconds()), r.ImportPath, note)
+		fmt.Fprintf(w, "%8.1fs / %5s  %s%s\n", r.Elapsed.Seconds(), budgetSeconds(budget), r.ImportPath, note)
 	}
 	for _, c := range run.Cut {
 		fmt.Fprintf(w, "%8s / %4s  %s  [CUT — the stream ended inside it]\n", "-", "-", c.ImportPath)
 	}
+}
+
+// budgetSeconds preserves fractional limits introduced by CPU calibration.
+func budgetSeconds(budget time.Duration) string {
+	return strconv.FormatFloat(budget.Seconds(), 'f', -1, 64) + "s"
 }
 
 // violationLine names the package, the overage, and where the budget lives —
@@ -115,8 +121,8 @@ func printTable(w io.Writer, run gotestjson.Run, budgets map[string]time.Duratio
 func violationLine(v violation) string {
 	over := v.Elapsed - v.Budget
 	return fmt.Sprintf(
-		"test runtime budget exceeded: %s took %.1fs, budget is %ds (over by %.1fs, +%.0f%%) — see tools/testbudget/budgets.go before raising the number",
-		v.ImportPath, v.Elapsed.Seconds(), int(v.Budget.Seconds()),
+		"test runtime budget exceeded: %s took %.1fs, budget is %s (over by %.1fs, +%.0f%%) — see tools/testbudget/budgets.go before raising the number",
+		v.ImportPath, v.Elapsed.Seconds(), budgetSeconds(v.Budget),
 		over.Seconds(), 100*float64(over)/float64(v.Budget))
 }
 
@@ -141,14 +147,32 @@ func writeViolation(w io.Writer, annotation string, v violation) {
 	}
 }
 
+// writeRunnerViolation adds the reference-time comparison for calibrated
+// packages. The violation itself retains the observed wall time and limit.
+func writeRunnerViolation(w io.Writer, annotation string, v violation, r runner) {
+	writeViolation(w, annotation, v)
+	if _, calibrated := calibrations[v.ImportPath]; r.factor != 0 && calibrated {
+		fmt.Fprintf(w, "  CPU %q: %.1fs observed = %.1fs in 9V45 reference seconds (limit %.1fs)\n",
+			r.model, v.Elapsed.Seconds(), v.Elapsed.Seconds()/r.factor, v.Budget.Seconds()/r.factor)
+	}
+}
+
 func main() {
+	// [LAW:effects-at-boundaries] CI supplies the observed CPU model here.
+	r := runnerFor(os.Getenv("LIT_TEST_CPU_MODEL"))
+	limits := r.limits(budgets)
+	if r.factor == 0 {
+		fmt.Fprintf(os.Stdout, "testbudget: CPU %q has no calibration; using previous limits\n", r.model)
+	} else {
+		fmt.Fprintf(os.Stdout, "testbudget: CPU %q, CLI/store wall-time factor %.2f\n", r.model, r.factor)
+	}
 	run, err := gotestjson.Read(os.Stdin, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "testbudget: %v\n", err)
 		os.Exit(2)
 	}
-	printTable(os.Stdout, run, budgets, defaultBudget)
-	viols := enforce(run.Packages, budgets, defaultBudget)
+	printTable(os.Stdout, run, limits, defaultBudget)
+	viols := enforce(run.Packages, limits, defaultBudget)
 	// On GitHub Actions the same line doubles as an inline annotation; the
 	// prefix is workflow-command syntax, not part of the message.
 	prefix := ""
@@ -156,7 +180,7 @@ func main() {
 		prefix = "::error::"
 	}
 	for _, v := range viols {
-		writeViolation(os.Stderr, prefix, v)
+		writeRunnerViolation(os.Stderr, prefix, v, r)
 	}
 	if len(viols) > 0 {
 		os.Exit(1)

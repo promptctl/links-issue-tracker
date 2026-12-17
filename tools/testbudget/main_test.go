@@ -19,7 +19,7 @@ import (
 // the package's design, not from this tool's output.
 func recorded(t *testing.T, name string) *os.File {
 	t.Helper()
-	f, err := os.Open(filepath.Join("testdata", name+".jsonl"))
+	f, err := os.Open(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestOverBudgetPackageListsItsTenSlowestTopLevelTests(t *testing.T) {
 	// 0.32s less its 0.000012s before the pause = 36.398655, 0.320067s after
 	// the parent's run at 36.078588. TestParallel150msBeforePauseThen100ms
 	// counts its 0.15s before the pause once: 0.25s, not 0.40s.
-	got := report(t, recorded(t, "slow"))
+	got := report(t, recorded(t, "slow.jsonl"))
 	want := "test runtime budget exceeded: example.com/slowpkg took 2.7s, budget is 1s (over by 1.7s, +170%) — see tools/testbudget/budgets.go before raising the number\n" +
 		"  slowest top-level tests, 10 of 13:\n" +
 		"      0.60s  parallel  TestParallel600ms\n" +
@@ -74,7 +74,7 @@ func TestTimedOutPackageListsItsHungTestsAsUnfinished(t *testing.T) {
 	// parallel test is still paused when the timeout fires, so its whole
 	// duration is the 300ms before t.Parallel. Hung elapsed = package fail
 	// Time 22:46:39.174922 - run Time 22:46:37.572652 = 1.60s.
-	got := report(t, recorded(t, "timeout-serial"))
+	got := report(t, recorded(t, "timeout-serial.jsonl"))
 	want := "  slowest top-level tests, 3 of 3:\n" +
 		"      1.60s  serial    TestSerialHangs  [unfinished]\n" +
 		"      0.30s  parallel  TestParallel300msBeforePauseNeverResumed  [unfinished]\n" +
@@ -88,7 +88,7 @@ func TestUnfinishedParallelTestCountsTimeBeforeItsPauseAndSinceItsResume(t *test
 	// timeout-parallel: run 39.332454 → pause 39.533620 (0.20s), then
 	// cont 39.634784 → package fail 41.337032 (1.70s): 1.90s, not the
 	// 0.20s or 1.70s of either half, nor the 2.00s from run to fail.
-	got := report(t, recorded(t, "timeout-parallel"))
+	got := report(t, recorded(t, "timeout-parallel.jsonl"))
 	want := "  slowest top-level tests, 2 of 2:\n" +
 		"      1.90s  parallel  TestParallel200msBeforePauseThenHangs  [unfinished]\n" +
 		"      0.10s  serial    TestSerial100ms\n"
@@ -102,7 +102,7 @@ func TestHungTestOutputPrintsWhenItsPackageEnds(t *testing.T) {
 	// verdict. It must print as its package ends, not after every package
 	// that finishes later in a concurrent go test ./... stream.
 	var out strings.Builder
-	if _, err := gotestjson.Read(io.MultiReader(recorded(t, "timeout-serial"), recorded(t, "slow")), &out); err != nil {
+	if _, err := gotestjson.Read(io.MultiReader(recorded(t, "timeout-serial.jsonl"), recorded(t, "slow.jsonl")), &out); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -136,7 +136,7 @@ func TestSlowestBreaksTiesByNameSoTheCutIsStable(t *testing.T) {
 }
 
 func TestPackageWithinBudgetHasNoViolation(t *testing.T) {
-	run, err := gotestjson.Read(recorded(t, "slow"), io.Discard)
+	run, err := gotestjson.Read(recorded(t, "slow.jsonl"), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
