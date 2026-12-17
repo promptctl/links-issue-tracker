@@ -27,7 +27,7 @@ func TestASettleRecordsThatItSettled(t *testing.T) {
 		defer f.close(st)
 		canceled, cancel := context.WithCancel(f.ctx)
 		cancel()
-		if _, err := st.SyncSettleReceived(canceled, remoteName(t, "origin"), "master"); err == nil {
+		if _, err := st.SyncSettleReceived(canceled, remoteName(t, "origin"), "master", ""); err == nil {
 			t.Fatal("SyncSettleReceived() on a canceled context succeeded; the case needs a settle that fails")
 		}
 		if _, ok, err := ReadSettledLast(f.live); ok || err != nil {
@@ -41,7 +41,7 @@ func TestASettleRecordsThatItSettled(t *testing.T) {
 		st := f.openSync(f.live)
 		defer f.close(st)
 		before := time.Now()
-		result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master")
+		result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master", "")
 		if err != nil {
 			t.Fatalf("SyncSettleReceived() error = %v", err)
 		}
@@ -72,7 +72,7 @@ func TestASettleRecordsThatItSettled(t *testing.T) {
 		}
 		st := f.openSync(f.live)
 		defer f.close(st)
-		result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master")
+		result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master", "")
 		if err != nil || result.State != storage.SyncReceiveFastForwarded || result.Behind != 1 {
 			t.Fatalf("SyncSettleReceived() = %+v, %v; want the fast-forward, no error", result, err)
 		}

@@ -365,7 +365,7 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
 	_, b := m.pushPastTheBound(t, ctx, clone)
 	before := treeBytes(t, m.live)
 	live := landClone(t, ctx, m.live, m.taken, clone)
-	if _, err := live.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
+	if _, err := live.SyncSettleReceived(ctx, remoteName(t, "origin"), "master", ""); err != nil {
 		t.Fatalf("SyncSettleReceived(live) error = %v", err)
 	}
 	if follows := live.FollowedReRoots(); len(follows) != 1 || follows[0].Entry != storage.SyncEntryReceive || follows[0].Head != b.ReRooted.Head {

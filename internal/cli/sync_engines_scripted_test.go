@@ -189,7 +189,7 @@ func (e *scriptedEngine) SyncPull(_ context.Context, remote storage.RemoteName, 
 	return e.script.pull, nil
 }
 
-func (e *scriptedEngine) SyncSettleReceived(_ context.Context, remote storage.RemoteName, branch string) (storage.SyncReceiveResult, error) {
+func (e *scriptedEngine) SyncSettleReceived(_ context.Context, remote storage.RemoteName, branch, _ string) (storage.SyncReceiveResult, error) {
 	e.record(syncCall{verb: "settle", remote: remote.String(), branch: branch})
 	e.follow(storage.SyncEntryReceive)
 	return e.script.settle, nil

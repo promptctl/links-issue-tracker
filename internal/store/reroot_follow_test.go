@@ -1237,7 +1237,7 @@ func TestTheReceiveFollowsAReRootedRemoteItLandedFromAClone(t *testing.T) {
 	}
 	bravo := landClone(t, ctx, r.bravo, taken, fetcher)
 	defer closeOrFail(t, bravo)
-	settled, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master")
+	settled, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master", "")
 	if err != nil {
 		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
 	}
@@ -1312,7 +1312,7 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsCloneFollowed(t *testing.T) {
 	r.assertFollowed(t, pusher, storage.SyncEntryPush)
 	bravo := landClone(t, ctx, r.bravo, taken, pusher)
 	defer closeOrFail(t, bravo)
-	if _, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master"); err != nil {
+	if _, err := bravo.SyncSettleReceived(ctx, remoteName(t, "origin"), "master", ""); err != nil {
 		t.Fatalf("SyncSettleReceived(bravo) error = %v", err)
 	}
 	r.assertFollowed(t, bravo, storage.SyncEntryReceive)

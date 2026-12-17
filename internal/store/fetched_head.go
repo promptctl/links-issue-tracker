@@ -72,6 +72,8 @@ var ErrRemoteCacheNotLanded = errors.New("the fetched git objects did not reach 
 // points it deleted, and how long the live store was held for the copy.
 type LandedFetch struct {
 	Record FetchedHeadRecord
+	// Head is the commit a moved or unchanged ref must still name at settle.
+	Head string
 	// ForkPoints is what the landing did to the tracking ref's fork point,
 	// recorded against the live ref's head before any move, by the rule a
 	// fetch records by (recordForkPoint): one record, or none when the live
@@ -211,6 +213,9 @@ func LandFetchedHead(ctx context.Context, env environ.Env, stderr io.Writer, dol
 			return fmt.Errorf("read the live %s: %w", trackingRef.String(), err)
 		}
 		landed.Record = landingOf(clone.at(trackingRef), live, fetched)
+		if landed.Record == FetchedHeadMoved || landed.Record == FetchedHeadUnchanged {
+			landed.Head = fetched.addr.String()
+		}
 		// [LAW:dataflow-not-control-flow] the record decides what moves — the
 		// fetched head, or nothing — and the copy and the move run on that.
 		moves := landed.Record.moves(fetched)

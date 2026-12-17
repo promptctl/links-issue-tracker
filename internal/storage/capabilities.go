@@ -113,7 +113,8 @@ type Syncer interface {
 	// SyncSettleReceived is SyncReceive's second half alone: it reads the
 	// tracking ref as it stands — a fetch that ran on a clone and was landed
 	// here — and fast-forwards on the same terms. It contacts no network.
-	SyncSettleReceived(ctx context.Context, remote RemoteName, branch string) (SyncReceiveResult, error)
+	// A nonempty landedHead must still be tracked when settling.
+	SyncSettleReceived(ctx context.Context, remote RemoteName, branch, landedHead string) (SyncReceiveResult, error)
 
 	// SyncCompact reclaims local storage at the requested depth, with no
 	// remote involved — the entrypoint a workspace that never pushes needs.

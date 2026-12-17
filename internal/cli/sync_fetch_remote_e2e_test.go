@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/promptctl/links-issue-tracker/internal/storage"
 	"github.com/promptctl/links-issue-tracker/internal/workspace/workspacetest"
 )
 
@@ -150,5 +151,70 @@ func TestSyncFetchUsesCheckoutRelativeRemote(t *testing.T) {
 				t.Fatalf("fetched head from %s = %s, want %s", tc.dir, got, tc.want)
 			}
 		})
+	}
+
+	// A fetch updates the tracking ref alone. The worker must also bring B's
+	// ticket into the shared backlog before it can skip the next receive.
+	ws := workspacetest.Resolved(t, runEnv(t), linked)
+	if strings.Contains(runCLIInDir(t, linked, "backlog"), "remote-b-only") {
+		t.Fatal("B ticket already present before automatic receive")
+	}
+	for _, want := range []string{string(storage.SyncReceiveFastForwarded), receiveDecisionRemoteUnmoved} {
+		runWorkerInDir(t, linked, backgroundReceiveSubcommand)
+		if trace := lastReceiveTrace(t, ws); trace.Decision != want {
+			t.Fatalf("receive = %+v, want %s", trace, want)
+		}
+		if got := fetchedHead(linked, expectedBBranch); got != expectedBHead {
+			t.Fatalf("%s tracking head = %s, want %s", want, got, expectedBHead)
+		}
+		if got := runCLIInDir(t, linked, "backlog"); !strings.Contains(got, "remote-b-only") {
+			t.Fatalf("%s lost B ticket: %s", want, got)
+		}
+	}
+}
+
+// [LAW:behavior-not-structure] Swap the live remote between fetch and
+// landing while leaving the tracking head unchanged. The comparison at
+// landing succeeds, but restoring the URL then clears that ref.
+func TestReceiveRetriesAnAdvertisementWhenTheLandedRefIsLost(t *testing.T) {
+	t.Parallel()
+	setRunEnv(t, DisableAutoSyncEnvVar, "1")
+	remote, producer, consumer, ws, epic := twoClonesOverOneDoltRemote(t)
+	alias := filepath.Join(filepath.Dir(remote), "alias.git")
+	runGit(t, filepath.Dir(remote), "clone", "--mirror", remote, alias)
+	runCLIInDir(t, consumer, "sync", "fetch")
+	runCLIInDir(t, producer, "new", "--title", "retry-this-ticket", "--topic", "demo", "--type", "task", "--parent", epic)
+	runCLIInDir(t, producer, "sync", "push")
+	ctx := underInvocation(context.Background())
+	inv := workerRun(t, testStderr(t))
+	observed, err := askRemote(ctx, inv.Env, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone, err := takeReceiveClone(ctx, inv.Stderr, inv.Env, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeReceiveClone(inv.Stderr, clone)
+	fetch, err := fetchIntoClone(ctx, inv, ws, clone)
+	if err != nil || fetch.fetchErr != nil {
+		t.Fatalf("fetch: %+v, %v", fetch, err)
+	}
+	runGit(t, consumer, "remote", "set-url", "origin", alias)
+	runCLIInDir(t, consumer, "sync", "fetch")
+	runGit(t, consumer, "remote", "set-url", "origin", remote)
+	outcome := landAndRecord(ctx, inv, ws, clone, fetch, observed, launcherOf(t, ""))
+	if outcome.stopped != receiveStepSettle || outcome.err == nil {
+		t.Fatalf("lost tracking ref: %+v", outcome)
+	}
+	if trace := lastReceiveTrace(t, ws); trace.Decision != "error" || trace.Metadata["stopped"] != "settle" {
+		t.Fatalf("lost ref trace: %+v", trace)
+	}
+	if observed.unmoved(readReceivedRefs(inv.Stderr, ws)) {
+		t.Fatal("failed settle consumed the advertisement")
+	}
+	runWorkerInDir(t, consumer, backgroundReceiveSubcommand)
+	if got := runCLIInDir(t, consumer, "backlog"); !strings.Contains(got, "retry-this-ticket") {
+		t.Fatalf("retry did not receive the ticket: %s", got)
 	}
 }

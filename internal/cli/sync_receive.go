@@ -298,8 +298,8 @@ func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 	// One deadline spans the question and the fetch it may lead to, so a remote
 	// that hangs costs the receive one deadline, never twice that. The fetch
 	// runs on a clone, so the deadline bounds the worker and nothing else
-	// waits on it; the live store is held only for the clone's copy, the
-	// landing and the settle. [LAW:no-ambient-temporal-coupling]
+	// waits on it; the live store is held only for local remote setup, the copy,
+	// the landing and the settle. [LAW:no-ambient-temporal-coupling]
 	timeoutCtx, cancel := context.WithTimeout(ctx, env.Deadlines().Receive())
 	defer cancel()
 
@@ -369,15 +369,20 @@ func receiveOnce(ctx context.Context, inv Invocation, ws workspace.Info, handed 
 	mirrorAfterReceive(ctx, inv, access, ws, outcome.config)
 }
 
-// receiveAndRecord is the receive proper, run under the receive lock: clone
+// receiveAndRecord is the receive proper, run under the receive lock: prepare and clone
 // the live store, fetch into the clone, land the fetch on the live store, and
 // settle there (fast-forward, or reconcile a divergence), then record what that
-// established. The live store is held only for the clone's copy, the landing,
-// and the settle — none of them on the network. The error
+// established. No network call holds the live store. The error
 // is a could-not-attempt failure; a receive that ran and failed is in the
 // outcome, its trace already written.
 func receiveAndRecord(ctx context.Context, inv Invocation, ws workspace.Info, observed remoteAdvertisement, handed configRead) (syncReceiveOutcome, error) {
 	stderr, env := inv.Stderr, inv.Env
+	// [LAW:no-ambient-temporal-coupling] Replacing a URL clears its tracking
+	// refs. Do it before the clone captures the refs the landing will compare
+	// against, or our own change can supersede or erase the fetched head.
+	if err := prepareReceiveRemotes(ctx, inv, ws); err != nil {
+		return syncReceiveOutcome{}, fmt.Errorf("prepare live remotes before cloning: %w", err)
+	}
 	clone, err := takeReceiveClone(ctx, stderr, env, ws)
 	if err != nil {
 		return syncReceiveOutcome{}, err
@@ -390,9 +395,16 @@ func receiveAndRecord(ctx context.Context, inv Invocation, ws workspace.Info, ob
 	return landAndRecord(ctx, inv, ws, clone, fetch, observed, handed), nil
 }
 
-// landAndRecord is the receive after its fetch: land the fetch on the live
-// store, settle there, and record what that established. Every step from
-// here touches the live store; nothing before it did.
+func prepareReceiveRemotes(ctx context.Context, inv Invocation, ws workspace.Info) (err error) {
+	session, closeLive, err := openSyncSession(ctx, inv, ws)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, closeLive()) }()
+	return syncDoltRemotesFromGit(ctx, session, ws)
+}
+
+// landAndRecord lands the clone's fetch and records what settled.
 func landAndRecord(ctx context.Context, inv Invocation, ws workspace.Info, clone liveClone, fetch receiveFetch, observed remoteAdvertisement, handed configRead) syncReceiveOutcome {
 	stderr := inv.Stderr
 	outcome, closeLive := performSyncReceive(ctx, inv, ws, clone, fetch, ownUnsettledRun(ws.DatabasePath), handed)
@@ -749,10 +761,8 @@ func performSyncReceive(ctx context.Context, inv Invocation, ws workspace.Info, 
 		before = readConfig(ctx, env, session.engine)
 	}
 	if stopped == receiveStepNone {
-		// The clone's copy of the remotes was reconciled from git when the
-		// target was resolved there; the live store's is reconciled here, so
-		// a re-pointed git remote reaches it without an explicit sync command.
-		// Local only: git's remote config and the store's remote table.
+		// Another checkout may have changed the live remotes during the
+		// fetch. A mirror receiving its own re-root also enters here.
 		if err := syncDoltRemotesFromGit(ctx, session, ws); err != nil {
 			stopAt(receiveStepLiveRemotes, fmt.Errorf("reconcile the live store's remotes from git: %w", err))
 		}
@@ -760,7 +770,7 @@ func performSyncReceive(ctx context.Context, inv Invocation, ws workspace.Info, 
 	var result storage.SyncReceiveResult
 	if stopped == receiveStepNone {
 		var err error
-		result, err = session.syncer.SyncSettleReceived(ctx, remoteName, syncBranch)
+		result, err = session.syncer.SyncSettleReceived(ctx, remoteName, syncBranch, landed.Head)
 		stopAt(receiveStepSettle, err)
 	}
 	outcome = syncReceiveOutcome{
