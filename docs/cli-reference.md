@@ -86,6 +86,7 @@ Every reason, with the code it arrives on:
 | `sync_divergence` | 5 | Local and remote diverged in a way the message tells you how to resolve |
 | `restore_would_overwrite` | 5 | `lit backup restore` would overwrite changes made since the last restore; `--force` restores anyway, after the backup it always takes |
 | `write_conflict` | 5 | A change would erase a later write: `lit undo revert` would put back something a later write moved again, or `lit import` of a `lit ls --format yaml` file edits a value another writer changed since the read. The message names each value and the way on |
+| `rank_conflict` | 5 | Combining concurrent rank changes would reverse the named placement. The local branch stays unchanged. Compare both orders and correct the placement before reconciling again. |
 | `record_conflict` | 5 | A sync, take or restore met records the two sides hold under one key with different content, under a collection that settles no such pair; nothing was written, and the message names each record |
 | `owner_approval_required` | 5 | `lit sync reconcile take` would discard one side's issues and needs the owner's approval |
 | `no_ready_work` | 6 | `lit next` had no ticket for you |

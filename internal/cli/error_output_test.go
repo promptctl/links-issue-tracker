@@ -43,6 +43,7 @@ var reasonCodes = map[string]int{
 	"owner_approval_required":     5,
 	"parent_cycle":                7,
 	"purge_unconfirmed":           3,
+	"rank_conflict":               5,
 	"record_conflict":             5,
 	"remote_unreachable":          1,
 	"restore_would_overwrite":     5,
@@ -84,6 +85,7 @@ func TestCommandErrorReason(t *testing.T) {
 		err  error
 		want string
 	}{
+		{"rank conflict", fmt.Errorf("reconcile: %w", storage.RankConflictError{Side: "local", Before: "a", After: "b"}), "rank_conflict"},
 		{"merge conflict", MergeConflictError{Message: "sync conflict"}, "merge_conflict"},
 		{"restore would overwrite", RestoreOverwriteError{}, "restore_would_overwrite"},
 		{"undo conflict", storage.ConflictError{}, "write_conflict"},
