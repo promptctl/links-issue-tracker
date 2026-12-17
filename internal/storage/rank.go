@@ -55,35 +55,62 @@ func ValidateRankSetIDs(ids []model.ID) error {
 	return nil
 }
 
-// RankSetResolutions pairs each named id with reps[i], the frame
-// representative it resolved to. Two named ids collapsing onto one
-// representative is refused: the order asked for places issues from inside one
-// epic against outsiders, which no frame-coherent write expresses, and honoring
-// the part of it that fits would misrepresent the request.
-// [LAW:no-silent-failure] [LAW:one-source-of-truth] Both engines resolve
-// through this one pairing.
-func RankSetResolutions(ids, reps []model.ID) ([]RankSetResolution, error) {
-	resolutions := make([]RankSetResolution, len(ids))
-	namedByRep := make(map[model.ID]model.ID, len(ids))
-	for i, id := range ids {
-		if prior, dup := namedByRep[reps[i]]; dup {
-			return nil, model.ValidationError{Message: fmt.Sprintf("rank set: %s and %s both resolve to %s — their relative order is internal to %s and cannot be set against outside issues; run rank set among siblings instead", prior, id, reps[i], reps[i])}
-		}
-		namedByRep[reps[i]] = id
-		resolutions[i] = RankSetResolution{NamedID: id, RankedID: reps[i]}
+// ResolveRankSet admits only peers. Every member moves, so even one
+// substitution would move a group the caller did not name.
+// [LAW:single-enforcer] Both engines use this under their write lock for
+// explicit sets and the final parentage of an import.
+func ResolveRankSet(chains [][]model.ID) (RankSetResult, error) {
+	reps, frame, err := FrameRepresentatives(chains)
+	if err != nil {
+		return RankSetResult{}, fmt.Errorf("rank set: %w", err)
 	}
-	return resolutions, nil
+	named := make(map[model.ID]model.ID, len(reps))
+	for i, rep := range reps {
+		id := chains[i][0]
+		if prior, dup := named[rep]; dup {
+			return RankSetResult{}, model.ValidationError{Message: fmt.Sprintf("rank set: %s and %s both resolve to %s — their relative order is internal to %s and cannot be set against outside issues; run rank set among siblings instead", prior, id, rep, rep)}
+		}
+		named[rep] = id
+	}
+	for i, rep := range reps {
+		if id := chains[i][0]; rep != id {
+			return RankSetResult{}, model.ValidationError{Message: fmt.Sprintf("rank set: %s is inside %s; rank siblings together or name the epics directly", id, rep)}
+		}
+	}
+	return RankSetResult{IDs: reps, Frame: frame}, nil
 }
 
-// RankMove reports the pair a relative rank operation actually applied to
-// after frame resolution: MovedID was re-ranked relative to AnchorID. When
-// the named issue and target are frame-mates these are the inputs unchanged;
-// cross-frame, one or both are the containing ancestors that were comparable.
-// Callers surface the substitution to the user — moving an issue other than
-// the one named must never be silent. [LAW:no-silent-failure]
+// RankMove identifies the requested issue and the peer it moved beside.
 type RankMove struct {
 	MovedID  model.ID
 	AnchorID model.ID
+}
+
+// ImplicitRankMove reports the comparable pair for an explicit retry.
+type ImplicitRankMove struct {
+	IssueID model.ID
+	Peers   RankMove
+}
+
+func (e ImplicitRankMove) Error() string {
+	return fmt.Sprintf("%s is inside %s; moving it relative to %s would move the whole epic", e.IssueID, e.Peers.MovedID, e.Peers.AnchorID)
+}
+
+func (ImplicitRankMove) RefusesCommand() {}
+
+// ResolveRankMove may lift an anchor to its enclosing epic. Only the
+// mover needs explicit permission because only its position changes.
+// [LAW:single-enforcer] Both engines decide this before allocating a rank.
+func ResolveRankMove(issue, target []model.ID) (RankMove, error) {
+	reps, _, err := FrameRepresentatives([][]model.ID{issue, target})
+	if err != nil {
+		return RankMove{}, err
+	}
+	pair := RankMove{MovedID: reps[0], AnchorID: reps[1]}
+	if pair.MovedID != issue[0] {
+		return RankMove{}, ImplicitRankMove{IssueID: issue[0], Peers: pair}
+	}
+	return pair, nil
 }
 
 // Frame names the keyspace an issue's rank is read within: the id of the
@@ -412,28 +439,9 @@ type RankEnd struct {
 	Moved bool
 }
 
-// RankSetResolution pairs each ID named in a rank-set request with the
-// representative that was actually ranked after frame resolution. NamedID and
-// RankedID are equal for frame-mates; when they differ the caller must surface
-// the substitution — ranking a different issue than named is never silent.
-// [LAW:no-silent-failure]
-type RankSetResolution struct {
-	NamedID  model.ID `json:"named_id"`
-	RankedID model.ID `json:"ranked_id"`
-}
-
-// RankSetResult reports what a rank-set request did: the per-id substitutions,
-// and the one frame the whole set was stacked at the top of.
-//
-// Frame belongs to the call rather than to each resolution because a set has a
-// single anchor — every representative lands in the same keyspace, so carrying
-// it per-resolution would be N copies of one fact, free to disagree.
-// [LAW:one-source-of-truth]
-//
-// The caller needs it for the same reason RankEnd carries one: the top of an
-// epic's children is not the top of the queue, and "ranked 3 issues at top"
-// reads as the latter. [LAW:no-silent-failure]
+// RankSetResult reports the order at the head of one frame.
+// [LAW:types-are-the-program] A successful set ranks exactly the named IDs.
 type RankSetResult struct {
-	Resolutions []RankSetResolution
-	Frame       Frame
+	IDs   []model.ID
+	Frame Frame
 }

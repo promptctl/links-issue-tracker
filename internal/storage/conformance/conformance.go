@@ -2128,12 +2128,9 @@ func createAtTopOfAnEmptyFrameTakesADistinctKey(t *testing.T, ctx context.Contex
 
 // aRelativeMoveKeepsEveryRankDistinct is the four-command case: an epic, a
 // top-level epic after it, and a child of the first epic after that, then the
-// child ranked below the top-level epic.
-//
-// Rank pair resolution substitutes the epic for the child, which is the frame's
-// say in the move — it picks the key the move lands beside. The room beside
-// that key is not the frame's to answer: the only key past the anchor belongs
-// to another frame, so a frame-scoped read finds nothing and calls the span
+// first epic ranked below the second. The room beside
+// the anchor is measured across the whole workspace. The only key past it
+// belongs to another frame, so a frame-scoped read calls the span
 // open, and the midpoint of an open span is a key that other frame is holding.
 //
 // The memory engine cannot express that — it moves the epic to the slot after
@@ -2146,8 +2143,8 @@ func aRelativeMoveKeepsEveryRankDistinct(t *testing.T, ctx context.Context, st s
 	standalone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("standalone epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
 	child := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
 
-	if _, err := st.RankBelow(ctx, child.ID, standalone.ID); err != nil {
-		t.Fatalf("RankBelow(child, standalone) error = %v", err)
+	if _, err := st.RankBelow(ctx, epic.ID, standalone.ID); err != nil {
+		t.Fatalf("RankBelow(epic, standalone) error = %v", err)
 	}
 	listed := mustList(t, ctx, st, storage.ListIssuesFilter{})
 	assertDistinctRanks(t, listed)
@@ -2155,8 +2152,8 @@ func aRelativeMoveKeepsEveryRankDistinct(t *testing.T, ctx context.Context, st s
 	assertPrecedes(t, listed, epic.ID, child.ID)
 
 	// The other end, against the same interleaving.
-	if _, err := st.RankAbove(ctx, child.ID, standalone.ID); err != nil {
-		t.Fatalf("RankAbove(child, standalone) error = %v", err)
+	if _, err := st.RankAbove(ctx, epic.ID, standalone.ID); err != nil {
+		t.Fatalf("RankAbove(epic, standalone) error = %v", err)
 	}
 	listed = mustList(t, ctx, st, storage.ListIssuesFilter{})
 	assertDistinctRanks(t, listed)
@@ -2479,29 +2476,35 @@ func aContainerListsBeforeEverythingInsideIt(t *testing.T, ctx context.Context, 
 		[]model.ID{last.ID, epic.ID, grandchild.ID})
 }
 
-// rankIntentsResolveAcrossFrames is why the anchored verbs report a RankMove
-// at all. Rank meaning is frame-local — an issue's position is only ever read
-// against its frame-mates — so an intent naming two issues from different
-// frames is honored against the containing ancestors that ARE comparable, and
-// the substitution comes back so the caller can say so.
+// [LAW:behavior-not-structure] A refused move preserves the stored ranks,
+// even when a write would leave the displayed order unchanged.
 func rankIntentsResolveAcrossFrames(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
 	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
 	child := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("child"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
 	standalone := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("standalone epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
 
-	// "put the child above the standalone" is a request about the epic: the
-	// child has no position the standalone can be compared against.
-	move, err := st.RankAbove(ctx, child.ID, standalone.ID)
-	if err != nil {
-		t.Fatalf("RankAbove across frames error = %v", err)
+	other := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("other"), Lane: storage.SharedLane, Topic: "core", ParentID: standalone.ID})
+	before := mustExport(t, ctx, st)
+	for _, op := range []struct {
+		name string
+		run  func() error
+	}{
+		{"above", func() error { _, err := st.RankAbove(ctx, other.ID, child.ID); return err }},
+		{"below", func() error { _, err := st.RankBelow(ctx, child.ID, other.ID); return err }},
+		{"child and outside epic", func() error { _, err := st.RankAbove(ctx, child.ID, standalone.ID); return err }},
+		{"mixed set", func() error { _, err := st.RankSet(ctx, []model.ID{standalone.ID, child.ID}); return err }},
+		{"children in distinct epics", func() error { _, err := st.RankSet(ctx, []model.ID{other.ID, child.ID}); return err }},
+	} {
+		if err := op.run(); err == nil {
+			t.Fatalf("%s moved an unnamed epic", op.name)
+		}
+		assertWroteNothing(t, ctx, st, before, op.name)
 	}
-	if move.MovedID != epic.ID || move.AnchorID != standalone.ID {
-		t.Errorf("RankAbove reported %+v, want moved=%s anchor=%s", move, epic.ID, standalone.ID)
+	move, err := st.RankAbove(ctx, standalone.ID, child.ID)
+	if err != nil || move.AnchorID != epic.ID {
+		t.Fatalf("rank against child: %+v, %v", move, err)
 	}
-	// Nothing inside the epic was reordered, and the epic now precedes the
-	// standalone.
-	listed := mustList(t, ctx, st, storage.ListIssuesFilter{})
-	assertPrecedes(t, listed, epic.ID, standalone.ID)
+	assertOrder(t, ctx, st, "using the child's epic as anchor", standalone.ID, other.ID, epic.ID, child.ID)
 
 	// An issue and its own container share no comparable frame, so there is no
 	// order between them to write — and saying so beats writing one of the two
@@ -2526,19 +2529,8 @@ func rankSetImposesOrder(t *testing.T, ctx context.Context, st storage.Store, cl
 	}
 	assertOrder(t, ctx, st, "after RankSet", c.ID, a.ID, b.ID)
 
-	// Every named id is accounted for, in the order named, so a caller can
-	// report substitutions without matching up two lists itself.
-	resolutions := result.Resolutions
-	if len(resolutions) != 3 {
-		t.Fatalf("RankSet returned %d resolutions, want 3", len(resolutions))
-	}
-	for i, want := range []model.ID{c.ID, a.ID, b.ID} {
-		if resolutions[i].NamedID != want {
-			t.Errorf("resolution %d NamedID = %q, want %q", i, resolutions[i].NamedID, want)
-		}
-		if resolutions[i].RankedID != want {
-			t.Errorf("resolution %d RankedID = %q, want the same frame-mate %q", i, resolutions[i].RankedID, want)
-		}
+	if !slices.Equal(result.IDs, []model.ID{c.ID, a.ID, b.ID}) {
+		t.Errorf("reported order %v", result.IDs)
 	}
 	// Three top-level epics stack in the top-level frame, and both engines must
 	// say so — the frame is what the CLI names in its summary, so a wrong one
@@ -3407,6 +3399,10 @@ func anImportFileRefusedAtAWriteWritesNothing(t *testing.T, ctx context.Context,
 		{"an update, then an epic and its own task, both rank: top", []storage.BulkIssueSpec{update,
 			{LocalID: "e", Title: &title, Topic: &topic, IssueType: &epicType, Rank: &top},
 			{Title: &title, Topic: &topic, IssueType: &taskType, Parent: ptr("e"), Rank: &top}}},
+		{"a create and a reparent leave ranked children in different epics", []storage.BulkIssueSpec{
+			{LocalID: "e", Title: &title, Topic: &topic, IssueType: &epicType},
+			{ID: mover.ID.Raw(), Parent: ptr("e"), Rank: &top},
+			{ID: nested.ID.Raw(), Rank: &top}, update}},
 		{"an epic, an issue moved under it with rank: top and an update, then an update of an issue that does not exist", []storage.BulkIssueSpec{
 			{LocalID: "e", Title: &title, Topic: &topic, IssueType: &epicType},
 			{ID: mover.ID.Raw(), Parent: ptr("e"), Rank: &top},
@@ -4015,7 +4011,7 @@ func bulkFileOrdersItsRankTopDocuments(t *testing.T, ctx context.Context, st sto
 	if len(result.Updated) != 0 {
 		t.Errorf("BulkApply Updated = %v, want none: the documents state only rank", result.Updated)
 	}
-	if got := len(result.Ranked.Resolutions); got != 10 {
+	if got := len(result.Ranked.IDs); got != 10 {
 		t.Errorf("BulkApply ranked %d issues, want 10", got)
 	}
 	landed := mustList(t, ctx, st, storage.ListIssuesFilter{})
