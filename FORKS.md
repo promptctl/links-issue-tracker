@@ -1070,31 +1070,21 @@ coordinate scanner reports. A copyleft text sitting deeper inside a linked
 module's tree is a different question, and `-graph` below is where it gets
 answered.
 
-And it rules on the linked set of **the platform it runs on**. `go list -deps`
-resolves a platform-dependent set, so "every module linked into the binary" is
-a claim about *a* binary: linux/amd64 links 156 components where darwin links
-155 (`github.com/klauspost/cpuid/v2`). CI runs Linux, which is the platform the
-release artifacts are built for — but a merge that reinstates an import behind
-a build tag for a third platform is not covered by a green run on either of
-these two.
+The policy gate covers the union of the Go dependencies selected by every
+shipped target of the lit build in `.goreleaser.yml`, together with the curated
+native libraries. For example, Windows adds Cobra’s `mousetrap` dependency.
+The report and the SBOM describe the same release-wide inventory.
 
-To check another platform, build the tool natively and then set the target on
-the run — and set `CGO_ENABLED` with it:
+Run the gate from the repository with the native Go toolchain:
 
 ```sh
-go build -o /tmp/lic ./tools/licenses
-CGO_ENABLED=1 GOOS=linux GOARCH=amd64 /tmp/lic -check -pkg ./cmd/lit
+go run ./tools/licenses -check -pkg ./cmd/lit
 ```
 
-Both halves matter. `GOOS=linux go run ./tools/licenses` cross-*builds* the
-tool and dies with `exec format error`, because the tool takes its target from
-the environment rather than a flag. And cross-compiling defaults `CGO_ENABLED`
-to 0, which resolves a module set that is neither platform's — it drops
-`github.com/dolthub/go-icu-regex`, which darwin links, and adds
-`github.com/klauspost/cpuid/v2`, which darwin does not — and then prints a
-green line with a component count that happens to match darwin's exactly. A
-verification step whose whole purpose is catching a reinstated import must not
-have a mode that quietly gates the wrong set.
+The scanner takes the OS, architecture, flags, and cgo settings for each target
+from the release build configuration. It resolves the release module with
+`GOWORK=off` so additional main modules in a developer workspace cannot hide
+a third-party dependency.
 
 What `-check` does *not* cover is anything outside the linked set: a copyleft
 module that sits in the module graph without being linked passes. `go run

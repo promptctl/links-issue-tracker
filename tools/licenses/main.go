@@ -17,9 +17,9 @@
 // uses for the release manifest, generated outside goreleaser because
 // goreleaser v2 has no hook point that fits.
 //
-// The set of modules covered is exactly what `go list -deps ./cmd/lit`
-// resolves to — the modules the compiler actually links into the shipped
-// binary — not the full go.mod graph (which includes modules only reachable
+// The set of modules covered is the union of `go list -deps ./cmd/lit`
+// across the shipped targets in .goreleaser.yml — the modules linked into
+// at least one release binary — not the full go.mod graph (which includes modules only reachable
 // via other build tags, other packages in this repo, or test-only paths).
 // That wider graph is not unexamined — it is what -graph below measures — but
 // it is deliberately not what the bundle, report, and SBOM describe, because
@@ -45,6 +45,11 @@
 // cannot come to mean two things, and it reports rather than gates — see
 // WriteGraphReport for why the measurement chose that. [LAW:single-enforcer]
 //
+// Artifact destinations must identify distinct files. Generation-only flags
+// require generate mode, and -app-version requires an SBOM destination.
+// Use -pkg to locate the lit release target: native attribution and the SBOM
+// subject describe lit.
+//
 // Invocation:
 //
 //	go run ./tools/licenses \
@@ -59,12 +64,19 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 
 	lc "github.com/google/licenseclassifier"
+	"github.com/google/uuid"
 )
 
 // Entry is one third-party component compiled into the binary — a Go module or
@@ -105,111 +117,143 @@ type Entry struct {
 }
 
 func main() {
-	var (
-		pkg        = flag.String("pkg", "./cmd/lit", "package whose linked dependency set to scan, as passed to `go list -deps`")
-		bundlePath = flag.String("bundle", "THIRD_PARTY_LICENSES", "output path for the third-party attribution bundle")
-		reportPath = flag.String("report", "LICENSE-REPORT.md", "output path for the human-readable license report")
-		sbomPath   = flag.String("sbom", "", "output path for the CycloneDX SBOM (empty: skip SBOM generation)")
-		appVersion = flag.String("app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version)")
-		check      = flag.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
-		graph      = flag.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
-	)
-	flag.Parse()
-
-	op, err := selectMode(*check, *graph)
-	if err == nil {
-		err = op.run(*pkg, *bundlePath, *reportPath, *sbomPath, *appVersion, os.Stdout)
+	inv, err := parseCommandLine(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return // -h: the flag set has printed the usage, which is the whole answer
 	}
+	if err != nil {
+		// FlagSet has already diagnosed syntax errors and printed usage.
+		var syntax *syntaxError
+		if !errors.As(err, &syntax) {
+			fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
+		}
+		os.Exit(2)
+	}
+	err = inv.run(os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// mode is the single operation this invocation performs. The command line
-// offers the modes as independent booleans for backward compatibility — CI and
-// release-validate.yml pass `-check` — but two booleans can both be set, and a
-// program that silently honoured one and ignored the other would do something
-// the operator did not ask for. Collapsing them into one value at the boundary
-// makes that state unrepresentable everywhere downstream.
-// [LAW:types-are-the-program]
-type mode int
+type syntaxError struct{ error }
 
-const (
-	modeGenerate mode = iota // default: write bundle, report, and optionally SBOM
-	modeCheck                // -check: the CI license-policy gate over the link closure
-	modeGraph                // -graph: the module-graph audit over the whole build list
-)
+func (e *syntaxError) Unwrap() error { return e.error }
 
-// selectMode is the boundary that turns the mutually-exclusive mode flags into
-// the one operation to run, failing loudly when more than one is given rather
-// than picking a winner. [LAW:parse-dont-validate] its output is a value that
-// could not have existed before the check, so nothing downstream re-examines
-// the flags or has to decide what two modes at once would mean.
-func selectMode(check, graph bool) (mode, error) {
-	// [LAW:no-silent-failure] `-check -graph` almost certainly means the
-	// operator wanted both audits and will otherwise believe they got them.
-	if check && graph {
-		return 0, fmt.Errorf("-check and -graph select different operations; run the tool once for each")
-	}
-	if check {
-		return modeCheck, nil
-	}
-	if graph {
-		return modeGraph, nil
-	}
-	return modeGenerate, nil
+type invocation interface{ run(io.Writer) error }
+
+type generate struct{ pkg, bundlePath, reportPath, sbomPath, appVersion string }
+type checkPackage string
+type graphAudit struct{}
+
+func (g generate) run(w io.Writer) error {
+	return run(g.pkg, g.bundlePath, g.reportPath, g.sbomPath, g.appVersion, w)
 }
+func (pkg checkPackage) run(w io.Writer) error { return runCheck(string(pkg), w) }
+func (graphAudit) run(w io.Writer) error       { return runGraph(w) }
 
-// run dispatches the selected mode. Every mode takes the same arguments and
-// ignores what it does not need, so main() holds one call rather than a branch
-// whose arms drift apart. [LAW:dataflow-not-control-flow]
-func (m mode) run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
-	switch m {
-	case modeCheck:
-		return runCheck(pkg, stdout)
-	case modeGraph:
-		return runGraph(stdout)
-	default:
-		return run(pkg, bundlePath, reportPath, sbomPath, appVersion, stdout)
+// parseCommandLine is the boundary that turns the command line into the one
+// invocation to run. It fails loudly on every command line that asks for
+// something the run would not do, rather than picking a winner or dropping a
+// value: two modes at once, a flag the selected mode never reads, an operand,
+// an -sbom with no path, or an -app-version with no SBOM to record it in.
+// usage receives the flag set's own usage and parse errors.
+// [LAW:parse-dont-validate] [LAW:no-silent-failure]
+func parseCommandLine(args []string, usage io.Writer) (invocation, error) {
+	fs := flag.NewFlagSet("licenses", flag.ContinueOnError)
+	fs.SetOutput(usage)
+	var inv generate
+	fs.StringVar(&inv.pkg, "pkg", "./cmd/lit", "package whose linked dependency set to scan, as passed to `go list -deps`")
+	fs.StringVar(&inv.bundlePath, "bundle", "THIRD_PARTY_LICENSES", "output path for the third-party attribution bundle")
+	fs.StringVar(&inv.reportPath, "report", "LICENSE-REPORT.md", "output path for the human-readable license report")
+	fs.StringVar(&inv.sbomPath, "sbom", "", "output path for the CycloneDX SBOM (omit to skip SBOM generation)")
+	fs.StringVar(&inv.appVersion, "app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version); requires -sbom")
+	check := fs.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
+	graph := fs.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
+	if err := fs.Parse(args); err != nil {
+		return nil, &syntaxError{err}
 	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("unexpected argument %q: every input is a flag", fs.Arg(0))
+	}
+	// `-check -graph` almost certainly means the operator wanted both audits
+	// and will otherwise believe they got them.
+	if *check && *graph {
+		return nil, errors.New("-check and -graph select different operations; run the tool once for each")
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if *check || *graph {
+		var ignored []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "check" && f.Name != "graph" && !(f.Name == "pkg" && *check) {
+				ignored = append(ignored, "-"+f.Name)
+			}
+		})
+		mode := "-graph"
+		if *check {
+			mode = "-check"
+		}
+		if len(ignored) > 0 {
+			return nil, fmt.Errorf("%s would ignore %s", mode, strings.Join(ignored, ", "))
+		}
+		if *check {
+			return checkPackage(inv.pkg), nil
+		}
+		return graphAudit{}, nil
+	}
+	if given["sbom"] && inv.sbomPath == "" {
+		return nil, errors.New("-sbom needs a path; omit the flag to skip the SBOM")
+	}
+	if given["app-version"] && !given["sbom"] {
+		return nil, errors.New("-app-version is recorded only in the SBOM, so it needs -sbom")
+	}
+	if inv.bundlePath == "" || inv.reportPath == "" {
+		return nil, errors.New("-bundle and -report both need a path")
+	}
+	return inv, nil
 }
 
 // run performs the full generate-and-write pipeline: resolve linked modules,
-// classify each one's license, and write the bundle + report. Factored out of
-// main so the orchestration — including its error paths (no linked modules,
-// classifier construction failing, an unwritable output path) — is directly
-// testable without spawning a subprocess or parsing flags in the test.
-// [LAW:effects-at-boundaries] main() itself is left holding only flag parsing
-// and the process-exit boundary.
+// classify each one's license, and write the bundle, the report, and — when
+// sbomPath is set — the SBOM. Factored out of main so the orchestration —
+// including its error paths (no linked modules, classifier construction
+// failing, an unwritable output path) — is directly testable without spawning
+// a subprocess or parsing flags in the test.
+// [LAW:effects-at-boundaries] it is the pipeline's effect shell: the one place
+// the SBOM's serial and timestamp are minted, from the random source and the
+// clock, for the pure renderers to record. main() is left holding only the
+// command-line parse and the process-exit boundary.
 func run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
 	entries, err := buildEntries(pkg)
 	if err != nil {
 		return err
 	}
 
-	if err := writeFile(bundlePath, func(f *os.File) error { return WriteBundle(f, entries) }); err != nil {
-		return err
-	}
-	if err := writeFile(reportPath, func(f *os.File) error { return WriteReport(f, entries) }); err != nil {
-		return err
-	}
+	return publishInventory(entries, bundlePath, reportPath, sbomPath, appVersion, stdout)
+}
 
-	// The SBOM is opt-in (empty path = skip) because it ships as a standalone
-	// release asset rather than inside every archive: only the release
-	// pipeline needs it, whereas the bundle + report always generate. When
-	// requested it renders from the very same entries — no second module
-	// resolution. [LAW:one-source-of-truth]
+// publishInventory writes the artifacts from one resolved inventory and mints
+// the identity of each requested SBOM at publication.
+func publishInventory(entries []Entry, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
+	outputs := []artifact{
+		{bundlePath, func(f *os.File) error { return WriteBundle(f, entries) }},
+		{reportPath, func(f *os.File) error { return WriteReport(f, entries) }},
+	}
 	if sbomPath != "" {
-		if err := writeFile(sbomPath, func(f *os.File) error { return WriteSBOM(f, entries, appVersion) }); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "licenses: wrote %s, %s, and %s for %d components\n", bundlePath, reportPath, sbomPath, len(entries))
-		return nil
+		outputs = append(outputs, artifact{sbomPath, func(f *os.File) error {
+			return WriteSBOM(f, entries, appVersion, uuid.New(), time.Now())
+		}})
 	}
-
-	fmt.Fprintf(stdout, "licenses: wrote %s and %s for %d components\n", bundlePath, reportPath, len(entries))
-	return nil
+	if err := writeArtifacts(outputs); err != nil {
+		return err
+	}
+	var paths []string
+	for _, output := range outputs {
+		paths = append(paths, output.path)
+	}
+	_, err := fmt.Fprintf(stdout, "licenses: wrote %s for %d components\n", strings.Join(paths, ", "), len(entries))
+	return err
 }
 
 // buildEntries resolves the linked-module inventory for pkg and classifies each
@@ -235,6 +279,18 @@ func buildEntries(pkg string) ([]Entry, error) {
 	// inventory.
 	if len(mods) == 0 {
 		return nil, fmt.Errorf("no linked modules found for %s; refusing to write an empty bundle/report", pkg)
+	}
+
+	// Native attribution and the document subject both describe the release
+	// command. Resolve aliases through Go so relative and import paths agree.
+	targetCmd := exec.Command("go", "list", "-f", "{{.ImportPath}}", "--", pkg)
+	targetCmd.Env = append(targetCmd.Environ(), "GOWORK=off")
+	target, err := targetCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("resolve release target %q: %w", pkg, err)
+	}
+	if strings.TrimSpace(string(target)) != litModulePath+"/cmd/lit" {
+		return nil, fmt.Errorf("package %q resolves to %q; release inventory requires %s/cmd/lit", pkg, strings.TrimSpace(string(target)), litModulePath)
 	}
 
 	classifier, err := lc.New(lc.DefaultConfidenceThreshold)
@@ -289,30 +345,162 @@ func buildEntries(pkg string) ([]Entry, error) {
 	return append(entries, native...), nil
 }
 
-// writeFile creates path, runs write against it, syncs it to durable storage,
-// and closes it — checking every step's error on the success path. A
-// deferred Close alone would swallow a failing Close; and Close (close(2))
-// does not by itself guarantee previously buffered writes reached disk — only
-// fsync(2) does, which is why Sync runs explicitly before Close rather than
-// being folded into a "Close catches it" claim. This file IS the compliance
-// artifact the tool exists to produce correctly, so a truncated or corrupted
-// write must be a loud error, not a silently short-written attribution
-// bundle. [LAW:no-silent-failure]
-func writeFile(path string, write func(*os.File) error) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
+type artifact struct {
+	path  string
+	write func(*os.File) error
+}
+
+// Stage each directory's artifacts together on that filesystem. Exclusive
+// creation in this private directory uses the destination's own name
+// comparison rules, including case folding. No final path is opened to render.
+const stagingName = ".licenses-staging"
+
+func writeArtifacts(outputs []artifact) (result error) {
+	type staged struct {
+		path, temp, backup string
+		original           os.FileInfo
 	}
-	if err := write(f); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+	var ready []staged
+	type directory struct {
+		info  os.FileInfo
+		stage string
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("sync %s: %w", path, err)
+	var dirs []directory
+	keepStaging := false
+	for _, output := range outputs {
+		rawParent, name := filepath.Split(output.path)
+		if rawParent == "" {
+			rawParent = "."
+		}
+		parent, err := filepath.EvalSymlinks(rawParent)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", output.path, err)
+		}
+		if name == "" || name == "." || name == ".." {
+			return fmt.Errorf("output %q needs a file name", output.path)
+		}
+		parent, err = filepath.Abs(parent)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(parent, name)
+		for _, part := range strings.Split(path, string(os.PathSeparator)) {
+			if strings.EqualFold(part, stagingName) {
+				return fmt.Errorf("output %q uses the reserved staging directory", output.path)
+			}
+		}
+		info, err := os.Stat(parent)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", output.path, err)
+		}
+		var dir string
+		for _, d := range dirs {
+			if os.SameFile(d.info, info) {
+				dir = d.stage
+				break
+			}
+		}
+		if dir == "" {
+			// Exclusive staging also serializes publication and rollback across
+			// overlapping invocations. Fail fast when acquiring multiple parents.
+			dir = filepath.Join(parent, stagingName)
+			err = os.Mkdir(dir, 0700)
+			if os.IsExist(err) {
+				return fmt.Errorf("output directory %s is busy: %s exists; if generation was interrupted, restore previous/<filename> to its parent if needed, then remove the staging directory and regenerate the full set", parent, dir)
+			}
+			if err != nil {
+				return fmt.Errorf("create staging directory: %w", err)
+			}
+			defer func(path string) {
+				if !keepStaging {
+					result = errors.Join(result, os.RemoveAll(path))
+				}
+			}(dir)
+			for _, sub := range []string{"new", "previous"} {
+				if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
+					return err
+				}
+			}
+			dirs = append(dirs, directory{info, dir})
+		}
+		item := staged{path: path, temp: filepath.Join(dir, "new", name)}
+		item.original, err = os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if item.original != nil {
+			if !item.original.Mode().IsRegular() {
+				return fmt.Errorf("output %s must be a regular file", item.path)
+			}
+			for _, other := range ready {
+				if other.original != nil && os.SameFile(item.original, other.original) {
+					return fmt.Errorf("outputs %s and %s have the same destination", item.path, other.path)
+				}
+			}
+		}
+		f, err := os.OpenFile(item.temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+		if os.IsExist(err) {
+			return fmt.Errorf("outputs have the same destination: %s", item.path)
+		}
+		if err != nil {
+			return err
+		}
+		if item.original != nil {
+			err = f.Chmod(item.original.Mode().Perm())
+		}
+		if err == nil {
+			err = output.write(f)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return fmt.Errorf("stage %s: %w", item.path, err)
+		}
+		ready = append(ready, item)
 	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", path, err)
+
+	// Keep the previous files available until every rename succeeds, so a
+	// failed publication can restore the artifacts already installed.
+	for i := range ready {
+		item := &ready[i]
+		if item.original == nil {
+			continue
+		}
+		item.backup = filepath.Join(filepath.Dir(filepath.Dir(item.temp)), "previous", filepath.Base(item.path))
+		if err := os.Link(item.path, item.backup); err != nil {
+			return fmt.Errorf("back up %s: %w", item.path, err)
+		}
+	}
+	for i, item := range ready {
+		if err := os.Rename(item.temp, item.path); err != nil {
+			for _, prev := range ready[:i] {
+				if prev.backup == "" {
+					err = errors.Join(err, os.Remove(prev.path))
+				} else {
+					if restoreErr := os.Rename(prev.backup, prev.path); restoreErr != nil {
+						keepStaging = true
+						err = errors.Join(err, fmt.Errorf("restore %s from %s: %w", prev.path, prev.backup, restoreErr))
+					}
+				}
+			}
+			return err
+		}
+	}
+	// Persist the published names before discarding the rollback copies.
+	// Windows does not support fsync on a directory handle.
+	if runtime.GOOS != "windows" {
+		for _, d := range dirs {
+			parent := filepath.Dir(d.stage)
+			f, err := os.Open(parent)
+			if err == nil {
+				err = errors.Join(f.Sync(), f.Close())
+			}
+			if err != nil {
+				keepStaging = true
+				return fmt.Errorf("persist publication in %s: %w", parent, err)
+			}
+		}
 	}
 	return nil
 }

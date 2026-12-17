@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // litPkg is the actual package the release binary builds, referenced by its
@@ -89,8 +94,14 @@ func TestEndToEndAgainstLitCoversDolt(t *testing.T) {
 }
 
 // TestRunHappyPath exercises main()'s orchestration directly (not just the
-// helpers it calls) against the real release package, writing both output
-// files and checking the stdout summary line.
+// helpers it calls) against the real release package, writing all three
+// output files and checking the stdout summary line.
+//
+// It is also the one test of the SBOM identity production mints: run() hands
+// WriteSBOM a serial from the random source and a timestamp from the clock, so
+// the shipped document must carry a random (version 4) UUID URN, never the
+// nil UUID, and a UTC timestamp inside the run, never the zero time.
+// [LAW:verifiable-goals]
 func TestRunHappyPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -99,9 +110,12 @@ func TestRunHappyPath(t *testing.T) {
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
+	// RFC 3339 in the SBOM keeps whole seconds, so the window opens on one.
+	start := time.Now().Truncate(time.Second)
 	if err := run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", &stdout); err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	end := time.Now()
 
 	for _, path := range []string{bundlePath, reportPath, sbomPath} {
 		info, err := os.Stat(path)
@@ -112,9 +126,47 @@ func TestRunHappyPath(t *testing.T) {
 			t.Errorf("%s is empty", path)
 		}
 	}
-	if want := "wrote " + bundlePath + ", " + reportPath + ", and " + sbomPath; !strings.Contains(stdout.String(), want) {
+	if want := "wrote " + bundlePath + ", " + reportPath + ", " + sbomPath + " for "; !strings.Contains(stdout.String(), want) {
 		t.Errorf("want three-artifact summary %q, got: %q", want, stdout.String())
 	}
+
+	data, err := os.ReadFile(sbomPath)
+	if err != nil {
+		t.Fatalf("read SBOM: %v", err)
+	}
+	var bom wireBOM
+	if err := json.Unmarshal(data, &bom); err != nil {
+		t.Fatalf("decode SBOM: %v", err)
+	}
+	serial, err := uuid.Parse(bom.SerialNumber)
+	if err != nil || !strings.HasPrefix(bom.SerialNumber, "urn:uuid:") || serial.Version() != 4 || serial.Variant() != uuid.RFC4122 {
+		t.Errorf("serialNumber = %q, want a urn:uuid: URN of a random (version 4) UUID (parse error: %v)", bom.SerialNumber, err)
+	}
+	stamped, err := time.Parse(time.RFC3339, bom.Metadata.Timestamp)
+	if err != nil || !strings.HasSuffix(bom.Metadata.Timestamp, "Z") || stamped.Before(start) || stamped.After(end) {
+		t.Errorf("metadata.timestamp = %q, want a UTC RFC 3339 time within the run [%s, %s] (parse error: %v)",
+			bom.Metadata.Timestamp, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), err)
+	}
+	// Compare like inventories so an identity derived from the content fails.
+	var previous string
+	for range 2 {
+		if err := publishInventory(synthEntries, bundlePath, reportPath, sbomPath, "9.9.9", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(sbomPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next wireBOM
+		if err := json.Unmarshal(data, &next); err != nil {
+			t.Fatal(err)
+		}
+		if next.SerialNumber == previous {
+			t.Fatalf("repeated publication reused serial %q", previous)
+		}
+		previous = next.SerialNumber
+	}
+
 }
 
 // TestRunWithoutSBOM covers the no-`-sbom` mode (main.go's SBOM-less branch):
@@ -130,7 +182,7 @@ func TestRunWithoutSBOM(t *testing.T) {
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
-	if err := run(litPkg, bundlePath, reportPath, "", "", &stdout); err != nil {
+	if err := publishInventory(synthEntries, bundlePath, reportPath, "", "", &stdout); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 
@@ -142,7 +194,7 @@ func TestRunWithoutSBOM(t *testing.T) {
 	if _, err := os.Stat(sbomPath); !os.IsNotExist(err) {
 		t.Errorf("no SBOM should be written for an empty sbomPath, but %s exists", sbomPath)
 	}
-	if want := "wrote " + bundlePath + " and " + reportPath; !strings.Contains(stdout.String(), want) {
+	if want := "wrote " + bundlePath + ", " + reportPath + " for "; !strings.Contains(stdout.String(), want) {
 		t.Errorf("want two-artifact summary %q, got: %q", want, stdout.String())
 	}
 }
@@ -163,14 +215,14 @@ func TestRunEmptyModulesGuard(t *testing.T) {
 }
 
 // TestRunUnwritableBundlePath pins writeFile's create-error path as surfaced
-// through run(): a bundle path inside a directory that doesn't exist.
+// through publication: a bundle path inside a directory that doesn't exist.
 func TestRunUnwritableBundlePath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bundlePath := filepath.Join(dir, "no-such-subdir", "THIRD_PARTY_LICENSES")
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 
-	err := run(litPkg, bundlePath, reportPath, "", "", &strings.Builder{})
+	err := publishInventory(synthEntries, bundlePath, reportPath, "", "", &strings.Builder{})
 	if err == nil {
 		t.Fatal("want error: bundle path's parent directory doesn't exist")
 	}
@@ -182,41 +234,157 @@ func TestRunUnwritableBundlePath(t *testing.T) {
 	}
 }
 
-// TestSelectModeAcceptReject is the accept/reject table for the mode flags.
-// The command line exposes the modes as independent booleans, so "both set" is
-// a shape a user can type; the boundary's job is to make sure it never becomes
-// a shape the rest of the program has to interpret. Silently honouring one and
-// ignoring the other is the failure this table forbids — an operator who asked
-// for two audits and got one would have no way to notice.
-// [LAW:parse-dont-validate]
-func TestSelectModeAcceptReject(t *testing.T) {
+func TestOutputCollisionPreservesBundle(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle")
+	writeFixture(t, dir, "bundle", "original")
+	alias := filepath.Join(dir, "alias")
+	if err := os.Link(bundle, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{bundle, alias} {
+		err := publishInventory(synthEntries, bundle, filepath.Join(dir, "report"), other, "", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "same destination") {
+			t.Fatalf("collision with %s: %v", other, err)
+		}
+		data, err := os.ReadFile(bundle)
+		if err != nil || string(data) != "original" {
+			t.Fatalf("bundle after collision = %q, %v", data, err)
+		}
+	}
+}
+
+func TestRejectedGenerationLeavesDirectoryEmpty(t *testing.T) {
+	for _, tc := range []struct{ sbom, want string }{
+		{"bundle", "same destination"},
+		{filepath.Join(stagingName, "report"), "reserved staging directory"},
+	} {
+		dir := t.TempDir()
+		err := publishInventory(synthEntries, filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, tc.sbom), "", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("generation: %v, want %s", err, tc.want)
+		}
+		items, err := os.ReadDir(dir)
+		if err != nil || len(items) != 0 {
+			t.Fatalf("rejected generation left %v, %v", items, err)
+		}
+	}
+}
+
+func TestWrongReleaseTargetLeavesDirectoryEmpty(t *testing.T) {
+	dir := t.TempDir()
+	err := run(litModulePath+"/tools/licenses", filepath.Join(dir, "bundle"), filepath.Join(dir, "report"), filepath.Join(dir, "sbom"), "", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "release inventory requires") {
+		t.Fatalf("wrong release target: %v", err)
+	}
+	items, err := os.ReadDir(dir)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("rejected generation left %v, %v", items, err)
+	}
+}
+
+func TestPublicationUsesPhysicalParent(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "real", "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	// Preserve link/.. for the filesystem to resolve.
+	alias := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "inventory"
+	target := filepath.Join(dir, "real", "inventory")
+	write := func(f *os.File) error { _, err := f.WriteString("inventory"); return err }
+	err := writeArtifacts([]artifact{{alias, write}, {target, write}})
+	if err == nil || !strings.Contains(err.Error(), "same destination") {
+		t.Fatalf("aliased outputs: %v", err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("target after refusal: %v", err)
+	}
+}
+
+func TestOverlappingPublicationRefusesSecondWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inventory")
+	err := writeArtifacts([]artifact{{path, func(f *os.File) error {
+		err := writeArtifacts([]artifact{{path, func(*os.File) error { t.Fatal("second writer acquired destination"); return nil }}})
+		if err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("overlap: %v", err)
+		}
+		_, err = f.WriteString("first")
+		return err
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "first" {
+		t.Fatalf("published %q, %v", data, err)
+	}
+}
+
+// TestParseCommandLineAcceptReject is the accept/reject table for the command
+// line. The modes are independent booleans and every flag is defined for every
+// mode, so a user can type a command line that asks for something no run will
+// do: two audits at once, an SBOM from the policy gate, an SBOM with no path.
+// The boundary's job is to make sure none of those becomes a run that quietly
+// does less than it was asked — an operator who asked for an SBOM and got exit
+// 0 with no file would have no way to notice. [LAW:parse-dont-validate]
+func TestParseCommandLineAcceptReject(t *testing.T) {
+	defaults := generate{pkg: "./cmd/lit", bundlePath: "THIRD_PARTY_LICENSES", reportPath: "LICENSE-REPORT.md"}
+	with := func(edit func(*generate)) generate {
+		inv := defaults
+		edit(&inv)
+		return inv
+	}
 	for _, tc := range []struct {
-		name         string
-		check, graph bool
-		want         mode
-		wantErr      bool
+		name string
+		args []string
+		want invocation
+		// wantErr lists what a refusal must name; empty means the line is accepted.
+		wantErr []string
 	}{
-		{name: "no flags generates the artifacts", want: modeGenerate},
-		{name: "-check runs the policy gate", check: true, want: modeCheck},
-		{name: "-graph runs the module-graph audit", graph: true, want: modeGraph},
-		{name: "-check -graph is refused, not silently resolved", check: true, graph: true, wantErr: true},
+		{name: "no flags generates the artifacts", want: defaults},
+		{name: "the release invocation generates all three artifacts",
+			args: []string{"-pkg", "./cmd/lit", "-bundle", "B", "-report", "R", "-sbom", "S", "-app-version", "1.2.3"},
+			want: generate{pkg: "./cmd/lit", bundlePath: "B", reportPath: "R", sbomPath: "S", appVersion: "1.2.3"}},
+		{name: "the snapshot gate's empty -app-version is a versionless SBOM",
+			args: []string{"-sbom", "S", "-app-version", ""},
+			want: with(func(inv *generate) { inv.sbomPath = "S" })},
+		{name: "-check runs the policy gate", args: []string{"-check"}, want: checkPackage("./cmd/lit")},
+		{name: "-check reads -pkg", args: []string{"-check", "-pkg", "./x"},
+			want: checkPackage("./x")},
+		{name: "-graph runs the module-graph audit", args: []string{"-graph"}, want: graphAudit{}},
+		{name: "-check=false is the default operation", args: []string{"-check=false"}, want: defaults},
+		{name: "-check -graph is refused, not silently resolved", args: []string{"-check", "-graph"}, wantErr: []string{"-check", "-graph"}},
+		{name: "-check refuses the generate-only flags it would ignore",
+			args: []string{"-check", "-sbom", "S", "-app-version", "1.2.3"}, wantErr: []string{"-check would ignore -app-version, -sbom"}},
+		{name: "-graph refuses -pkg, which it would ignore", args: []string{"-graph", "-pkg", "./x"}, wantErr: []string{"-graph would ignore -pkg"}},
+		{name: "-sbom with an empty path is refused", args: []string{"-sbom", ""}, wantErr: []string{"-sbom needs a path"}},
+		{name: "-app-version without -sbom is refused", args: []string{"-app-version", "1.2.3"}, wantErr: []string{"-app-version", "needs -sbom"}},
+		{name: "the report needs a path", args: []string{"-report", ""}, wantErr: []string{"-report", "path"}},
+		{name: "an operand is refused", args: []string{"./cmd/lit"}, wantErr: []string{`unexpected argument "./cmd/lit"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := selectMode(tc.check, tc.graph)
-			if tc.wantErr {
+			got, err := parseCommandLine(tc.args, io.Discard)
+			if len(tc.wantErr) > 0 {
 				if err == nil {
-					t.Fatalf("selectMode(%v, %v) = %v, want an error", tc.check, tc.graph, got)
+					t.Fatalf("parseCommandLine(%q) = %+v, want an error", tc.args, got)
 				}
-				if !strings.Contains(err.Error(), "-check") || !strings.Contains(err.Error(), "-graph") {
-					t.Errorf("error must name both conflicting flags, got: %v", err)
+				for _, want := range tc.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error must name %q, got: %v", want, err)
+					}
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("selectMode(%v, %v): %v", tc.check, tc.graph, err)
+				t.Fatalf("parseCommandLine(%q): %v", tc.args, err)
 			}
 			if got != tc.want {
-				t.Errorf("selectMode(%v, %v) = %v, want %v", tc.check, tc.graph, got, tc.want)
+				t.Errorf("parseCommandLine(%q) = %+v, want %+v", tc.args, got, tc.want)
 			}
 		})
 	}
@@ -224,13 +392,6 @@ func TestSelectModeAcceptReject(t *testing.T) {
 
 // TestGraphModeDispatchesToTheAuditAndWritesNothing is the cheap half of the
 // no-artifacts guarantee, and it runs on every PR.
-//
-// The property it protects is worth protecting there: every mode takes the
-// same argument list, so a dispatch mistake in mode.run would send -graph into
-// run(), which overwrites THIRD_PARTY_LICENSES and LICENSE-REPORT.md — and
-// those SHIP, asserting that lit's binary contains 588 modules it does not
-// link. Gating that behind the whole-graph download would leave the regression
-// reaching master with CI green.
 //
 // It buys its speed by running from outside any Go module, where the graph
 // resolution fails at once instead of fetching the build list. That the error
@@ -243,10 +404,14 @@ func TestGraphModeDispatchesToTheAuditAndWritesNothing(t *testing.T) {
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
-	t.Chdir(t.TempDir())
+	t.Chdir(dir)
 
 	var stdout strings.Builder
-	err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", &stdout)
+	op, err := parseCommandLine([]string{"-graph"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = op.run(&stdout)
 	if err == nil {
 		t.Fatal("want an error: the graph audit cannot resolve a build list from outside a module")
 	}
@@ -261,21 +426,23 @@ func TestGraphModeDispatchesToTheAuditAndWritesNothing(t *testing.T) {
 	}
 }
 
-// TestGraphModeWritesNoArtifacts pins that -graph is read-only. It shares its
-// argument list with the generating mode, so a dispatch mistake would have it
-// silently overwriting THIRD_PARTY_LICENSES with a whole-graph inventory —
-// which would then ship, asserting that lit's binary contains 588 modules it
-// does not link. [LAW:no-silent-failure]
+// TestGraphModeWritesNoArtifacts exercises the successful command in its own module.
 func TestGraphModeWritesNoArtifacts(t *testing.T) {
 	requireWholeGraph(t)
 
 	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFixture(t, dir, "go.mod", "module example.com/graph\n\ngo 1.27\n\nrequire github.com/google/uuid v1.6.0\n")
 	bundlePath := filepath.Join(dir, "THIRD_PARTY_LICENSES")
 	reportPath := filepath.Join(dir, "LICENSE-REPORT.md")
 	sbomPath := filepath.Join(dir, "SBOM.cdx.json")
 
 	var stdout strings.Builder
-	if err := modeGraph.run(litPkg, bundlePath, reportPath, sbomPath, "9.9.9", &stdout); err != nil {
+	op, err := parseCommandLine([]string{"-graph"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.run(&stdout); err != nil {
 		t.Fatalf("graph mode: %v", err)
 	}
 
@@ -289,6 +456,25 @@ func TestGraphModeWritesNoArtifacts(t *testing.T) {
 	}
 }
 
+func TestReleaseBuildFlagsSelectDependencies(t *testing.T) {
+	build := releaseBuild{Env: []string{"CGO_ENABLED=1", "GOFLAGS=-tags=icu_static"}, Flags: []string{"-tags=icu_static,vtprotobuf"}}
+	cmd, err := build.listCommand(litPkg, releaseTarget{"linux", "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mods, err := parseModuleList(string(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(mods, func(m Module) bool { return m.Path == "github.com/planetscale/vtprotobuf" }) {
+		t.Fatal("release build tag failed to select vtprotobuf")
+	}
+}
+
 // TestLinkedModulesDeterministic pins the "deterministic output for a fixed
 // dependency set" acceptance criterion: two independent runs against the same
 // package must resolve to byte-identical module lists.
@@ -297,6 +483,9 @@ func TestLinkedModulesDeterministic(t *testing.T) {
 	first, err := LinkedModules(litPkg)
 	if err != nil {
 		t.Fatalf("LinkedModules: %v", err)
+	}
+	if !slices.ContainsFunc(first, func(m Module) bool { return m.Path == "github.com/inconshreveable/mousetrap" }) {
+		t.Error("release inventory omits Cobra's Windows-only mousetrap dependency")
 	}
 	second, err := LinkedModules(litPkg)
 	if err != nil {

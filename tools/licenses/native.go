@@ -248,16 +248,9 @@ var nativeLibs = []nativeLib{
 				covers: "zstd itself: the arm lit elects out of upstream's BSD-3-Clause OR GPL-2.0-only dual grant"},
 		}},
 	{name: "musl", version: "1.2.5", license: "MIT", text: muslLicenseText,
-		// No platform clause. The curated inventory is generated ONCE per
-		// release and rendered into artifacts that are not platform-specific:
-		// LICENSE-REPORT.md ships inside every archive .goreleaser.yml builds —
-		// darwin and windows included — under a preamble asserting the
-		// components listed are compiled into this binary, and the SBOM ships
-		// as a single standalone asset covering all of them. A description
-		// reading "linked into lit's Linux builds" is therefore a false
-		// sentence in the copies a darwin or windows recipient opens.
+		// The description identifies the library. The note records which build links it.
 		description: "musl libc: a lightweight implementation of the C standard library.",
-		note:        "musl's COPYRIGHT is upstream's own grant for the library as a whole: MIT, with portions derived from third-party works under terms upstream states are compatible with that MIT license — the TRE regular-expression code (2-clause BSD), the ARM and AArch64 memcpy/memset routines, and David Burren's DES implementation (BSD) among them. What ships is that COPYRIGHT verbatim: upstream's own attribution document, a component-by-component list of who holds each copyright, and not a reproduction of the third-party license texts — for TRE it says outright that the text lives in the source files.",
+		note:        "The fully static Linux builds link musl. musl's COPYRIGHT is upstream's own grant for the library as a whole: MIT, with portions derived from third-party works under terms upstream states are compatible with that MIT license — the TRE regular-expression code (2-clause BSD), the ARM and AArch64 memcpy/memset routines, and David Burren's DES implementation (BSD) among them. What ships is that COPYRIGHT verbatim: upstream's own attribution document, a component-by-component list of who holds each copyright, and not a reproduction of the third-party license texts — for TRE it says outright that the text lives in the source files.",
 		// One finding, and the note explains why it is one: this document
 		// ATTRIBUTES the third-party works rather than reproducing their
 		// license texts, so there is no second grant in these bytes for the

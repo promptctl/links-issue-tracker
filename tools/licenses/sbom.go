@@ -15,10 +15,9 @@ import (
 // sbomSpecVersion is the CycloneDX spec version the SBOM is emitted at. 1.6 is
 // the newest version cyclonedx-cli (the validator the release workflow runs
 // against the shipped file) accepts; cyclonedx-go defaults a fresh BOM to 1.7,
-// so buildSBOM must convert down at encode time or a 1.7 document would fail
+// so WriteSBOM must convert down at encode time or a 1.7 document would fail
 // the release workflow's `cyclonedx validate`.
-// [LAW:one-source-of-truth] the emitted spec version lives here only; the
-// encoder call and any validator pin both read this single value.
+// The release workflow separately pins the validator executable.
 const sbomSpecVersion = cdx.SpecVersion1_6
 
 // litModulePath is the subject the SBOM describes: this repository's own
@@ -29,28 +28,18 @@ const sbomSpecVersion = cdx.SpecVersion1_6
 const litModulePath = "github.com/promptctl/links-issue-tracker"
 
 // WriteSBOM renders the linked-module inventory as a CycloneDX SBOM (JSON) to
-// w. It is the effectful boundary: it mints the per-document serial number and
-// timestamp — the two fields that legitimately vary run to run — and hands
-// them to the pure buildSBOM so the document's *structure* stays a
-// deterministic function of entries. [LAW:effects-at-boundaries] no clock or
-// randomness reaches the builder; tests drive buildSBOM directly with fixed
-// values.
-func WriteSBOM(w io.Writer, entries []Entry, appVersion string) error {
-	serial := "urn:uuid:" + uuid.NewString()
-	bom := buildSBOM(entries, appVersion, serial, time.Now().UTC())
-	return encodeSBOM(w, bom)
-}
-
-// encodeSBOM writes bom as pretty CycloneDX JSON at sbomSpecVersion. It is the
-// single home for the encoder settings so WriteSBOM (production) and the
-// determinism test encode identically. EncodeVersion converts the in-memory
-// 1.7 BOM down to sbomSpecVersion before writing — plain Encode would emit
-// specVersion 1.7 and fail cyclonedx-cli, the validator this file must satisfy.
-// [LAW:one-source-of-truth]
-func encodeSBOM(w io.Writer, bom *cdx.BOM) error {
+// w, identified by serial and stamped with timestamp — the two fields that
+// legitimately vary run to run. [LAW:effects-at-boundaries] both are handed in,
+// so the bytes written are a deterministic function of the arguments: the run
+// pipeline mints them from the random source and the clock, and a test hands
+// fixed values and asserts what comes back. EncodeVersion converts the
+// in-memory 1.7 BOM down to sbomSpecVersion before writing — plain Encode
+// would emit specVersion 1.7 and fail cyclonedx-cli, the validator this file
+// must satisfy.
+func WriteSBOM(w io.Writer, entries []Entry, appVersion string, serial uuid.UUID, timestamp time.Time) error {
 	enc := cdx.NewBOMEncoder(w, cdx.BOMFileFormatJSON)
 	enc.SetPretty(true)
-	if err := enc.EncodeVersion(bom, sbomSpecVersion); err != nil {
+	if err := enc.EncodeVersion(buildSBOM(entries, appVersion, serial, timestamp), sbomSpecVersion); err != nil {
 		return fmt.Errorf("encode CycloneDX SBOM: %w", err)
 	}
 	return nil
@@ -62,10 +51,8 @@ func encodeSBOM(w io.Writer, bom *cdx.BOM) error {
 // module set and its order; this function neither re-resolves nor re-sorts it,
 // so the SBOM provably describes the identical set the license report does.
 //
-// serialNumber and timestamp are parameters, not computed here, so the whole
-// function is pure and its output is byte-deterministic for a given inventory
-// — the property sbom_test.go asserts against.
-func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.Time) *cdx.BOM {
+// Supplying the identity keeps assembly deterministic for a given inventory.
+func buildSBOM(entries []Entry, appVersion string, serial uuid.UUID, timestamp time.Time) *cdx.BOM {
 	components := make([]cdx.Component, 0, len(entries))
 	for _, e := range entries {
 		components = append(components, cdx.Component{
@@ -84,14 +71,15 @@ func buildSBOM(entries []Entry, appVersion, serialNumber string, timestamp time.
 	}
 
 	bom := cdx.NewBOM()
-	bom.SerialNumber = serialNumber
+	bom.SerialNumber = serial.URN()
 	bom.Metadata = &cdx.Metadata{
-		Timestamp: timestamp.Format(time.RFC3339),
+		Timestamp: timestamp.UTC().Format(time.RFC3339),
 		Component: &cdx.Component{
-			Type:       cdx.ComponentTypeApplication,
-			Name:       "lit",
-			Version:    appVersion,
-			PackageURL: goModulePURL(litModulePath, appVersion),
+			Type:        cdx.ComponentTypeApplication,
+			Name:        "lit",
+			Description: "The lit release across supported platforms. Native library membership varies by platform.",
+			Version:     appVersion,
+			PackageURL:  goModulePURL(litModulePath, appVersion),
 		},
 	}
 	bom.Components = &components
