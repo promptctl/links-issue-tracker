@@ -52,10 +52,10 @@ func (t Title) Text() (string, error) {
 
 var errTitleRequired = model.ValidationError{Message: "title is required"}
 
-// Lane is an issue's lane as a write takes it: trimmed and on one line. The
-// empty lane is the shared lane, a value a write may store, so a parsed Lane
-// records that a parser made it rather than reading the zero value's empty
-// text as the shared lane. [LAW:parse-dont-validate]
+// Lane stores a trimmed, single-line lane key. Empty text selects the
+// parent epic's default, shared by ordinary siblings and individual to each
+// Unfiled ticket. The made bit distinguishes that choice from a missing
+// input. [LAW:parse-dont-validate]
 type Lane struct {
 	text string
 	made bool
@@ -80,12 +80,12 @@ func MustParseLane(raw string) Lane {
 	return lane
 }
 
-// SharedLane is the shared lane, parsed.
-var SharedLane = MustParseLane("")
+// DefaultLane is the parsed empty lane key.
+var DefaultLane = MustParseLane("")
 
 // Text is the lane's text, and the one way to read it. A Lane no parser made
 // is a create built without stating its lane — the program's mistake, not the
-// author's — so it is refused as one rather than stored as the shared lane.
+// author's — so it is refused as one rather than stored as the default.
 func (l Lane) Text() (string, error) {
 	if !l.made {
 		return "", errors.New("lane: the create states a lane no parser made")

@@ -29,9 +29,9 @@ finished = ["shipped", "dropped"]
 // statuses keeps the close, and listing and ordering read categories.
 func verbsFollowCategoriesUnderACustomSet(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
 	configtest.Apply(t, st, customStatuses)
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	work := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("work"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	idle := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("idle"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	work := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("work"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	idle := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("idle"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if work.StatusName() != "todo" {
 		t.Fatalf("create entered %q, want todo", work.StatusName())
 	}
@@ -107,11 +107,11 @@ func verbsFollowCategoriesUnderACustomSet(t *testing.T, ctx context.Context, st 
 // resolution intact; each move is a settle event in the ticket's history; and
 // a ticket in a kept status is not touched.
 func anApplyCarriesTicketsOntoItsStatuses(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	renamed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("renamed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	removed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("removed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	closed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("closed"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	kept := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("kept"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	renamed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("renamed"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	removed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("removed"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	closed := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("closed"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	kept := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("kept"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	for id, to := range map[model.ID]model.StatusName{renamed.ID: "review", removed.ID: "merge"} {
 		if _, err := st.Apply(ctx, id, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 			t.Fatalf("Apply start error = %v", err)
@@ -202,8 +202,8 @@ qa = ["review"]
 // so an apply whose rename names an old status the config in force puts in
 // another category is refused naming both, and writes nothing.
 func anApplyRefusesARenameAcrossCategories(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("in review"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	ticket := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("in review"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if _, err := st.Apply(ctx, ticket.ID, storage.Change{Action: model.Start{Assignee: "ada"}, Actor: "ada"}); err != nil {
 		t.Fatalf("Apply start error = %v", err)
 	}

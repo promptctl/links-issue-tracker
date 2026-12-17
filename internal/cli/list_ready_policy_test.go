@@ -30,11 +30,11 @@ func TestListReadsReadyPolicyOnlyWhenProjected(t *testing.T) {
 
 	epic := h.createIssue(storage.CreateIssueInput{
 		Prefix: "policy", Title: storage.MustParseTitle("Home epic"),
-		Lane: storage.SharedLane, Topic: "policy", IssueType: "epic", Description: "d",
+		Lane: storage.DefaultLane, Topic: "policy", IssueType: "epic", Description: "d",
 	})
 	issue := h.createIssue(storage.CreateIssueInput{
 		Prefix: "policy", Title: storage.MustParseTitle("Listable"),
-		Lane: storage.SharedLane, Topic: "policy", IssueType: "task", Description: "d", ParentID: epic.ID,
+		Lane: storage.DefaultLane, Topic: "policy", IssueType: "task", Description: "d", ParentID: epic.ID,
 	})
 
 	runLS := func(args ...string) (string, error) {

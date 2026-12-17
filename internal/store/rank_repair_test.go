@@ -362,7 +362,7 @@ func createRankTestEpic(t *testing.T, ctx context.Context, st *Store) model.ID {
 	t.Helper()
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Rank epic"),
-		Lane: storage.SharedLane, Topic: "rank", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "rank", IssueType: "epic",
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
@@ -374,7 +374,7 @@ func createRankTestIssue(t *testing.T, ctx context.Context, st *Store, epic mode
 	t.Helper()
 	issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle(title),
-		Lane: storage.SharedLane, Topic: "rank", IssueType: "task", Priority: 0, Placement: storage.RankBottom, ParentID: epic,
+		Lane: storage.DefaultLane, Topic: "rank", IssueType: "task", Priority: 0, Placement: storage.RankBottom, ParentID: epic,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(%s) error = %v", title, err)

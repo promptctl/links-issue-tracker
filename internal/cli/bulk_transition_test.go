@@ -41,9 +41,9 @@ func bulkFailures(t *testing.T, h readyTestHarness, stdout io.Writer, spec trans
 func TestBulkOpenReopensTheRestAndFailsTheTicketOpenRefuses(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "epic"})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "epic"})
 	child := func(title string) model.ID {
-		return h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: epic.ID}).ID
+		return h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: epic.ID}).ID
 	}
 	first, archived, second := child("first"), child("archived"), child("second")
 	for _, id := range []model.ID{first, archived, second} {
@@ -86,7 +86,7 @@ func TestBulkTransitionsRefuseWhatTheSingleVerbRefusesInItsWords(t *testing.T) {
 				h := newReadyTestHarness(t)
 				id := h.epicFixture(1, 0)
 				if target == "archived" {
-					id = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("frozen"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: id}).ID
+					id = h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("frozen"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: id}).ID
 					h.applyAction(id, model.Archive{}, "")
 				}
 				single := h.runTransitionErr(id, spec, actionFlags[spec.name]...)
@@ -116,12 +116,12 @@ func TestBulkStartRefusesAHeldLaneUnlessTaken(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "bulk-start-sess")
 	h := newReadyTestHarness(t)
-	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held epic"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "epic"})
+	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held epic"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "epic"})
 	// taken ranks ahead of theirs, so no open lane-mate blocks its start; the
 	// lane is held all the same, through theirs.
-	taken := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("taken"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
-	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("theirs"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
-	free := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("free"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: h.epicFixture(0, 0)})
+	taken := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("taken"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
+	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("theirs"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
+	free := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("free"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: h.epicFixture(0, 0)})
 	h.asCheckout("otherstream01")
 	h.transition(theirs.ID, model.Start{Assignee: "other"})
 	h.asCheckout(h.ap.Stream.Value())
@@ -157,8 +157,8 @@ func TestBulkMoveRecordsEachItemsFactsOnItsOwnEntry(t *testing.T) {
 	recorder := telemetry.Begin(telemetry.Event{})
 	h.ctx = telemetry.With(h.ctx, recorder)
 	epic := h.epicFixture(0, 0)
-	planning := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("planning"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: epic}).ID
-	building := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("building"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: epic}).ID
+	planning := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("planning"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: epic}).ID
+	building := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("building"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: epic}).ID
 	h.transition(planning, model.Start{Assignee: "agent"})
 	h.transition(building, model.Start{Assignee: "agent"})
 	h.transition(building, model.Move{To: "impl"})
@@ -226,11 +226,11 @@ func TestBulkStartTakeAnnouncesOnlyATakeoverThatLanded(t *testing.T) {
 	t.Parallel()
 	setRunEnv(t, "CLAUDE_CODE_SESSION_ID", "bulk-start-sess")
 	h := newReadyTestHarness(t)
-	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held epic"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "epic"})
+	held := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("held epic"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "epic"})
 	// taken ranks ahead of theirs, so no open lane-mate blocks its start; the
 	// lane is held all the same, through theirs.
-	taken := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("taken"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
-	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("theirs"), Lane: storage.SharedLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
+	taken := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("taken"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
+	theirs := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("theirs"), Lane: storage.DefaultLane, Topic: "bulk", IssueType: "task", ParentID: held.ID})
 	h.asCheckout("otherstream01")
 	h.transition(theirs.ID, model.Start{Assignee: "other"})
 	h.asCheckout(h.ap.Stream.Value())

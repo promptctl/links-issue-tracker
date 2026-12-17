@@ -30,9 +30,9 @@ func runLs(t *testing.T, ap *app.App, args ...string) string {
 func TestListClosedOnlyFilterIsNotSilentlyEmptied(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("filtering"), Lane: storage.SharedLane, IssueType: model.TypeEpic, Topic: "filtering"})
-	openBug := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("still open"), Lane: storage.SharedLane, IssueType: model.TypeBug, Topic: "filtering", ParentID: epic.ID})
-	wontfixBug := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("declined bug"), Lane: storage.SharedLane, IssueType: model.TypeBug, Topic: "filtering", ParentID: epic.ID})
+	epic := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("filtering"), Lane: storage.DefaultLane, IssueType: model.TypeEpic, Topic: "filtering"})
+	openBug := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("still open"), Lane: storage.DefaultLane, IssueType: model.TypeBug, Topic: "filtering", ParentID: epic.ID})
+	wontfixBug := h.createIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("declined bug"), Lane: storage.DefaultLane, IssueType: model.TypeBug, Topic: "filtering", ParentID: epic.ID})
 	if _, err := h.ap.Store.Apply(h.ctx, wontfixBug.ID, storage.Change{
 		Action: model.Close{Outcome: model.Wontfix{}},
 		Actor:  "tester",

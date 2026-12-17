@@ -36,7 +36,7 @@ func TestCreateIssueRefusesAnUnknownPlacementInAnEmptyWorkspace(t *testing.T) {
 	// wrong with the request.
 	if _, err := engine.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "mem", Title: storage.MustParseTitle("first"),
-		Lane: storage.SharedLane, Topic: "place", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "place", IssueType: "epic",
 		Placement: storage.RankPlacement(99),
 	}); err == nil {
 		t.Fatal("the first issue in a workspace was created with an unrecognized placement; want the same refusal the second would get")
@@ -84,7 +84,7 @@ func TestCreateIssueLeavesNoRecordWhenPlacementFails(t *testing.T) {
 	// placement is the one thing wrong with the second request.
 	if _, err := engine.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "mem", Title: storage.MustParseTitle("anchor"),
-		Lane: storage.SharedLane, Topic: "place", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "place", IssueType: "epic",
 	}); err != nil {
 		t.Fatalf("CreateIssue(anchor) error = %v", err)
 	}
@@ -93,7 +93,7 @@ func TestCreateIssueLeavesNoRecordWhenPlacementFails(t *testing.T) {
 	// An unrecognized placement fails the dispatch inside place.
 	if _, err := engine.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "mem", Title: storage.MustParseTitle("doomed"),
-		Lane: storage.SharedLane, Topic: "place", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "place", IssueType: "epic",
 		Placement: storage.RankPlacement(99),
 	}); err == nil {
 		t.Fatal("CreateIssue with an unrecognized placement succeeded; want an error")

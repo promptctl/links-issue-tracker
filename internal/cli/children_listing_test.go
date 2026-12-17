@@ -27,7 +27,7 @@ func TestChildrenIsLsWithAParent(t *testing.T) {
 	f.transition(first, model.Done{})
 	grandchild, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Grandchild"),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "task", ParentID: second,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "task", ParentID: second,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(grandchild) error = %v", err)
@@ -175,7 +175,7 @@ func TestLsRepeatedParentIsAUnion(t *testing.T) {
 	second := f.addEpicChild("Second child")
 	grandchild, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Grandchild"),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "task", ParentID: second,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "task", ParentID: second,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(grandchild) error = %v", err)

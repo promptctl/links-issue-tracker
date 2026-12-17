@@ -53,7 +53,7 @@ func compactPush(t *testing.T, ctx context.Context, root string, epic model.ID, 
 	if err != nil {
 		t.Fatalf("Open(%s) error = %v", root, err)
 	}
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: epic}); err != nil {
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "topic", IssueType: "task", ParentID: epic}); err != nil {
 		t.Fatalf("CreateIssue(%s) error = %v", title, err)
 	}
 	if err := st.Close(); err != nil {
@@ -320,7 +320,7 @@ func newBoundMirror(t *testing.T, ctx context.Context) boundMirror {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("past"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("past"), Lane: storage.DefaultLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
 		t.Fatal(err)
 	}
 	m.window = windowOf(t, heightOf(t, ctx, st, "HEAD"), 3)
@@ -389,7 +389,7 @@ func TestTheLiveStoreReceivesTheReRootItsMirrorsBoundPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("after"), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("after"), Lane: storage.DefaultLane, Topic: "topic", IssueType: "task", ParentID: m.epic}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Close(); err != nil {

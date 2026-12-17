@@ -38,11 +38,11 @@ func TestListRelationColumns(t *testing.T) {
 	ctx := context.Background()
 	ap := newTestCLIApp(t)
 
-	epic, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "rel", IssueType: "epic", Priority: 1})
+	epic, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "rel", IssueType: "epic", Priority: 1})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic): %v", err)
 	}
-	child, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Child"), Lane: storage.SharedLane, Topic: "rel", IssueType: "task", Priority: 0, ParentID: epic.ID})
+	child, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Child"), Lane: storage.DefaultLane, Topic: "rel", IssueType: "task", Priority: 0, ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue(child): %v", err)
 	}
@@ -51,11 +51,11 @@ func TestListRelationColumns(t *testing.T) {
 	// a sibling ranked ahead in a shared lane. The blockers sit in an epic
 	// apart from what they block: between two leaves of one epic a
 	// blocked-by edge is refused.
-	other, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Other epic"), Lane: storage.SharedLane, Topic: "rel", IssueType: "epic", Priority: 1})
+	other, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Other epic"), Lane: storage.DefaultLane, Topic: "rel", IssueType: "epic", Priority: 1})
 	if err != nil {
 		t.Fatalf("CreateIssue(other): %v", err)
 	}
-	upstream, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Upstream epic"), Lane: storage.SharedLane, Topic: "rel", IssueType: "epic", Priority: 1})
+	upstream, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rel", Title: storage.MustParseTitle("Upstream epic"), Lane: storage.DefaultLane, Topic: "rel", IssueType: "epic", Priority: 1})
 	if err != nil {
 		t.Fatalf("CreateIssue(upstream): %v", err)
 	}

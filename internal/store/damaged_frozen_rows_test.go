@@ -16,11 +16,11 @@ import (
 func TestADamagedRowOutOfTheFlowFailsNoReadOfLiveWork(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Live"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	shelved := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Shelved"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	gone := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Gone"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
-	other := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Other"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	epic := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Live"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	shelved := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Shelved"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	gone := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Gone"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
+	other := mustCreate(t, st, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Other"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
 	for _, damage := range []struct {
 		id     model.ID
 		action model.Action

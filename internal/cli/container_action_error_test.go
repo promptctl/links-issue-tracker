@@ -27,12 +27,12 @@ func (h readyTestHarness) epicFixture(childCount, closedCount int) model.ID {
 	h.t.Helper()
 	epic := h.createIssue(storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("An epic"),
-		Lane: storage.SharedLane, Topic: "epics", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "epics", IssueType: "epic",
 	})
 	for i := 0; i < childCount; i++ {
 		child := h.createIssue(storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle("A child"),
-			Lane: storage.SharedLane, Topic: "epics", IssueType: "task", ParentID: epic.ID,
+			Lane: storage.DefaultLane, Topic: "epics", IssueType: "task", ParentID: epic.ID,
 		})
 		if i < closedCount {
 			h.applyAction(child.ID, model.Done{}, "")

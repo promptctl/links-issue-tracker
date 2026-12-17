@@ -28,7 +28,7 @@ func TestConcurrentUseIsSerialized(t *testing.T) {
 	// One epic, made before the writers start, homes every leaf they file.
 	epic, err := engine.CreateIssue(ctx, storage.CreateIssueInput{
 		Title: storage.MustParseTitle("epic"),
-		Lane:  storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic,
+		Lane:  storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
@@ -44,7 +44,7 @@ func TestConcurrentUseIsSerialized(t *testing.T) {
 			for i := range perWriter {
 				issue, err := engine.CreateIssue(ctx, storage.CreateIssueInput{
 					Title:    storage.MustParseTitle(fmt.Sprintf("writer %d item %d", writer, i)),
-					Lane:     storage.SharedLane,
+					Lane:     storage.DefaultLane,
 					Topic:    "core",
 					Prefix:   "conf",
 					ParentID: epic.ID,

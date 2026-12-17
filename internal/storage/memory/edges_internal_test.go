@@ -19,15 +19,15 @@ func TestRemovingOneOfTwoParentEdgesKeepsALeafInside(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	first, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E1"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
+	first, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E1"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue(E1) error = %v", err)
 	}
-	second, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E2"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
+	second, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E2"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue(E2) error = %v", err)
 	}
-	child, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("C"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", ParentID: first.ID})
+	child, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("C"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", ParentID: first.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue(C) error = %v", err)
 	}
@@ -56,17 +56,17 @@ func TestParentByChildTakesTheLowerOfTwoParents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	first, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E1"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
+	first, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E1"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue(E1) error = %v", err)
 	}
-	second, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E2"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
+	second, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E2"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue(E2) error = %v", err)
 	}
 	higher, lower := max(first.ID, second.ID), min(first.ID, second.ID)
 	for _, order := range [][2]model.ID{{higher, lower}, {lower, higher}} {
-		child, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("C"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", ParentID: order[0]})
+		child, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("C"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", ParentID: order[0]})
 		if err != nil {
 			t.Fatalf("CreateIssue(C under %s) error = %v", order[0], err)
 		}
@@ -101,17 +101,17 @@ func TestChildrenCompareOnTheirOwnKeys(t *testing.T) {
 		}
 		return issue
 	}
-	lower := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("one"), Lane: storage.SharedLane, IssueType: model.TypeEpic})
-	upper := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("two"), Lane: storage.SharedLane, IssueType: model.TypeEpic})
+	lower := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("one"), Lane: storage.DefaultLane, IssueType: model.TypeEpic})
+	upper := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("two"), Lane: storage.DefaultLane, IssueType: model.TypeEpic})
 	if upper.ID < lower.ID {
 		lower, upper = upper, lower
 	}
 	if _, err := e.RankToTop(ctx, upper.ID); err != nil {
 		t.Fatalf("RankToTop(%s) error = %v", upper.ID, err)
 	}
-	child := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("held"), Lane: storage.SharedLane, ParentID: lower.ID})
-	kept := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("kept"), Lane: storage.SharedLane, ParentID: upper.ID})
-	later := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("later"), Lane: storage.SharedLane, ParentID: upper.ID})
+	child := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("held"), Lane: storage.DefaultLane, ParentID: lower.ID})
+	kept := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("kept"), Lane: storage.DefaultLane, ParentID: upper.ID})
+	later := mustIssue(storage.CreateIssueInput{Title: storage.MustParseTitle("later"), Lane: storage.DefaultLane, ParentID: upper.ID})
 	e.relations = append(e.relations, model.Relation{SrcID: child.ID, DstID: upper.ID, Type: model.RelParentChild})
 
 	relations, err := e.GetRelationsByIDs(ctx, []model.ID{upper.ID})
@@ -141,7 +141,7 @@ func TestAWriteBesideAStoredBreakTitleLands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	epic, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E"), Lane: storage.SharedLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
+	epic, err := e.CreateIssue(ctx, storage.CreateIssueInput{Title: storage.MustParseTitle("E"), Lane: storage.DefaultLane, Topic: "core", Prefix: "conf", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue(E) error = %v", err)
 	}

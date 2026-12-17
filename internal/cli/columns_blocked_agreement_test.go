@@ -149,7 +149,7 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	// description so the field gate stays out of it too.
 	home := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Home epic"),
-		Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+		Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d",
 	})
 
 	// The dependency reason, standing alone: its own lane, so no sibling gate.
@@ -165,15 +165,15 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	// earlier. Both carry a description so the field gate stays out of it.
 	epic := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Epic"),
-		Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+		Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d",
 	})
 	firstSibling := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("First sibling"),
-		Lane: storage.SharedLane, Topic: "agree", IssueType: "task", ParentID: epic.ID, Description: "d",
+		Lane: storage.DefaultLane, Topic: "agree", IssueType: "task", ParentID: epic.ID, Description: "d",
 	})
 	bySibling := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Second sibling"),
-		Lane: storage.SharedLane, Topic: "agree", IssueType: "task", ParentID: epic.ID, Description: "d",
+		Lane: storage.DefaultLane, Topic: "agree", IssueType: "task", ParentID: epic.ID, Description: "d",
 	})
 
 	// The required-field gate: the one row with no description.
@@ -201,7 +201,7 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	})
 	gatedEpic := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Gated epic"),
-		Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+		Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d",
 	})
 	h.addDependency(gatedEpic.ID, epicBlocker.ID)
 	byInherited := h.createIssue(storage.CreateIssueInput{
@@ -215,7 +215,7 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 	underTwo := func(outer storage.CreateIssueInput, title string) (model.Issue, model.Issue) {
 		outerEpic := h.createIssue(outer)
 		inner := h.createIssue(storage.CreateIssueInput{
-			Prefix: "agree", Title: storage.MustParseTitle("Inner of " + title), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: outerEpic.ID,
+			Prefix: "agree", Title: storage.MustParseTitle("Inner of " + title), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: outerEpic.ID,
 		})
 		row := h.createIssue(storage.CreateIssueInput{
 			Prefix: "agree", Title: storage.MustParseTitle("Under " + title), Topic: "agree", IssueType: "task", Description: "d", ParentID: inner.ID, Lane: storage.MustParseLane("own"),
@@ -223,27 +223,27 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 		return outerEpic, row
 	}
 	designEpic, byEpicDesign := underTwo(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("Needs-design epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.NeedsDesignLabel},
+		Prefix: "agree", Title: storage.MustParseTitle("Needs-design epic"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.NeedsDesignLabel},
 	}, "a needs-design epic")
 	externalEpic, byEpicExternal := underTwo(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("External epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.ExternalLabel},
+		Prefix: "agree", Title: storage.MustParseTitle("External epic"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d", Labels: []string{annotation.ExternalLabel},
 	}, "an external epic")
 	bareEpic, byEpicField := underTwo(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("Epic missing its description"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic",
+		Prefix: "agree", Title: storage.MustParseTitle("Epic missing its description"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic",
 	}, "an epic missing its description")
 	// An epic behind an earlier lane-mate: two epics in one lane of an outer
 	// epic, the earlier one holding a child so it is unfinished.
 	laneEpic := h.createIssue(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("Lane epic"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d",
+		Prefix: "agree", Title: storage.MustParseTitle("Lane epic"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d",
 	})
 	aheadEpic := h.createIssue(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("Epic ahead"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
+		Prefix: "agree", Title: storage.MustParseTitle("Epic ahead"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
 	})
 	h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Work ahead"), Topic: "agree", IssueType: "task", Description: "d", ParentID: aheadEpic.ID, Lane: storage.MustParseLane("own"),
 	})
 	behindEpic := h.createIssue(storage.CreateIssueInput{
-		Prefix: "agree", Title: storage.MustParseTitle("Epic behind"), Lane: storage.SharedLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
+		Prefix: "agree", Title: storage.MustParseTitle("Epic behind"), Lane: storage.DefaultLane, Topic: "agree", IssueType: "epic", Description: "d", ParentID: laneEpic.ID,
 	})
 	byEpicSibling := h.createIssue(storage.CreateIssueInput{
 		Prefix: "agree", Title: storage.MustParseTitle("Under the epic behind"), Topic: "agree", IssueType: "task", Description: "d", ParentID: behindEpic.ID, Lane: storage.MustParseLane("own"),
@@ -345,9 +345,9 @@ func TestBlockedColumnAgreesAcrossSurfaces(t *testing.T) {
 func TestBlockedColumnOnListIsTheRegistrysVerdictNotTheEdges(t *testing.T) {
 	t.Parallel()
 	h := newReadyTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "edge", IssueType: "epic"})
-	first := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("First"), Lane: storage.SharedLane, Topic: "edge", IssueType: "task", ParentID: epic.ID})
-	gated := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("Second"), Lane: storage.SharedLane, Topic: "edge", IssueType: "task", ParentID: epic.ID})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "edge", IssueType: "epic"})
+	first := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("First"), Lane: storage.DefaultLane, Topic: "edge", IssueType: "task", ParentID: epic.ID})
+	gated := h.createIssue(storage.CreateIssueInput{Prefix: "edge", Title: storage.MustParseTitle("Second"), Lane: storage.DefaultLane, Topic: "edge", IssueType: "task", ParentID: epic.ID})
 
 	detail, err := h.ap.Store.GetIssueDetail(h.ctx, gated.ID)
 	if err != nil {

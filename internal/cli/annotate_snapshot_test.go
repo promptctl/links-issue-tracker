@@ -23,14 +23,14 @@ func TestAnnotateIssuesRowsComeFromTheRelationsFetch(t *testing.T) {
 	ap := newTestCLIApp(t)
 	epic, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Home epic"),
-		Lane: storage.SharedLane, Topic: "snapshot", IssueType: "epic", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "snapshot", IssueType: "epic", Priority: 0,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
 	created, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Current title"),
-		Lane: storage.SharedLane, Topic: "snapshot", IssueType: "task", Priority: 0, ParentID: epic.ID,
+		Lane: storage.DefaultLane, Topic: "snapshot", IssueType: "task", Priority: 0, ParentID: epic.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)

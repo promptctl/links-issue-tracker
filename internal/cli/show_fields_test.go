@@ -110,7 +110,7 @@ func TestRunShowFieldOmitsAllSurroundingContext(t *testing.T) {
 	sibling := f.addChild("Sibling")
 	focus, err := f.ap.Store.CreateIssue(f.ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Focused child"),
-		Lane: storage.SharedLane, Topic: "epic-view", IssueType: "task", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "epic-view", IssueType: "task", Priority: 0,
 		ParentID: f.epicID, Description: "the focused child's own description",
 	})
 	if err != nil {
@@ -137,7 +137,7 @@ func TestRunShowUnknownFieldReturnsUsageError(t *testing.T) {
 	ap := newTestCLIApp(t)
 	issue, err := ap.Store.CreateIssue(context.Background(), storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Free floating"),
-		Lane: storage.SharedLane, Topic: "misc", IssueType: "task", Priority: 0,
+		Lane: storage.DefaultLane, Topic: "misc", IssueType: "task", Priority: 0,
 		ParentID: seedEpicRaw(t, context.Background(), ap, "Misc", "misc"),
 	})
 	if err != nil {

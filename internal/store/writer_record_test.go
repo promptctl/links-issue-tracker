@@ -219,7 +219,7 @@ func TestAReconciledPushCarriesItsCheckoutsEntry(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open(%s) = %v", side.workspace, err)
 		}
-		if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("by " + side.workspace), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", ParentID: epic}); err != nil {
+		if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("by " + side.workspace), Lane: storage.DefaultLane, Topic: "topic", IssueType: "task", ParentID: epic}); err != nil {
 			t.Fatalf("CreateIssue(%s) = %v", side.workspace, err)
 		}
 		if err := st.Close(); err != nil {

@@ -393,6 +393,8 @@ func rankPlacement(top bool) storage.RankPlacement {
 // plan.
 const planUsage = "How the work will be done: its strategy and major decisions. Each edit is a new version; `lit verdict` records a review of one"
 
+const laneUsage = "Siblings with the same lane key work in rank order. An empty key groups siblings except in Unfiled, where each gets its own lane"
+
 func newLeaf() appLeaf {
 	fs := newCobraFlagSet("new")
 	title := fs.String("title", "", "Issue title")
@@ -405,7 +407,7 @@ func newLeaf() appLeaf {
 	priority := fs.String("priority", model.PriorityNormal.String(), "Priority: "+priorityChoices())
 	assignee := fs.String("assignee", "", "Assignee")
 	labels := fs.String("labels", "", "Comma-separated labels")
-	lane := fs.String("lane", "", "Lane key partitioning an epic's children into parallel rank-ordered sub-sequences; shared lane serializes, distinct lane parallelizes")
+	lane := fs.String("lane", "", laneUsage)
 	top := fs.Bool("top", false, "Promote the new issue to the top of its frame (the default appends it to the bottom)")
 	resolveActor := registerActor(fs)
 	return appLeaf{fs: fs, positionals: 0, work: func(ctx context.Context, inv Invocation, ap *app.App, positional []string) error {
@@ -543,7 +545,7 @@ func followupLeaf() appLeaf {
 			FollowsUp:   origin.Issue.ID,
 			Priority:    priorityValue,
 			Assignee:    strings.TrimSpace(*assignee),
-			Lane:        storage.SharedLane,
+			Lane:        storage.DefaultLane,
 			Labels:      splitCSV(*labels),
 			Placement:   rankPlacement(*top),
 			Prefix:      prefix.Value(),
@@ -1543,7 +1545,7 @@ func updateLeaf() appLeaf {
 	priority := fs.String("priority", model.PriorityNormal.String(), "Priority: "+priorityChoices()) // [LAW:one-source-of-truth] default derives from model constant; matches runNew/runFollowup
 	assignee := fs.String("assignee", "", "Assignee")
 	labels := fs.String("labels", "", "Comma-separated labels")
-	lane := fs.String("lane", "", "Lane key partitioning an epic's children into parallel rank-ordered sub-sequences; shared lane serializes, distinct lane parallelizes")
+	lane := fs.String("lane", "", laneUsage)
 	// --status stays registered (its value discarded) only so a stale invocation
 	// is intercepted with the documented pointer to the transition verbs below,
 	// not pflag's bare "unknown flag". Presence is detected via fs.Visit.

@@ -36,7 +36,7 @@ func TestRunNewSupportsTopicAndParent(t *testing.T) {
 	ap := newTestCLIApp(t)
 
 	parent, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test",
-		Title: storage.MustParseTitle("Renderer cleanup"), Lane: storage.SharedLane,
+		Title: storage.MustParseTitle("Renderer cleanup"), Lane: storage.DefaultLane,
 		Topic:     "renderer",
 		IssueType: "epic",
 		Priority:  1,
@@ -76,14 +76,14 @@ func TestRunNewTopLanelessUnfiledChildGetsAnIndependentLane(t *testing.T) {
 	ctx := context.Background()
 	ap := newTestCLIApp(t)
 	parent, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
-		Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.SharedLane,
+		Prefix: "test", Title: storage.MustParseTitle("Unfiled tickets"), Lane: storage.DefaultLane,
 		Topic: model.UnfiledTopic, IssueType: model.TypeEpic,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(parent) error = %v", err)
 	}
 	first, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
-		Prefix: "test", Title: storage.MustParseTitle("existing laneless ticket"), Lane: storage.SharedLane,
+		Prefix: "test", Title: storage.MustParseTitle("existing laneless ticket"), Lane: storage.DefaultLane,
 		Topic: "lanes", ParentID: parent.ID,
 	})
 	if err != nil {

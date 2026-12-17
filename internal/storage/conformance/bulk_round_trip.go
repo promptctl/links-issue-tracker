@@ -20,10 +20,10 @@ import (
 // which the store keeps and restating it writes nothing, so it is no refusal.
 func aBulkFileReadOutOfTheStoreGoesBackInAsANoOp(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
 	clk.Pin(earlierInstant)
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
 	// blocked_by never joins two issues of one epic, so the blocker has its own.
-	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	blocker := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("blocker"), Lane: storage.SharedLane, Topic: "core", ParentID: elsewhere.ID})
+	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	blocker := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("blocker"), Lane: storage.DefaultLane, Topic: "core", ParentID: elsewhere.ID})
 	full := mustCreate(t, ctx, st, storage.CreateIssueInput{
 		Title: storage.MustParseTitle("full"), Topic: "core", ParentID: epic.ID, Priority: model.PriorityUrgent,
 		Description: "first line\n\nsecond paragraph", Prompt: "a prompt", Plan: "a plan",
@@ -132,10 +132,10 @@ func documentsOf(t *testing.T, ctx context.Context, st storage.Store, ids []mode
 // landing it would erase the other writer's lane.
 func aReadOutFileKeepsWhatOtherWritersChanged(t *testing.T, ctx context.Context, st storage.Store, clk *clock) {
 	clk.Pin(earlierInstant)
-	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.SharedLane, Topic: "core", IssueType: model.TypeEpic})
-	blocker := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("blocker"), Lane: storage.SharedLane, Topic: "core", ParentID: elsewhere.ID})
-	issue := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("issue"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	epic := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	elsewhere := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("elsewhere"), Lane: storage.DefaultLane, Topic: "core", IssueType: model.TypeEpic})
+	blocker := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("blocker"), Lane: storage.DefaultLane, Topic: "core", ParentID: elsewhere.ID})
+	issue := mustCreate(t, ctx, st, storage.CreateIssueInput{Title: storage.MustParseTitle("issue"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	docs := documentsOf(t, ctx, st, []model.ID{issue.ID})
 
 	clk.Pin(laterInstant)

@@ -129,7 +129,7 @@ func commitTitled(t *testing.T, ctx context.Context, root string, epicID model.I
 	if err != nil {
 		t.Fatalf("Open(%q) error = %v", title, err)
 	}
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "topic", IssueType: "task", Priority: 0, ParentID: epicID}); err != nil {
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "topic", IssueType: "task", Priority: 0, ParentID: epicID}); err != nil {
 		t.Fatalf("CreateIssue(%q) error = %v", title, err)
 	}
 	var head string

@@ -690,7 +690,7 @@ else ready.
 | `--priority` | string | `normal` | "Priority: normal\|urgent", the choice list derived from `model.Priorities()` via `priorityChoices()`. A string, not an int, deliberately: an `fs.Int` let pflag's `strconv.ParseInt` refuse the display word before lit's own gate ran (links-cli-bvko). The decimal spelling is still accepted, by `ParsePriorityName` rather than by pflag |
 | `--assignee` | string | `""` | "Assignee" (trimmed, `cli.go`) |
 | `--labels` | string | `""` | "Comma-separated labels" (split by `splitCSV`) |
-| `--lane` | string | `""` | "Lane key partitioning an epic's children into parallel rank-ordered sub-sequences; shared lane serializes, distinct lane parallelizes" |
+| `--lane` | string | `""` | Groups siblings by explicit key. Empty selects the shared default in ordinary epics and a ticket-specific lane in Unfiled. |
 | `--top` | bool | `false` | "Promote the new issue to the top of its frame (the default appends it to the bottom)" |
 
 - `--top` maps to `storage.RankTop`; unflagged uses the zero `RankPlacement`

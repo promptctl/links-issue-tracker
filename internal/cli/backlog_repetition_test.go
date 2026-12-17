@@ -27,12 +27,12 @@ import (
 func TestBacklogNamesOnlyTheNearestPendingLaneMate(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "seq", IssueType: "epic", Priority: 1})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "seq", IssueType: "epic", Priority: 1})
 	var children []model.ID
 	for _, title := range []string{"First", "Second", "Third", "Fourth"} {
 		children = append(children, h.createIssue(storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(title),
-			Lane: storage.SharedLane, Topic: "seq", IssueType: "task", Priority: 1, ParentID: epic,
+			Lane: storage.DefaultLane, Topic: "seq", IssueType: "task", Priority: 1, ParentID: epic,
 		}))
 	}
 
@@ -57,12 +57,12 @@ func TestBacklogNamesOnlyTheNearestPendingLaneMate(t *testing.T) {
 func TestBacklogNamesASiblingThatIsNotTheRowAbove(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "seq", IssueType: "epic", Priority: 1})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "seq", IssueType: "epic", Priority: 1})
 	var children []model.ID
 	for _, title := range []string{"First", "Second", "Third"} {
 		children = append(children, h.createIssue(storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(title),
-			Lane: storage.SharedLane, Topic: "seq", IssueType: "task", Priority: 1, ParentID: epic,
+			Lane: storage.DefaultLane, Topic: "seq", IssueType: "task", Priority: 1, ParentID: epic,
 		}))
 	}
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(t), h.ap, workableFilter{})
@@ -86,11 +86,11 @@ func TestBacklogNamesASiblingThatIsNotTheRowAbove(t *testing.T) {
 func TestBacklogNamesAnEpicOncePerRun(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Shared Epic"), Lane: storage.SharedLane, Topic: "run", IssueType: "epic", Priority: 1})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Shared Epic"), Lane: storage.DefaultLane, Topic: "run", IssueType: "epic", Priority: 1})
 	for _, title := range []string{"First", "Second", "Third"} {
 		h.createIssue(storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(title),
-			Lane: storage.SharedLane, Topic: "run", IssueType: "task", Priority: 1, ParentID: epic,
+			Lane: storage.DefaultLane, Topic: "run", IssueType: "task", Priority: 1, ParentID: epic,
 		})
 	}
 
@@ -105,11 +105,11 @@ func TestBacklogNamesAnEpicOncePerRun(t *testing.T) {
 func TestBacklogDescribesALaneClaimOncePerRun(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Claimed Epic"), Lane: storage.SharedLane, Topic: "claim", IssueType: "epic", Priority: 1})
+	epic := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Claimed Epic"), Lane: storage.DefaultLane, Topic: "claim", IssueType: "epic", Priority: 1})
 	for _, title := range []string{"First", "Second", "Third"} {
 		h.createIssue(storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(title),
-			Lane: storage.SharedLane, Topic: "claim", IssueType: "task", Priority: 1, ParentID: epic,
+			Lane: storage.DefaultLane, Topic: "claim", IssueType: "task", Priority: 1, ParentID: epic,
 		})
 	}
 
@@ -141,11 +141,11 @@ func TestBacklogDescribesALaneClaimOncePerRun(t *testing.T) {
 func TestBacklogReopensARunAfterAnInterruption(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "weave", IssueType: "epic", Priority: 1})
-	a1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A one"), Lane: storage.SharedLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicA})
-	a2 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A two"), Lane: storage.SharedLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicA})
-	epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.SharedLane, Topic: "weave", IssueType: "epic", Priority: 1})
-	b1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B one"), Lane: storage.SharedLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicB})
+	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.DefaultLane, Topic: "weave", IssueType: "epic", Priority: 1})
+	a1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A one"), Lane: storage.DefaultLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicA})
+	a2 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A two"), Lane: storage.DefaultLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicA})
+	epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.DefaultLane, Topic: "weave", IssueType: "epic", Priority: 1})
+	b1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B one"), Lane: storage.DefaultLane, Topic: "weave", IssueType: "task", Priority: 1, ParentID: epicB})
 
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(t), h.ap, workableFilter{})
 	if err != nil {
@@ -181,10 +181,10 @@ func TestBacklogReopensARunAfterAnInterruption(t *testing.T) {
 func TestBacklogSaysWhichEpicARunOpensUnder(t *testing.T) {
 	t.Parallel()
 	h := newBacklogTestHarness(t)
-	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.SharedLane, Topic: "solo", IssueType: "epic", Priority: 1})
-	a1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A one"), Lane: storage.SharedLane, Topic: "solo", IssueType: "task", Priority: 1, ParentID: epicA})
-	epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.SharedLane, Topic: "solo", IssueType: "epic", Priority: 1})
-	b1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B one, under its epic"), Lane: storage.SharedLane, Topic: "solo", IssueType: "task", Priority: 1, ParentID: epicB})
+	epicA := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic A"), Lane: storage.DefaultLane, Topic: "solo", IssueType: "epic", Priority: 1})
+	a1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("A one"), Lane: storage.DefaultLane, Topic: "solo", IssueType: "task", Priority: 1, ParentID: epicA})
+	epicB := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic B"), Lane: storage.DefaultLane, Topic: "solo", IssueType: "epic", Priority: 1})
+	b1 := h.createIssue(storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("B one, under its epic"), Lane: storage.DefaultLane, Topic: "solo", IssueType: "task", Priority: 1, ParentID: epicB})
 
 	gathered, err := gatherWorkableAnnotated(h.ctx, runEnv(t), h.ap, workableFilter{})
 	if err != nil {

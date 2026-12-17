@@ -113,7 +113,7 @@ func olderExport(t *testing.T, e model.Export, version int) model.Export {
 
 func fileEpic(t *testing.T, ctx context.Context, st *Store) model.ID {
 	t.Helper()
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rec", Title: storage.MustParseTitle("owner"), Lane: storage.SharedLane, Topic: "topic", IssueType: model.TypeEpic})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "rec", Title: storage.MustParseTitle("owner"), Lane: storage.DefaultLane, Topic: "topic", IssueType: model.TypeEpic})
 	if err != nil {
 		t.Fatalf("CreateIssue: %v", err)
 	}

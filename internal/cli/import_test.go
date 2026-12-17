@@ -51,7 +51,7 @@ func TestRunImportOfAnExportNamesBackupRestore(t *testing.T) {
 	ap := newTestCLIApp(t)
 	if _, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Exported"),
-		Lane: storage.SharedLane, Topic: "import", IssueType: "task",
+		Lane: storage.DefaultLane, Topic: "import", IssueType: "task",
 		ParentID: seedEpicRaw(t, ctx, ap, "Import", "import"),
 	}); err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
@@ -283,7 +283,7 @@ func TestRunImportYAMLUpdatesByID(t *testing.T) {
 	ap := newTestCLIApp(t)
 	created, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Before"),
-		Lane: storage.SharedLane, Topic: "import", IssueType: "task",
+		Lane: storage.DefaultLane, Topic: "import", IssueType: "task",
 		ParentID: seedEpicRaw(t, ctx, ap, "Import", "import"),
 	})
 	if err != nil {
@@ -321,7 +321,7 @@ func TestRunImportYAMLMixedFileIsLegal(t *testing.T) {
 	epic := seedEpicRaw(t, ctx, ap, "Import", "import")
 	existing, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Old"),
-		Lane: storage.SharedLane, Topic: "import", IssueType: "task", ParentID: epic,
+		Lane: storage.DefaultLane, Topic: "import", IssueType: "task", ParentID: epic,
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
@@ -406,7 +406,7 @@ func TestRunImportYAMLUpdateHonorsByFlag(t *testing.T) {
 	ap := newTestCLIApp(t)
 	created, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Before"),
-		Lane: storage.SharedLane, Topic: "import", IssueType: "task",
+		Lane: storage.DefaultLane, Topic: "import", IssueType: "task",
 		ParentID: seedEpicRaw(t, ctx, ap, "Import", "import"),
 	})
 	if err != nil {
@@ -492,7 +492,7 @@ func TestRunImportYAMLUpdateTrimsReason(t *testing.T) {
 	ap := newTestCLIApp(t)
 	created, err := ap.Store.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Reason trim"),
-		Lane: storage.SharedLane, Topic: "import", IssueType: "task",
+		Lane: storage.DefaultLane, Topic: "import", IssueType: "task",
 		ParentID: seedEpicRaw(t, ctx, ap, "Import", "import"),
 	})
 	if err != nil {

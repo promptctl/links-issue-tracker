@@ -44,14 +44,14 @@ func TestHydrationReadsCoverEveryID(t *testing.T) {
 	for i := range epicCount {
 		epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(fmt.Sprintf("Epic %d", i)),
-			Lane: storage.SharedLane, Topic: "hydrate", IssueType: "epic",
+			Lane: storage.DefaultLane, Topic: "hydrate", IssueType: "epic",
 		})
 		if err != nil {
 			t.Fatalf("CreateIssue(epic %d) error = %v", i, err)
 		}
 		child, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Prefix: "test", Title: storage.MustParseTitle(fmt.Sprintf("Child %d", i)),
-			Lane: storage.SharedLane, Topic: "hydrate", IssueType: "task",
+			Lane: storage.DefaultLane, Topic: "hydrate", IssueType: "task",
 			ParentID: epic.ID, Placement: storage.RankBottom,
 		})
 		if err != nil {
@@ -68,7 +68,7 @@ func TestHydrationReadsCoverEveryID(t *testing.T) {
 
 	childless, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix: "test", Title: storage.MustParseTitle("Childless"),
-		Lane: storage.SharedLane, Topic: "hydrate", IssueType: "epic",
+		Lane: storage.DefaultLane, Topic: "hydrate", IssueType: "epic",
 	})
 	if err != nil {
 		t.Fatalf("CreateIssue(childless) error = %v", err)

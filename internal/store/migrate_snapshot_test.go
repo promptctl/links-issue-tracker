@@ -451,7 +451,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Seed epic"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "seed",
 		IssueType: "epic",
 	})
@@ -463,7 +463,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	issueA, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Alpha feature"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "feature",
 		IssueType: "feature",
 		Priority:  model.PriorityUrgent,
@@ -483,7 +483,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	upstream, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Upstream epic"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "seed",
 		IssueType: "epic",
 	})
@@ -493,7 +493,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	issueB, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Beta task"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "backend",
 		IssueType: "task",
 		Priority:  model.PriorityNormal,
@@ -514,7 +514,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Gamma chore"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "infra",
 		IssueType: "chore",
 		Priority:  model.PriorityNormal,
@@ -607,7 +607,7 @@ func TestDataSurvivesFailedMigrationSnapshotRestore(t *testing.T) {
 	if _, err := restored.CreateIssue(ctx, storage.CreateIssueInput{
 		Prefix:    "test",
 		Title:     storage.MustParseTitle("Post-restore write check"),
-		Lane:      storage.SharedLane,
+		Lane:      storage.DefaultLane,
 		Topic:     "verify",
 		IssueType: "task",
 		ParentID:  epic.ID,

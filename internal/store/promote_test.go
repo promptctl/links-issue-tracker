@@ -66,7 +66,7 @@ func seedRealWorkspace(t *testing.T, ctx context.Context, doltRoot string, title
 	withStore(t, ctx, doltRoot, func(st *Store) {
 		epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("recovery epic"),
-			Lane:  storage.SharedLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
+			Lane:  storage.DefaultLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
 		})
 		if err != nil {
 			t.Fatalf("seed epic: %v", err)
@@ -74,7 +74,7 @@ func seedRealWorkspace(t *testing.T, ctx context.Context, doltRoot string, title
 		for _, title := range titles {
 			if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 				Title: storage.MustParseTitle(title),
-				Lane:  storage.SharedLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
+				Lane:  storage.DefaultLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
 			}); err != nil {
 				t.Fatalf("seed issue %q: %v", title, err)
 			}
@@ -239,14 +239,14 @@ func TestPromoteCandidateAbortsOnConcurrentCommit(t *testing.T) {
 	withStore(t, ctx, canonical, func(st *Store) {
 		epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("landed during recovery epic"),
-			Lane:  storage.SharedLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
+			Lane:  storage.DefaultLane, IssueType: "epic", Topic: "recovery", Prefix: "links",
 		})
 		if err != nil {
 			t.Fatalf("concurrent commit (epic): %v", err)
 		}
 		issue, err := st.CreateIssue(ctx, storage.CreateIssueInput{
 			Title: storage.MustParseTitle("landed during recovery"),
-			Lane:  storage.SharedLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
+			Lane:  storage.DefaultLane, IssueType: "task", Topic: "recovery", Prefix: "links", ParentID: epic.ID,
 		})
 		if err != nil {
 			t.Fatalf("concurrent commit: %v", err)

@@ -19,15 +19,15 @@ func TestDoctorNamesATicketInAStatusTheSetDoesNotDefine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue epic error = %v", err)
 	}
-	kept, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("kept"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	kept, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("kept"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue kept error = %v", err)
 	}
-	ghost, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ghost"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	ghost, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ghost"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue ghost error = %v", err)
 	}
@@ -78,11 +78,11 @@ func TestEveryLeafStoresAStatus(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue epic error = %v", err)
 	}
-	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue ticket error = %v", err)
 	}
@@ -116,13 +116,13 @@ func TestAnUndefinedStatusReadsInItsRowsCategoryUntilAnApplyCarriesIt(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue epic error = %v", err)
 	}
 	newLeaf := func(title string) model.Issue {
 		t.Helper()
-		leaf, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+		leaf, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 		if err != nil {
 			t.Fatalf("CreateIssue %s error = %v", title, err)
 		}
@@ -204,11 +204,11 @@ func TestAStoredStatusNameNoStatusCouldHaveIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.SharedLane, Topic: "core", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("epic"), Lane: storage.DefaultLane, Topic: "core", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue epic error = %v", err)
 	}
-	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.SharedLane, Topic: "core", ParentID: epic.ID})
+	ticket, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("ticket"), Lane: storage.DefaultLane, Topic: "core", ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue ticket error = %v", err)
 	}

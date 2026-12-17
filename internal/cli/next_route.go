@@ -481,11 +481,10 @@ type ownWork struct {
 // holds reports whether this checkout holds the lane itself.
 func (o ownWork) holds(lane model.LaneID) bool { return o.lanes[lane] }
 
-// covers reports whether the lane is this checkout's own work: a lane it holds,
-// or any lane of an epic one of those sits in — the epic-major rule, which
-// keeps `lit next` serving the epic in flight until it has nothing workable.
-// A lane of one has no epic, and epics never holds the empty id, so holding a
-// lane of one covers that lane alone.
+// covers includes held lanes and other lanes in their epics. A standalone
+// ticket has no epic, so it covers only itself. An Unfiled ticket with no
+// lane key still has an epic. Holding it gives sibling lanes preference in
+// routing without claiming them.
 func (o ownWork) covers(lane model.LaneID) bool {
 	return o.holds(lane) || o.epics[lane.Epic()]
 }

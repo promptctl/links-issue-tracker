@@ -168,7 +168,7 @@ func TestATransientCommitFailureRerunsTheMutationOnce(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
 
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Sync epic"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Sync epic"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
@@ -182,7 +182,7 @@ func TestATransientCommitFailureRerunsTheMutationOnce(t *testing.T) {
 		return nil
 	}
 
-	created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("survives a commit retry"), Lane: storage.SharedLane, Topic: "sync", ParentID: epic.ID})
+	created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("survives a commit retry"), Lane: storage.DefaultLane, Topic: "sync", ParentID: epic.ID})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
@@ -211,7 +211,7 @@ func TestADoltCommitThatFailsLeavesNothing(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
 
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
@@ -240,7 +240,7 @@ func TestADoltCommitThatFailsLeavesNothing(t *testing.T) {
 		t.Fatalf("dolt_status holds %d row(s) after a refused commit, want a clean working set", dirty)
 	}
 
-	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("next write"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"}); err != nil {
+	if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("next write"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"}); err != nil {
 		t.Fatalf("CreateIssue() after a refused commit error = %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestACancelDuringACommitIsNotAFailure(t *testing.T) {
 	t.Parallel()
 	st := openIssueStore(t, context.Background())
 
-	epic, err := st.CreateIssue(context.Background(), storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"})
+	epic, err := st.CreateIssue(context.Background(), storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}
@@ -295,7 +295,7 @@ func TestACancelDuringACommitIsNotAFailure(t *testing.T) {
 func TestACancelDuringACreateIsNotAFailure(t *testing.T) {
 	t.Parallel()
 	st := openIssueStore(t, context.Background())
-	epic, err := st.CreateIssue(context.Background(), storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic", Labels: []string{"perf"}})
+	epic, err := st.CreateIssue(context.Background(), storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Epic"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic", Labels: []string{"perf"}})
 	if err != nil {
 		t.Fatalf("CreateIssue(epic) error = %v", err)
 	}
@@ -306,7 +306,7 @@ func TestACancelDuringACreateIsNotAFailure(t *testing.T) {
 		cancel()
 		return nil
 	}
-	created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Child"), Lane: storage.SharedLane, Topic: "sync", IssueType: "task", ParentID: epic.ID})
+	created, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("Child"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "task", ParentID: epic.ID})
 	st.commitWorkingSetHookForTest = nil
 	if err != nil {
 		t.Fatalf("CreateIssue() cancelled during its commit error = %v, want nil", err)
@@ -331,7 +331,7 @@ func TestAWriteLeavesTheManifestAlone(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open() error = %v", err)
 		}
-		if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"}); err != nil {
+		if _, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle(title), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"}); err != nil {
 			t.Fatalf("CreateIssue() error = %v", err)
 		}
 		if err := st.Close(); err != nil {
@@ -364,7 +364,7 @@ func TestAMutationLeavesItsConnectionInAutocommit(t *testing.T) {
 	ctx := context.Background()
 	st := openIssueStore(t, ctx)
 
-	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.SharedLane, Topic: "sync", IssueType: "epic"})
+	epic, err := st.CreateIssue(ctx, storage.CreateIssueInput{Prefix: "test", Title: storage.MustParseTitle("before"), Lane: storage.DefaultLane, Topic: "sync", IssueType: "epic"})
 	if err != nil {
 		t.Fatalf("CreateIssue() error = %v", err)
 	}

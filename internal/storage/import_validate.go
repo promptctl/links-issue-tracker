@@ -398,7 +398,7 @@ func parseImportTreeSpecs(specs []ImportTreeSpec) (map[int]FileCreate, error) {
 			Topic:       spec.Topic,
 			Priority:    priority,
 			Assignee:    spec.Assignee,
-			Lane:        SharedLane,
+			Lane:        DefaultLane,
 			Labels:      spec.Labels,
 		}}
 	}
