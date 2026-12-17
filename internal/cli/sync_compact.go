@@ -94,14 +94,14 @@ func maintainInline(ctx context.Context, inv Invocation, ws workspace.Info) {
 	defer cancel()
 	m, closeStore, err := openMaintainer(timeoutCtx, inv, ws)
 	if err != nil {
-		recordBackstopFailure(stderr, env, ws, fmt.Errorf("open store for compaction: %w", err))
+		recordBackstopFailure(stderr, env, ws, "open", fmt.Errorf("open store for compaction: %w", err))
 		return
 	}
 	// The command remains complete, but a failed close still belongs in the
 	// backstop's durable failure trace. [LAW:no-silent-failure]
 	defer func() {
 		if err := closeStore(); err != nil {
-			recordBackstopFailure(stderr, env, ws, fmt.Errorf("close store after compaction: %w", err))
+			recordBackstopFailure(stderr, env, ws, "close", fmt.Errorf("close store after compaction: %w", err))
 		}
 	}()
 
@@ -188,7 +188,7 @@ func maintenanceDecision(outcome storage.MaintenanceOutcome) (string, bool) {
 // compactTraceMetadata, which owns what an empty value means.
 // [LAW:single-enforcer]
 func maintenanceTraceMetadata(outcome storage.MaintenanceOutcome) map[string]string {
-	metadata := map[string]string{"snapshots_pruned": strings.Join(outcome.SnapshotsPruned, ",")}
+	metadata := map[string]string{"stage": "maintenance", "snapshots_pruned": strings.Join(outcome.SnapshotsPruned, ",")}
 	maps.Copy(metadata, compactionAttemptMetadata(outcome.Compaction))
 	if !outcome.Footprint.Measured() {
 		return metadata
@@ -285,14 +285,8 @@ const compactTraceCommand = "compaction backstop"
 // it, so the name is written once. [LAW:one-source-of-truth]
 const syncCompactTraceCommand = "lit sync compact"
 
-// recordBackstopFailure routes a backstop failure through the same trace seam as
-// every other automatic sync failure, so maintenance health is discoverable
-// exactly where sync health already is rather than in a channel of its own.
-// [LAW:single-enforcer]
-//
-// The zero outcome is the honest argument for a failure with no pass behind it —
-// a store that could not even be opened attempted nothing, and the renderer
-// records no depth for it rather than inventing one.
-func recordBackstopFailure(stderr io.Writer, env environ.Env, ws workspace.Info, cause error) {
-	recordCompactFailure(stderr, env, ws, compactTraceCommand, storage.CompactionOutcome{}, cause)
+// Opening and closing the session have their own traces. Neither reports
+// the result of a maintenance pass. [LAW:nothing-unseen]
+func recordBackstopFailure(stderr io.Writer, env environ.Env, ws workspace.Info, stage string, cause error) {
+	recordSyncCommandTrace(stderr, env, ws, compactTraceCommand, "error", cause, map[string]string{"stage": stage})
 }

@@ -6,11 +6,11 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/promptctl/links-issue-tracker/internal/engine"
 	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/storage"
-	"github.com/promptctl/links-issue-tracker/internal/workspace"
 )
 
 func TestSyncCommandReturnsSessionCloseError(t *testing.T) {
@@ -24,24 +24,62 @@ func TestSyncCommandReturnsSessionCloseError(t *testing.T) {
 	}
 }
 
-func TestMirrorTraceIncludesCloneSessionCloseError(t *testing.T) {
+func TestMirrorSeparatesTransferFromCloneClose(t *testing.T) {
 	t.Parallel()
-	_, _, consumer, ws, epicID := twoClonesOverOneDoltRemote(t)
-	runCLIInDir(t, consumer, "new", "--title", "mirror close probe", "--topic", "demo", "--type", "task", "--parent", epicID)
-	runCLIInDir(t, consumer, "sync", "push")
+	setRunEnv(t, debugSyncBranchEnvVar, "")
+	_, _, consumer, ws, _ := twoClonesOverOneDoltRemote(t)
 	head, _ := syncHeadAndBranch(t, consumer)
-	failure := errors.New("clone session close failed")
-	engines := scriptedEnginesIn(t, consumer, syncScript{}, syncScript{
-		push:        storage.SyncPushResult{Head: head},
-		mirrorHolds: true,
-		closeErr:    failure,
-	})
+	closeErr := errors.New("clone session close failed")
+	for _, tc := range []struct {
+		name, status, decision string
+		pushErr                error
+	}{
+		{"landed", "ok", pushDecisionPushed, nil},
+		{"refused", "error", pushDecisionError, errors.New("transfer failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := map[string]bool{}
+			for _, trace := range readSyncTraces(t, ws) {
+				before[trace.ID] = true
+			}
+			engines := scriptedEnginesIn(t, consumer, syncScript{}, syncScript{
+				push:        storage.SyncPushResult{Head: head},
+				mirrorHolds: true,
+				pushErr:     tc.pushErr,
+				closeErr:    closeErr,
+			})
+			if out, err := runWorkerOn(t, consumer, engines, backgroundMirrorSubcommand); err != nil {
+				t.Fatalf("mirror worker error = %v, want failures recorded out of band\n%s", err, out)
+			}
+			var traces []syncTraceRecord
+			for _, trace := range readSyncTraces(t, ws) {
+				if !before[trace.ID] && strings.HasPrefix(trace.Command, "lit sync push") {
+					traces = append(traces, trace)
+				}
+			}
+			if len(traces) != 2 {
+				t.Fatalf("want one transfer and one close, got %+v", traces)
+			}
+			transfer := traceAtStage(t, traces, "lit sync push --remote origin", "transfer", tc.status)
+			closeTrace := traceAtStage(t, traces, "lit sync push", "close", "error")
+			if !strings.Contains(closeTrace.Reason, closeErr.Error()) || (tc.pushErr != nil && !strings.Contains(transfer.Reason, tc.pushErr.Error())) {
+				t.Errorf("failure reasons attributed to the wrong stages: %+v", traces)
+			}
 
-	out, err := runWorkerOn(t, consumer, engines, backgroundMirrorSubcommand)
-	if err != nil {
-		t.Fatalf("mirror worker error = %v; a close failure is recorded out of band\noutput:\n%s", err, out)
+			marker, _, ok := lastPushOutcome(testStderr(t), ws, time.Now())
+			if !ok || marker.Decision != tc.decision || marker.Reason != transfer.Reason || marker.Remote != "origin" || marker.Branch != "master" {
+				t.Errorf("push marker = %+v, present = %v, want %s at origin/master", marker, ok, tc.decision)
+			}
+			attempts := lastEvent(t).Occurrences["push.outcomes"]
+			if len(attempts) != 1 {
+				t.Fatalf("push.outcomes = %v, want one attempt", attempts)
+			}
+			event, ok := attempts[0].(map[string]any)
+			if !ok || event["push.decision"] != tc.decision || event["push.reason"] != transfer.Reason {
+				t.Errorf("push.outcomes = %v, want only the transfer result", attempts)
+			}
+		})
 	}
-	assertSyncTraceIncludesCloseError(t, ws, failure)
 }
 
 type closeErrorEngines struct {
@@ -75,12 +113,13 @@ func (s closeErrorStore) Close() error {
 	return errors.Join(s.Store.Close(), s.closeErr)
 }
 
-func assertSyncTraceIncludesCloseError(t *testing.T, ws workspace.Info, failure error) {
+func traceAtStage(t *testing.T, traces []syncTraceRecord, command, stage, status string) syncTraceRecord {
 	t.Helper()
-	for _, trace := range readSyncTraces(t, ws) {
-		if trace.Status == "error" && strings.Contains(trace.Reason, failure.Error()) {
-			return
+	for _, trace := range traces {
+		if trace.Command == command && trace.Metadata["stage"] == stage && trace.Status == status {
+			return trace
 		}
 	}
-	t.Fatalf("sync trace does not report close failure %q: %+v", failure, readSyncTraces(t, ws))
+	t.Fatalf("no trace for %q stage %q status %q in %+v", command, stage, status, traces)
+	return syncTraceRecord{}
 }

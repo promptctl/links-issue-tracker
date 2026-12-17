@@ -106,6 +106,13 @@ it happened under automation — before this, an interactive session's decisions
 (including its automatic receive/reconcile, which usually runs with no
 trigger set) left no record anywhere once the process exited.
 
+Use `metadata.stage` to distinguish the work from session cleanup. A push
+records `transfer` and a compaction backstop records `maintenance` when it
+reports a pass. If the mirror clone or backstop session fails to close,
+the operation records a separate `close` error. For example, a successful `transfer` followed
+by a `close` error means the push succeeded. Only the transfer contributes
+a push outcome for that attempt. Older traces may lack the stage field.
+
 ## Push cadence
 
 The cadence — how often lit mirrors the store to the remote — is a single
