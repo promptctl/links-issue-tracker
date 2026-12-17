@@ -885,18 +885,18 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 	// so the attempt's record — this function's own, through the defer — is
 	// the one that names a cut. [LAW:single-enforcer]
 	target, err := resolveSyncTarget(ctx, stderr, env, session, ws, remote)
+	// Preserve even a partial selection for the deferred completion. A
+	// panic in the push step never returns a result. [LAW:nothing-unseen]
+	outcome.remote, outcome.branch, outcome.skip = target.remote, target.branch, target.skip
 	if err != nil {
-		// Keep the part of resolution already established: a later refs or
-		// branch failure still tells the outcome which remote the attempt reached.
-		// [LAW:nothing-unseen]
-		return syncPushOutcome{remote: target.remote}, cutByPushDeadline(ctx, completionCtx, env.Deadlines(), err)
+		return outcome, cutByPushDeadline(ctx, completionCtx, env.Deadlines(), err)
 	}
 	if target.skip != syncTargetReady {
 		// traceMetadata is nil before a remote was selected, so the no-remote and
 		// empty-remote skips trace exactly what resolution established.
 		recordSyncCommandTrace(stderr, env, ws, formatCommand(command), string(target.skip), nil, target.traceMetadata())
 		// [LAW:dataflow-not-control-flow] exception: explicit no-remote policy requires suppressing sync side effects when remote resolution yields empty input.
-		return syncPushOutcome{skip: target.skip, remote: target.remote}, nil
+		return outcome, nil
 	}
 	remoteName, syncBranch := target.remote, target.branch
 	// A config that cannot be read fails only the bound: the push still lands,
@@ -972,24 +972,20 @@ func performSyncPush(ctx, completionCtx context.Context, stderr io.Writer, env e
 	// own cause is a lie the next reader has no way to catch. Its decision is
 	// classifyPushOutcome's, the one the push-outcome marker records, so the
 	// two never spell one attempt two ways. [LAW:one-source-of-truth]
-	outcome = syncPushOutcome{
-		remote:      remoteName,
-		branch:      syncBranch,
-		message:     result.Message,
-		maintenance: result.Maintenance,
-		head:        result.Head,
-		reRoot:      result.Bound.Publication,
-		proven:      proven,
-		// The workspace's config, not this process's kill switch: the marker
-		// this classifies is read by every later command, and their receives
-		// are what merge the refusal. An unreadable config schedules no
-		// receive (syncOnPolicy), and every command that reads it says so.
-		receiveMerges: cfgErr == nil && cfg.Sync.Receive,
-		contract:      result.Contract,
-		remoteNamed:   strings.TrimSpace(remote) != "",
-		traceErr:      traceRecordErr,
-		pushErr:       pushErr,
-	}
+	outcome.message = result.Message
+	outcome.maintenance = result.Maintenance
+	outcome.head = result.Head
+	outcome.reRoot = result.Bound.Publication
+	outcome.proven = proven
+	// The workspace's config, not this process's kill switch: the marker
+	// this classifies is read by every later command, and their receives
+	// are what merge the refusal. An unreadable config schedules no
+	// receive (syncOnPolicy), and every command that reads it says so.
+	outcome.receiveMerges = cfgErr == nil && cfg.Sync.Receive
+	outcome.contract = result.Contract
+	outcome.remoteNamed = strings.TrimSpace(remote) != ""
+	outcome.traceErr = traceRecordErr
+	outcome.pushErr = pushErr
 	decided, _ := classifyPushOutcome(outcome, nil)
 	recordSyncTraceLogged(stderr, env, ws, syncTraceRecord{
 		Command:   formatCommand(syncCommandArgs),
