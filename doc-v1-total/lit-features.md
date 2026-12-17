@@ -26,7 +26,7 @@ The backlog is a single, totally ordered queue. There are no sprints, boards, or
 
 Epics rank as a unit: an epic occupies one slot in the global queue, and its children are ordered privately inside it. Asking to rank a child of one epic against an outside ticket moves the whole epic, leaving its internal order intact — so the global queue stays a queue of coherent work packages.
 
-Inside an epic, lanes split the children into parallel tracks. Children in the same lane are strictly sequenced — the earlier one must finish before the later one becomes available — while children in different lanes can proceed simultaneously. An epic that declares no lanes is simply one fully sequential track. Lanes are how an epic expresses "these three workstreams can run in parallel, but each is ordered," and they are also the unit of coordination between concurrent agents.
+Inside an epic, lanes split the children into parallel tracks. Children in the same lane are strictly sequenced — the earlier one must finish before the later one becomes available — while children in different lanes can proceed simultaneously. Siblings without a lane key share one track unless their epic has topic `unfiled`. Each unnamed Unfiled ticket can proceed independently. Lanes are how an epic expresses "these three workstreams can run in parallel, but each is ordered," and they are also the unit of coordination between concurrent agents.
 
 ## The work loop
 

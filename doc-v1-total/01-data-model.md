@@ -136,9 +136,9 @@ A recovery rebuild writes its source as it was (`rebuildFromExport`, `04-store-o
 
 ## Lanes
 
-A **lane** partitions an epic's children into parallel, rank-ordered sub-sequences: children in the same lane are sequenced by rank (an earlier open sibling blocks a later one — see readiness in `06-issue-commands.md`); children in different lanes proceed in parallel (`model.go`). The empty string is the default lane, so an epic that declares no lanes is one fully-sequential lane, not a special case.
+A **lane** partitions an epic's children into parallel, rank-ordered sub-sequences: children in the same lane are sequenced by rank (an earlier open sibling blocks a later one — see readiness in `06-issue-commands.md`); children in different lanes proceed in parallel (`model.go`). An empty key selects the default. Ordinary siblings share that lane. Under an epic with topic `unfiled`, each child with an empty key gets its own lane.
 
-Lane identity is `(epic, lane-string)` — the same lane spelling under two different epics is two different lanes. An issue with no parent, or whose parent is not a container, is a "lane of one" keyed by its own ID (`model.go`) — a top-level epic, under containment; a leaf reaches that arm only from a recovery rebuild of data from before the rule. Lanes render as `epic#lane` (the default lane as `epic#`), a solo lane as the bare issue ID (`model.go`). The lane is the unit a checkout can claim (see `08-claims-and-identity.md`).
+Lane identity includes a kind, an epic and a key. A shared lane uses the stored key within its epic. A ticket-specific Unfiled lane uses the ticket ID within the epic and stays distinct from an explicit lane with the same spelling. A standalone lane uses the issue ID without an epic when the parent is absent or is a non-container in restored data. The lane is the unit a checkout can claim (see `08-claims-and-identity.md`).
 
 ## Relations
 

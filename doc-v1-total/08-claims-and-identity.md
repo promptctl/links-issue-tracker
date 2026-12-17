@@ -35,7 +35,7 @@ The pair reaches the database through `Store.AttributeTo(streamToken)`: `app.Ope
 
 ## The claim unit and the derived value
 
-The unit a claim is held over is the **lane** (`model.LaneID`; see `01-data-model.md`): `(epic, lane-string)` for a child of an epic — the empty spelling included — or a "lane of one" keyed by the issue's own ID for a parentless issue or a child of a non-container parent (`internal/model/model.go`).
+A checkout claims a **lane** (`model.LaneID`, see `01-data-model.md`). Siblings with the same key share a lane, including the empty key in ordinary epics. Under an epic with topic `unfiled`, a child without a key has its own lane. Its siblings still get preference in `lit next` while remaining available to other checkouts. A standalone ticket has no epic and shares its lane with nobody.
 
 Derivation produces a **Standing** per lane, a sealed two-variant sum (`internal/claims/standing.go`):
 

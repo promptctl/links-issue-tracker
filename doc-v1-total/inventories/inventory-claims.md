@@ -59,18 +59,9 @@ type Activity struct {
 
 ### 1.4 The unit a claim is held over: `model.LaneID`
 
-```go
-type LaneID struct { epic string; key string; solo bool }
-```
-`internal/model/model.go`. Fields unexported; `LaneOf` is the only constructor (`internal/model/model.go`).
+Claims use the complete `model.LaneID` from [LaneOf](inventory-model.md#lane-identity). The kind distinguishes a ticket-specific lane inside an Unfiled epic from an explicit lane with the same key. Both retain the epic for routing. Only a standalone ticket has no epic.
 
-`LaneOf(issue, parent)` (`internal/model/model.go`):
-- `parent == nil` **or** `!parent.IsContainer()` → `LaneID{key: issue.ID, solo: true}` (a "lane of one" — a top-level epic under containment; a leaf reaches this arm only from restored data).
-- otherwise → `LaneID{epic: parent.ID, key: issue.Lane}`. An epic that declares no lanes is exactly one lane keyed by `""` (`internal/model/model.go`).
-
-`Epic()` / `Key()` accessors at `internal/model/model.go`. `String()`: solo → bare key; otherwise `epic + "#" + key`, so an epic's unnamed default lane renders `"E#"` (`internal/model/model.go`).
-
-Test coverage of the three shapes: epic-major lanes `TestLaneGranularity` (`internal/claims/claims_test.go`), cross-epic `TestCrossEpicDependencyClaimsOnlyItsOwnLane` (`internal/claims/claims_test.go`), solo `TestParentlessTicketIsItsOwnLane` (`internal/claims/claims_test.go`).
+See `TestLaneGranularity`, `TestCrossEpicDependencyClaimsOnlyItsOwnLane` and `TestParentlessTicketIsItsOwnLane` in `internal/claims/claims_test.go`.
 
 ---
 
@@ -570,7 +561,7 @@ The `%s` in both non-empty arms is the rows clause.
 **`poolPick.advice(place)`** (`internal/cli/next.go`) — `startAdvice(p.Row, p.Lane, place) + p.Scope.pickClause()`, the advice for every pick the global pool served. `focusScope.pickClause()` is the empty string for the zero scope and otherwise ``" (focused on %s: picked from the focus path alone — `lit next --all` to route over the whole queue)"`` on `describe()`, the goals joined by `", "`.
 
 **`LaneID.Describe() (string, bool)`** (`internal/model/model.go`) — three cases:
-- solo lane → `("", false)`. A solo lane is the ticket that names it, so any phrase for it only repeats what the surrounding sentence already said.
+- standalone or ticket-specific lane inside an epic → `("", false)`. The sentence already names the ticket.
 - empty key → `(fmt.Sprintf("the default lane of epic %s", l.epic), true)`.
 - otherwise → `(fmt.Sprintf("lane %s of epic %s", l.key, l.epic), true)`.
 

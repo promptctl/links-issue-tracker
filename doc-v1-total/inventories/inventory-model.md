@@ -644,7 +644,7 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
 | `Topic` | string | `topic` | |
 | `Assignee` | string | `assignee,omitempty` | owner, orthogonal to the status machine and preserved across every transition; the lifecycle leaf carries no assignee |
 | `Rank` | string | `rank` | |
-| `Lane` | string | `lane` | partitions an epic's children into parallel rank-ordered sub-sequences: same lane → sequenced by rank; different lanes → parallel. Empty string is the shared default lane (fully sequential). Meaningful only within an epic |
+| `Lane` | string | `lane` | partitions an epic's children into parallel rank-ordered sub-sequences: same lane → sequenced by rank; different lanes → parallel. An empty key selects the default, shared except in Unfiled where each ticket gets its own lane. Meaningful only within an epic |
 | `Labels` | `[]string` | `labels` | |
 | `CreatedAt` | `time.Time` | `created_at` | |
 | `UpdatedAt` | `time.Time` | `updated_at` | |
@@ -702,27 +702,16 @@ input surfaces) (`label.go`). Otherwise returns the normalized form.
   `pendingHydration`; the single centralized mutation path.
 
 ### Lane identity
-`type LaneID struct { epic, key string; solo bool }` — `model.go`. Fields
-unexported so `LaneOf` is the only construction route (`model.go`).
 
-`LaneOf(issue Issue, parent *Issue) LaneID` — `model.go`:
-- `parent == nil` **or** `!parent.IsContainer()` → `LaneID{key: issue.ID, solo: true}`
-  (a "lane of one"; a non-container parent scopes nothing, a shape only
-  restored data holds under containment — `model.go`).
-- otherwise → `LaneID{epic: parent.ID, key: issue.Lane}` — siblings sharing the
-  same `Lane` spelling (including the empty spelling) are one lane.
-- Reads no lifecycle, so it answers for an unhydrated issue (`model.go`).
-- Pinned by `TestLaneOfGroupsSiblingsBySpelling` (`lane_test.go`),
-  `TestLaneOfScopesToTheEpic`,
-  `TestLaneOfWithoutAnEpicIsALaneOfOne`,
-  `TestSoloLaneCannotCollideWithAnEpicLane`.
+`LaneOf(issue Issue, parent *Issue) LaneID` in `model.go` derives a comparable identity without reading lifecycle. Its private kind distinguishes three cases.
 
-Accessors: `Epic()` (`model.go`), `Key()` (`model.go`).
-`String()` — `model.go`: solo → the bare key (the issue id); otherwise
-`epic + "#" + key`, so an epic's unnamed default lane renders `"epic#"` and is
-never mistaken for the epic itself. Pinned by
-`TestLaneStringDistinguishesTheEpicFromItsDefaultLane` (`lane_test.go`) and
-`TestLaneAccessorsReportBothHalves`.
+| Parent and stored key | Epic | Key |
+| --- | --- | --- |
+| No container parent | None | Issue ID |
+| Unfiled epic and empty key | Parent ID | Issue ID |
+| Other children of an epic | Parent ID | Stored key, including the empty ordinary default |
+
+`Epic()` and `Key()` return the two values. An explicit lane key can match a ticket ID in the same epic. Compare the entire identity to keep those lanes separate. `String()` labels each kind for display. See `TestLaneOfGivesUnfiledChildrenIndependentDefaultLanes` and `TestLaneDescribeUsesProseWhereStringLabelsKind` in `lane_test.go`.
 
 ### Action dispatch
 `FrozenIssueError` — `model.go`: fields `ID string`, `Retention
