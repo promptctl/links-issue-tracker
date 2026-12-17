@@ -254,16 +254,30 @@ projected as its union with the remote backlog) and `take local` (whose marker
 commit's diff is the owner-approved discard of the remote-only issues). The
 reconcile is transparent for everything the rules can settle.
 
-The one class the rules cannot settle is a concurrent **free-text rewrite** —
+One case that requires an author is a concurrent **free-text rewrite** —
 title, description, agent prompt, or plan changed to different text on both sides. Those
 are the only fields a reader can genuinely *merge* (preserving both intents)
 rather than pick, so the reconcile commits nothing, leaves the local branch
 untouched (still diverged, still usable on local truth), and holds the conflict as
 a **prose-pending** state recorded on an automation trace for the agent surface to
-merge inline. Reverting a peer's semantic field is incoherent distrust, so every
-other field converges deterministically; prose is the only class an agent
-merges, and one of two that stop the reconcile — the other, below, cannot be
-merged by anyone.
+merge inline.
+
+## Concurrent rank changes
+
+Making room between ranks can rewrite many keys while keeping their order.
+An offline placement among those keys can end up far from its intended
+neighbors even if every merged key is unique.
+
+Before advancing the branch, reconcile compares the proposed order with
+each workspace's order among siblings. A peer that moved past an unchanged
+neighbor in the other workspace has its own placement. Within a gap where
+the keys all changed, Lit cannot always tell a move from a respace. If
+combining them would reverse a placement, Lit reports `rank_conflict`
+with the pair and the workspace whose order would be lost. The local
+branch stays intact. Compare `lit ls --columns id,rank` in both
+workspaces, agree on the placement and correct it before reconciling
+again. Independent inserts at the same key can still share the gap.
+Lit breaks the tie by ID and gives each issue a distinct key.
 
 ## Two tickets under one id
 

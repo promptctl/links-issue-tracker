@@ -977,12 +977,19 @@ func (s *Store) mergeAndReplay(ctx context.Context, result *storage.SyncReconcil
 		holdForCollisions(result, merged.Collisions)
 		return nil
 	}
-	if len(merged.Conflicts) > 0 {
+	proposed, ok := merged.Provisional()
+	if !ok {
 		// A record both sides hold with different content, under a
 		// declaration whose tie settles none: no settle policy may keep one
 		// side's row, so nothing is written and the data branch stays at
 		// localHead. [LAW:no-silent-failure]
 		return model.RecordConflictError{Conflicts: merged.Conflicts}
+	}
+	// [LAW:single-enforcer] Judge the live orders before asking anyone to
+	// resolve prose. A later placement can supersede a folded move, but
+	// resolving text cannot change a rank.
+	if err := checkRankMerge(base, ours, theirs, proposed); err != nil {
+		return err
 	}
 	settled, err := settle(merged)
 	if err != nil {

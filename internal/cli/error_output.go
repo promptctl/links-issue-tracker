@@ -106,6 +106,7 @@ var (
 	// persisting. [LAW:one-source-of-truth]
 	reasonMergeConflict         = commandReason{"merge_conflict", ExitConflict}
 	reasonOwnerApprovalRequired = commandReason{"owner_approval_required", ExitConflict}
+	reasonRankConflict          = commandReason{"rank_conflict", ExitConflict}
 	// Records two sides hold under one key with different content, which a
 	// sync, take or restore refuses to settle by keeping either side's row.
 	reasonRecordConflict        = commandReason{"record_conflict", ExitConflict}
@@ -199,6 +200,10 @@ func typedErrorReason(err error, unnamed commandReason) commandReason {
 	// Deterministic for the two sides as they stand: a retry meets the same
 	// pair of rows, so it must not reach the default's retry advice.
 	// [LAW:one-type-per-behavior]
+	var rankConflict store.RankConflictError
+	if errors.As(err, &rankConflict) {
+		return reasonRankConflict
+	}
 	var recordConflict model.RecordConflictError
 	if errors.As(err, &recordConflict) {
 		return reasonRecordConflict
@@ -463,6 +468,8 @@ func commandErrorRemediation(reason commandReason) string {
 		// or a read-out file's), so a remediation line here would be a
 		// drifting copy of it. Emit none. [LAW:one-source-of-truth]
 		return ""
+	case reasonRankConflict:
+		return "Compare the two workspaces with `lit ls --columns id,rank`. Agree on the order and correct the placement before retrying `lit sync reconcile`."
 	case reasonRecordConflict:
 		return "Do not retry unchanged — the two sides hold the records the message names with different content, nothing was written, and a retry meets the same pair."
 	case reasonRestoreWouldOverwrite:
