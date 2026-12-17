@@ -232,6 +232,9 @@ func (s *Store) removeRemote(ctx context.Context, owner refOwner, record *storag
 		}
 	}
 	if !record.OwnerHeld {
+		if err := forgetReceivedRefs(s.doltRootDir); err != nil {
+			return err
+		}
 		dropped, err := s.dropForkPoints(ctx, owner, nil)
 		s.forkPoints = append(s.forkPoints, dropped...)
 		if err != nil {
@@ -279,6 +282,11 @@ func (s *Store) SyncSetRemoteURL(ctx context.Context, name storage.RemoteName, u
 		return err
 	}
 	return s.runSyncMutation(ctx, func(ctx context.Context) error {
+		// [LAW:no-ambient-temporal-coupling] Even if the next fetch fails,
+		// switching back must refetch the refs this remove discards.
+		if err := forgetReceivedRefs(s.doltRootDir); err != nil {
+			return err
+		}
 		present, err := s.holdsRemote(ctx, name.String())
 		if err != nil {
 			return fmt.Errorf("re-point dolt remote %q: %w", name, err)
@@ -411,7 +419,7 @@ func (s *Store) SyncPull(ctx context.Context, remote storage.RemoteName, branch 
 	}
 	var result storage.SyncPullResult
 	err = s.withCommitLock(ctx, func(ctx context.Context) error {
-		recv, err := s.settleReceived(ctx, remote, branch)
+		recv, err := s.settleReceived(ctx, remote, branch, "")
 		if err != nil {
 			return err
 		}
@@ -598,7 +606,7 @@ func (s *Store) SyncReceive(ctx context.Context, remote storage.RemoteName, bran
 	if err := s.SyncFetch(ctx, remote); err != nil {
 		return storage.SyncReceiveResult{}, err
 	}
-	return s.SyncSettleReceived(ctx, remote, trimmedBranch)
+	return s.SyncSettleReceived(ctx, remote, trimmedBranch, "")
 }
 
 // SyncSettleReceived is SyncReceive without the fetch: it reads the tracking
@@ -606,7 +614,7 @@ func (s *Store) SyncReceive(ctx context.Context, remote storage.RemoteName, bran
 // (LandFetchedHead) — and lands on it when the local branch is strictly
 // behind it, first following a re-root the tracking ref reveals
 // (followRemoteReRoot). It contacts no network.
-func (s *Store) SyncSettleReceived(ctx context.Context, remote storage.RemoteName, branch string) (storage.SyncReceiveResult, error) {
+func (s *Store) SyncSettleReceived(ctx context.Context, remote storage.RemoteName, branch, landedHead string) (storage.SyncReceiveResult, error) {
 	trimmedBranch, err := requireSyncArg("branch", branch)
 	if err != nil {
 		return storage.SyncReceiveResult{}, err
@@ -614,7 +622,7 @@ func (s *Store) SyncSettleReceived(ctx context.Context, remote storage.RemoteNam
 	if err := s.followRemoteReRoot(ctx, remote, trimmedBranch, storage.SyncEntryReceive); err != nil {
 		return storage.SyncReceiveResult{}, err
 	}
-	return s.settleReceived(ctx, remote, trimmedBranch)
+	return s.settleReceived(ctx, remote, trimmedBranch, landedHead)
 }
 
 // settleReceived runs settleReceivedWithinLock as a sync mutation, joining a
@@ -626,11 +634,11 @@ func (s *Store) SyncSettleReceived(ctx context.Context, remote storage.RemoteNam
 // result standing, so the caller's reconcile and push go on, and the failure
 // is printed and lands on the event (SettledLastWrites).
 // [LAW:no-silent-failure] [LAW:nothing-unseen]
-func (s *Store) settleReceived(ctx context.Context, remote storage.RemoteName, branch string) (storage.SyncReceiveResult, error) {
+func (s *Store) settleReceived(ctx context.Context, remote storage.RemoteName, branch, landedHead string) (storage.SyncReceiveResult, error) {
 	var result storage.SyncReceiveResult
 	err := s.runSyncMutation(ctx, func(ctx context.Context) error {
 		var err error
-		result, err = s.settleReceivedWithinLock(ctx, remote, branch)
+		result, err = s.settleReceivedWithinLock(ctx, remote, branch, landedHead)
 		return err
 	})
 	if err != nil {
@@ -740,11 +748,17 @@ func (s *Store) strandedTables(ctx context.Context) (int, error) {
 // commit, so the reconcile's refusal has nothing to guard here, and the open
 // is the one place that decides what this binary may do with the store it
 // finds. [LAW:dataflow-not-control-flow] [LAW:nothing-unseen]
-func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.RemoteName, branch string) (storage.SyncReceiveResult, error) {
+func (s *Store) settleReceivedWithinLock(ctx context.Context, remote storage.RemoteName, branch, landedHead string) (storage.SyncReceiveResult, error) {
 	var result storage.SyncReceiveResult
 	fresh, err := s.freshnessOverEveryWrite(ctx, remote, branch)
 	if err != nil {
 		return result, err
+	}
+	// [LAW:no-silent-failure] Check the landing against the same freshness
+	// that decides the move, before recording a successful settle. A lost
+	// ref would otherwise look like a branch we had never fetched.
+	if landedHead != "" && fresh.RemoteHead != landedHead {
+		return result, fmt.Errorf("sync receive: %s/%s no longer tracks fetched head %s", remote, branch, landedHead)
 	}
 	result.Ahead, result.Behind = fresh.Ahead, fresh.Behind
 	result.OldestDivergedUnix = fresh.OldestDivergedUnix

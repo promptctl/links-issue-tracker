@@ -760,7 +760,7 @@ func TestTheReceiveRecordsTheForkPointOnTheLiveStore(t *testing.T) {
 
 	delta := openSyncOrFatal(t, ctx, f.delta)
 	defer func() { _ = delta.Close() }()
-	received, err := delta.SyncSettleReceived(ctx, remoteName(t, "origin"), "master")
+	received, err := delta.SyncSettleReceived(ctx, remoteName(t, "origin"), "master", "")
 	if err != nil {
 		t.Fatalf("SyncSettleReceived(delta) error = %v", err)
 	}

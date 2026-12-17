@@ -67,13 +67,12 @@ func writeStorageRecord(path string, payload []byte) error {
 }
 
 // forgetReceivedRefs removes the record; an already-absent record is the
-// desired end state, not a failure. Any other failure is returned: a rotation
-// that cannot forget what the old directory knew must not start, or the bug
-// this record's lifecycle exists to prevent comes back silently.
+// desired end state. A directory rotation or a remote change must not drop
+// the tracking refs while retaining proof that the store holds them.
 // [LAW:no-silent-failure]
 func forgetReceivedRefs(databasePath string) error {
 	if err := os.Remove(ReceivedRefsPath(databasePath)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("forget received-refs record before rotating the Dolt directory: %w", err)
+		return fmt.Errorf("forget received-refs record: %w", err)
 	}
 	return nil
 }

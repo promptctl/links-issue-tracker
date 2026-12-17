@@ -199,7 +199,7 @@ func TestLandFetchedHeadCarriesAClonesFetchToTheLiveStore(t *testing.T) {
 
 	st := f.openSync(f.live)
 	defer f.close(st)
-	result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master")
+	result, err := st.SyncSettleReceived(f.ctx, remoteName(t, "origin"), "master", landed.Head)
 	if err != nil {
 		t.Fatalf("SyncSettleReceived() error = %v", err)
 	}
@@ -395,7 +395,7 @@ func TestALandingNeverWindsTheLiveRefBackAcrossACut(t *testing.T) {
 		t.Fatalf("the live tracking ref is %s (%v); want the re-rooted head %s", ref, err, fired.ReRooted.Head)
 	}
 	assertCollected(t, ctx, st, under.Head)
-	result, err := st.SyncSettleReceived(ctx, remoteName(t, "origin"), "master")
+	result, err := st.SyncSettleReceived(ctx, remoteName(t, "origin"), "master", landed.Head)
 	if err != nil || result.State != storage.SyncReceiveUpToDate {
 		t.Fatalf("SyncSettleReceived() = %+v (%v); want up to date with the re-rooted remote", result, err)
 	}
