@@ -145,11 +145,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$SMOKE_GOCACHE"
+          mkdir -p "$PWD/.release-link-maps"
           docker run --rm \
             -v "$PWD":/go/src/app -w /go/src/app \
             -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
             -v "$SMOKE_GOCACHE":/gocache \
             -e GOCACHE=/gocache \
+            -e LIT_LINK_MAP_DIR=/go/src/app/.release-link-maps \
             lit-release-builder:smoke \
             build --single-target --snapshot --clean
           # The container ran as root, so /gocache is root-owned on the host
@@ -158,6 +160,17 @@ jobs:
           # dist/. [LAW:no-silent-failure] do it explicitly, not by hoping the save
           # tolerates root-owned files.
           sudo chown -R "$(id -u):$(id -g)" "$SMOKE_GOCACHE"
+
+      - name: Verify native notices against the pinned Zig distribution
+        run: |
+          docker run --rm -v "$PWD":/go/src/app:ro -w /go/src/app \
+            --entrypoint /bin/sh lit-release-builder:smoke scripts/verify-zig-runtime-notices.sh
+
+      - name: Verify Linux runtime linkage
+        run: |
+          set -euo pipefail
+          go run ./tools/licenses -check-link-map .release-link-maps/x86_64-linux-musl.map
+          sudo rm -rf .release-link-maps
 
       # Prove the artifact is the universal static binary we claim to ship, not
       # just that it compiled — and prove it by EXECUTION, on both libcs:

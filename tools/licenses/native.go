@@ -39,6 +39,18 @@ var muslLicenseText string
 //go:embed native/compiler-rt-LICENSE
 var compilerRTLicenseText string
 
+//go:embed native/llvm-version
+var llvmVersionText string // [LAW:one-source-of-truth] verified against the pinned Zig header
+
+//go:embed native/libcxx-LICENSE
+var libcxxLicenseText string
+
+//go:embed native/libcxxabi-LICENSE
+var libcxxabiLicenseText string
+
+//go:embed native/libunwind-LICENSE
+var libunwindLicenseText string
+
 // noticeRole says what one license identifier found in a native library's
 // embedded notice text IS, relative to the license lit distributes that library
 // under. It is a type rather than a remark because the three roles carry
@@ -147,6 +159,7 @@ type armEvidence struct {
 // renderer of the report or the bundle reads it, because those two identify a
 // component by the header they already print.
 type nativeLib struct {
+	archive     string // linked archive basename, when checked in the release link map
 	name        string
 	version     string
 	description string
@@ -292,6 +305,33 @@ var nativeLibs = []nativeLib{
 				covers: "Zig's own grant over lib/compiler_rt, and — separately — the MIT arm of the legacy LLVM dual license, which lit elects for the routines ported from pre-relicense sources"},
 			{identifier: "Apache-2.0", count: 2, role: roleGranted,
 				covers: "the LLVM grant over the routines Zig ported from llvm-project, counted twice because that license's own APPENDIX restates it as a header for attaching to a work"},
+		}},
+	{name: "libc++", version: strings.TrimSpace(llvmVersionText), archive: "libc++.a", license: "MIT AND Apache-2.0 WITH LLVM-exception", text: libcxxLicenseText,
+		description:     "LLVM libc++ C++ standard library.",
+		acknowledgement: acknowledgementConcluded,
+		note:            "LLVM libc++ is bundled by Zig 0.14.0 (lib/libcxx). LLVM grants Apache-2.0 WITH LLVM-exception and offers MIT or UIUC terms for legacy code. lit elects MIT for that legacy code.",
+		evidence:        []armEvidence{{token: "LLVM-exception", phrase: "---- LLVM Exceptions to the Apache 2.0 License ----"}},
+		findings: []noticeFinding{
+			{identifier: "Apache-2.0", count: 2, role: roleGranted, covers: "LLVM project code under Apache-2.0 with LLVM exceptions"},
+			{identifier: "MIT", count: 1, role: roleGranted, covers: "legacy libc++ code under the elected MIT grant"},
+		}},
+	{name: "libc++abi", version: strings.TrimSpace(llvmVersionText), archive: "libc++abi.a", license: "MIT AND Apache-2.0 WITH LLVM-exception", text: libcxxabiLicenseText,
+		description:     "LLVM C++ ABI support library.",
+		acknowledgement: acknowledgementConcluded,
+		note:            "Zig 0.14.0 bundles LLVM libc++abi with libc++. Its notice grants Apache-2.0 WITH LLVM-exception and offers MIT or UIUC terms for legacy code. lit elects MIT for that legacy code.",
+		evidence:        []armEvidence{{token: "LLVM-exception", phrase: "---- LLVM Exceptions to the Apache 2.0 License ----"}},
+		findings: []noticeFinding{
+			{identifier: "Apache-2.0", count: 2, role: roleGranted, covers: "LLVM project code under Apache-2.0 with LLVM exceptions"},
+			{identifier: "MIT", count: 1, role: roleGranted, covers: "legacy libc++abi code under the elected MIT grant"},
+		}},
+	{name: "libunwind", version: strings.TrimSpace(llvmVersionText), archive: "libunwind.a", license: "MIT AND Apache-2.0 WITH LLVM-exception", text: libunwindLicenseText,
+		description:     "LLVM stack unwinding support library.",
+		acknowledgement: acknowledgementConcluded,
+		note:            "Zig 0.14.0 bundles LLVM libunwind with the C++ runtime. Its notice grants Apache-2.0 WITH LLVM-exception and offers MIT or UIUC terms for legacy code. lit elects MIT for that legacy code.",
+		evidence:        []armEvidence{{token: "LLVM-exception", phrase: "---- LLVM Exceptions to the Apache 2.0 License ----"}},
+		findings: []noticeFinding{
+			{identifier: "Apache-2.0", count: 2, role: roleGranted, covers: "LLVM project code under Apache-2.0 with LLVM exceptions"},
+			{identifier: "MIT", count: 1, role: roleGranted, covers: "legacy libunwind code under the elected MIT grant"},
 		}},
 }
 

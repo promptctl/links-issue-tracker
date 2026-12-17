@@ -149,6 +149,14 @@ RUN for pair in \
         chmod +x "/usr/local/bin/zig-cc-${name}" "/usr/local/bin/zig-cxx-${name}"; \
     done
 
+# The Linux CC wrappers retain the actual link map during release validation.
+COPY build/zig-cc-linux.sh /usr/local/bin/zig-cc-linux
+RUN chmod +x /usr/local/bin/zig-cc-linux \
+    && ln -sf zig-cc-linux /usr/local/bin/zig-cc-x86_64-linux-musl \
+    && ln -sf zig-cc-linux /usr/local/bin/zig-cc-aarch64-linux-musl \
+    && ln -sf zig-cc-linux /usr/local/bin/zig-cxx-x86_64-linux-musl \
+    && ln -sf zig-cc-linux /usr/local/bin/zig-cxx-aarch64-linux-musl
+
 WORKDIR /tmp/icu-build
 RUN curl -fsSL \
       "https://github.com/unicode-org/icu/releases/download/release-${ICU_MAJOR}-${ICU_MINOR}/icu4c-${ICU_MAJOR}_${ICU_MINOR}-src.tgz" \

@@ -111,14 +111,21 @@ func main() {
 		reportPath = flag.String("report", "LICENSE-REPORT.md", "output path for the human-readable license report")
 		sbomPath   = flag.String("sbom", "", "output path for the CycloneDX SBOM (empty: skip SBOM generation)")
 		appVersion = flag.String("app-version", "", "lit version to record as the SBOM's subject component (empty: omit the version)")
+		linkMap    = flag.String("check-link-map", "", "verify C++ runtime archives in a Zig Linux link map")
 		check      = flag.Bool("check", false, "license-policy gate mode: verify every linked module's license against policy.json and exit non-zero on any violation; writes no artifacts")
 		graph      = flag.Bool("graph", false, "module-graph audit mode: classify every module `go list -m all` resolves — the set an auditor reading go.mod/go.sum sees, not just what the binary links — and report every license outside policy.json; writes no artifacts and does not gate")
 	)
 	flag.Parse()
 
-	op, err := selectMode(*check, *graph)
+	var selectedLinkMap *string
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "check-link-map" {
+			selectedLinkMap = linkMap
+		}
+	})
+	op, err := selectMode(*check, *graph, selectedLinkMap)
 	if err == nil {
-		err = op.run(*pkg, *bundlePath, *reportPath, *sbomPath, *appVersion, os.Stdout)
+		err = op.run(*pkg, *bundlePath, *reportPath, *sbomPath, *appVersion, *linkMap, os.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "licenses: %v\n", err)
@@ -139,6 +146,7 @@ const (
 	modeGenerate mode = iota // default: write bundle, report, and optionally SBOM
 	modeCheck                // -check: the CI license-policy gate over the link closure
 	modeGraph                // -graph: the module-graph audit over the whole build list
+	modeLinkMap              // -check-link-map: verify linked runtime archives
 )
 
 // selectMode is the boundary that turns the mutually-exclusive mode flags into
@@ -146,7 +154,16 @@ const (
 // than picking a winner. [LAW:parse-dont-validate] its output is a value that
 // could not have existed before the check, so nothing downstream re-examines
 // the flags or has to decide what two modes at once would mean.
-func selectMode(check, graph bool) (mode, error) {
+func selectMode(check, graph bool, linkMap *string) (mode, error) {
+	if linkMap != nil {
+		if *linkMap == "" {
+			return 0, fmt.Errorf("-check-link-map requires a path")
+		}
+		if check || graph {
+			return 0, fmt.Errorf("-check-link-map and -check or -graph select different operations")
+		}
+		return modeLinkMap, nil
+	}
 	// [LAW:no-silent-failure] `-check -graph` almost certainly means the
 	// operator wanted both audits and will otherwise believe they got them.
 	if check && graph {
@@ -164,8 +181,10 @@ func selectMode(check, graph bool) (mode, error) {
 // run dispatches the selected mode. Every mode takes the same arguments and
 // ignores what it does not need, so main() holds one call rather than a branch
 // whose arms drift apart. [LAW:dataflow-not-control-flow]
-func (m mode) run(pkg, bundlePath, reportPath, sbomPath, appVersion string, stdout io.Writer) error {
+func (m mode) run(pkg, bundlePath, reportPath, sbomPath, appVersion, linkMap string, stdout io.Writer) error {
 	switch m {
+	case modeLinkMap:
+		return checkLinkMap(linkMap)
 	case modeCheck:
 		return runCheck(pkg, stdout)
 	case modeGraph:
