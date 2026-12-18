@@ -3,11 +3,12 @@
 Each ticket lands as its **own** reviewable PR. Merging a ticket PR cuts **no**
 release; a release is cut by a dedicated `chore(release)` PR.
 
-## The repo never cites lit tickets
+## Code comments don't cite tickets
 
-No lit ticket id (`links-foo-abcd.xyz`) appears in any file in this repository:
-code, comments, docs, design docs, templates, skills, CI. Sweeping existing
-citations out is not a priority. Adding any is forbidden.
+A comment never points at a lit ticket (`see links-foo-abcd.xyz`) to explain
+code: the ticket closes and the pointer rots, so the comment states the reason
+itself. Ticket ids as data are fine. lit creates tickets, so examples, fixtures,
+test data and design-doc transcripts naturally contain them.
 
 ## The changelog is written once, at release
 
