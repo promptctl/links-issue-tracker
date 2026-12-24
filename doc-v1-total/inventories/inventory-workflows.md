@@ -206,7 +206,14 @@ Ticket <id> has been closed. Before moving on, take a moment to review related t
    `$HOME/.config/links-issue-tracker`, else `""` if the home dir cannot be determined
    (`internal/config/config.go`). An empty PathSpec contributes no layer at all
    (`internal/workflows/load.go`).
-3. **Embedded**: compiled into the binary via `//go:embed defaults/*.md`
+3. **Path**: each directory `LIT_WORKFLOW_PATH` lists (`config.WorkflowPathEnv`,
+   `internal/config/config.go`), split with `filepath.SplitList`, in listed order, an earlier entry
+   nearer → `templates.SourcePath` (`internal/workflows/load.go`). An empty entry is skipped and a
+   repeated entry is read once, at its first position. An entry `WorkflowRootProblem` refuses —
+   not absolute, containing the list separator, absent, or not a directory — is skipped with the
+   warning `LIT_WORKFLOW_PATH entry skipped: <problem>` (`internal/workflows/load.go`). The suite's
+   environment leaves the variable out (`config.PathEnvVars`).
+4. **Embedded**: compiled into the binary via `//go:embed defaults/*.md`
    (`internal/workflows/load.go`), rooted at `defaults` so entries walk with root-relative
    paths identical to the other two layers → `templates.SourceEmbedded`
    (`internal/templates/templates.go`). Today the tree contains five files: `done.md`
@@ -233,7 +240,9 @@ Ticket <id> has been closed. Before moving on, take a moment to review related t
 ### 2.3 Failure handling during load — Load can never fail
 
 `Load` returns a `Set`, no error (`internal/workflows/load.go`). Every problem is a `Warning`
-(`internal/workflows/workflows.go`) with `{Source, Path, Message}`:
+(`internal/workflows/workflows.go`) with `{Source, Path, Root, Message}`. `Root` is the layer's
+directory (empty for embedded), and `Location()` joins it with `Path`; a definition carries the
+same `Root` and `Location()`:
 
 | Condition | Message | Citation |
 |---|---|---|
@@ -503,14 +512,14 @@ plus a trailing newline (`internal/workflows/trace.go`):
   "entered": ["closed"],                // omitempty
   "exited": ["review"],                 // omitempty
   "fired": [
-    { "id": "needs-design-note", "source": "project", "path": "needs-design.md",
+    { "id": "needs-design-note", "source": "project", "path": "/repo/.lit/workflows/needs-design.md",
       "reasons": ["event:show_ticket", "label:needs-design"] }
   ]
 }
 ```
 
 `FiredDefinition` fields and their JSON tags: `id`, `source`, `path`, `reasons`
-(`internal/workflows/trace.go`). `fired` has no `omitempty`
+(`internal/workflows/trace.go`). `path` is the definition's `Location()`. `fired` has no `omitempty`
 (`internal/workflows/trace.go`). `recorded_at` uses `time.RFC3339Nano`
 (`internal/workflows/trace.go`).
 
@@ -522,15 +531,16 @@ Registered as a workspace-only command (no store access) at `internal/cli/regist
 
 - Summary: *"See the work lifecycle and the guidance active at each point (`workflows show <id>`
   resolved, `edit <id-or-point>` to customize, `dry-run` to explain a hypothetical)"*
-- GroupID `guidance`; declared subcommands for completion: `show`, `edit`, `dry-run`.
-- Run via `r.wsCmdPipeline(withWDAcquire(workflowsDispatch))` (`internal/cli/register.go`), i.e. it resolves a workspace from
-  the working directory but never opens the store (`internal/cli/register.go`,
-  `internal/cli/cli.go`).
+- GroupID `guidance`; declared subcommands for completion: `show`, `edit`, `dry-run`, `register`.
+- Run via `r.wsCmdPipeline(workflowsDispatch)` (`internal/cli/register.go`), i.e. it resolves a
+  workspace from the working directory but never opens the store (`internal/cli/register.go`,
+  `internal/cli/cli.go`) — except `register`, whose family row acquires with `workspaceFree`, so
+  it runs in any directory (`internal/cli/workflows.go`).
 
 Usage string (`internal/cli/workflows.go`):
 
 ```
-usage: lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]
+usage: lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>] | register <dir>]
 ```
 
 Routing (`internal/cli/workflows.go`): a help flag gives the family usage;
@@ -545,15 +555,16 @@ arity:
 | `show <id>` | one definition resolved, `positionals: 1` (`internal/cli/workflows.go`) |
 | `edit <id-or-point>` | scaffold/open, `positionals: 1` (`internal/cli/workflows.go`) |
 | `dry-run` | hypothetical, `positionals: 0` (`internal/cli/workflows_dryrun.go`) |
+| `register <dir>` | appends a `LIT_WORKFLOW_PATH` line to `$CLAUDE_ENV_FILE`, `positionals: 1` (`internal/cli/workflows_register.go`) |
 
-All four set `usage: workflowsUsage`. Overview, show, and edit register no flags
+The first four set `usage: workflowsUsage`; `register` sets its own. Overview, show, and edit register no flags
 beyond the implicit `--help`.
 
 ### 7.1 Bare `lit workflows` — the overview
 
 `renderWorkflowsOverview` (`internal/cli/workflows.go`) prints, in order:
 
-1. Header line: `lit workflows — work lifecycle guidance (project > global > embedded)`
+1. Header line: `lit workflows — work lifecycle guidance (project > global > path > embedded)`
    (`internal/cli/workflows.go`).
 2. Blank line + `Events` (`internal/cli/workflows.go`), then one line per catalog event in
    `Catalog()` order, indented 2 spaces (`internal/cli/workflows.go`).
@@ -594,8 +605,8 @@ Output is exactly (`internal/cli/workflows.go`):
 ```
 id: <id>
 name: <name or ->
-source: <project|global|embedded>
-path: <layer-relative path>
+source: <project|global|path|embedded>
+path: <the definition's Location(): its file's full path, or the embedded-relative path>
 labels: <comma-space joined, or ->
 states: <"state(when)" comma-space joined, or ->
 events: <comma-space joined, or ->
@@ -666,7 +677,7 @@ prints nothing when there are no warnings
 ```
 <blank line>
 Warnings (loaded but not fully active)
-  <source> <path>: <message>
+  <source> <location>: <message>
 ```
 
 Each warning is collapsed to one line by `strings.Join(strings.Fields(msg), " ")`, so an embedded
@@ -688,15 +699,15 @@ Pinned `internal/cli/workflows_test.go`.
   (`internal/cli/workflows_edit.go`).
 - **Source is `project`** → the file *is* the override; just print/open it, no rescaffold
   (`internal/cli/workflows_edit.go`; pinned `internal/cli/workflows_test.go`).
-- **Source is `global` or `embedded`** → refuse if the project path already exists
+- **Source is `global`, `path` or `embedded`** → refuse if the project path already exists
   (§8.3), read the raw bytes via `workflows.RawDefault`, write them **verbatim** to the project
   path, print
   `scaffolded override for "<id>" (was <source>) -> <path>`, then open/print
   (`internal/cli/workflows_edit.go`; pinned `internal/cli/workflows_test.go`).
 
-`workflows.RawDefault(source, relPath)` (`internal/workflows/scaffold.go`):
-- `global` → reads `<config.ConfigDir()>/workflows/<relPath>`; error
-  `read global workflow default %s: %w` (`internal/workflows/scaffold.go`).
+`workflows.RawDefault(def)` (`internal/workflows/scaffold.go`):
+- `global` or `path` → reads `def.Location()`; error
+  `read %s workflow default %s: %w` with the source and location (`internal/workflows/scaffold.go`).
 - `embedded` → reads from the embedded FS; error `read embedded workflow default %s: %w`
   (`internal/workflows/scaffold.go`).
 - `project` (or anything else) → error

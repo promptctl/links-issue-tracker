@@ -25,7 +25,7 @@ func runAppFamily(t testing.TB, f commandFamily[appSubcommand], ctx context.Cont
 // runWsFamily is runAppFamily for workspace-mode families, walking nested
 // families to the same depth wsFamilyCmd does.
 func runWsFamily(t testing.TB, f commandFamily[wsSubcommand], ctx context.Context, stdout io.Writer, ws workspace.Info, args []string) error {
-	l, rest, err := resolveWsLeaf(underInvocation(context.Background()), f, args)
+	l, _, rest, err := resolveWsLeaf(underInvocation(context.Background()), f, args)
 	if err != nil {
 		return err
 	}

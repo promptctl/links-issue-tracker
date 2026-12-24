@@ -49,7 +49,7 @@ func editExistingDefinition(inv Invocation, ws workspace.Info, def workflows.Def
 	if err := refuseExistingFile(projectPath, def.ID); err != nil {
 		return err
 	}
-	raw, err := workflows.RawDefault(inv.Env, def.Source, def.Path)
+	raw, err := workflows.RawDefault(def)
 	if err != nil {
 		return err
 	}

@@ -6,37 +6,33 @@ import (
 	"os"
 	"strings"
 
-	"github.com/promptctl/links-issue-tracker/internal/environ"
 	"github.com/promptctl/links-issue-tracker/internal/templates"
 )
 
-// RawDefault returns the unparsed bytes of a definition as authored at a
-// given non-project layer, keyed the same way Load resolves it: relPath is
-// the layer-relative path Definition.Path carries. `lit workflows edit`
-// scaffolds a project override by copying this verbatim, so the override
-// starts as an exact copy of what's currently active rather than a
-// re-derived reconstruction that could drift from the authored file.
-// [LAW:one-source-of-truth]
+// RawDefault returns the unparsed bytes of a definition as authored at its
+// non-project layer. `lit workflows edit` scaffolds a project override by
+// copying this verbatim, so the override starts as an exact copy of what's
+// currently active rather than a re-derived reconstruction that could drift
+// from the authored file. [LAW:one-source-of-truth]
 //
 // The project layer has no raw default to copy from — it IS the override
-// target — so passing templates.SourceProject is a caller error.
-func RawDefault(env environ.Env, source templates.Source, relPath string) ([]byte, error) {
-	switch source {
-	case templates.SourceGlobal:
-		path := globalWorkflowsDir(env).Join(relPath)
-		raw, err := os.ReadFile(path.String())
-		if err != nil {
-			return nil, fmt.Errorf("read global workflow default %s: %w", path, err)
-		}
-		return raw, nil
+// target — so passing a project definition is a caller error.
+func RawDefault(def Definition) ([]byte, error) {
+	switch def.Source {
+	case templates.SourceProject:
+		return nil, fmt.Errorf("workflows: no raw default for the %s layer (it is the override target, not a source to copy from)", def.Source)
 	case templates.SourceEmbedded:
-		raw, err := fs.ReadFile(embeddedDefaultsFS, relPath)
+		raw, err := fs.ReadFile(embeddedDefaultsFS, def.Path)
 		if err != nil {
-			return nil, fmt.Errorf("read embedded workflow default %s: %w", relPath, err)
+			return nil, fmt.Errorf("read embedded workflow default %s: %w", def.Path, err)
 		}
 		return raw, nil
 	default:
-		return nil, fmt.Errorf("workflows: no raw default for the %s layer (it is the override target, not a source to copy from)", source)
+		raw, err := os.ReadFile(def.Location())
+		if err != nil {
+			return nil, fmt.Errorf("read %s workflow default %s: %w", def.Source, def.Location(), err)
+		}
+		return raw, nil
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 // definitions itself — that stays match.go/load.go's job — so this file is
 // pure presentation over an already-resolved Set. [LAW:single-enforcer]
 
-const workflowsUsage = "usage: lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]"
+const workflowsUsage = "usage: lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>] | register <dir>]"
 
 // workflowsFamily is the named surface under `workflows`: one definition
 // resolved (`show <id>`), an override scaffolded or opened (`edit
@@ -34,6 +34,9 @@ var workflowsFamily = commandFamily[wsSubcommand]{
 		{name: "show", payload: wsSubcommand{declare: workflowsShowLeaf}},
 		{name: "edit", payload: wsSubcommand{declare: workflowsEditLeaf}},
 		{name: "dry-run", payload: wsSubcommand{declare: workflowsDryRunLeaf}},
+		// register runs from a SessionStart hook in whatever directory the
+		// session starts in, lit workspace or not.
+		{name: "register", payload: wsSubcommand{declare: workflowsRegisterLeaf, acquire: workspaceFree}},
 	},
 }
 
@@ -48,12 +51,12 @@ var workflowsFamily = commandFamily[wsSubcommand]{
 // flag, exactly as a nested family's bare path is (`lit sync reconcile`). A
 // top-level command has no owning subcommandRow to carry `bare`, so that
 // pairing is stated here instead. [LAW:dataflow-not-control-flow]
-func workflowsDispatch(ctx context.Context, args []string) (wsLeaf, []string, error) {
+func workflowsDispatch(ctx context.Context, args []string) (wsLeaf, wsAcquire, []string, error) {
 	if len(args) > 0 && isHelpFlag(args[0]) {
-		return wsLeaf{}, nil, *workflowsFamily.help()
+		return wsLeaf{}, nil, nil, *workflowsFamily.help()
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return workflowsOverviewLeaf(), args, nil
+		return workflowsOverviewLeaf(), acquireFromWD, args, nil
 	}
 	return resolveWsLeaf(ctx, workflowsFamily, args)
 }
@@ -145,7 +148,7 @@ func renderWorkflowsOverview(w io.Writer, set workflows.Set, statuses model.Stat
 	// Every point lists its definitions least specific first, so a project
 	// file reads last at the point it shares with the defaults.
 	defs := set.DefinitionsByLayer()
-	if _, err := fmt.Fprintln(w, "lit workflows — work lifecycle guidance (project > global > embedded)"); err != nil {
+	if _, err := fmt.Fprintln(w, "lit workflows — work lifecycle guidance (project > global > path > embedded)"); err != nil {
 		return err
 	}
 
@@ -260,7 +263,7 @@ func printWorkflowWarnings(w io.Writer, warnings []workflows.Warning) error {
 		// One line per warning even when the underlying cause (a yaml parse
 		// error, say) embeds newlines of its own.
 		message := strings.Join(strings.Fields(warning.Message), " ")
-		if _, err := fmt.Fprintf(w, "  %s %s: %s\n", warning.Source, warning.Path, message); err != nil {
+		if _, err := fmt.Fprintf(w, "  %s %s: %s\n", warning.Source, warning.Location(), message); err != nil {
 			return err
 		}
 	}
@@ -279,7 +282,7 @@ func renderWorkflowDefinition(w io.Writer, set workflows.Set, id string) error {
 		{"id", def.ID},
 		{"name", orDash(def.Name)},
 		{"source", string(def.Source)},
-		{"path", def.Path},
+		{"path", def.Location()},
 		{"labels", orDash(strings.Join(def.Labels, ", "))},
 		{"states", orDash(formatStateActivations(def.States))},
 		{"events", orDash(formatEvents(def.Events))},

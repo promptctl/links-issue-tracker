@@ -43,11 +43,12 @@ Ticket <id> has been closed. Before moving on, take a moment to review related t
 
 ## Layers, loading, and override
 
-Definitions load from three layers, nearest first (`load.go`):
+Definitions load from four layers, nearest first (`load.go`):
 
 1. **Project** — `<workspaceRoot>/.lit/workflows/`
 2. **Global** — `<config-dir>/workflows/`, where the config dir is `$XDG_CONFIG_HOME/links-issue-tracker` if set, else `$HOME/.config/links-issue-tracker`; if no home dir can be determined the layer contributes nothing (`internal/config/config.go`, `load.go`)
-3. **Embedded** — compiled into the binary via `go:embed`; today five files, `done.md` and the four `phase-*.md` (`load.go`)
+3. **Path** — each directory `LIT_WORKFLOW_PATH` lists, separated as `PATH` is, an earlier entry nearer; empty entries are skipped, a repeated entry is read once, and an entry that is not an absolute path to a directory is skipped with a warning (`load.go`). `lit workflows register <dir>`, run from a Claude Code plugin's SessionStart hook, appends `<dir>` to it for the session (`workflows_register.go`)
+4. **Embedded** — compiled into the binary via `go:embed`; today five files, `done.md` and the four `phase-*.md` (`load.go`)
 
 Within a layer, discovery walks the root recursively; a file participates iff its path ends in `.md` (case-sensitive — `.MD` does not); the folder hierarchy carries no activation meaning and only seeds the default ID; walk order is lexical, making within-layer conflicts deterministic (`load.go`).
 
@@ -63,6 +64,7 @@ Within a layer, discovery walks the root recursively; a file participates iff it
 | inert definition | `no activation keys (labels/states/events): definition is inert and will never fire` |
 | unknown event | `unknown event %q: not in this lit's catalog, will never fire here` |
 | duplicate ID within one layer | `duplicate id %q (already defined by %s): file ignored` |
+| unusable `LIT_WORKFLOW_PATH` entry | `LIT_WORKFLOW_PATH entry skipped: <problem>` |
 
 **Override semantics** (`load.go`): within a layer, first file in lexical order claims an ID and later claimants are ignored with a warning. Across layers, the nearest layer to claim an ID wins outright and farther layers' definitions with that ID are skipped *silently* — that is the override feature. Override replaces wholly, never merges fields: a project `id: done` file replaces the embedded default including its body. Because the default ID is the layer-relative path, a file at the same relative path in a nearer layer overrides without an explicit `id`. The resolved set is sorted by ID ascending, and warnings accumulate from all layers, including overridden ones.
 
@@ -169,22 +171,26 @@ Record shape (`internal/workflows/trace.go`), marshaled indented with a trailing
 Registered as a workspace-only command — it resolves a workspace from the working directory (`internal/cli/register.go`); the overview and `edit` read the store's config in force for its status set through `engine.PeekConfigInForce`, which neither migrates nor waits (`workspaceStatuses`, `internal/cli/workflows.go`). Usage:
 
 ```
-lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]
+lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>] | register <dir>]
 ```
 
-Routing: no positionals → overview; `show <id>`; `edit <id-or-point>`; `dry-run`; anything else is a usage error (exit 2) (`internal/cli/workflows.go`). Overview, show, and edit take no flags — any flag-shaped token there is a usage error.
+Routing: no positionals → overview; `show <id>`; `edit <id-or-point>`; `dry-run`; `register <dir>`; anything else is a usage error (exit 2) (`internal/cli/workflows.go`). Overview, show, and edit take no flags — any flag-shaped token there is a usage error.
 
-**Overview** (`workflows.go`) prints, in order: the header `lit workflows — work lifecycle guidance (project > global > embedded)`; an `Events` spine (the full catalog, always, bound or not, in catalog order); a `States` spine (the statuses of the set in force, in `StatusSet.Names` order — not-started, then active, then finished, each in declared order; `open`, `plan`, `impl`, `review`, `merge`, `closed` under the default set — then any other state a loaded definition binds, alphabetically, each with `enter`/`exit` sub-lines); a `Labels` spine (every label any definition binds — not every label used on tickets — deduped and sorted, or `(none bound)`); then warnings. Each spine point shows the bound definitions as `<id> "<name>" (<source>)` refs, least specific layer first (embedded, then global, then project; `DefinitionsByLayer` in `workflows.go`), and a definition appears at every point it binds. Dispatch does not use this order: `Matching` keeps the ID order of `Set.Definitions`, so injected guidance is unchanged. The warnings section, printed only on the overview and only when non-empty, is headed `Warnings (loaded but not fully active)` in the same layer order (`WarningsByLayer`) with each warning collapsed to one line.
+**Overview** (`workflows.go`) prints, in order: the header `lit workflows — work lifecycle guidance (project > global > path > embedded)`; an `Events` spine (the full catalog, always, bound or not, in catalog order); a `States` spine (the statuses of the set in force, in `StatusSet.Names` order — not-started, then active, then finished, each in declared order; `open`, `plan`, `impl`, `review`, `merge`, `closed` under the default set — then any other state a loaded definition binds, alphabetically, each with `enter`/`exit` sub-lines); a `Labels` spine (every label any definition binds — not every label used on tickets — deduped and sorted, or `(none bound)`); then warnings. Each spine point shows the bound definitions as `<id> "<name>" (<source>)` refs, least specific layer first (embedded, then path, then global, then project; `DefinitionsByLayer` in `workflows.go`), and a definition appears at every point it binds. Dispatch does not use this order: `Matching` keeps the ID order of `Set.Definitions`, so injected guidance is unchanged. The warnings section, printed only on the overview and only when non-empty, is headed `Warnings (loaded but not fully active)` in the same layer order (`WarningsByLayer`) with each warning collapsed to one line.
 
-**`show <id>`** prints exactly `id:`, `name:` (`-` when empty), `source:`, `path:`, `labels:`, `states:` (as `state(when)`), `events:`, a `---` separator, then the body (`workflows.go`). Unknown ID → validation error naming the id, exit 3; missing ID → usage error.
+**`show <id>`** prints exactly `id:`, `name:` (`-` when empty), `source:`, `path:` (the file's full path; embedded-relative for an embedded definition), `labels:`, `states:` (as `state(when)`), `events:`, a `---` separator, then the body (`workflows.go`). Unknown ID → validation error naming the id, exit 3; missing ID → usage error.
 
 **`dry-run`** builds a hypothetical occasion from `--event`, repeatable `--label`, repeatable `--enter`, repeatable `--exit`, `--issue` — **verbatim, with no canonicalization**, so `--label Needs-Design` will not match a canonicalized definition label (`workflows_dryrun.go`). Output: an `occasion:` line summarizing the inputs (`-` for unset), then `Fired (<n>)` with `(none)` or, per match, the definition ref, its match reasons, and its interpolated body indented 4 spaces. An `--enter` or `--exit` state the workspace's status set does not define is refused, exit 3: no ticket there can enter or exit it. Dry-run never writes a firing trace, and reads the store only to peek at the status set in force (`workflows_dryrun.go`). Stray positionals and unknown flags are usage errors.
+
+## `lit workflows register` — a plugin's directory for the session
+
+`register <dir>` appends one line to the file `$CLAUDE_ENV_FILE` names; Claude Code sources that file before every Bash command of the session, and the line adds `<dir>` to the end of `LIT_WORKFLOW_PATH`, leaving the entries already there in place (`workflows_register.go`, `register.go` in `internal/workflows`). A Claude Code plugin runs it from a SessionStart hook with `"${CLAUDE_PLUGIN_ROOT}/workflows"`, so the plugin's definitions load as the path layer in exactly the sessions the plugin is enabled in, from its current install. It acquires no workspace — its family row's `acquire` is `workspaceFree` — and prints nothing on success, because a SessionStart hook's stdout joins the session's context. It refuses with a validation error (exit 3), writing nothing, when `CLAUDE_ENV_FILE` is unset or `<dir>` fails the same `WorkflowRootProblem` check the loader applies.
 
 ## `lit workflows edit` — scaffolding
 
 `edit <target>` branches on whether the target is a loaded definition ID (`workflows_edit.go`).
 
-**Existing ID**: if its source is `project`, the file is the override — it is printed/opened directly. If its source is `global` or `embedded`, the raw default bytes are copied verbatim to `<RootDir>/.lit/workflows/<path>` (refusing if that path exists — see no-clobber), with the notice `scaffolded override for "<id>" (was <source>) -> <path>`, then opened (`workflows_edit.go`). Raw-default read failures surface as `read global workflow default <path>: <err>` / `read embedded workflow default <path>: <err>`; asking for a raw default from the `project` layer is an error by construction — `workflows: no raw default for the project layer (it is the override target, not a source to copy from)` (`scaffold.go`).
+**Existing ID**: if its source is `project`, the file is the override — it is printed/opened directly. If its source is `global`, `path` or `embedded`, the raw default bytes are copied verbatim to `<RootDir>/.lit/workflows/<path>` (refusing if that path exists — see no-clobber), with the notice `scaffolded override for "<id>" (was <source>) -> <path>`, then opened (`workflows_edit.go`). Raw-default read failures surface as `read <global|path> workflow default <path>: <err>` / `read embedded workflow default <path>: <err>`; asking for a raw default from the `project` layer is an error by construction — `workflows: no raw default for the project layer (it is the override target, not a source to copy from)` (`scaffold.go`).
 
 **Not a loaded ID** — the target is classified as a lifecycle "point", in fixed order (`workflows_edit.go`):
 

@@ -190,9 +190,25 @@ func syncCadenceValues() string {
 
 const globalConfigPathEnv = "LIT_CONFIG_GLOBAL_PATH"
 
-// PathEnvVars is every environment variable that names a config file in
-// place of the one lit would otherwise read.
-func PathEnvVars() []string { return []string{globalConfigPathEnv} }
+// WorkflowPathEnv lists extra workflow layer roots, separated as PATH is. A
+// Claude Code plugin's SessionStart hook adds its own directory with `lit
+// workflows register`, so the plugin's definitions are active exactly while
+// the plugin is.
+const WorkflowPathEnv = "LIT_WORKFLOW_PATH"
+
+// ClaudeEnvFileEnv names the file Claude Code gives a SessionStart hook: each
+// line the hook appends is sourced before every Bash command of the session.
+// `lit workflows register` appends to it.
+const ClaudeEnvFileEnv = "CLAUDE_ENV_FILE"
+
+// PathEnvVars is every environment variable that points lit at a file or
+// directory of the user's own: a config file in place of the one lit would
+// otherwise read, extra workflow directories, and the session file `lit
+// workflows register` writes. Test suites leave them all out, so no test reads
+// or writes what a developer's shell or Claude session points at.
+func PathEnvVars() []string {
+	return []string{globalConfigPathEnv, WorkflowPathEnv, ClaudeEnvFileEnv}
+}
 
 // appDirName is lit's directory under each XDG base directory.
 // [LAW:one-source-of-truth]

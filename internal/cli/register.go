@@ -549,6 +549,17 @@ type wsSubcommand struct {
 	declare wsLeafFn
 	nested  *commandFamily[wsSubcommand]
 	bare    wsLeafFn
+	// acquire is what declare's leaf acquires with; nil is the working
+	// directory's workspace, which every leaf but a workspace-free one needs.
+	acquire wsAcquire
+}
+
+// acquisition is the acquire a resolved leaf row runs with.
+func (s wsSubcommand) acquisition() wsAcquire {
+	if s.acquire == nil {
+		return acquireFromWD
+	}
+	return s.acquire
 }
 
 // nestedWsRow is a workspace row that is itself a command group, with bare as
@@ -562,27 +573,34 @@ func nestedWsRow(name string, family *commandFamily[wsSubcommand], bare wsLeafFn
 }
 
 // resolveWsLeaf walks a workspace family — to any depth — down to the leaf the
-// argv names, returning it with the argv left for that leaf to parse. The whole
+// argv names, returning it with what it acquires with and the argv left for
+// that leaf to parse. The whole
 // walk is table lookups and pure declarations, so a help request nested two
 // families deep (`lit sync reconcile take --help`) is still resolved, declared,
 // and answered with no workspace, sync store, or app open. [LAW:one-way-deps]
 // resolution flows strictly downward through the tables; no level reaches back
 // for a resource to decide the next.
-func resolveWsLeaf(ctx context.Context, f commandFamily[wsSubcommand], args []string) (wsLeaf, []string, error) {
+func resolveWsLeaf(ctx context.Context, f commandFamily[wsSubcommand], args []string) (wsLeaf, wsAcquire, []string, error) {
 	sub, err := f.resolve(ctx, args)
 	if err != nil {
-		return wsLeaf{}, nil, err
+		return wsLeaf{}, nil, nil, err
 	}
 	rest := args[1:]
 	if sub.nested == nil {
-		return sub.declare(), rest, nil
+		return sub.declare(), sub.acquisition(), rest, nil
 	}
 	// A bare path is the nested family's default action, selected by the absence
 	// of a subcommand name rather than by a flag. [LAW:dataflow-not-control-flow]
 	if sub.bare != nil && (len(rest) == 0 || strings.HasPrefix(rest[0], "-")) {
-		return sub.bare(), rest, nil
+		return sub.bare(), acquireFromWD, rest, nil
 	}
 	return resolveWsLeaf(ctx, *sub.nested, rest)
+}
+
+// workspaceFree is the acquire of a leaf that reads no workspace: it succeeds
+// anywhere, with the zero workspace, which such a leaf never reads.
+func workspaceFree(context.Context, io.Writer, environ.Env, WorkingDir) (workspace.Info, error) {
+	return workspace.Info{}, nil
 }
 
 // wsCmdPipeline is appCmdPipeline's workspace-mode twin: it seals the
@@ -639,7 +657,7 @@ func withWDAcquire(dispatch func(args []string) (wsLeaf, []string, error)) func(
 // wsFamilyCmd is familyCmd for workspace-mode families: the family table
 // rejects bad paths, and the leaf it yields declares the surface help answers.
 func (r *commandRegistrar) wsFamilyCmd(f commandFamily[wsSubcommand]) CommandRunner {
-	return r.wsCmdPipeline(withWDAcquire(func(args []string) (wsLeaf, []string, error) { return resolveWsLeaf(r.ctx, f, args) }))
+	return r.wsCmdPipeline(func(args []string) (wsLeaf, wsAcquire, []string, error) { return resolveWsLeaf(r.ctx, f, args) })
 }
 
 func (r *commandRegistrar) wsCmd(declare wsLeafFn) CommandRunner {
@@ -702,7 +720,7 @@ func commandSpecs(ctx context.Context, inv Invocation) []CommandSpec {
 		{Name: "quickstart", Summary: "Agent quickstart workflow", GroupID: "guidance",
 			Run: r.wsCmd(quickstartLeaf)},
 		{Name: "workflows", Summary: "See the work lifecycle and the guidance active at each point (`workflows show <id>` resolved, `edit <id-or-point>` to customize, `dry-run` to explain a hypothetical)", GroupID: "guidance",
-			Run: r.wsCmdPipeline(withWDAcquire(func(args []string) (wsLeaf, []string, error) { return workflowsDispatch(r.ctx, args) })), Subcommands: workflowsFamily.subcommandSpecs()},
+			Run: r.wsCmdPipeline(func(args []string) (wsLeaf, wsAcquire, []string, error) { return workflowsDispatch(r.ctx, args) }), Subcommands: workflowsFamily.subcommandSpecs()},
 		{Name: "completion", Summary: "Generate shell completion script", GroupID: "guidance",
 			Run: completionRun, Subcommands: completionFamily.subcommandSpecs()},
 		{Name: "version", Summary: "Print binary version, build metadata, and supported schema range", GroupID: "guidance",

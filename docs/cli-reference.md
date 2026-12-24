@@ -1496,7 +1496,7 @@ Mutation commands point back here at the moment of need: the text success output
 ### `lit workflows`
 
 ```text
-lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>]]
+lit workflows [show <id> | edit <id-or-point> | dry-run [--event <name>] [--label <name>]... [--enter <state>]... [--exit <state>]... [--issue <id>] | register <dir>]
 ```
 
 See [Workflows](workflows.md) for what the feature is, and run `lit workflows --help`
@@ -1517,6 +1517,11 @@ the status the ticket was in and enters the one it moved to: `lit start` from
 open exits `open` and enters `plan`. A definition bound to a state the
 workspace does not define never fires there, and bare `lit workflows` lists it
 under Warnings.
+`register <dir>` is for a Claude Code plugin's SessionStart hook: it appends a line to
+`$CLAUDE_ENV_FILE` that adds `<dir>` to `LIT_WORKFLOW_PATH` for the rest of the session,
+so the definitions under `<dir>` load as the `path` layer, below project and global and
+above embedded. It needs no workspace, prints nothing on success, and refuses (exit 3)
+when `CLAUDE_ENV_FILE` is unset or `<dir>` is not an absolute path to a directory.
 
 ### `lit completion`
 

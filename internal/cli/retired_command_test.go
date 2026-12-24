@@ -141,7 +141,7 @@ func TestRetiredSubcommandAnswersInAnyFamily(t *testing.T) {
 	}
 	for _, args := range [][]string{{"old"}, {"old", "--help"}} {
 		ctx := telemetry.With(context.Background(), telemetry.Begin(telemetry.Event{Event: "lit fam"}))
-		_, _, err := resolveWsLeaf(ctx, family, args)
+		_, _, _, err := resolveWsLeaf(ctx, family, args)
 		var retired RetiredCommandError
 		if !errors.As(err, &retired) || retired.Command != "fam old" {
 			t.Errorf("resolveWsLeaf(%q) error = %v (%T), want RetiredCommandError for %q", args, err, err, "fam old")
