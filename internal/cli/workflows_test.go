@@ -14,6 +14,18 @@ import (
 // writeCLIWorkflow authors a workflow definition file under the current
 // workspace's .lit/workflows, mirroring writeProjectWorkflow's shape for
 // tests that only need a workspace.Info (no *app.App / store).
+// projectWorkflowFile is where lit reports a project-layer file: under the
+// workspace root as lit resolves it, symlinks and all (macOS's /var is
+// /private/var).
+func projectWorkflowFile(t *testing.T, workspaceRoot string, rel ...string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%s) error = %v", workspaceRoot, err)
+	}
+	return filepath.Join(append([]string{resolved, ".lit", "workflows"}, rel...)...)
+}
+
 func writeCLIWorkflow(t *testing.T, workspaceRoot, rel, content string) {
 	t.Helper()
 	path := filepath.Join(workspaceRoot, ".lit", "workflows", filepath.FromSlash(rel))
@@ -84,7 +96,7 @@ func TestWorkflowsOverviewWarnsOfAStateNoStatusReaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(workflows) error = %v", err)
 	}
-	if !strings.Contains(output, `project verify.md: its enter binding never fires: "verify" is not a status of this workspace (statuses: open, plan, impl, review, merge, closed)`) {
+	if !strings.Contains(output, `project `+projectWorkflowFile(t, root, "verify.md")+`: its enter binding never fires: "verify" is not a status of this workspace (statuses: open, plan, impl, review, merge, closed)`) {
 		t.Fatalf("workflows output = %q, want the verify binding warned of", output)
 	}
 }
@@ -105,7 +117,7 @@ func TestWorkflowsOverviewFlagsMalformedFileAsAWarning(t *testing.T) {
 	if !strings.Contains(output, "\nWarnings (loaded but not fully active)\n") {
 		t.Fatalf("workflows output = %q, want a Warnings section", output)
 	}
-	if !strings.Contains(output, "project broken.md: invalid frontmatter:") {
+	if !strings.Contains(output, "project "+projectWorkflowFile(t, root, "broken.md")+": invalid frontmatter:") {
 		t.Fatalf("workflows output = %q, want the malformed file named with its layer and path", output)
 	}
 	if strings.Contains(output, "invalid frontmatter:\n") {
@@ -129,7 +141,7 @@ func TestWorkflowsShowResolvesOneDefinition(t *testing.T) {
 		"id: need-design-note",
 		"name: Need Design Reminder",
 		"source: project",
-		"path: design/reminder.md",
+		"path: " + projectWorkflowFile(t, root, "design", "reminder.md"),
 		"labels: need-design",
 		"events: show_ticket",
 		"---\nNeeds a design pass.",
@@ -195,7 +207,7 @@ func TestWorkflowsEditScaffoldsFreshEventPoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run(workflows edit work_started) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "work_started.md")
+	path := projectWorkflowFile(t, root, "work_started.md")
 	if !strings.Contains(output, path) {
 		t.Fatalf("workflows edit output = %q, want it to name %q", output, path)
 	}
@@ -220,7 +232,7 @@ func TestWorkflowsEditScaffoldsFreshStateExitPoint(t *testing.T) {
 	if _, err := runLit(t, root, "workflows", "edit", "closed:exit"); err != nil {
 		t.Fatalf("Run(workflows edit closed:exit) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "closed_exit.md")
+	path := projectWorkflowFile(t, root, "closed_exit.md")
 	content, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, readErr)
@@ -242,7 +254,7 @@ func TestWorkflowsEditScaffoldsFreshStateExitPointWithColonInStateName(t *testin
 	if _, err := runLit(t, root, "workflows", "edit", "deploy:staging:enter"); err != nil {
 		t.Fatalf("Run(workflows edit deploy:staging:enter) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "deploy-staging.md")
+	path := projectWorkflowFile(t, root, "deploy-staging.md")
 	content, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, readErr)
@@ -262,7 +274,7 @@ func TestWorkflowsEditScaffoldsFreshLabelPointAsFallback(t *testing.T) {
 	if _, err := runLit(t, root, "workflows", "edit", "needs-design"); err != nil {
 		t.Fatalf("Run(workflows edit needs-design) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "needs-design.md")
+	path := projectWorkflowFile(t, root, "needs-design.md")
 	content, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, readErr)
@@ -284,7 +296,7 @@ func TestWorkflowsEditScaffoldsFreshStateWithCommaAsOneStateActivation(t *testin
 	if _, err := runLit(t, root, "workflows", "edit", "foo,bar:enter"); err != nil {
 		t.Fatalf("Run(workflows edit foo,bar:enter) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "foo-bar.md")
+	path := projectWorkflowFile(t, root, "foo-bar.md")
 	content, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, readErr)
@@ -313,7 +325,7 @@ func TestWorkflowsEditOverridesEmbeddedDefaultVerbatim(t *testing.T) {
 	if _, err := runLit(t, root, "workflows", "edit", "done"); err != nil {
 		t.Fatalf("Run(workflows edit done) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "done.md")
+	path := projectWorkflowFile(t, root, "done.md")
 	content, readErr := os.ReadFile(path)
 	if readErr != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, readErr)
@@ -340,7 +352,7 @@ func TestWorkflowsEditOverridesEmbeddedDefaultVerbatim(t *testing.T) {
 func TestWriteWorkflowScaffoldEnforcesNoClobberEvenPastTheFastPathCheck(t *testing.T) {
 	t.Parallel()
 	root := tempRepo(t)
-	path := filepath.Join(root, ".lit", "workflows", "race.md")
+	path := projectWorkflowFile(t, root, "race.md")
 
 	if err := writeWorkflowScaffold(path, "race", []byte("first")); err != nil {
 		t.Fatalf("writeWorkflowScaffold() first call error = %v", err)
@@ -372,7 +384,7 @@ func TestWorkflowsEditRefusesToClobberAnExistingFile(t *testing.T) {
 	if !errors.As(err, &conflict) {
 		t.Fatalf("Run(workflows edit blocked) error = %v (%T), want MergeConflictError", err, err)
 	}
-	content, readErr := os.ReadFile(filepath.Join(root, ".lit", "workflows", "blocked.md"))
+	content, readErr := os.ReadFile(projectWorkflowFile(t, root, "blocked.md"))
 	if readErr != nil {
 		t.Fatalf("ReadFile() error = %v", readErr)
 	}
@@ -393,7 +405,7 @@ func TestWorkflowsEditReopensAnExistingProjectOverrideWithoutRescaffolding(t *te
 	if err != nil {
 		t.Fatalf("Run(workflows edit my-custom) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "custom.md")
+	path := projectWorkflowFile(t, root, "custom.md")
 	if !strings.Contains(output, path) {
 		t.Fatalf("workflows edit output = %q, want it to name %q", output, path)
 	}
@@ -566,7 +578,7 @@ func TestWorkflowsEditScaffoldsABareStatusAsAState(t *testing.T) {
 	if _, err := runLit(t, root, "workflows", "edit", "review"); err != nil {
 		t.Fatalf("Run(workflows edit review) error = %v", err)
 	}
-	path := filepath.Join(root, ".lit", "workflows", "review.md")
+	path := projectWorkflowFile(t, root, "review.md")
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile(%s) error = %v", path, err)

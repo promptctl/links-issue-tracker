@@ -88,6 +88,9 @@ const (
 	SourceProject  Source = "project"
 	SourceGlobal   Source = "global"
 	SourceEmbedded Source = "embedded"
+	// SourcePath is a workflow layer only: a directory named in
+	// LIT_WORKFLOW_PATH. Templates have no such layer.
+	SourcePath Source = "path"
 )
 
 // Load resolves a managed template with project > global > embedded precedence.

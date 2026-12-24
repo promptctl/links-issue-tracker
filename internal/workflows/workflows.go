@@ -26,6 +26,7 @@ package workflows
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/promptctl/links-issue-tracker/internal/model"
@@ -64,7 +65,7 @@ func (s Set) StatusWarnings(statuses model.StatusSet) []Warning {
 		for _, activation := range def.States {
 			name := model.StatusName(activation.State)
 			if !statuses.Defines(name) {
-				warnings = append(warnings, Warning{Source: def.Source, Path: def.Path,
+				warnings = append(warnings, Warning{Source: def.Source, Path: def.Path, Root: def.Root,
 					Message: fmt.Sprintf("its %s binding never fires: %v", activation.When, model.UnknownStatusError{Name: name, Set: statuses})})
 			}
 		}
@@ -92,9 +93,19 @@ type Definition struct {
 	Body string
 
 	// Source is the layer the definition was resolved from; Path is its
-	// layer-relative file path. Both exist for display and debuggability.
+	// layer-relative file path; Root is the directory Path is relative to,
+	// empty for the embedded layer, which has no directory. All three exist
+	// for display and debuggability, and Root is what tells apart two
+	// LIT_WORKFLOW_PATH directories, which share one Source.
 	Source templates.Source
 	Path   string
+	Root   string
+}
+
+// Location is where the definition's file can be opened: Root joined with
+// Path, or Path alone for the embedded layer.
+func (d Definition) Location() string {
+	return joinRoot(d.Root, d.Path)
 }
 
 // Inert reports whether the definition declares no activation dimension at
@@ -109,7 +120,20 @@ func (d Definition) Inert() bool {
 type Warning struct {
 	Source  templates.Source
 	Path    string
+	Root    string
 	Message string
+}
+
+// Location is where the warned-about file can be opened, as for Definition.
+func (w Warning) Location() string {
+	return joinRoot(w.Root, w.Path)
+}
+
+func joinRoot(root, path string) string {
+	if root == "" {
+		return path
+	}
+	return filepath.Join(root, path)
 }
 
 // Set is the merged, precedence-resolved collection of workflow definitions
@@ -123,19 +147,22 @@ type Set struct {
 }
 
 // layerRank is the one statement of layer specificity, least specific first:
-// the defaults the binary ships, then the user's global definitions, then the
-// project's own. Load's claim order (nearest first) is precedence; this rank is
-// the reading order. [LAW:one-source-of-truth]
+// the defaults the binary ships, then the directories LIT_WORKFLOW_PATH names,
+// then the user's global definitions, then the project's own. Load's claim
+// order (nearest first) is precedence; this rank is the reading order.
+// [LAW:one-source-of-truth]
 func layerRank(source templates.Source) int {
 	switch source {
 	case templates.SourceEmbedded:
 		return 0
-	case templates.SourceGlobal:
+	case templates.SourcePath:
 		return 1
-	case templates.SourceProject:
+	case templates.SourceGlobal:
 		return 2
+	case templates.SourceProject:
+		return 3
 	}
-	// Load only ever stamps the three layers above; any other source is a
+	// Load only ever stamps the four layers above; any other source is a
 	// broken invariant, reported where it is found. [LAW:no-silent-failure]
 	panic(fmt.Sprintf("workflows: no specificity rank for layer %q", source))
 }

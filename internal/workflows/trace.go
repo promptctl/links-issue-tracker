@@ -47,7 +47,7 @@ func recordFiring(ws workspace.Info, o Occasion, matched []Definition) (string, 
 		fired[i] = FiredDefinition{
 			ID:      def.ID,
 			Source:  string(def.Source),
-			Path:    def.Path,
+			Path:    def.Location(),
 			Reasons: def.MatchReasons(o),
 		}
 	}

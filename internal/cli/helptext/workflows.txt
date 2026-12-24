@@ -6,25 +6,30 @@ command already prints; it never blocks or gates anything.
 
 Where definitions live
 
-  A definition is any *.md file found recursively under a layer root. Three
+  A definition is any *.md file found recursively under a layer root. Four
   layers, nearest first:
 
     project    .lit/workflows/ in this repository (checked in, team-wide)
     global     workflows/ under lit's config directory —
                $XDG_CONFIG_HOME/links-issue-tracker/ when that is set,
                otherwise ~/.config/links-issue-tracker/
+    path       each directory LIT_WORKFLOW_PATH lists, separated as PATH
+               is, earlier entries nearer; a Claude Code plugin adds its
+               own with lit workflows register
     embedded   defaults shipped inside the lit binary
 
   The folder hierarchy under a root is arbitrary; the path carries no
   activation meaning, only frontmatter decides when a definition fires.
   Definitions resolve by id with the nearest layer winning outright: a
   project file with the same id as a global or embedded one replaces it
-  whole, never field by field. An id defaults to the file's layer-relative
+  whole, never field by field, so a project or global file also overrides
+  or switches off a definition a plugin ships. An id defaults to the file's layer-relative
   path with .md dropped and spaces turned to underscores, so the same
   relative path at two layers overrides without declaring an id at all.
   Within one layer a duplicate id keeps the first file in lexical order and
   warns about the rest. Loading never fails a lit command: an unreadable or
-  malformed file becomes a warning instead.
+  malformed file becomes a warning instead, and so does a LIT_WORKFLOW_PATH
+  entry that is not an absolute path to a directory.
 
 Format
 
@@ -113,15 +118,15 @@ The subcommands
   a Warnings section naming every file that loaded but cannot fully fire:
   inert, unknown event, malformed frontmatter, duplicate id.
 
-  show <id> prints one resolved definition: id, name, source layer, path,
-  its three activation dimensions, and its body.
+  show <id> prints one resolved definition: id, name, source layer, the
+  path of its file, its three activation dimensions, and its body.
 
   edit <id-or-point> scaffolds a project-layer file and prints its path. It
   resolves the argument two ways:
 
     An existing definition's id — override it. A project-layer definition
-    already is the override, so edit just opens it; a global or embedded
-    one is copied verbatim into .lit/workflows/ at the same relative path,
+    already is the override, so edit just opens it; a global, path or
+    embedded one is copied verbatim into .lit/workflows/ at the same relative path,
     ready to change.
 
     Anything else is a lifecycle point with nothing bound there yet,
@@ -157,3 +162,18 @@ The subcommands
   prints — under traces/workflows/ in the workspace storage directory that
   lit workspace reports as storage_dir. An occasion matching nothing leaves
   no trace.
+
+  register <dir> makes the definitions under dir active for the rest of a
+  Claude Code session. It is meant for a plugin's SessionStart hook:
+
+    lit workflows register "${CLAUDE_PLUGIN_ROOT}/workflows"
+
+  It appends one line to the file CLAUDE_ENV_FILE names, which Claude Code
+  sources before every Bash command of the session, adding dir to
+  LIT_WORKFLOW_PATH. The plugin's definitions are then loaded from its
+  current install in exactly the sessions it is enabled in, with nothing
+  copied, and disabling or uninstalling the plugin removes them. register
+  needs no lit workspace and prints nothing on success, since a
+  SessionStart hook's output lands in the session's context. It refuses,
+  writing nothing, when CLAUDE_ENV_FILE is unset or dir is not an absolute
+  path to a directory.

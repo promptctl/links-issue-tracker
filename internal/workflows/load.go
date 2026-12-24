@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -33,37 +34,47 @@ func mustSub(fsys embed.FS, dir string) fs.FS {
 	return sub
 }
 
+// layer is one root Load reads definitions from. root is the directory fsys
+// reads, empty for the embedded layer; a nil fsys is an absent layer.
+type layer struct {
+	fsys   fs.FS
+	root   string
+	source templates.Source
+}
+
 // Load discovers every workflow definition visible to the workspace and
-// resolves them into one Set: project layer first, then global, then the
-// embedded defaults shipped with this binary — the same
-// project > global > embedded precedence the managed templates use — merged
-// by ID with the nearer layer winning.
+// resolves them into one Set: project layer first, then global, then each
+// directory LIT_WORKFLOW_PATH names in its listed order, then the embedded
+// defaults shipped with this binary — merged by ID with the nearer layer
+// winning. The project and global layers outrank the path layer so a user can
+// override or switch off any definition a plugin ships.
 //
-// Load cannot fail: an absent layer contributes nothing, and every per-file
-// problem — unreadable entry, malformed frontmatter, inert or unknown-event
-// definitions — is returned as a Warning instead of an error, because a
-// broken workflow file must never break a lit invocation.
+// Load cannot fail: an absent project or global layer contributes nothing,
+// and every per-file problem — unreadable entry, malformed frontmatter, inert
+// or unknown-event definitions — is returned as a Warning instead of an
+// error, because a broken workflow file must never break a lit invocation. A
+// LIT_WORKFLOW_PATH entry that is not an absolute directory is a warning too:
+// it was named on purpose, so its absence is news.
 func Load(env environ.Env, workspaceRoot string) Set {
-	type layer struct {
-		fsys   fs.FS
-		source templates.Source
-	}
+	pathRoots, warnings := workflowPathRoots(env)
 	layers := []layer{
-		{dirFS(projectWorkflowsDir(workspaceRoot)), templates.SourceProject},
-		{dirFS(globalWorkflowsDir(env)), templates.SourceGlobal},
-		{embeddedDefaultsFS, templates.SourceEmbedded},
+		dirLayer(projectWorkflowsDir(workspaceRoot), templates.SourceProject),
+		dirLayer(globalWorkflowsDir(env), templates.SourceGlobal),
 	}
+	for _, root := range pathRoots {
+		layers = append(layers, layer{os.DirFS(root), root, templates.SourcePath})
+	}
+	layers = append(layers, layer{embeddedDefaultsFS, "", templates.SourceEmbedded})
 
 	var (
 		definitions []Definition
-		warnings    []Warning
 		claimed     = map[string]bool{}
 	)
 	for _, l := range layers {
 		if l.fsys == nil {
 			continue
 		}
-		layerDefs, layerWarns := loadLayer(l.fsys, l.source)
+		layerDefs, layerWarns := loadLayer(l.fsys, l.root, l.source)
 		warnings = append(warnings, layerWarns...)
 		for _, def := range layerDefs {
 			// Same ID at a farther layer is the override feature, not a
@@ -79,13 +90,60 @@ func Load(env environ.Env, workspaceRoot string) Set {
 	return Set{Definitions: definitions, Warnings: warnings}
 }
 
-// dirFS adapts a possibly-absent filesystem layer root to fs.FS, so Load's
-// layer loop treats every layer — real directory or embedded — uniformly.
-func dirFS(dir pathspec.PathSpec) fs.FS {
-	if dir.IsEmpty() {
-		return nil
+// dirLayer adapts a possibly-absent filesystem layer root to a layer, so
+// Load's loop treats every layer — real directory or embedded — uniformly. An
+// empty root yields a nil fsys, which Load skips.
+func dirLayer(dir pathspec.PathSpec, source templates.Source) layer {
+	l := layer{root: dir.String(), source: source}
+	if !dir.IsEmpty() {
+		l.fsys = os.DirFS(dir.String())
 	}
-	return os.DirFS(dir.String())
+	return l
+}
+
+// workflowPathRoots reads LIT_WORKFLOW_PATH into the directories it names, in
+// order, each once. Empty entries are skipped as PATH's are; a repeated entry
+// is kept at its first position, since a SessionStart hook that runs again on
+// resume or compaction registers the same directory again.
+func workflowPathRoots(env environ.Env) ([]string, []Warning) {
+	value, _ := env.Lookup(config.WorkflowPathEnv)
+	var (
+		roots    []string
+		warnings []Warning
+		seen     = map[string]bool{}
+	)
+	for _, entry := range filepath.SplitList(value) {
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		if problem := WorkflowRootProblem(entry); problem != "" {
+			warnings = append(warnings, Warning{Source: templates.SourcePath, Root: entry, Message: fmt.Sprintf("%s entry skipped: %s", config.WorkflowPathEnv, problem)})
+			continue
+		}
+		roots = append(roots, entry)
+	}
+	return roots, warnings
+}
+
+// WorkflowRootProblem says why dir cannot be a path-layer root, or "" when it
+// can: the one rule both reading LIT_WORKFLOW_PATH and registering into it
+// apply. [LAW:one-source-of-truth]
+func WorkflowRootProblem(dir string) string {
+	if !filepath.IsAbs(dir) {
+		return "not an absolute path"
+	}
+	if strings.ContainsRune(dir, filepath.ListSeparator) {
+		return fmt.Sprintf("contains %q, which separates %s entries", filepath.ListSeparator, config.WorkflowPathEnv)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err.Error()
+	}
+	if !info.IsDir() {
+		return "not a directory"
+	}
+	return ""
 }
 
 // loadLayer walks one layer root recursively and parses every *.md file into
@@ -93,7 +151,20 @@ func dirFS(dir pathspec.PathSpec) fs.FS {
 // ".md"-ness of a file decides participation; its location only seeds the
 // default ID. Within a layer a duplicate ID keeps the first file in walk
 // (lexical) order and warns about the rest.
-func loadLayer(fsys fs.FS, source templates.Source) ([]Definition, []Warning) {
+func loadLayer(fsys fs.FS, root string, source templates.Source) ([]Definition, []Warning) {
+	definitions, warnings := walkLayer(fsys, source)
+	for i := range definitions {
+		definitions[i].Root = root
+	}
+	for i := range warnings {
+		warnings[i].Root = root
+	}
+	return definitions, warnings
+}
+
+// walkLayer is loadLayer's walk, before the layer's root is stamped on what
+// it found.
+func walkLayer(fsys fs.FS, source templates.Source) ([]Definition, []Warning) {
 	var (
 		definitions []Definition
 		warnings    []Warning
